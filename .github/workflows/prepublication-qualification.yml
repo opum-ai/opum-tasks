@@ -164,6 +164,38 @@ jobs:
       - name: Codex skill path and init notice (Windows legs)
         if: startsWith(matrix.target, 'win32')
         run: bun test test/qcli543-codex-skill-path.test.ts test/integration/workspaces/local-workspaces.test.ts
+      # OTSK-599 / DEC-317 (a5): nothing else runs the ALIAS launcher on
+      # Windows. Install the packed alias, module and platform tarballs in one
+      # global install, then run the alias through npm's own .cmd shim. The
+      # opum-tasks shim without the marker is the negative control: the browser
+      # route must be refused there, so the alias check cannot pass vacuously.
+      - name: Alias launcher through the installed shim (Windows legs)
+        if: startsWith(matrix.target, 'win32')
+        shell: bash
+        env:
+          OPUM_TASKS_TASK_STORE: ${{ runner.temp }}\alias-smoke\store
+          OPUM_TASKS_AGENT_PLUGINS: "off"
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/alias-smoke"
+          mkdir -p "$work/pack" "$work/cache" "$work/prefix" "$work/store"
+          npm pack --ignore-scripts --pack-destination "$work/pack"
+          (cd npm/tasks-${{ matrix.target }} && npm pack --ignore-scripts --pack-destination "$work/pack")
+          (cd npm/quest-alias && npm pack --ignore-scripts --pack-destination "$work/pack")
+          npm install -g --prefix "$work/prefix" --ignore-scripts --no-audit --no-fund \
+            --cache "$work/cache" \
+            --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ \
+            "$work"/pack/opum-ai-quest-[0-9]*.tgz \
+            "$work"/pack/opum-ai-tasks-[0-9]*.tgz \
+            "$work"/pack/opum-ai-tasks-${{ matrix.target }}-[0-9]*.tgz
+          shim="$(cygpath -w "$work/prefix")\\quest.cmd"
+          tshim="$(cygpath -w "$work/prefix")\\opum-tasks.cmd"
+          cmd //c "$shim --version"
+          cmd //c "$shim browser --help"
+          if cmd //c "$tshim browser --help"; then
+            echo "::error::opum-tasks browser --help exited 0 without the alias marker"
+            exit 1
+          fi
       # Only this runner can build this target — Bun cannot cross-compile
       # bun-windows-aarch64 at all — so the package it just built is uploaded
       # for the bundle job to collect. Without this a six-platform candidate
