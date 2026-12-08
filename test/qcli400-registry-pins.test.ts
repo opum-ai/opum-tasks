@@ -191,7 +191,9 @@ test("every registry npm call in release.yml carries both pins", async () => {
   // Upgrading npm itself is not an @opum-ai call; named, so a second
   // unpinned install is a decision rather than a gap.
   const npmSelfUpgrade = /\bnpm install --global npm@\^11\s*$/;
-  expect(calls.length).toBe(6);
+  // Seven: the npm self-upgrade, and the six registry calls that carry both
+  // pins, the sixth being the quest alias publish (OTSK-594).
+  expect(calls.length).toBe(7);
   for (const call of calls.filter((line) => !npmSelfUpgrade.test(line)))
     for (const pin of REGISTRY_PINS) expect(call).toContain(pin);
 });
