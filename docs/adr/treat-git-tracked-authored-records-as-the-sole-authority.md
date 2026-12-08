@@ -24,7 +24,7 @@ Settled by `QCLI-2.6` and `QCLI-2.8`, recorded in the
 truth", the
 [Git, filesystem, and concurrency threat model](../reference/quest-cli-git-filesystem-and-concurrency-threat-model.md)
 under "Repository removal", and the
-[component contracts and delivery graph](../reference/quest-cli-component-contracts-and-delivery-graph.md)
+[component contracts and delivery graph](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-component-contracts-and-delivery-graph.md)
 contract 6.
 
 ## Context
@@ -69,7 +69,7 @@ Three consequences of that are themselves normative:
 
 Deliberately **not** decided here: the storage or index engine, the on-disk record
 layout, and the scale target the projection is sized for. Those remain open in the
-[open component decisions register](../reference/quest-cli-open-component-decisions.md)
+[open component decisions register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-open-component-decisions.md)
 as D5, D7a, and the projection contract's own open items.
 
 ## Consequences

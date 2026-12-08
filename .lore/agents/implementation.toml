@@ -8,9 +8,7 @@ pinned = [
   "adr/keep-lore-optional-and-integrate-only-through-versioned-public-records",
 ]
 sources = [
-  "reference/quest-cli-component-contracts-and-delivery-graph",
   "runbooks/quest-cli-operations",
-  "stories/harden-and-qualify-quest-cli-0-2-x",
   "adr/ratify-the-quest-cli-result-contract-envelope-exit-codes-not-found-and-anomaly",
   "reference/quest-cli-component-charter",
 ]

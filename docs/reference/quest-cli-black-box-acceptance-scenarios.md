@@ -23,14 +23,14 @@ implementation-neutral defect classes remain here until QCLI-2.3 replaces
 them with a current, source-attributed corpus"). It is the current
 successor to former `OCLI-3.3` ("Turn prototype failures into black-box
 regression scenarios") per the
-[migration ledger](former-ocli-to-qcli-migration-ledger.md) row `OCLI-3.3 →
+[migration ledger](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/former-ocli-to-qcli-migration-ledger.md) row `OCLI-3.3 →
 QCLI-2.3 black-box scenarios`. It stays consistent with, and does not
 restate or override, the
-[research source register](quest-cli-research-source-register.md) (owned
+[research source register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-research-source-register.md) (owned
 this wave by `QCLI-2.11`; cited here read-only — every admission below
 traces to a slice that register already classifies **Allowed**), the
 [component charter](quest-cli-component-charter.md), and the
-[legacy Opum requirement reconciliation](legacy-opum-requirement-reconciliation-for-quest-cli.md)
+[legacy Opum requirement reconciliation](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/legacy-opum-requirement-reconciliation-for-quest-cli.md)
 (`QCLI-2.2`'s deliverable, cited read-only), which all remain normative
 over this document.
 
@@ -75,7 +75,7 @@ last-touch commit (`3023468`) are themselves immutable anchors and need no
 recheck, but the claim that `c9b6741` is still the current tip, and that
 nothing has changed downstream of it, does. Per the research program
 Spec's
-["Recheck clause requirement"](../specs/quest-cli-pre-implementation-research-program.md#recheck-clause-requirement),
+["Recheck clause requirement"](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/specs/quest-cli-pre-implementation-research-program.md#recheck-clause-requirement),
 before relying on this document's 11-seed traceability table or its
 provenance claims, a later worker MUST re-run, live, in
 `/Volumes/external/repos/opum-doc` on branch `dev`:
@@ -107,7 +107,7 @@ authored scenario — AC3's independence claim never depended on the
 inventory staying fixed, only on it never having been copied from. It
 only means this document's *citations* need re-verification, exactly the
 distinction the Spec's
-["Moving vs. immutable references"](../specs/quest-cli-pre-implementation-research-program.md#moving-vs-immutable-references)
+["Moving vs. immutable references"](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/specs/quest-cli-pre-implementation-research-program.md#moving-vs-immutable-references)
 subsection draws.
 
 ### Seed-to-category traceability
@@ -149,7 +149,7 @@ Each scenario states five fields, matching `QCLI-2.3` AC2 exactly:
   [`QCLI-2.8`](../../backlog/tasks/qcli-2.8%20-%20Synthesize-Quest-research-into-activation-ready-contracts.md)
   AC2's scope ("CLI identity, lifecycle, JSON and exits, Git mutation,
   migration, projection, and Lore integration are specified functionally")
-  and the [research program Spec](../specs/quest-cli-pre-implementation-research-program.md)'s
+  and the [research program Spec](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/specs/quest-cli-pre-implementation-research-program.md)'s
   Required Outputs ("The final synthesis must cover... CLI JSON/exits...
   safe Git mutation..."), not fixed by this document (component charter:
   "command vocabulary, deterministic JSON, human output, and exit

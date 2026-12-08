@@ -21,7 +21,7 @@ not an importer, and not implementation — for what Quest must be able to
 preserve from a user's existing Backlog.md project, derived exclusively from
 Backlog.md's documented public interfaces. It is the current successor to
 former `OCLI-3.5` ("Public-contract migration fidelity") per the
-[migration ledger](former-ocli-to-qcli-migration-ledger.md).
+[migration ledger](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/former-ocli-to-qcli-migration-ledger.md).
 
 **Owner ruling in force (2026-08-04, reaffirmed, strict clean room):**
 Backlog.md's implementation source and internal test suite are **Excluded**
@@ -43,7 +43,7 @@ outside this worktree, none committed to it, and none the same directory as
 this repository's own `backlog/` (the live campaign's system of record) or
 the quarantined local Backlog.md clone at
 `/Volumes/external/repos/Backlog.md` (never opened, per the
-[research source register](quest-cli-research-source-register.md#local-backlogmd-clone-volumesexternalreposbacklogmd));
+[research source register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-research-source-register.md#local-backlogmd-clone-volumesexternalreposbacklogmd));
 and process-level responses from running that same installed binary against
 those scratch repositories — specifically `mcp start`'s stdio JSON-RPC
 responses (used substantively below: the server's self-reported version and
@@ -59,11 +59,11 @@ published npm `version`/`dist-tags.latest` (both `1.50.1`; registry modified
 dated evidence; the requalification evidence below establishes the current
 baseline. This document stays consistent with, and does not
 restate or override, the
-[research source register](quest-cli-research-source-register.md)'s
+[research source register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-research-source-register.md)'s
 "Backlog.md public surface" and "Backlog.md implementation source and
 internal tests" slices, the [component charter](quest-cli-component-charter.md)'s
 "migration, coexistence, aliases, and reversible fidelity reports" ownership
-line, and the [research program Spec](../specs/quest-cli-pre-implementation-research-program.md).
+line, and the [research program Spec](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/specs/quest-cli-pre-implementation-research-program.md).
 
 **Recheck clause (moving-vs-immutable-references convention).** This
 document's every current finding depends on the requalified v1.50.1 build being the

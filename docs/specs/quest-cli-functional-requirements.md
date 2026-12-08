@@ -63,14 +63,14 @@ The `Source` column names a document and heading. Each maps to the task that set
 
 | Source shorthand | Document | Settled by |
 | --- | --- | --- |
-| Contract *n* | [Component contracts and delivery graph](../reference/quest-cli-component-contracts-and-delivery-graph.md), "Component contracts (AC2)" | `QCLI-2.8` |
+| Contract *n* | [Component contracts and delivery graph](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-component-contracts-and-delivery-graph.md), "Component contracts (AC2)" | `QCLI-2.8` |
 | Threat model | [Git, filesystem, and concurrency threat model](../reference/quest-cli-git-filesystem-and-concurrency-threat-model.md) | `QCLI-2.6` |
 | Fidelity contract | [Backlog migration fidelity contract](../reference/quest-cli-backlog-migration-fidelity-contract.md) | `QCLI-2.5` |
 | Glossary, actor table, workflow table | [Component glossary, actors, and workflows](../reference/quest-cli-component-glossary-actors-and-workflows.md) | `QCLI-2.4` |
-| Legacy candidate *n* | [Legacy Opum requirement reconciliation](../reference/legacy-opum-requirement-reconciliation-for-quest-cli.md) | `QCLI-2.2` |
-| Adapter item | [Lore dependency and adapter contract evidence](../reference/quest-cli-lore-dependency-and-adapter-contract-evidence.md) | `QCLI-2.7` |
+| Legacy candidate *n* | [Legacy Opum requirement reconciliation](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/legacy-opum-requirement-reconciliation-for-quest-cli.md) | `QCLI-2.2` |
+| Adapter item | [Lore dependency and adapter contract evidence](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-lore-dependency-and-adapter-contract-evidence.md) | `QCLI-2.7` |
 | Charter | [Component charter](../reference/quest-cli-component-charter.md) | `QCLI-1` |
-| Component ADR; packaging contract | [Use quest-cli for the Quest package and command](../adr/use-quest-cli-for-the-quest-package-and-command.md); [packaging contract](../reference/quest-cli-packaging-contract.md) | `QCLI-1`, amended `QCLI-5`; `QCLI-2.9` |
+| Component ADR; packaging contract | [Use quest-cli for the Quest package and command](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/adr/use-quest-cli-for-the-quest-package-and-command.md); [packaging contract](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-packaging-contract.md) | `QCLI-1`, amended `QCLI-5`; `QCLI-2.9` |
 | Lore-owned gate specification | [Opum Lore integration and release gate](https://github.com/opum-ai/opum-doc/blob/dev/docs/lore/specs/quest-integration-and-lore-release-gate.md) | External owner route |
 
 ### Source coverage
@@ -205,7 +205,7 @@ excluded, not merely unread; reading one and declining to cite it is still a bre
 Admissible surface is published documentation, help output, plain and JSON output, and
 artifacts produced by running the binary against throwaway scratch repositories outside
 the worktree. No source informs a requirement unless the
-[research source register](../reference/quest-cli-research-source-register.md) classifies
+[research source register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-research-source-register.md) classifies
 it Allowed for the exact use cited.
 
 **Activation and release** — the Lore-owned gate is open and the component's product-source,
@@ -291,7 +291,7 @@ deliverable.
 
 Requirements marked **open** above have a settled obligation and an unsettled form. Each
 is tracked, with owner and unblock condition, in the
-[open component decisions register](../reference/quest-cli-open-component-decisions.md) —
+[open component decisions register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-open-component-decisions.md) —
 this Spec deliberately keeps one register rather than a second competing list.
 
 The items that most constrain this document:

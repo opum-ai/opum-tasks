@@ -22,14 +22,14 @@ does not make a new one.
 Settled by `QCLI-2.5` and operationalised by `QCLI-2.10`, recorded in the
 [Backlog migration fidelity contract](../reference/quest-cli-backlog-migration-fidelity-contract.md)
 under "The fidelity contract (AC3)", as contract 5 of the
-[component contracts and delivery graph](../reference/quest-cli-component-contracts-and-delivery-graph.md),
+[component contracts and delivery graph](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-component-contracts-and-delivery-graph.md),
 and as a nine-step procedure in the
 [Backlog adoption and migration playbook](../reference/quest-cli-backlog-adoption-and-migration-playbook.md).
 
 Every Backlog.md behaviour cited below derives from the pinned build **v1.49.3**. That
 pin's own recheck clause obliges re-verification before anything freezes on it, and it has
 not been re-checked since 2026-08-04 — see the
-[open component decisions register](../reference/quest-cli-open-component-decisions.md).
+[open component decisions register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-open-component-decisions.md).
 
 ## Context
 

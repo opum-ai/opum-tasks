@@ -23,20 +23,20 @@ observable safety and recovery requirements those threats derive — without
 selecting a physical storage design (file layout, lock mechanism, merge
 algorithm, or schema). It is the current successor to former `OCLI-3.6`
 ("Git/filesystem/concurrency threats") per the
-[migration ledger](former-ocli-to-qcli-migration-ledger.md) row
+[migration ledger](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/former-ocli-to-qcli-migration-ledger.md) row
 `OCLI-3.6 → QCLI-2.6`. It stays consistent with, and does not restate or
 override, the [component charter](quest-cli-component-charter.md), the
-[research source register](quest-cli-research-source-register.md) (cited
+[research source register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-research-source-register.md) (cited
 here read-only; owned this wave by `QCLI-2.12`), the
-[migration ledger](former-ocli-to-qcli-migration-ledger.md) itself (cited
+[migration ledger](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/former-ocli-to-qcli-migration-ledger.md) itself (cited
 here read-only; also owned this wave by `QCLI-2.12`), and the
-[research program Spec](../specs/quest-cli-pre-implementation-research-program.md)
+[research program Spec](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/specs/quest-cli-pre-implementation-research-program.md)
 (cited here read-only; owned this wave by `QCLI-2.14`) — all of which remain
 normative over this document.
 
 This document depends on, and does not duplicate, three already-admitted
 deliverables: `QCLI-2.2`'s
-[legacy requirement reconciliation](legacy-opum-requirement-reconciliation-for-quest-cli.md),
+[legacy requirement reconciliation](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/legacy-opum-requirement-reconciliation-for-quest-cli.md),
 which classifies the candidate mechanisms this model must make safe (Git
 CAS-backed claims, TTL leases, gates, read-only purity, operation-owned
 commits, canonical task identity/aliases — all Adapted or Reusable, none a

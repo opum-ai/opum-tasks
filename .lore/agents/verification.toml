@@ -5,13 +5,9 @@ kind = "specialist"
 max_tokens = 46204
 pinned = [
   "runbooks/quest-cli-operations",
-  "reference/quest-cli-release-truth",
 ]
 sources = [
-  "stories/harden-and-qualify-quest-cli-0-2-x",
   "specs/quest-cli-architecture",
   "adr/keep-lore-optional-and-integrate-only-through-versioned-public-records",
-  "reference/quest-cli-component-contracts-and-delivery-graph",
   "adr/ratify-the-quest-cli-result-contract-envelope-exit-codes-not-found-and-anomaly",
-  "reference/quest-cli-result-contract-proposal-envelope-exit-codes-not-found-and-anomaly-placement",
 ]

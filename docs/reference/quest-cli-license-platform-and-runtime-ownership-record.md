@@ -18,12 +18,12 @@ timestamp: 2026-08-05T22:52:48.025Z
 
 This Reference records three of the five Phase 1 owner rulings made in a live
 session on **2026-08-05**, captured in and cited from the
-[Ratify the Quest CLI Phase 1 component decisions](../stories/ratify-the-quest-cli-phase-1-component-decisions.md)
+[Ratify the Quest CLI Phase 1 component decisions](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/stories/ratify-the-quest-cli-phase-1-component-decisions.md)
 Story — that Story, not a transcript, is this ruling's provenance. The other
 two rulings (the result-contract envelope and the canonical identifier
 grammar and scale target) are recorded as ADRs by sibling tasks; this
 document covers only the [open component decisions
-register](quest-cli-open-component-decisions.md)'s D1 and D3 entries in full,
+register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-open-component-decisions.md)'s D1 and D3 entries in full,
 plus D2's ownership question (not its runtime choice).
 
 A root `LICENSE` file implementing the D1 ruling is added to this repository
@@ -76,9 +76,9 @@ reopen, or take a position on:
   evidence retention, owned by `opum-doc`/`OCLI-7`);
 - the not-found convention's `lore-doc`-side boundary half (Quest's own
   side is addressed by the Phase 1 result-contract ADR, a sibling task);
-- the [open component decisions register](quest-cli-open-component-decisions.md),
+- the [open component decisions register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-open-component-decisions.md),
   the [component contracts and delivery
-  graph](quest-cli-component-contracts-and-delivery-graph.md), or the
+  graph](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-component-contracts-and-delivery-graph.md), or the
   delivery roadmap's Phase 1 exit-criteria table — all three are
   reconciled against this and the other Phase 1 rulings by a separate task
   (`QCLI-28`), not by this document.
@@ -86,7 +86,7 @@ reopen, or take a position on:
 ## Notes
 
 This task (`QCLI-27`) read, read-only: the [open component decisions
-register](quest-cli-open-component-decisions.md) (for the D1/D2/D3 entries
+register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-open-component-decisions.md) (for the D1/D2/D3 entries
 this ruling closes or claims) and the owning Story. It modified no other
 document in `docs/` and added one file outside the Lore-managed tree: the
 root `LICENSE`.

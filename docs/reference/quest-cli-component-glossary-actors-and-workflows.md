@@ -20,31 +20,31 @@ This Reference is `QCLI-2.4`'s output: a component-level glossary, actor
 responsibility mapping, and end-to-end workflow catalog for the Quest CLI
 component, defined before local schemas or commands are frozen. It is the
 current successor to former `OCLI-3.4` per the
-[migration ledger](former-ocli-to-qcli-migration-ledger.md). Every term below
+[migration ledger](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/former-ocli-to-qcli-migration-ledger.md). Every term below
 is a **candidate** for independent authorship — a name and a responsibility,
 not a frozen schema, command, or exit-code table; the
-[research program](../specs/quest-cli-pre-implementation-research-program.md)
+[research program](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/specs/quest-cli-pre-implementation-research-program.md)
 keeps runtime, packaging, and schema choices open pending Lore evidence, and
 this document does not close any of them.
 
 This document is independently authored, per the
-[Story](../stories/prepare-quests-clean-room-research-foundation.md)'s own
+[Story](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/stories/prepare-quests-clean-room-research-foundation.md)'s own
 acceptance criterion that "legacy Opum intent... become independently
 authored Quest workflows, invariants, threats, and scenarios without source
 or test copying." It is grounded in, and cites, three already-admitted
 records rather than any legacy implementation: the
 [component charter](quest-cli-component-charter.md) (the current owned-surface
 authority), `QCLI-2.2`'s
-[legacy requirement reconciliation](legacy-opum-requirement-reconciliation-for-quest-cli.md)
+[legacy requirement reconciliation](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/legacy-opum-requirement-reconciliation-for-quest-cli.md)
 (the admitted legacy-candidate disposition matrix — cited here read-only, not
 restated or re-classified), and `QCLI-2.7`'s
-[Lore dependency and adapter contract evidence](quest-cli-lore-dependency-and-adapter-contract-evidence.md)
+[Lore dependency and adapter contract evidence](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-lore-dependency-and-adapter-contract-evidence.md)
 (cited here read-only for its central finding that no generic Lore↔task-tracker
 adapter abstraction exists today). It also cites the
 [consolidated Quest namespace](https://github.com/opum-ai/opum-doc/tree/dev/docs/quest)
 in `opum-doc` — this repository's own current routing authority for
 product-wide Quest strategy, architecture, and vocabulary (superseding the
-[research source register](quest-cli-research-source-register.md#opum-doc-consolidated-quest-namespace)'s
+[research source register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-research-source-register.md#opum-doc-consolidated-quest-namespace)'s
 now-stale framing of a standalone, live `quest-doc` clone as that authority;
 see "Notes," below) — as the authority for which vocabulary is *already*
 Quest-wide versus what remains component-scoped candidate language this

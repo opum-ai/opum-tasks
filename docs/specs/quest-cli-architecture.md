@@ -220,7 +220,7 @@ rather than a property of the implementation, it can be checked rather than trus
 
 Named here so their absence is legible as a decision rather than an oversight. Each is
 tracked with owner and unblock condition in the
-[open component decisions register](../reference/quest-cli-open-component-decisions.md).
+[open component decisions register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-open-component-decisions.md).
 
 | Deferred | Register entry |
 | --- | --- |

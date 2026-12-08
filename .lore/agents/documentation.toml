@@ -7,9 +7,7 @@ pinned = [
   "index",
 ]
 sources = [
-  "stories/harden-and-qualify-quest-cli-0-2-x",
   "specs/quest-cli-architecture",
   "runbooks/quest-cli-operations",
   "adr/keep-lore-optional-and-integrate-only-through-versioned-public-records",
-  "reference/quest-cli-component-contracts-and-delivery-graph",
 ]

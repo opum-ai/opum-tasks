@@ -22,12 +22,12 @@ Accepted. This record ratifies a live owner ruling; it does not restate an alrea
 research finding the way most of this ADR log's other records do.
 
 Register entry D4 (canonical ID grammar) was still open after the research campaign.
-[`QCLI-19`'s proposal](../reference/quest-cli-canonical-identifier-grammar-and-authored-record-layout-proposal.md)
+[`QCLI-19`'s proposal](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-canonical-identifier-grammar-and-authored-record-layout-proposal.md)
 recommended a grammar shape, an authored-record layout, and Unicode-normalisation-plus-
 case-folding rules, but was explicit that "nothing in this document is accepted" and that no
 ADR or register edit follows from it directly. The component owner ruled on that proposal in
 a live session on 2026-08-05; the ruling is captured in the
-[Ratify the Quest CLI Phase 1 component decisions](../stories/ratify-the-quest-cli-phase-1-component-decisions.md)
+[Ratify the Quest CLI Phase 1 component decisions](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/stories/ratify-the-quest-cli-phase-1-component-decisions.md)
 Story, which cites the live session (not a transcript) as the record of the ruling. This ADR
 is that ruling, made durable: `QCLI-19`'s proposal is this ADR's origin and rationale;
 that Story is this ADR's provenance for the fact and content of the ruling.
@@ -149,10 +149,10 @@ Unicode/case-folding rules, and nothing beyond them:
 This ADR predates, and does not itself decide, the later D2 Bun ruling, Bun SQLite
 projection baseline, or D6 actor/delegation ruling. It still does not touch D7b or the
 not-found convention's `lore-doc` boundary half. Reconciling the
-[open component decisions register](../reference/quest-cli-open-component-decisions.md), the
-[component contracts and delivery graph](../reference/quest-cli-component-contracts-and-delivery-graph.md),
+[open component decisions register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-open-component-decisions.md), the
+[component contracts and delivery graph](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-component-contracts-and-delivery-graph.md),
 and the
-[delivery roadmap](../specs/quest-cli-delivery-roadmap.md) against this ADR is a separate,
+[delivery roadmap](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/specs/quest-cli-delivery-roadmap.md) against this ADR is a separate,
 later reconciliation pass, not performed here.
 
 ## Consequences

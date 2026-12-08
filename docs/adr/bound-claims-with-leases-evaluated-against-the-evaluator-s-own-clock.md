@@ -22,7 +22,7 @@ does not make a new one.
 Settled by `QCLI-2.6` and `QCLI-2.4`, recorded in the
 [Git, filesystem, and concurrency threat model](../reference/quest-cli-git-filesystem-and-concurrency-threat-model.md)
 under "Clocks and leases" and "Races", and as contract 2 of the
-[component contracts and delivery graph](../reference/quest-cli-component-contracts-and-delivery-graph.md).
+[component contracts and delivery graph](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-component-contracts-and-delivery-graph.md).
 
 ## Context
 

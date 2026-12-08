@@ -24,12 +24,12 @@ original Quest-specific wire details remain below as decision provenance, but th
 is the live contract wherever the two conflict.
 
 The original rules on the items
-[QCLI-18's proposal](../reference/quest-cli-result-contract-proposal-envelope-exit-codes-not-found-and-anomaly-placement.md)
+[QCLI-18's proposal](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-result-contract-proposal-envelope-exit-codes-not-found-and-anomaly-placement.md)
 left as recommendations rather than decisions, in a live session on 2026-08-05 captured by
 the
-[Ratify the Quest CLI Phase 1 component decisions Story](../stories/ratify-the-quest-cli-phase-1-component-decisions.md).
+[Ratify the Quest CLI Phase 1 component decisions Story](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/stories/ratify-the-quest-cli-phase-1-component-decisions.md).
 This record closes the
-[open component decisions register](../reference/quest-cli-open-component-decisions.md)'s
+[open component decisions register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-open-component-decisions.md)'s
 "JSON and exits" contract row's in-scope items (envelope shape, exit-code table, the
 not-found convention's Quest-side half, anomaly placement, and create/edit uniformity); the
 register itself, the contracts graph, and the delivery roadmap are reconciled against this
@@ -43,7 +43,7 @@ decline-or-conflict, and a structured error, over some versioned envelope — an
 literal `schemaVersion` form, the `kind` naming convention, the payload-key scheme, the
 exit-code table, and the not-found signal convention open.
 
-[QCLI-18's proposal](../reference/quest-cli-result-contract-proposal-envelope-exit-codes-not-found-and-anomaly-placement.md)
+[QCLI-18's proposal](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-result-contract-proposal-envelope-exit-codes-not-found-and-anomaly-placement.md)
 worked those open items forward but, per its own scope, decided nothing: it recorded four
 recommendations (envelope shape, exit-code table, Quest's own half of the not-found
 convention, and anomaly placement) for the component owner to accept, amend, or reject, and
@@ -161,7 +161,7 @@ as-is, or additionally requires Quest to support the bare exit-code-and-empty-st
 for compatibility with today's `BacklogAdapter` — is not decided, proposed, or assumed
 resolved here. That half depends on adapter-abstraction work that does not yet exist on
 Lore's side and remains tracked as open in the
-[open component decisions register](../reference/quest-cli-open-component-decisions.md)
+[open component decisions register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-open-component-decisions.md)
 until a `lore-doc` ruling settles it.
 
 **Anomaly placement.** An anomaly (e.g. two lease evaluators disagreeing about a lease's
