@@ -23,4 +23,5 @@ export function checkLauncherEquivalence(options: {
   finalTarball: string;
   rcVersion: string;
   version: string;
+  role?: "launcher" | "alias";
 }): Promise<{ ok: boolean; problems: string[] }>;

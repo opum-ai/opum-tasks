@@ -11,6 +11,7 @@ import {
   spawnRunner,
 } from "./release-binary-probe.mjs";
 import { platformPackageDirectories } from "./npm-package-directories.mjs";
+import { validateAliasManifest } from "./quest-alias-package.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const npmCache = join(tmpdir(), "quest-npm-cache");
@@ -27,6 +28,18 @@ const names = Object.keys(rootPackage.optionalDependencies ?? {}).sort();
 if (packages.length !== 6 || names.length !== 6)
   throw new Error(
     "Quest must declare and build exactly six platform packages.",
+  );
+
+// OTSK-594: the alias is published at the module's version, pinning it exactly.
+const aliasProblems = validateAliasManifest(
+  JSON.parse(
+    await readFile(join(root, "npm", "quest-alias", "package.json"), "utf8"),
+  ),
+  rootPackage.version,
+);
+if (aliasProblems.length > 0)
+  throw new Error(
+    `The quest alias is not well formed: ${aliasProblems.join("; ")}`,
   );
 
 for (const directory of packages.sort()) {

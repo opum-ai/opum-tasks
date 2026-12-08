@@ -31,6 +31,7 @@ import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
 
 import {
+  ALIAS,
   evaluateVerdict,
   expectedTarballNames,
   fetchReceipt,
@@ -287,7 +288,9 @@ export async function observeRegistry(
   const integrities = {};
   let gitHead = null;
   for (const name of packages) {
-    const atVersion = name === LAUNCHER ? launcherVersion : version;
+    // OTSK-594: the alias stages with the launcher, at the launcher's rc.
+    const atVersion =
+      name === LAUNCHER || name === ALIAS ? launcherVersion : version;
     if (!atVersion) continue;
     try {
       const view = await viewVersion(name, atVersion, {

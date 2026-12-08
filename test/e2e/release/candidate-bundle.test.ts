@@ -39,7 +39,12 @@ function sha256(bytes: Uint8Array | string): string {
 
 /** A minimal repository tree: a root package plus six platform packages. */
 async function fixture(
-  options: { readonly omit?: string; readonly version?: string } = {},
+  options: {
+    readonly omit?: string;
+    readonly version?: string;
+    readonly aliasVersion?: string;
+    readonly aliasPin?: string;
+  } = {},
 ): Promise<string> {
   const version = options.version ?? "9.9.9";
   const directory = await mkdtemp(join(tmpdir(), "quest-candidate-fixture-"));
@@ -63,6 +68,24 @@ async function fixture(
           version,
         ]),
       ),
+    }),
+  );
+  // OTSK-594: the alias is packed with the bundle, at the module's versions.
+  const aliasDirectory = join(directory, "npm", "quest-alias");
+  await mkdir(join(aliasDirectory, "bin"), { recursive: true });
+  await writeFile(
+    join(aliasDirectory, "bin", "quest.cjs"),
+    "#!/usr/bin/env node\n",
+  );
+  await writeFile(join(aliasDirectory, "LICENSE"), "MIT\n");
+  await writeFile(
+    join(aliasDirectory, "package.json"),
+    JSON.stringify({
+      name: "@opum-ai/quest",
+      version: options.aliasVersion ?? version,
+      bin: { quest: "./bin/quest.cjs" },
+      files: ["bin/quest.cjs", "LICENSE"],
+      dependencies: { "@opum-ai/tasks": options.aliasPin ?? version },
     }),
   );
   for (const platform of REQUIRED_PLATFORMS) {
@@ -152,7 +175,21 @@ test("the bundle matches the consumer's contract exactly", async () => {
       .split("\n");
     expect(finalLines).toEqual([
       `${sha256(await readFile(join(out, "final", "opum-ai-tasks-9.9.9.tgz")))}  opum-ai-tasks-9.9.9.tgz`,
+      `${sha256(await readFile(join(out, "final", "opum-ai-quest-9.9.9.tgz")))}  opum-ai-quest-9.9.9.tgz`,
     ]);
+    // OTSK-594 / DEC-317 (a1) clause 1: the alias stages with the launcher.
+    expect(names).toContain("opum-ai-quest-9.9.9-rc.1.tgz");
+    expect(names).not.toContain("opum-ai-quest-9.9.9.tgz");
+    expect(metadata.alias).toMatchObject({
+      name: "@opum-ai/quest",
+      stagedVersion: "9.9.9-rc.1",
+      stagedTarball: "opum-ai-quest-9.9.9-rc.1.tgz",
+      finalVersion: "9.9.9",
+      finalTarball: "final/opum-ai-quest-9.9.9.tgz",
+    });
+    expect(metadata.alias.finalSha256).toBe(
+      sha256(await readFile(join(out, "final", "opum-ai-quest-9.9.9.tgz"))),
+    );
     expect(metadata.launcher.finalSha256).toBe(built.final.digest);
 
     // sha256.txt lines are '<digest>  <filename>' and must be true of the
@@ -160,7 +197,7 @@ test("the bundle matches the consumer's contract exactly", async () => {
     const lines = (await readFile(join(out, "tarballs", "sha256.txt"), "utf8"))
       .trim()
       .split("\n");
-    expect(lines.length).toBe(7);
+    expect(lines.length).toBe(8);
     for (const line of lines) {
       const [digest, filename] = line.split("  ");
       expect(digest).toMatch(/^[0-9a-f]{64}$/);
@@ -461,3 +498,92 @@ test("a bundle refuses committed platform artifacts off a release ref, and refus
   // convention -- gives a wide margin over that measured CI floor, so the same
   // tree cannot pass source-gates on one run and fail on another.
 }, 60_000);
+
+// OTSK-594 / DEC-317 (a1) clause 1, both directions. A well-formed alias packs
+// at X-rc.N pinning the module at X-rc.N, and at X pinning X; any alias that is
+// not at the module's version, or pins a different one, refuses before a single
+// byte is packed, and leaves its package.json as it found it.
+
+async function packedAliasManifest(tarball: string) {
+  const unpacked = await mkdtemp(join(tmpdir(), "quest-alias-unpack-"));
+  try {
+    await run("tar", ["-xzf", tarball, "-C", unpacked], unpacked);
+    return JSON.parse(
+      await readFile(join(unpacked, "package", "package.json"), "utf8"),
+    );
+  } finally {
+    await rm(unpacked, { recursive: true, force: true });
+  }
+}
+
+test("OTSK-594: the alias packs at the staged and final versions, pinning the module at each", async () => {
+  const directory = await fixture();
+  const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+  try {
+    const commit = await commitFixture(directory);
+    await buildCandidateBundle({ commit, out, directory, releaseRef: true });
+    const staged = await packedAliasManifest(
+      join(out, "tarballs", "opum-ai-quest-9.9.9-rc.1.tgz"),
+    );
+    expect(staged.version).toBe("9.9.9-rc.1");
+    expect(staged.dependencies).toEqual({ "@opum-ai/tasks": "9.9.9-rc.1" });
+    const final = await packedAliasManifest(
+      join(out, "final", "opum-ai-quest-9.9.9.tgz"),
+    );
+    expect(final.version).toBe("9.9.9");
+    expect(final.dependencies).toEqual({ "@opum-ai/tasks": "9.9.9" });
+    // The source tree's alias is left exactly as it was.
+    expect(
+      JSON.parse(
+        await readFile(
+          join(directory, "npm", "quest-alias", "package.json"),
+          "utf8",
+        ),
+      ),
+    ).toMatchObject({
+      version: "9.9.9",
+      dependencies: { "@opum-ai/tasks": "9.9.9" },
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await rm(out, { recursive: true, force: true });
+  }
+});
+
+for (const [label, options, expected] of [
+  [
+    "an alias at another version",
+    { aliasVersion: "9.9.8" },
+    "declares version",
+  ],
+  [
+    "an alias pinning another module version",
+    { aliasPin: "9.9.8" },
+    "pins @opum-ai/tasks",
+  ],
+  ["an alias pinning a range", { aliasPin: "^9.9.9" }, "pins @opum-ai/tasks"],
+] as const) {
+  test(`OTSK-594: ${label} refuses the bundle and leaves the tree untouched`, async () => {
+    const directory = await fixture(options);
+    const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+    try {
+      const commit = await commitFixture(directory);
+      const before = await readFile(
+        join(directory, "npm", "quest-alias", "package.json"),
+        "utf8",
+      );
+      await expect(
+        buildCandidateBundle({ commit, out, directory, releaseRef: true }),
+      ).rejects.toThrow(expected);
+      expect(
+        await readFile(
+          join(directory, "npm", "quest-alias", "package.json"),
+          "utf8",
+        ),
+      ).toBe(before);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+      await rm(out, { recursive: true, force: true });
+    }
+  });
+}

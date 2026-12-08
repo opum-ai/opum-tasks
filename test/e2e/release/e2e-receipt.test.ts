@@ -27,6 +27,7 @@ import {
 const VERSION = "9.9.9";
 const LAUNCHER_VERSION = "9.9.9-rc.2";
 const FINAL = "opum-ai-tasks-9.9.9.tgz";
+const ALIAS_FINAL = "opum-ai-quest-9.9.9.tgz";
 const COMMIT = "a".repeat(40);
 const RUN = 123456789;
 const names = () => expectedTarballNames(VERSION, LAUNCHER_VERSION);
@@ -35,6 +36,7 @@ let bundleDir: string;
 let digests: Record<string, string>;
 let finalDigest: string;
 let equivalence: { ok: boolean; problems: string[] };
+let aliasEquivalence: { ok: boolean; problems: string[] };
 
 beforeEach(async () => {
   bundleDir = await mkdtemp(join(tmpdir(), "qcli366-bundle-"));
@@ -43,8 +45,13 @@ beforeEach(async () => {
   await mkdir(join(bundleDir, "evidence"));
   const finalBytes = Buffer.from("the X launcher");
   await writeFile(join(bundleDir, "final", FINAL), finalBytes);
+  await writeFile(
+    join(bundleDir, "final", ALIAS_FINAL),
+    Buffer.from("the X alias"),
+  );
   finalDigest = createHash("sha256").update(finalBytes).digest("hex");
   equivalence = { ok: true, problems: [] };
+  aliasEquivalence = { ok: true, problems: [] };
   digests = {};
   for (const name of names()) {
     const bytes = Buffer.from(`archive ${name}`);
@@ -74,6 +81,14 @@ async function writeMetadata(overrides: Record<string, unknown>) {
         stagedTarball: `opum-ai-tasks-${LAUNCHER_VERSION}.tgz`,
         finalVersion: VERSION,
         finalTarball: `final/${FINAL}`,
+      },
+      // OTSK-594: the alias stages with the launcher.
+      alias: {
+        name: "@opum-ai/quest",
+        stagedVersion: LAUNCHER_VERSION,
+        stagedTarball: `opum-ai-quest-${LAUNCHER_VERSION}.tgz`,
+        finalVersion: VERSION,
+        finalTarball: `final/${ALIAS_FINAL}`,
       },
       ...overrides,
     }),
@@ -113,7 +128,8 @@ const gate = (doc: unknown, extra: Record<string, unknown> = {}) =>
       doc === null
         ? { doc: null, source: "test", error: "HTTP 404" }
         : { doc, source: "test" },
-    checkEquivalence: async () => equivalence,
+    checkEquivalence: async (args: { role?: string }) =>
+      args.role === "alias" ? aliasEquivalence : equivalence,
     ...extra,
   });
 
@@ -129,7 +145,7 @@ test("a matching QUALIFIED receipt passes, and sha256.txt is not an archive", as
   const result = await gate(receipt());
   expect(result.problems).toEqual([]);
   expect(result.ok).toBe(true);
-  expect(Object.keys(result.bundle.tarballs)).toHaveLength(7);
+  expect(Object.keys(result.bundle.tarballs)).toHaveLength(8);
 });
 
 test("each binding refuses on its own", async () => {
@@ -399,11 +415,14 @@ test("an already-published package is skipped only when the registry holds the q
 // launcher rc-staging"): the launcher stages as X-rc.N, and the receipt
 // carries opum-cli-e2e's own substitution verdict naming the X launcher.
 
-test("QCLI-399: the staged set is the rc launcher plus six platforms at X", () => {
+test("QCLI-399: the staged set is the rc launcher, the rc alias and six platforms at X", () => {
   expect(names()[0]).toBe("opum-ai-tasks-9.9.9-rc.2.tgz");
+  // OTSK-594 / DEC-317 (a1) clause 1: the alias stages with the launcher.
+  expect(names()[1]).toBe("opum-ai-quest-9.9.9-rc.2.tgz");
+  expect(names()).toHaveLength(8);
   expect(
     names()
-      .slice(1)
+      .slice(2)
       .every((name) => name.endsWith("-9.9.9.tgz")),
   ).toBe(true);
   for (const bad of [
@@ -571,4 +590,57 @@ test("QCLI-399: a MATCH that still lists mismatches is refused", async () => {
   expect(result.problems).toEqual([
     'launcherSubstitution.verdict is "MATCH" but lists 1 mismatch(es); a MATCH has none',
   ]);
+});
+
+// OTSK-594 / DEC-317 (a1) clause 1: the alias is among "those exact tarballs"
+// the qualification covers, held to the same checks as the launcher.
+
+test("OTSK-594: the alias substitution check re-runs on the bundle being published", async () => {
+  aliasEquivalence = {
+    ok: false,
+    problems: ["package/package.json: differs"],
+  };
+  const result = await gate(receipt());
+  expect(result.ok).toBe(false);
+  expect(result.problems).toEqual([
+    "alias substitution: package/package.json: differs",
+  ]);
+});
+
+test("OTSK-594: a receipt without the alias tarball refuses", async () => {
+  const doc = receipt();
+  delete (doc.tarballs as Record<string, string>)[
+    "opum-ai-quest-9.9.9-rc.2.tgz"
+  ];
+  const result = await gate(doc);
+  expect(result.ok).toBe(false);
+  expect(result.problems.join("\n")).toContain("opum-ai-quest-9.9.9-rc.2.tgz");
+});
+
+test("OTSK-594: a bundle without an alias block, or with a different alias stage, refuses", async () => {
+  for (const [overrides, expected] of [
+    [{ alias: undefined }, "no alias block"],
+    [
+      {
+        alias: {
+          name: "@opum-ai/quest",
+          stagedVersion: "9.9.9-rc.1",
+          finalVersion: VERSION,
+        },
+      },
+      "they stage together",
+    ],
+  ] as const) {
+    await writeMetadata(overrides);
+    const result = await gate(receipt());
+    expect(result.ok).toBe(false);
+    expect(result.problems.join("\n")).toContain(expected);
+  }
+});
+
+test("OTSK-594: final/ must hold the launcher and the alias, and nothing else", async () => {
+  await rm(join(bundleDir, "final", ALIAS_FINAL));
+  const result = await gate(receipt());
+  expect(result.ok).toBe(false);
+  expect(result.problems.join("\n")).toContain("final/ must hold exactly");
 });

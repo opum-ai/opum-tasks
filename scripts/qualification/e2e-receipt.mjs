@@ -41,6 +41,9 @@ export const RECEIPT_KIND = "opum.qualification-receipt.v1";
 export const RECEIPT_REPOSITORY = "opum-ai/opum-cli-e2e";
 export const PRODUCT = "quest";
 export const LAUNCHER = "@opum-ai/tasks";
+// OTSK-594 / DEC-317 (a1) clause 1: the alias stages and promotes with the
+// launcher and is covered by the same qualification verdict.
+export const ALIAS = "@opum-ai/quest";
 
 const OVERRIDE_FIELDS = Object.freeze(["by", "reason", "task", "adr"]);
 const COMMIT_HEX = /^[0-9a-f]{40}$/;
@@ -71,9 +74,10 @@ export function tarballName(pkgName, version) {
 }
 
 /**
- * The seven archives a quest release STAGES, named as `npm pack` names them:
- * the root launcher at its rc version (QCLI-399) and the six platforms at X.
- * The X launcher is not one of them; it is published only on promotion.
+ * The eight archives a quest release STAGES, named as `npm pack` names them:
+ * the root launcher and the quest alias at the launcher's rc version (QCLI-399,
+ * OTSK-594) and the six platforms at X. The X launcher and X alias are not
+ * among them; they are published only on promotion.
  */
 export function expectedTarballNames(version, launcherVersion) {
   if (!isLauncherVersionOf(version, launcherVersion))
@@ -82,6 +86,7 @@ export function expectedTarballNames(version, launcherVersion) {
     );
   return [
     tarballName(LAUNCHER, launcherVersion),
+    tarballName(ALIAS, launcherVersion),
     ...REQUIRED_PLATFORMS.map((platform) =>
       tarballName(`${LAUNCHER}-${platform}`, version),
     ),
@@ -153,11 +158,32 @@ export function bundleLauncher(bundle, version) {
       `bundle launcher's final version is ${JSON.stringify(launcher.finalVersion)}, the release is ${version}`,
     );
   const finalName = tarballName(LAUNCHER, version);
-  const finalFiles = Object.keys(bundle.final ?? {});
-  if (finalFiles.length !== 1 || finalFiles[0] !== finalName)
+  const aliasFinalName = tarballName(ALIAS, version);
+  const finalFiles = Object.keys(bundle.final ?? {}).sort();
+  const wantedFinal = [aliasFinalName, finalName].sort();
+  if (JSON.stringify(finalFiles) !== JSON.stringify(wantedFinal))
     problems.push(
-      `bundle final/ must hold exactly ${finalName}, holds ${JSON.stringify(finalFiles)}`,
+      `bundle final/ must hold exactly ${wantedFinal.join(" and ")}, holds ${JSON.stringify(finalFiles)}`,
     );
+  const alias = bundle.metadata?.alias;
+  if (!alias || typeof alias !== "object" || Array.isArray(alias))
+    problems.push(
+      "bundle metadata has no alias block; it predates the quest alias (OTSK-594) and cannot be published",
+    );
+  else {
+    if (alias.name !== ALIAS)
+      problems.push(
+        `bundle alias is ${JSON.stringify(alias.name)}, not ${ALIAS}`,
+      );
+    if (alias.stagedVersion !== stagedVersion)
+      problems.push(
+        `bundle alias stages as ${JSON.stringify(alias.stagedVersion)}, the launcher as ${JSON.stringify(stagedVersion)}; they stage together`,
+      );
+    if (alias.finalVersion !== version)
+      problems.push(
+        `bundle alias's final version is ${JSON.stringify(alias.finalVersion)}, the release is ${version}`,
+      );
+  }
   if (problems.length) return { ok: false, problems };
   return {
     ok: true,
@@ -168,6 +194,14 @@ export function bundleLauncher(bundle, version) {
       filename: finalName,
       path: join(bundle.finalDirectory, finalName),
       sha256: bundle.final[finalName],
+    },
+    alias: {
+      stagedTarball: join(bundle.directory, tarballName(ALIAS, stagedVersion)),
+      final: {
+        filename: aliasFinalName,
+        path: join(bundle.finalDirectory, aliasFinalName),
+        sha256: bundle.final[aliasFinalName],
+      },
     },
   };
 }
@@ -441,6 +475,19 @@ export async function requireQualification({
     });
     for (const problem of equivalence.problems)
       problems.push(`launcher substitution: ${problem}`);
+  }
+  // OTSK-594: the alias is held to the same mechanical check, on the files that
+  // publish, with its own manifest rule (pin equal to its own version).
+  if (present.includes(expected[1])) {
+    const aliasEquivalence = await checkEquivalence({
+      rcTarball: launcher.alias.stagedTarball,
+      finalTarball: launcher.alias.final.path,
+      rcVersion: launcher.stagedVersion,
+      version,
+      role: "alias",
+    });
+    for (const problem of aliasEquivalence.problems)
+      problems.push(`alias substitution: ${problem}`);
   }
 
   const fetched = await fetch(version);

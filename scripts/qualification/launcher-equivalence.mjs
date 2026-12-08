@@ -23,6 +23,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
+import { validateAliasManifest } from "../quest-alias-package.mjs";
+
 const execFile = promisify(execFileCallback);
 
 const STRICT_SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -137,6 +139,10 @@ export async function checkLauncherEquivalence({
   finalTarball,
   rcVersion,
   version,
+  // OTSK-594: "alias" checks @opum-ai/quest, whose manifest has no platform pins
+  // and instead pins the module at its own version, so each tarball is held to
+  // validateAliasManifest at the version it declares.
+  role: packageRole = "launcher",
   execFile: execFileFn = execFile,
 }) {
   let scratch;
@@ -176,6 +182,24 @@ export async function checkLauncherEquivalence({
     // platforms stage at. The substitution cannot see this: an rc pinning
     // X-rc.N substitutes to X and matches, yet installs no binary. (Matches
     // lore-cli LCLI-621's clause.)
+    if (packageRole === "alias") {
+      for (const [role, expected] of [
+        ["rc", rcVersion],
+        ["final", version],
+      ]) {
+        const raw = trees[role].get("package/package.json");
+        if (!raw) continue;
+        for (const problem of validateAliasManifest(
+          JSON.parse(raw.bytes.toString("utf8")),
+          expected,
+        ))
+          problems.push(`the ${role} alias: ${problem}`);
+      }
+      problems.push(
+        ...compareTrees(trees.rc, trees.final, { rcVersion, version }),
+      );
+      return { ok: problems.length === 0, problems };
+    }
     const rcManifest = trees.rc.get("package/package.json");
     const pins = rcManifest
       ? JSON.parse(rcManifest.bytes.toString("utf8")).optionalDependencies
