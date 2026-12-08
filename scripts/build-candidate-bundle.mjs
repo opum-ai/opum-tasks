@@ -41,6 +41,7 @@ import {
   nextRcNumber,
 } from "./qualification/launcher-equivalence.mjs";
 import { REGISTRY_PINS } from "./qualification/registry-visibility.mjs";
+import { ALIAS_NAME, validateAliasManifest } from "./quest-alias-package.mjs";
 
 const execFile = promisify(execFileCallback);
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -239,6 +240,24 @@ export async function buildCandidateBundle({
   // a red-case test's tampered digest reached dev inside another change.
   const originalRootPackage = await readFile(rootPackagePath, "utf8");
 
+  // OTSK-594 / DEC-317 (a1) clause 1: the alias is packed at the module's
+  // versions, so the source tree's alias must already be well formed at X.
+  // Refused here, before anything is mutated, so a mismatch cannot reach a
+  // tarball.
+  const aliasPackagePath = join(
+    directory,
+    "npm",
+    "quest-alias",
+    "package.json",
+  );
+  const originalAliasPackage = await readFile(aliasPackagePath, "utf8");
+  const aliasManifest = JSON.parse(originalAliasPackage);
+  const aliasProblems = validateAliasManifest(aliasManifest, version);
+  if (aliasProblems.length)
+    throw new Error(
+      `refusing to build a candidate bundle: the alias is not at the module version ${version}:\n  ${aliasProblems.join("\n  ")}`,
+    );
+
   // tarballs/ holds exactly what stages under release-candidate: the rc
   // launcher and the six platforms. final/ holds the X launcher, which is never
   // staged and is published to `latest` only by promote-release.mjs.
@@ -248,6 +267,8 @@ export async function buildCandidateBundle({
   const packages = [];
   let rcRow;
   let finalRow;
+  let aliasRcRow;
+  let aliasFinalRow;
   try {
     rootPackage.taskPlatformPackages = platformDigests;
     await writeFile(
@@ -274,10 +295,41 @@ export async function buildCandidateBundle({
     };
     rcRow = await packLauncher(rcVersion, tarballs);
     finalRow = await packLauncher(version, final);
+
+    // The alias follows the launcher: staged at X-rc.N pinning the module at
+    // X-rc.N, and a never-staged final at X pinning X. Both are rewritten from
+    // the validated source and restored in the finally below.
+    const packAlias = async (asVersion, into) => {
+      await writeFile(
+        aliasPackagePath,
+        `${JSON.stringify(
+          {
+            ...aliasManifest,
+            version: asVersion,
+            dependencies: { "@opum-ai/tasks": asVersion },
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      const row = await pack(
+        join(directory, "npm", "quest-alias"),
+        into,
+        "package/bin/quest.cjs",
+      );
+      if (row.filename !== tarballName(ALIAS_NAME, asVersion))
+        throw new Error(
+          `alias archive is ${row.filename}, expected ${tarballName(ALIAS_NAME, asVersion)}`,
+        );
+      return row;
+    };
+    aliasRcRow = await packAlias(rcVersion, tarballs);
+    aliasFinalRow = await packAlias(version, final);
   } finally {
     // Restore in the finally so a pack failure restores too, not only the
     // success path (QCLI-420). Nothing after this block mutates the root.
     await writeFile(rootPackagePath, originalRootPackage);
+    await writeFile(aliasPackagePath, originalAliasPackage);
   }
   const equivalence = await checkLauncherEquivalence({
     rcTarball: join(tarballs, rcRow.filename),
@@ -289,7 +341,19 @@ export async function buildCandidateBundle({
     throw new Error(
       `the ${version} launcher is not the ${rcVersion} launcher with only its version substituted (Article 3 clause 5):\n  ${equivalence.problems.join("\n  ")}`,
     );
+  const aliasEquivalence = await checkLauncherEquivalence({
+    rcTarball: join(tarballs, aliasRcRow.filename),
+    finalTarball: join(final, aliasFinalRow.filename),
+    rcVersion,
+    version,
+    role: "alias",
+  });
+  if (!aliasEquivalence.ok)
+    throw new Error(
+      `the ${version} alias is not the ${rcVersion} alias with only its version substituted (Article 3 clause 5):\n  ${aliasEquivalence.problems.join("\n  ")}`,
+    );
   digests.push(rcRow);
+  digests.push(aliasRcRow);
 
   for (const platform of REQUIRED_PLATFORMS) {
     const name = `@opum-ai/tasks-${platform}`;
@@ -308,7 +372,7 @@ export async function buildCandidateBundle({
   );
   await writeFile(
     join(final, "sha256.txt"),
-    `${finalRow.digest}  ${finalRow.filename}\n`,
+    `${finalRow.digest}  ${finalRow.filename}\n${aliasFinalRow.digest}  ${aliasFinalRow.filename}\n`,
   );
   await writeFile(
     join(out, "evidence", "package-metadata.json"),
@@ -330,6 +394,18 @@ export async function buildCandidateBundle({
           finalVersion: version,
           finalTarball: `final/${finalRow.filename}`,
           finalSha256: finalRow.digest,
+          equivalence:
+            "identical after substituting the staged version for the final one",
+        },
+        // OTSK-594 / DEC-317 (a1) clause 1: the alias stages and promotes the
+        // way the launcher does, at the same versions.
+        alias: {
+          name: ALIAS_NAME,
+          stagedVersion: rcVersion,
+          stagedTarball: aliasRcRow.filename,
+          finalVersion: version,
+          finalTarball: `final/${aliasFinalRow.filename}`,
+          finalSha256: aliasFinalRow.digest,
           equivalence:
             "identical after substituting the staged version for the final one",
         },

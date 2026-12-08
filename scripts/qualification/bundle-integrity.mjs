@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { expectedTarballNames, isLauncherVersionOf } from "./e2e-receipt.mjs";
+import { isLauncherVersionOf, LAUNCHER, tarballName } from "./e2e-receipt.mjs";
 import { REQUIRED_PLATFORMS } from "./native-execution-receipt.mjs";
 import { REGISTRY_PINS } from "./registry-visibility.mjs";
 
@@ -75,8 +75,13 @@ export async function verifyRegistryHoldsBundle({
   sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
 }) {
   const names = packageNames();
-  const files = expectedTarballNames(version, launcherVersion);
-  const versionOf = (index) => (index === 0 ? launcherVersion : version);
+  // OTSK-594: expectedTarballNames now lists the alias too, so tarballs are
+  // looked up by NAME rather than by position. The alias joins this list, with
+  // the publish step that puts it on the registry, in B2b: until then it is not
+  // read from npm, because nothing has published it.
+  const versionOf = (index) =>
+    names[index] === LAUNCHER ? launcherVersion : version;
+  const files = names.map((name, index) => tarballName(name, versionOf(index)));
   const results = {};
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     for (const [index, name] of names.entries())
@@ -113,6 +118,11 @@ export async function bundleLauncherVersion(bundleDir, version) {
   if (!isLauncherVersionOf(version, staged))
     throw new Error(
       `the bundle's launcher.stagedVersion is ${JSON.stringify(staged)}, not ${version}-rc.<N>`,
+    );
+  // OTSK-594: the alias stages with the launcher, at the same rc.
+  if (metadata?.alias?.stagedVersion !== staged)
+    throw new Error(
+      `the bundle's alias.stagedVersion is ${JSON.stringify(metadata?.alias?.stagedVersion)}, the launcher's is ${staged}; they stage together`,
     );
   return staged;
 }

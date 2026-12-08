@@ -204,6 +204,8 @@ const QUEST_PACKAGES = [
   "@opum-ai/tasks-win32-arm64",
   "@opum-ai/tasks-win32-x64",
   "@opum-ai/tasks",
+  // OTSK-594 / DEC-317 (a1) clause 1: the alias is among the qualified packages.
+  "@opum-ai/quest",
 ];
 const integrityOf = (name: string) => `sha512-${name}`;
 
@@ -260,7 +262,7 @@ function pairReceiptFor(commit: string) {
   doc.pair.quest.commit = commit;
   doc.pair.quest.tarballs = Object.fromEntries(
     QUEST_PACKAGES.map((name) => [
-      `${name.replace("@", "").replace("/", "-")}-${name === "@opum-ai/tasks" ? LV : V}.tgz`,
+      `${name.replace("@", "").replace("/", "-")}-${name === "@opum-ai/tasks" || name === "@opum-ai/quest" ? LV : V}.tgz`,
       { sha256: "c".repeat(64), distIntegrity: integrityOf(name) },
     ]),
   );
@@ -282,7 +284,7 @@ test("QCLI-393: the tarball-published shape (no gitHead, annotated tag) reads al
     execFile: liveShapes(),
     launcherVersion: LV,
   });
-  expect(Object.keys(observed.integrities)).toHaveLength(7);
+  expect(Object.keys(observed.integrities)).toHaveLength(8);
   expect(observed.gitHead).toBeNull();
   expect(observed.commit).toBe(RELEASE);
   const result = await gate(liveShapes());
@@ -391,6 +393,9 @@ test("QCLI-399: the registry is read for the launcher at launcherVersion, the pl
   expect(result.launcherVersion).toBe(LV);
   expect(npmViews).toContain("@opum-ai/tasks@9.9.9-rc.1");
   expect(npmViews).not.toContain("@opum-ai/tasks@9.9.9");
+  // OTSK-594: the alias stages with the launcher, so it is read at the rc too.
+  expect(npmViews).toContain("@opum-ai/quest@9.9.9-rc.1");
+  expect(npmViews).not.toContain("@opum-ai/quest@9.9.9");
   expect(npmViews.filter((spec) => spec.endsWith("@9.9.9"))).toHaveLength(6);
 });
 

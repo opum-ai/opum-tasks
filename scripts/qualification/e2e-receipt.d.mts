@@ -6,6 +6,8 @@ export const PRODUCT: "quest";
 
 export const LAUNCHER: "@opum-ai/tasks";
 
+export const ALIAS: "@opum-ai/quest";
+
 export function receiptPath(version: string): string;
 /** QCLI-399: is `launcherVersion` exactly `<version>-rc.<N>`, N >= 1? */
 export function isLauncherVersionOf(
@@ -105,6 +107,7 @@ export function requireQualification(options: {
     finalTarball: string;
     rcVersion: string;
     version: string;
+    role?: "launcher" | "alias";
   }) => Promise<{ ok: boolean; problems: string[] }>;
 }): Promise<QualificationResult>;
 

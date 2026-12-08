@@ -53,6 +53,7 @@ async function compare(
   rc: Tree,
   final: Tree,
   versions = { rcVersion: RC, version: X },
+  role?: "alias",
 ) {
   const dir = await mkdtemp(join(tmpdir(), "quest-qcli399-"));
   try {
@@ -60,6 +61,7 @@ async function compare(
       rcTarball: await tarball(dir, "rc", rc),
       finalTarball: await tarball(dir, "final", final),
       ...versions,
+      ...(role ? { role } : {}),
     });
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -239,4 +241,67 @@ test("rc numbering: explicit wins; the registry decides otherwise; an unreadable
   await expect(
     resolveRcNumber({ version: X, releaseRef: true, readVersions: fail }),
   ).rejects.toThrow("--launcher-rc");
+});
+
+// OTSK-594 / DEC-317 (a1) clause 1: the quest alias goes through the same
+// substitution check, with its own manifest rule. Each row names the clause it
+// exercises, both directions.
+
+const alias = (version: string, pin: string = version): Tree => ({
+  "package.json": {
+    body: `${JSON.stringify({ name: "@opum-ai/quest", version, bin: { quest: "./bin/quest.cjs" }, dependencies: { "@opum-ai/tasks": pin } }, null, 2)}\n`,
+  },
+  "bin/quest.cjs": { body: "#!/usr/bin/env node\n", mode: 0o755 },
+});
+
+test("alias: the rc and final alias, each pinning the module at its own version, are equivalent", async () => {
+  expect(await compare(alias(RC), alias(X), undefined, "alias")).toEqual({
+    ok: true,
+    problems: [],
+  });
+});
+
+test("alias: an rc alias pinning the FINAL module version is refused even though it substitutes to the same bytes", async () => {
+  const result = await compare(alias(RC, X), alias(X), undefined, "alias");
+  expect(result.ok).toBe(false);
+  expect(result.problems.join("\n")).toContain(
+    `the rc alias: the alias pins @opum-ai/tasks at "${X}", expected exactly ${RC}`,
+  );
+});
+
+test("alias: a final alias whose version differs from its pin is refused", async () => {
+  const result = await compare(
+    alias(RC),
+    alias(X, "9.9.8"),
+    undefined,
+    "alias",
+  );
+  expect(result.ok).toBe(false);
+  expect(result.problems.join("\n")).toContain("the final alias:");
+});
+
+test("alias: a second dependency, or platform pins, are refused", async () => {
+  const extra = alias(RC);
+  extra["package.json"] = {
+    body: `${JSON.stringify({ name: "@opum-ai/quest", version: RC, bin: { quest: "./bin/quest.cjs" }, dependencies: { "@opum-ai/tasks": RC, left: "1.0.0" } })}\n`,
+  };
+  const result = await compare(extra, alias(X), undefined, "alias");
+  expect(result.ok).toBe(false);
+  expect(result.problems.join("\n")).toContain("and nothing else");
+});
+
+test("alias: any content difference beyond the version is refused, naming the file", async () => {
+  const final = alias(X);
+  final["bin/quest.cjs"] = { body: "// changed\n", mode: 0o755 };
+  const result = await compare(alias(RC), final, undefined, "alias");
+  expect(result.ok).toBe(false);
+  expect(result.problems.join("\n")).toContain("bin/quest.cjs");
+});
+
+test("alias: the launcher's platform-pin rule is not applied to the alias, and still applies to the launcher", async () => {
+  const withoutRole = await compare(alias(RC), alias(X));
+  expect(withoutRole.ok).toBe(false);
+  expect(withoutRole.problems.join("\n")).toContain(
+    "pins no platform packages",
+  );
 });
