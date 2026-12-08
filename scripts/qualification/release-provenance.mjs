@@ -18,7 +18,7 @@
 //           assertion that names the defect directly -- at this moment both
 //           halves exist and can be compared, which is not true later.
 //           `--version <v>` names the version to read: the launcher stages
-//           as X-rc.N (QCLI-399), so after staging @opum-ai/quest@X does not
+//           as X-rc.N (QCLI-399), so after staging @opum-ai/tasks@X does not
 //           exist yet.
 //
 //           QCLI-555: npm records gitHead only when a publish runs from a git

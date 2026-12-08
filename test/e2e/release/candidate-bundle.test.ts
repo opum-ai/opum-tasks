@@ -44,19 +44,22 @@ async function fixture(
   const version = options.version ?? "9.9.9";
   const directory = await mkdtemp(join(tmpdir(), "quest-candidate-fixture-"));
   await mkdir(join(directory, "bin"), { recursive: true });
-  await writeFile(join(directory, "bin", "quest.cjs"), "#!/usr/bin/env node\n");
+  await writeFile(
+    join(directory, "bin", "opum-tasks.cjs"),
+    "#!/usr/bin/env node\n",
+  );
   await writeFile(join(directory, "LICENSE"), "MIT\n");
   await writeFile(
     join(directory, "package.json"),
     JSON.stringify({
-      name: "@opum-ai/quest",
+      name: "@opum-ai/tasks",
       version,
-      bin: { quest: "./bin/quest.cjs" },
-      files: ["bin/quest.cjs", "LICENSE"],
-      questPlatformPackages: { stale: "values" },
+      bin: { "opum-tasks": "./bin/opum-tasks.cjs" },
+      files: ["bin/opum-tasks.cjs", "LICENSE"],
+      taskPlatformPackages: { stale: "values" },
       optionalDependencies: Object.fromEntries(
         REQUIRED_PLATFORMS.map((platform) => [
-          `@opum-ai/quest-${platform}`,
+          `@opum-ai/tasks-${platform}`,
           version,
         ]),
       ),
@@ -64,7 +67,7 @@ async function fixture(
   );
   for (const platform of REQUIRED_PLATFORMS) {
     if (platform === options.omit) continue;
-    const packageDirectory = join(directory, "npm", `quest-${platform}`);
+    const packageDirectory = join(directory, "npm", `tasks-${platform}`);
     await mkdir(join(packageDirectory, "bin"), { recursive: true });
     const bytes = `binary for ${platform}`;
     await writeFile(
@@ -75,10 +78,10 @@ async function fixture(
     await writeFile(
       join(packageDirectory, "package.json"),
       JSON.stringify({
-        name: `@opum-ai/quest-${platform}`,
+        name: `@opum-ai/tasks-${platform}`,
         version,
         files: [`bin/${executableFor(platform)}`],
-        questBinarySha256: sha256(bytes),
+        taskBinarySha256: sha256(bytes),
       }),
     );
   }
@@ -122,10 +125,10 @@ test("the bundle matches the consumer's contract exactly", async () => {
     expect(metadata.sourceCommit).toBe(commit);
     expect(metadata.version).toBe("9.9.9");
     expect(metadata.packages.map((row: { name: string }) => row.name)).toEqual(
-      REQUIRED_PLATFORMS.map((platform) => `@opum-ai/quest-${platform}`),
+      REQUIRED_PLATFORMS.map((platform) => `@opum-ai/tasks-${platform}`),
     );
     for (const row of metadata.packages)
-      expect(row.name).toMatch(/^@opum-ai\/quest-(.+)$/);
+      expect(row.name).toMatch(/^@opum-ai\/tasks-(.+)$/);
 
     // The root tarball's filename is matched by name downstream. Since
     // QCLI-399 (Article 3 clause 5, ODOC-302) the STAGED launcher is X-rc.N,
@@ -133,14 +136,14 @@ test("the bundle matches the consumer's contract exactly", async () => {
     const names = built.digests.map(
       (row: { filename: string }) => row.filename,
     );
-    expect(names).toContain("opum-ai-quest-9.9.9-rc.1.tgz");
-    expect(names).not.toContain("opum-ai-quest-9.9.9.tgz");
+    expect(names).toContain("opum-ai-tasks-9.9.9-rc.1.tgz");
+    expect(names).not.toContain("opum-ai-tasks-9.9.9.tgz");
     expect(built.rcVersion).toBe("9.9.9-rc.1");
     expect(metadata.launcher).toMatchObject({
       stagedVersion: "9.9.9-rc.1",
-      stagedTarball: "opum-ai-quest-9.9.9-rc.1.tgz",
+      stagedTarball: "opum-ai-tasks-9.9.9-rc.1.tgz",
       finalVersion: "9.9.9",
-      finalTarball: "final/opum-ai-quest-9.9.9.tgz",
+      finalTarball: "final/opum-ai-tasks-9.9.9.tgz",
     });
     const finalLines = (
       await readFile(join(out, "final", "sha256.txt"), "utf8")
@@ -148,7 +151,7 @@ test("the bundle matches the consumer's contract exactly", async () => {
       .trim()
       .split("\n");
     expect(finalLines).toEqual([
-      `${sha256(await readFile(join(out, "final", "opum-ai-quest-9.9.9.tgz")))}  opum-ai-quest-9.9.9.tgz`,
+      `${sha256(await readFile(join(out, "final", "opum-ai-tasks-9.9.9.tgz")))}  opum-ai-tasks-9.9.9.tgz`,
     ]);
     expect(metadata.launcher.finalSha256).toBe(built.final.digest);
 
@@ -191,7 +194,7 @@ test("a binary that disagrees with its own manifest never reaches a bundle", asy
   const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
   try {
     await writeFile(
-      join(directory, "npm", "quest-linux-x64", "bin", "quest"),
+      join(directory, "npm", "tasks-linux-x64", "bin", "opum-tasks"),
       "swapped after the manifest was written",
     );
     await expect(
@@ -207,7 +210,7 @@ test("a platform package left at the previous version is refused", async () => {
   const directory = await fixture();
   const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
   try {
-    const path = join(directory, "npm", "quest-darwin-x64", "package.json");
+    const path = join(directory, "npm", "tasks-darwin-x64", "package.json");
     const manifest = JSON.parse(await readFile(path, "utf8"));
     await writeFile(path, JSON.stringify({ ...manifest, version: "9.9.8" }));
     await expect(
@@ -239,8 +242,8 @@ test("the packed root carries re-derived digests, and the working tree is left u
     // release's values.
     // Both launchers: the staged rc and the X that reaches latest.
     for (const [packed, version] of [
-      [join(out, "tarballs", "opum-ai-quest-9.9.9-rc.1.tgz"), "9.9.9-rc.1"],
-      [join(out, "final", "opum-ai-quest-9.9.9.tgz"), "9.9.9"],
+      [join(out, "tarballs", "opum-ai-tasks-9.9.9-rc.1.tgz"), "9.9.9-rc.1"],
+      [join(out, "final", "opum-ai-tasks-9.9.9.tgz"), "9.9.9"],
     ] as const) {
       const extracted = join(out, `root-${version}`);
       await mkdir(extracted, { recursive: true });
@@ -250,15 +253,15 @@ test("the packed root carries re-derived digests, and the working tree is left u
       );
       expect(shipped.version).toBe(version);
       for (const platform of REQUIRED_PLATFORMS) {
-        expect(
-          shipped.questPlatformPackages[`@opum-ai/quest-${platform}`],
-        ).toBe(sha256(`binary for ${platform}`));
+        expect(shipped.taskPlatformPackages[`@opum-ai/tasks-${platform}`]).toBe(
+          sha256(`binary for ${platform}`),
+        );
         // The rc launcher pins the platforms at exactly X, not at the rc.
-        expect(shipped.optionalDependencies[`@opum-ai/quest-${platform}`]).toBe(
+        expect(shipped.optionalDependencies[`@opum-ai/tasks-${platform}`]).toBe(
           "9.9.9",
         );
       }
-      expect(shipped.questPlatformPackages.stale).toBeUndefined();
+      expect(shipped.taskPlatformPackages.stale).toBeUndefined();
     }
 
     // And the repository is left exactly as it was found. A build step that
@@ -279,20 +282,20 @@ test("a pack failure during bundle assembly leaves the root package.json untouch
   // launcher) used to restore package.json only on the success path, so a throw
   // from packing left the tree rewritten with version X-rc.N and re-derived
   // digests. npm always ships a package's `bin` files, so removing the root
-  // launcher makes the packed root tarball omit package/bin/quest.cjs and
-  // pack() throw. That file is at the root, not under npm/quest-<platform>/, so
+  // launcher makes the packed root tarball omit package/bin/opum-tasks.cjs and
+  // pack() throw. That file is at the root, not under npm/tasks-<platform>/, so
   // the QCLI-419 rebuilt check is unaffected and releaseRef: true reaches
   // packing (off a release ref committed platform artifacts refuse earlier).
   const directory = await fixture();
   const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
   try {
     const commit = await commitFixture(directory);
-    await rm(join(directory, "bin", "quest.cjs"));
+    await rm(join(directory, "bin", "opum-tasks.cjs"));
     // The pre-run state the function must restore to.
     const before = await readFile(join(directory, "package.json"), "utf8");
     await expect(
       buildCandidateBundle({ commit, out, directory, releaseRef: true }),
-    ).rejects.toThrow(/does not contain package\/bin\/quest\.cjs/);
+    ).rejects.toThrow(/does not contain package\/bin\/opum-tasks\.cjs/);
     expect(await readFile(join(directory, "package.json"), "utf8")).toBe(
       before,
     );
@@ -305,7 +308,7 @@ test("a pack failure during bundle assembly leaves the root package.json untouch
 test("a tarball-name mismatch during bundle assembly leaves the root package.json untouched", async () => {
   // The other throw inside the mutation window: packLauncher writes the root
   // package.json with its packed version, then the archive npm produces must be
-  // named tarballName("@opum-ai/quest", version). A different root `name` makes
+  // named tarballName("@opum-ai/tasks", version). A different root `name` makes
   // npm name the archive after it instead, so packLauncher throws after the
   // rewrite — the failure path QCLI-420 moved into a finally.
   const directory = await fixture();
@@ -316,7 +319,7 @@ test("a tarball-name mismatch during bundle assembly leaves the root package.jso
     const manifest = JSON.parse(await readFile(packagePath, "utf8"));
     await writeFile(
       packagePath,
-      JSON.stringify({ ...manifest, name: "@opum-ai/quest-demo" }),
+      JSON.stringify({ ...manifest, name: "@opum-ai/tasks-demo" }),
     );
     // Captured after the mutation, so it is the pre-run state the function must
     // restore to.
@@ -415,20 +418,20 @@ test("a bundle refuses committed platform artifacts off a release ref, and refus
     // cannot catch it. Only the comparison against the committed blob can.
     const bytes = "a genuinely rebuilt binary";
     await writeFile(
-      join(directory, "npm", "quest-linux-arm64", "bin", "quest"),
+      join(directory, "npm", "tasks-linux-arm64", "bin", "opum-tasks"),
       bytes,
     );
     const manifestPath = join(
       directory,
       "npm",
-      "quest-linux-arm64",
+      "tasks-linux-arm64",
       "package.json",
     );
     await writeFile(
       manifestPath,
       JSON.stringify({
         ...JSON.parse(await readFile(manifestPath, "utf8")),
-        questBinarySha256: sha256(bytes),
+        taskBinarySha256: sha256(bytes),
       }),
     );
 

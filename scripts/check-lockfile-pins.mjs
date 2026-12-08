@@ -1,6 +1,6 @@
 // bun.lock's platform-package pins must follow the version (QCLI-292).
 //
-// A version bump edits package.json's six `@opum-ai/quest-<platform>`
+// A version bump edits package.json's six `@opum-ai/tasks-<platform>`
 // optionalDependencies, but bun.lock keeps whatever pins it was last
 // generated with until someone runs `bun install`. CI's own
 // `bun install --frozen-lockfile` does not catch that at bump time. Measured
@@ -29,7 +29,7 @@ export function parseBunLock(text) {
 }
 
 /**
- * Every `@opum-ai/quest-<platform>` pin bun.lock carries must equal the
+ * Every `@opum-ai/tasks-<platform>` pin bun.lock carries must equal the
  * package.json version: the root workspace's optionalDependencies block and,
  * where bun has written one, the resolved `packages` entry. Returns the
  * problems found and how many pins were read, so the caller can tell a clean
@@ -41,7 +41,7 @@ export function lockfilePinProblems(rootPackage, lock) {
   let pinsRead = 0;
   const workspacePins = lock?.workspaces?.[""]?.optionalDependencies ?? {};
   for (const platform of REQUIRED_PLATFORMS) {
-    const name = `@opum-ai/quest-${platform}`;
+    const name = `@opum-ai/tasks-${platform}`;
     const pinned = workspacePins[name];
     if (pinned === undefined) {
       problems.push(`${name}: no pin in bun.lock's root optionalDependencies`);

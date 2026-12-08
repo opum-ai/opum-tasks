@@ -285,7 +285,7 @@ function discovery(options: {
 }): RefDiscoveryPort {
   return {
     async origin(): Promise<OriginRemote> {
-      return options.origin ?? { kind: "github", slug: "opum-ai/quest-cli" };
+      return options.origin ?? { kind: "github", slug: "opum-ai/opum-tasks" };
     },
     async listOpenPullRequests() {
       if (options.failure !== undefined) throw new Error(options.failure);
@@ -299,7 +299,7 @@ function prOne(f: Fixture): DiscoveredPullRequest {
     number: 1,
     headRefName: "feature",
     headRefOid: f.prSha,
-    url: "https://github.com/opum-ai/quest-cli/pull/1",
+    url: "https://github.com/opum-ai/opum-tasks/pull/1",
   };
 }
 
@@ -309,7 +309,7 @@ function prThree(f: Fixture): DiscoveredPullRequest {
     number: 3,
     headRefName: "collision",
     headRefOid: f.collisionSha,
-    url: "https://github.com/opum-ai/quest-cli/pull/3",
+    url: "https://github.com/opum-ai/opum-tasks/pull/3",
   };
 }
 
@@ -319,7 +319,7 @@ function prFour(f: Fixture): DiscoveredPullRequest {
     number: 4,
     headRefName: "unresolved",
     headRefOid: f.unresolvedSha,
-    url: "https://github.com/opum-ai/quest-cli/pull/4",
+    url: "https://github.com/opum-ai/opum-tasks/pull/4",
   };
 }
 
@@ -396,7 +396,7 @@ test("a complete view reads origin/dev and every open PR head, and a dev state c
     { ref: "origin/dev", pullRequest: null, sha: fixture.devSha },
     {
       ref: "refs/pull/1/head",
-      pullRequest: "opum-ai/quest-cli#1",
+      pullRequest: "opum-ai/opum-tasks#1",
       sha: fixture.prSha,
     },
   ]);
@@ -417,7 +417,7 @@ test("a complete view reads origin/dev and every open PR head, and a dev state c
       status: "In Progress",
       refProvenance: {
         ref: "refs/pull/1/head",
-        pullRequest: "opum-ai/quest-cli#1",
+        pullRequest: "opum-ai/opum-tasks#1",
         sha: fixture.prSha,
       },
     },
@@ -432,7 +432,7 @@ test("a complete view reads origin/dev and every open PR head, and a dev state c
 test("a record that exists only on a PR head is proposed by that PR (QCLI-417 AC2)", async () => {
   const result = await view(fixture, openPr(fixture));
   const proposed = entry(result.entries, "T-3");
-  expect(proposed.proposedBy).toBe("opum-ai/quest-cli#1");
+  expect(proposed.proposedBy).toBe("opum-ai/opum-tasks#1");
   expect(proposed.title).toBe("only on the pr head");
   // QCLI-432: T-3 lives on the PR head only, so its entry carries a single
   // state and `identity` is `task` for a one-state group. T-3 was built with
@@ -447,7 +447,7 @@ test("a record that exists only on a PR head is proposed by that PR (QCLI-417 AC
       status: "To Do",
       refProvenance: {
         ref: "refs/pull/1/head",
-        pullRequest: "opum-ai/quest-cli#1",
+        pullRequest: "opum-ai/opum-tasks#1",
         sha: fixture.prSha,
       },
     },
@@ -1097,16 +1097,16 @@ test("the real discovery adapter classifies GitHub and non-GitHub remotes (QCLI-
     git(root, "init", "-q", "-b", "dev", ".");
     for (const [url, expected] of [
       [
-        "git@github.com:opum-ai/quest-cli.git",
-        { kind: "github", slug: "opum-ai/quest-cli" },
+        "git@github.com:opum-ai/opum-tasks.git",
+        { kind: "github", slug: "opum-ai/opum-tasks" },
       ],
       [
-        "https://github.com/opum-ai/quest-cli.git",
-        { kind: "github", slug: "opum-ai/quest-cli" },
+        "https://github.com/opum-ai/opum-tasks.git",
+        { kind: "github", slug: "opum-ai/opum-tasks" },
       ],
       [
-        "ssh://git@github.com/opum-ai/quest-cli.git",
-        { kind: "github", slug: "opum-ai/quest-cli" },
+        "ssh://git@github.com/opum-ai/opum-tasks.git",
+        { kind: "github", slug: "opum-ai/opum-tasks" },
       ],
       [
         "/tmp/somewhere/else.git",
@@ -1370,7 +1370,7 @@ test("a committed dot-prefixed journal beside the records is not read as one (F7
 }, 60_000);
 
 test("gh is asked for an explicit --limit and an explicit --repo (F2, F8)", () => {
-  const argv = ghPullRequestArguments("opum-ai/quest-cli", "dev");
+  const argv = ghPullRequestArguments("opum-ai/opum-tasks", "dev");
   // gh's own default is 30 and it says nothing when it stops there, so the
   // limit has to be named by us -- and reaching it is reported as incomplete
   // rather than trusted.
@@ -1382,7 +1382,7 @@ test("gh is asked for an explicit --limit and an explicit --repo (F2, F8)", () =
   // GH_REPO would otherwise redirect the query away from the origin the slug
   // names, which is how "the slug and the forge cannot drift apart" was false.
   expect(argv).toContain("--repo");
-  expect(argv[argv.indexOf("--repo") + 1]).toBe("opum-ai/quest-cli");
+  expect(argv[argv.indexOf("--repo") + 1]).toBe("opum-ai/opum-tasks");
   expect(argv).toContain("--base");
   expect(argv[argv.indexOf("--base") + 1]).toBe("dev");
   expect(argv).toContain("--state");
@@ -1394,7 +1394,7 @@ test("a truncated listing is incomplete coverage, not a confident answer (F2)", 
     number,
     headRefName: `pr-${number}`,
     headRefOid: "a".repeat(40),
-    url: `https://github.com/opum-ai/quest-cli/pull/${number}`,
+    url: `https://github.com/opum-ai/opum-tasks/pull/${number}`,
   });
   // Below the ceiling: usable.
   expect(
@@ -1434,7 +1434,7 @@ test("rows this view cannot use make the population incomplete (F6)", () => {
     number: 7,
     headRefName: "feature",
     headRefOid: "b".repeat(40),
-    url: "https://github.com/opum-ai/quest-cli/pull/7",
+    url: "https://github.com/opum-ai/opum-tasks/pull/7",
   };
   const parsed = parseOpenPullRequests(JSON.stringify([good]));
   expect(parsed).toEqual([good]);

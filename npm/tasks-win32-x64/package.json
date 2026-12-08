@@ -1,0 +1,21 @@
+{
+  "name": "@opum-ai/tasks-win32-x64",
+  "version": "0.15.1",
+  "description": "Opum Tasks CLI binary for win32-x64.",
+  "license": "MIT",
+  "author": "Opum AI",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/opum-ai/opum-tasks.git"
+  },
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin/opum-tasks.exe"
+  ],
+  "taskBinarySha256": "c2c6d8147e4b7118a8a268a14c9bc31a5ae972d9f0c5ddc955976ce55c2ea721"
+}

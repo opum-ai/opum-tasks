@@ -14,13 +14,13 @@ import { constants as osConstants, tmpdir } from "node:os";
 import { join } from "node:path";
 
 /**
- * QCLI-567 / DEC-282 (a1) item 7: the node wrapper (bin/quest.cjs) must never
+ * QCLI-567 / DEC-282 (a1) item 7: the node wrapper (bin/opum-tasks.cjs) must never
  * orphan the native child. The native binary here is a stand-in shell script
  * that starts a long sleep of its own (a grandchild) and records both pids, so
  * the test can prove that killing the wrapper leaves neither alive.
  */
 
-const wrapperSource = join(import.meta.dir, "..", "bin", "quest.cjs");
+const wrapperSource = join(import.meta.dir, "..", "bin", "opum-tasks.cjs");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function alive(pid: number): boolean {
@@ -61,25 +61,25 @@ async function waitFor<T>(
 async function rig(body: string) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "quest-qcli567-")));
   await mkdir(join(root, "bin"), { recursive: true });
-  await copyFile(wrapperSource, join(root, "bin", "quest.cjs"));
+  await copyFile(wrapperSource, join(root, "bin", "opum-tasks.cjs"));
   const pkg = join(
     root,
     "node_modules",
     "@opum-ai",
-    `quest-${process.platform}-${process.arch}`,
+    `tasks-${process.platform}-${process.arch}`,
   );
   await mkdir(join(pkg, "bin"), { recursive: true });
   await writeFile(
     join(pkg, "package.json"),
     JSON.stringify({ name: "fake", version: "0.0.0" }),
   );
-  await writeFile(join(pkg, "bin", "quest"), `#!/bin/sh\n${body}\n`);
-  await chmod(join(pkg, "bin", "quest"), 0o755);
+  await writeFile(join(pkg, "bin", "opum-tasks"), `#!/bin/sh\n${body}\n`);
+  await chmod(join(pkg, "bin", "opum-tasks"), 0o755);
   return root;
 }
 
 function runWrapper(root: string, stdin: "ignore" | "pipe" = "ignore") {
-  const proc = spawn("node", [join(root, "bin", "quest.cjs")], {
+  const proc = spawn("node", [join(root, "bin", "opum-tasks.cjs")], {
     stdio: [stdin, "ignore", "ignore"],
   });
   const exited = new Promise<{ code: number | null; signal: string | null }>(
@@ -204,9 +204,9 @@ test.skipIf(process.platform === "win32")(
           root,
           "node_modules",
           "@opum-ai",
-          `quest-${process.platform}-${process.arch}`,
+          `tasks-${process.platform}-${process.arch}`,
           "bin",
-          "quest",
+          "opum-tasks",
         ),
         0o644,
       );
@@ -293,7 +293,7 @@ ptyTest(
     try {
       const [child, wrapperGroup] = await pgidsUnderPty(
         root,
-        `node ${join(root, "bin", "quest.cjs")}`,
+        `node ${join(root, "bin", "opum-tasks.cjs")}`,
       );
       expect(Number.isInteger(child)).toBe(true);
       expect(Number.isInteger(wrapperGroup)).toBe(true);
@@ -314,7 +314,7 @@ ptyTest(
     try {
       const [child, wrapperGroup] = await pgidsUnderPty(
         root,
-        `: | node ${join(root, "bin", "quest.cjs")}`,
+        `: | node ${join(root, "bin", "opum-tasks.cjs")}`,
       );
       expect(Number.isInteger(child)).toBe(true);
       expect(Number.isInteger(wrapperGroup)).toBe(true);
@@ -336,7 +336,7 @@ ptyTest(
     try {
       const [child, wrapperGroup] = await pgidsUnderPty(
         root,
-        `: | node ${join(root, "bin", "quest.cjs")} >/dev/null`,
+        `: | node ${join(root, "bin", "opum-tasks.cjs")} >/dev/null`,
       );
       expect(Number.isInteger(child)).toBe(true);
       expect(Number.isInteger(wrapperGroup)).toBe(true);
@@ -356,7 +356,7 @@ ptyTest(
     try {
       const [child, wrapperGroup] = await pgidsUnderPty(
         root,
-        `: | node ${join(root, "bin", "quest.cjs")} 2>/dev/null`,
+        `: | node ${join(root, "bin", "opum-tasks.cjs")} 2>/dev/null`,
       );
       expect(Number.isInteger(child)).toBe(true);
       expect(Number.isInteger(wrapperGroup)).toBe(true);
@@ -379,7 +379,7 @@ ptyTest(
     try {
       const [child, wrapperGroup] = await pgidsUnderPty(
         root,
-        `node ${join(root, "bin", "quest.cjs")} >/dev/null 2>/dev/null`,
+        `node ${join(root, "bin", "opum-tasks.cjs")} >/dev/null 2>/dev/null`,
       );
       expect(Number.isInteger(child)).toBe(true);
       expect(Number.isInteger(wrapperGroup)).toBe(true);
@@ -428,9 +428,13 @@ wait`);
 
 /** Run the wrapper with stderr captured. */
 function runCapturing(root: string, nodeArgs: string[] = []) {
-  const proc = spawn("node", [...nodeArgs, join(root, "bin", "quest.cjs")], {
-    stdio: ["ignore", "ignore", "pipe"],
-  });
+  const proc = spawn(
+    "node",
+    [...nodeArgs, join(root, "bin", "opum-tasks.cjs")],
+    {
+      stdio: ["ignore", "ignore", "pipe"],
+    },
+  );
   let stderr = "";
   proc.stderr?.on("data", (chunk) => {
     stderr += chunk;
@@ -583,7 +587,7 @@ test.skipIf(process.platform === "win32")(
       const { exited, stderr } = runCapturing(root, ["--require", preload]);
       const result = await exited;
       expect(result.code).toBe(1);
-      expect(stderr()).toContain("Quest could not start");
+      expect(stderr()).toContain("Opum Tasks could not start");
       expect(stderr()).not.toMatch(/\n\s+at /);
     } finally {
       await rm(root, { recursive: true, force: true });

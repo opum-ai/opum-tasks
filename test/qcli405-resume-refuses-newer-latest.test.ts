@@ -28,7 +28,7 @@ import {
  * accepted, the same verdict lore records.
  */
 
-const LAUNCHER = "@opum-ai/quest";
+const LAUNCHER = "@opum-ai/tasks";
 
 const VERSION = "9.9.9";
 const NEWER = "9.9.10";

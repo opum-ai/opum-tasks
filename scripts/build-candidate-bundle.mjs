@@ -57,7 +57,7 @@ export const REQUIRED_PLATFORMS = Object.freeze([
 const COMMIT_HEX = /^[0-9a-f]{40}$/;
 
 export function executableFor(platform) {
-  return platform.startsWith("win32-") ? "quest.exe" : "quest";
+  return platform.startsWith("win32-") ? "opum-tasks.exe" : "opum-tasks";
 }
 
 function sha256(bytes) {
@@ -123,7 +123,7 @@ export async function buildCandidateBundle({
   // that was never finished.
   const present = await readdir(join(directory, "npm"));
   const missing = REQUIRED_PLATFORMS.filter(
-    (platform) => !present.includes(`quest-${platform}`),
+    (platform) => !present.includes(`tasks-${platform}`),
   );
   if (missing.length)
     throw new Error(
@@ -139,16 +139,16 @@ export async function buildCandidateBundle({
   const rootPackage = JSON.parse(await readFile(rootPackagePath, "utf8"));
   const platformDigests = {};
   for (const platform of REQUIRED_PLATFORMS) {
-    const packageDirectory = join(directory, "npm", `quest-${platform}`);
+    const packageDirectory = join(directory, "npm", `tasks-${platform}`);
     const manifest = JSON.parse(
       await readFile(join(packageDirectory, "package.json"), "utf8"),
     );
     const digest = sha256(
       await readFile(join(packageDirectory, "bin", executableFor(platform))),
     );
-    if (manifest.questBinarySha256 !== digest)
+    if (manifest.taskBinarySha256 !== digest)
       throw new Error(
-        `${platform}: the binary does not match its own manifest — manifest ${manifest.questBinarySha256}, binary ${digest}`,
+        `${platform}: the binary does not match its own manifest — manifest ${manifest.taskBinarySha256}, binary ${digest}`,
       );
     if (manifest.version !== version)
       throw new Error(
@@ -188,7 +188,7 @@ export async function buildCandidateBundle({
   // refusal can leave that mutation behind.
   const rebuilt = [];
   for (const platform of REQUIRED_PLATFORMS) {
-    const relative = `npm/quest-${platform}/bin/${executableFor(platform)}`;
+    const relative = `npm/tasks-${platform}/bin/${executableFor(platform)}`;
     try {
       // `git diff --quiet` rather than hashing: these binaries are 60-95MB and
       // `git hash-object` on them gets SIGKILLed under the memory this runs in.
@@ -249,7 +249,7 @@ export async function buildCandidateBundle({
   let rcRow;
   let finalRow;
   try {
-    rootPackage.questPlatformPackages = platformDigests;
+    rootPackage.taskPlatformPackages = platformDigests;
     await writeFile(
       rootPackagePath,
       `${JSON.stringify(rootPackage, null, 2)}\n`,
@@ -265,10 +265,10 @@ export async function buildCandidateBundle({
         rootPackagePath,
         `${JSON.stringify({ ...rootPackage, version: asVersion }, null, 2)}\n`,
       );
-      const row = await pack(directory, into, "package/bin/quest.cjs");
-      if (row.filename !== tarballName("@opum-ai/quest", asVersion))
+      const row = await pack(directory, into, "package/bin/opum-tasks.cjs");
+      if (row.filename !== tarballName("@opum-ai/tasks", asVersion))
         throw new Error(
-          `root archive is ${row.filename}, expected ${tarballName("@opum-ai/quest", asVersion)}`,
+          `root archive is ${row.filename}, expected ${tarballName("@opum-ai/tasks", asVersion)}`,
         );
       return row;
     };
@@ -292,9 +292,9 @@ export async function buildCandidateBundle({
   digests.push(rcRow);
 
   for (const platform of REQUIRED_PLATFORMS) {
-    const name = `@opum-ai/quest-${platform}`;
+    const name = `@opum-ai/tasks-${platform}`;
     const row = await pack(
-      join(directory, "npm", `quest-${platform}`),
+      join(directory, "npm", `tasks-${platform}`),
       tarballs,
       `package/bin/${executableFor(platform)}`,
     );
@@ -324,7 +324,7 @@ export async function buildCandidateBundle({
         packages,
         // QCLI-399: which launcher stages and which one reaches latest.
         launcher: {
-          name: "@opum-ai/quest",
+          name: "@opum-ai/tasks",
           stagedVersion: rcVersion,
           stagedTarball: rcRow.filename,
           finalVersion: version,
@@ -366,7 +366,7 @@ export async function resolveRcNumber({
       (
         await execFile("npm", [
           "view",
-          "@opum-ai/quest",
+          "@opum-ai/tasks",
           "versions",
           "--json",
           "--prefer-online",
@@ -389,7 +389,7 @@ export async function resolveRcNumber({
   } catch (error) {
     if (releaseRef)
       throw new Error(
-        `cannot read @opum-ai/quest's published versions to pick the launcher rc number; pass --launcher-rc <n>: ${String(error?.message ?? error).split("\n")[0]}`,
+        `cannot read @opum-ai/tasks's published versions to pick the launcher rc number; pass --launcher-rc <n>: ${String(error?.message ?? error).split("\n")[0]}`,
       );
     return 1;
   }

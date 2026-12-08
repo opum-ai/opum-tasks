@@ -4,7 +4,7 @@ export const RECEIPT_KIND: "opum.qualification-receipt.v1";
 export const RECEIPT_REPOSITORY: string;
 export const PRODUCT: "quest";
 
-export const LAUNCHER: "@opum-ai/quest";
+export const LAUNCHER: "@opum-ai/tasks";
 
 export function receiptPath(version: string): string;
 /** QCLI-399: is `launcherVersion` exactly `<version>-rc.<N>`, N >= 1? */

@@ -67,10 +67,10 @@ test("QCLI-399: the one publish that does not stage is the X launcher, onto late
   // style counts, so a publish spelled 'publish' or `publish` cannot slip past.
   expect(source.match(/["'`]publish["'`]/g)?.length).toBe(1);
   expect(source.match(/launcherPublishArgs\(/g)?.length).toBe(2);
-  const args = launcherPublishArgs("final/opum-ai-quest-9.9.9.tgz");
+  const args = launcherPublishArgs("final/opum-ai-tasks-9.9.9.tgz");
   expect(args.slice(0, 2)).toEqual([
     "publish",
-    "final/opum-ai-quest-9.9.9.tgz",
+    "final/opum-ai-tasks-9.9.9.tgz",
   ]);
   expect(args[args.indexOf("--tag") + 1]).toBe("latest");
   // Its one caller publishes the bundle's final/ launcher.
@@ -93,7 +93,7 @@ test("every npm publish in release.yml stages under release-candidate", async ()
 
 // QCLI-399: the launcher is staged at its rc, the platforms at X.
 const staged = (latest: string) => async (name: string) => ({
-  "release-candidate": name === "@opum-ai/quest" ? LAUNCHER_VERSION : VERSION,
+  "release-candidate": name === "@opum-ai/tasks" ? LAUNCHER_VERSION : VERSION,
   latest,
 });
 
@@ -112,7 +112,7 @@ test("planPromotion records every prior latest when all seven are staged", async
   expect(
     plan.record.packages.every((entry) => entry.priorLatest === PRIOR),
   ).toBe(true);
-  expect(RELEASE_PACKAGES.at(-1)).toBe("@opum-ai/quest");
+  expect(RELEASE_PACKAGES.at(-1)).toBe("@opum-ai/tasks");
   expect(validateRecord(plan.record, { version: VERSION }).ok).toBe(true);
 });
 
@@ -121,14 +121,14 @@ test("planPromotion refuses when any one package is not staged at the version", 
     version: VERSION,
     launcherVersion: LAUNCHER_VERSION,
     readTags: async (name) =>
-      name === "@opum-ai/quest-win32-arm64"
+      name === "@opum-ai/tasks-win32-arm64"
         ? { "release-candidate": "0.2.9", latest: PRIOR }
         : await staged(PRIOR)(name),
   });
   expect(plan.ok).toBe(false);
   if (plan.ok) return;
   expect(plan.problems).toHaveLength(1);
-  expect(plan.problems[0]).toContain("@opum-ai/quest-win32-arm64");
+  expect(plan.problems[0]).toContain("@opum-ai/tasks-win32-arm64");
 });
 
 test("planPromotion refuses an unreadable tag set rather than treating it as empty", async () => {
@@ -181,9 +181,9 @@ function fakeRegistry(failOn?: string) {
   };
   // QCLI-399: the launcher reaches latest by a publish of X, not a tag move.
   const publishLauncher = async () => {
-    if (failOn === "@opum-ai/quest") throw new Error("E403 on publish");
-    writes.push(`publish @opum-ai/quest@${VERSION} --tag latest`);
-    tags.set("@opum-ai/quest", VERSION);
+    if (failOn === "@opum-ai/tasks") throw new Error("E403 on publish");
+    writes.push(`publish @opum-ai/tasks@${VERSION} --tag latest`);
+    tags.set("@opum-ai/tasks", VERSION);
     return "published";
   };
   return { tags, writes, setTag, publishLauncher };
@@ -198,9 +198,9 @@ test("promote moves latest on all seven: platforms by dist-tag, then the launche
   });
   expect(outcome.ok).toBe(true);
   expect(registry.writes.at(-1)).toBe(
-    `publish @opum-ai/quest@${VERSION} --tag latest`,
+    `publish @opum-ai/tasks@${VERSION} --tag latest`,
   );
-  expect(registry.writes).not.toContain(`@opum-ai/quest=${VERSION}`);
+  expect(registry.writes).not.toContain(`@opum-ai/tasks=${VERSION}`);
   expect(registry.writes).toHaveLength(RELEASE_PACKAGES.length);
   expect([...registry.tags.values()].every((value) => value === VERSION)).toBe(
     true,
@@ -208,11 +208,11 @@ test("promote moves latest on all seven: platforms by dist-tag, then the launche
 });
 
 test("a failure part way through restores exactly the tags that run moved", async () => {
-  const registry = fakeRegistry("@opum-ai/quest-linux-x64");
+  const registry = fakeRegistry("@opum-ai/tasks-linux-x64");
   const outcome = await promote({ record, setTag: registry.setTag });
   expect(outcome.ok).toBe(false);
   if (outcome.ok) return;
-  expect(outcome.failed).toBe("@opum-ai/quest-linux-x64");
+  expect(outcome.failed).toBe("@opum-ai/tasks-linux-x64");
   expect(outcome.moved.length).toBeGreaterThan(0);
   expect(outcome.restored.ok).toBe(true);
   // Nothing is left on the new version, and the wrapper was never touched.
@@ -220,12 +220,12 @@ test("a failure part way through restores exactly the tags that run moved", asyn
     true,
   );
   expect(
-    registry.writes.some((write) => write.startsWith("@opum-ai/quest=")),
+    registry.writes.some((write) => write.startsWith("@opum-ai/tasks=")),
   ).toBe(false);
 });
 
 test("QCLI-399: a failed launcher publish restores every latest, the launcher's included", async () => {
-  const registry = fakeRegistry("@opum-ai/quest");
+  const registry = fakeRegistry("@opum-ai/tasks");
   const outcome = await promote({
     record,
     setTag: registry.setTag,
@@ -233,14 +233,14 @@ test("QCLI-399: a failed launcher publish restores every latest, the launcher's 
   });
   expect(outcome.ok).toBe(false);
   if (outcome.ok) return;
-  expect(outcome.failed).toBe("@opum-ai/quest");
+  expect(outcome.failed).toBe("@opum-ai/tasks");
   expect(outcome.moved).toHaveLength(RELEASE_PACKAGES.length - 1);
   expect(outcome.restored.ok).toBe(true);
   expect([...registry.tags.values()].every((value) => value === PRIOR)).toBe(
     true,
   );
   // Restored by a dist-tag move to the prior version, never by unpublishing.
-  expect(registry.writes.at(-1)).toBe(`@opum-ai/quest=${PRIOR}`);
+  expect(registry.writes.at(-1)).toBe(`@opum-ai/tasks=${PRIOR}`);
 });
 
 test("QCLI-399: without a launcher publisher the promotion refuses and rolls back rather than tag-moving X", async () => {
@@ -248,8 +248,8 @@ test("QCLI-399: without a launcher publisher the promotion refuses and rolls bac
   const outcome = await promote({ record, setTag: registry.setTag });
   expect(outcome.ok).toBe(false);
   if (outcome.ok) return;
-  expect(outcome.failed).toBe("@opum-ai/quest");
-  expect(registry.writes).not.toContain(`@opum-ai/quest=${VERSION}`);
+  expect(outcome.failed).toBe("@opum-ai/tasks");
+  expect(registry.writes).not.toContain(`@opum-ai/tasks=${VERSION}`);
   expect([...registry.tags.values()].every((value) => value === PRIOR)).toBe(
     true,
   );
@@ -289,7 +289,7 @@ test("verifyTags waits for the registry read to catch up, and fails if it never 
   let reads = 0;
   const lagging = async () => ({ latest: ++reads > 7 ? VERSION : PRIOR });
   const caught = await verifyTags({
-    expected: { "@opum-ai/quest": VERSION },
+    expected: { "@opum-ai/tasks": VERSION },
     readTags: lagging,
     delayMs: 0,
     sleep: async () => {},
@@ -298,7 +298,7 @@ test("verifyTags waits for the registry read to catch up, and fails if it never 
   expect(caught.attempts).toBe(8);
 
   const never = await verifyTags({
-    expected: { "@opum-ai/quest": VERSION },
+    expected: { "@opum-ai/tasks": VERSION },
     readTags: async () => ({ latest: PRIOR }),
     attempts: 3,
     delayMs: 0,

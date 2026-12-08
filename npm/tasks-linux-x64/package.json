@@ -1,0 +1,21 @@
+{
+  "name": "@opum-ai/tasks-linux-x64",
+  "version": "0.15.1",
+  "description": "Opum Tasks CLI binary for linux-x64.",
+  "license": "MIT",
+  "author": "Opum AI",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/opum-ai/opum-tasks.git"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin/opum-tasks"
+  ],
+  "taskBinarySha256": "f66cc2d1990e50cdf7590b458234e5dcabae5c8b058a045d6e04702cb8e99495"
+}

@@ -26,7 +26,7 @@ import {
 
 const VERSION = "9.9.9";
 const LAUNCHER_VERSION = "9.9.9-rc.2";
-const FINAL = "opum-ai-quest-9.9.9.tgz";
+const FINAL = "opum-ai-tasks-9.9.9.tgz";
 const COMMIT = "a".repeat(40);
 const RUN = 123456789;
 const names = () => expectedTarballNames(VERSION, LAUNCHER_VERSION);
@@ -69,9 +69,9 @@ async function writeMetadata(overrides: Record<string, unknown>) {
       version: VERSION,
       artifactProvenance: "committed",
       launcher: {
-        name: "@opum-ai/quest",
+        name: "@opum-ai/tasks",
         stagedVersion: LAUNCHER_VERSION,
-        stagedTarball: `opum-ai-quest-${LAUNCHER_VERSION}.tgz`,
+        stagedTarball: `opum-ai-tasks-${LAUNCHER_VERSION}.tgz`,
         finalVersion: VERSION,
         finalTarball: `final/${FINAL}`,
       },
@@ -380,13 +380,13 @@ test("an already-published package is skipped only when the registry holds the q
     .digest("base64")}`;
   const answering = (stdout: string) => async () => ({ stdout, stderr: "" });
 
-  const held = await registryHoldsTarball("@opum-ai/quest", VERSION, tarball, {
+  const held = await registryHoldsTarball("@opum-ai/tasks", VERSION, tarball, {
     execFile: answering(`${integrity}\n`),
   });
   expect(held.ok).toBe(true);
 
   const repacked = await registryHoldsTarball(
-    "@opum-ai/quest",
+    "@opum-ai/tasks",
     VERSION,
     tarball,
     { execFile: answering("sha512-somethingelse==\n") },
@@ -400,7 +400,7 @@ test("an already-published package is skipped only when the registry holds the q
 // carries opum-cli-e2e's own substitution verdict naming the X launcher.
 
 test("QCLI-399: the staged set is the rc launcher plus six platforms at X", () => {
-  expect(names()[0]).toBe("opum-ai-quest-9.9.9-rc.2.tgz");
+  expect(names()[0]).toBe("opum-ai-tasks-9.9.9-rc.2.tgz");
   expect(
     names()
       .slice(1)
@@ -510,11 +510,14 @@ test("QCLI-399: the final digest is re-derived from the bundle's bytes, not its 
 });
 
 test("QCLI-399: the substitution check re-runs on the bundle being published", async () => {
-  equivalence = { ok: false, problems: ["package/bin/quest.cjs: differs"] };
+  equivalence = {
+    ok: false,
+    problems: ["package/bin/opum-tasks.cjs: differs"],
+  };
   const result = await gate(receipt());
   expect(result.ok).toBe(false);
   expect(result.problems).toEqual([
-    "launcher substitution: package/bin/quest.cjs: differs",
+    "launcher substitution: package/bin/opum-tasks.cjs: differs",
   ]);
 });
 
@@ -524,7 +527,7 @@ test("QCLI-399: a bundle without a launcher block, or with a wrong one, refuses"
     [
       {
         launcher: {
-          name: "@opum-ai/quest",
+          name: "@opum-ai/tasks",
           stagedVersion: "9.9.9",
           finalVersion: VERSION,
         },
@@ -534,7 +537,7 @@ test("QCLI-399: a bundle without a launcher block, or with a wrong one, refuses"
     [
       {
         launcher: {
-          name: "@opum-ai/quest",
+          name: "@opum-ai/tasks",
           stagedVersion: LAUNCHER_VERSION,
           finalVersion: "9.9.8",
         },

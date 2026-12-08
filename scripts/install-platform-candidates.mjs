@@ -5,7 +5,7 @@
 // Background. The runbook's "Why strings first, then bytes" splits a bump into
 // two commits. Step 1 moves every version STRING. Step 2 replaces the BINARY
 // bytes: a qualification run against the branch builds all six
-// `npm/quest-<target>` packages on their own native runners (Bun cannot
+// `npm/tasks-<target>` packages on their own native runners (Bun cannot
 // cross-compile `bun-windows-aarch64` at all), uploads each as the
 // `quest-package-<target>` artifact, and this script installs them.
 //
@@ -13,18 +13,18 @@
 //   1. download the six `quest-package-<target>` artifacts for one
 //      prepublication-qualification run id;
 //   2. recompute sha256 over each downloaded binary and compare it to THAT
-//      artifact's own `questBinarySha256` field -- BEFORE anything is
+//      artifact's own `taskBinarySha256` field -- BEFORE anything is
 //      installed. Any mismatch, any missing artifact, any unreadable file is
 //      refused with nothing written;
 //   3. copy each artifact's `package.json`, `LICENSE` and binary into
-//      `npm/quest-<target>/`, and chmod +x the binary;
-//   4. rewrite root `package.json`'s `questPlatformPackages` map to the same
+//      `npm/tasks-<target>/`, and chmod +x the binary;
+//   4. rewrite root `package.json`'s `taskPlatformPackages` map to the same
 //      six recomputed digests.
 //
 // THE DARWIN-ARM64 SIGKILL HAZARD APPLIES, and this script is shaped by it
 // (QCLI-271; see the runbook's "A locally-rebuilt darwin-arm64 binary can
 // SIGKILL git on this host"). On a host that code-signs and validates Mach-O
-// binaries at mmap time, once `npm/quest-darwin-arm64/bin/quest` has been
+// binaries at mmap time, once `npm/tasks-darwin-arm64/bin/opum-tasks` has been
 // executed, any later git operation that reads that working-tree file is
 // killed outright (exit 137). Three consequences, all load-bearing here:
 //
@@ -38,7 +38,7 @@
 //     in-place copy keeps the old inode and its stale signing validation
 //     state, so a later git read of that path can still be killed -- and the
 //     darwin-arm64 binary in particular must not be overwritten in place.
-//   * `npm/quest-darwin-arm64/bin/quest` is written LAST -- after the other
+//   * `npm/tasks-darwin-arm64/bin/opum-tasks` is written LAST -- after the other
 //     five targets and after the root package.json rewrite -- so the final
 //     recreate the runbook prescribes is the last write before git touches the
 //     tree (the wrapper stages and commits right after this runs).
@@ -78,7 +78,7 @@ import { promisify } from "node:util";
 const execFile = promisify(execFileCallback);
 const root = fileURLToPath(new URL("..", import.meta.url));
 
-const REPOSITORY = "opum-ai/quest-cli";
+const REPOSITORY = "opum-ai/opum-tasks";
 const QUALIFICATION_WORKFLOW =
   ".github/workflows/prepublication-qualification.yml";
 
@@ -97,19 +97,19 @@ export const TARGETS = Object.freeze([
   "win32-x64",
 ]);
 
-/** `darwin-arm64` -> `@opum-ai/quest-darwin-arm64`. */
+/** `darwin-arm64` -> `@opum-ai/tasks-darwin-arm64`. */
 export function packageNameFor(target) {
-  return `@opum-ai/quest-${target}`;
+  return `@opum-ai/tasks-${target}`;
 }
 
 /** The executable name inside a platform package (`quest.exe` on win32). */
 export function binaryNameFor(target) {
-  return target.startsWith("win32-") ? "quest.exe" : "quest";
+  return target.startsWith("win32-") ? "opum-tasks.exe" : "opum-tasks";
 }
 
 /**
  * Read the artifact set at `sourceRoot` and check each binary against the
- * `questBinarySha256` its own manifest declares. Read-only: it writes nothing
+ * `taskBinarySha256` its own manifest declares. Read-only: it writes nothing
  * and executes nothing.
  *
  * Returns `{ problems, digests, verified }`. `problems` is every refusal
@@ -150,10 +150,10 @@ export async function verifyArtifactSet({ sourceRoot, targets = TARGETS }) {
       continue;
     }
     const digest = createHash("sha256").update(bytes).digest("hex");
-    const declared = manifest.questBinarySha256;
+    const declared = manifest.taskBinarySha256;
     if (typeof declared !== "string" || declared.length === 0) {
       problems.push(
-        `quest-package-${target}: manifest declares no questBinarySha256`,
+        `quest-package-${target}: manifest declares no taskBinarySha256`,
       );
       continue;
     }
@@ -183,7 +183,7 @@ export async function verifyArtifactSet({ sourceRoot, targets = TARGETS }) {
 
 async function installTarget({ sourceRoot, writableRoot, target }) {
   const from = join(sourceRoot, `quest-package-${target}`);
-  const to = join(writableRoot, "npm", `quest-${target}`);
+  const to = join(writableRoot, "npm", `tasks-${target}`);
   await mkdir(join(to, "bin"), { recursive: true });
   const written = [];
   // Manifest, then license, then binary: within a target the binary is always
@@ -210,13 +210,13 @@ async function installTarget({ sourceRoot, writableRoot, target }) {
 }
 
 /**
- * Copy each verified artifact into `npm/quest-<target>/` and rewrite the root
- * `questPlatformPackages` map. Writes only; it never executes a binary.
+ * Copy each verified artifact into `npm/tasks-<target>/` and rewrite the root
+ * `taskPlatformPackages` map. Writes only; it never executes a binary.
  *
  * `sourceRoot` holds the verified artifact set, `digests` is the map returned
  * by `verifyArtifactSet`, and `writableRoot` is the package root (a directory
  * with `package.json` and `npm/`). Returns `{ written }`, the absolute paths
- * in the order they were written -- `npm/quest-darwin-arm64/bin/quest` last.
+ * in the order they were written -- `npm/tasks-darwin-arm64/bin/opum-tasks` last.
  */
 export async function installArtifactSet({
   sourceRoot,
@@ -224,7 +224,7 @@ export async function installArtifactSet({
   digests,
   targets = TARGETS,
 }) {
-  // The root questPlatformPackages map carries all six packages, so a partial
+  // The root taskPlatformPackages map carries all six packages, so a partial
   // set is REFUSED rather than written as a map that silently loses the
   // entries it never verified (QCLI-305 review). `targets` may not narrow the
   // map; the CLI always installs the full set anyway.
@@ -233,7 +233,7 @@ export async function installArtifactSet({
   );
   if (unverified.length)
     throw new Error(
-      `refusing to install: no verified digest for ${unverified.join(", ")} (the root questPlatformPackages map carries all six packages)`,
+      `refusing to install: no verified digest for ${unverified.join(", ")} (the root taskPlatformPackages map carries all six packages)`,
     );
   // Read the root manifest first so an unreadable root refuses before any
   // platform file is copied.
@@ -249,7 +249,7 @@ export async function installArtifactSet({
   // The root checksum map carries all six packages, so it is rewritten from
   // the verified digests between the ordinary targets and darwin-arm64 -- which
   // keeps the darwin binary the final write on disk.
-  rootPackage.questPlatformPackages = Object.fromEntries(
+  rootPackage.taskPlatformPackages = Object.fromEntries(
     TARGETS.map((target) => [
       packageNameFor(target),
       digests[packageNameFor(target)],

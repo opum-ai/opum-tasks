@@ -98,7 +98,7 @@ export const RECORD_KIND = "quest.promotion-record.v1";
 
 /** Platforms first, wrapper last: the same order the publisher writes in. */
 export const RELEASE_PACKAGES = Object.freeze([
-  ...REQUIRED_PLATFORMS.map((platform) => `@opum-ai/quest-${platform}`),
+  ...REQUIRED_PLATFORMS.map((platform) => `@opum-ai/tasks-${platform}`),
   LAUNCHER,
 ]);
 
@@ -729,7 +729,7 @@ export async function verifyTags({
 export function repairHint(version, notesFrom) {
   if (notesFrom === undefined)
     return `Repair with: node scripts/github-release.mjs --version ${version} --create`;
-  return `Do NOT use github-release.mjs --create: it reads the notes at the tag's commit, which has no "## ${version}" section (this promotion read them from ${notesFrom} by --notes-from). Cut the release by hand from the "## ${version}" section at ${notesFrom}: gh release create v${version} -R github.com/opum-ai/quest-cli --verify-tag --title "Quest CLI ${version}" --notes-file <the section body, without its ## heading> --latest`;
+  return `Do NOT use github-release.mjs --create: it reads the notes at the tag's commit, which has no "## ${version}" section (this promotion read them from ${notesFrom} by --notes-from). Cut the release by hand from the "## ${version}" section at ${notesFrom}: gh release create v${version} -R github.com/opum-ai/opum-tasks --verify-tag --title "Quest CLI ${version}" --notes-file <the section body, without its ## heading> --latest`;
 }
 
 async function main(argv) {

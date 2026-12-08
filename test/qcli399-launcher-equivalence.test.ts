@@ -30,9 +30,9 @@ type Tree = Record<string, { body: string; mode?: number }>;
 
 const launcher = (version: string): Tree => ({
   "package.json": {
-    body: `${JSON.stringify({ name: "@opum-ai/quest", version, optionalDependencies: { "@opum-ai/quest-linux-x64": X } }, null, 2)}\n`,
+    body: `${JSON.stringify({ name: "@opum-ai/tasks", version, optionalDependencies: { "@opum-ai/tasks-linux-x64": X } }, null, 2)}\n`,
   },
-  "bin/quest.cjs": { body: "#!/usr/bin/env node\n", mode: 0o755 },
+  "bin/opum-tasks.cjs": { body: "#!/usr/bin/env node\n", mode: 0o755 },
   "README.md": { body: "# Quest\n" },
 });
 
@@ -75,14 +75,14 @@ test("bytes: launchers differing only by the version string are equivalent", asy
 
 test("bytes: any other content difference is refused, naming the file", async () => {
   const final = launcher(X);
-  final["bin/quest.cjs"] = {
+  final["bin/opum-tasks.cjs"] = {
     body: "#!/usr/bin/env node\n// changed\n",
     mode: 0o755,
   };
   const out = await compare(launcher(RC), final);
   expect(out.ok).toBe(false);
   expect(out.problems).toEqual([
-    'package/bin/quest.cjs: differs from the rc launcher by more than "9.9.9-rc.1" -> "9.9.9"',
+    'package/bin/opum-tasks.cjs: differs from the rc launcher by more than "9.9.9-rc.1" -> "9.9.9"',
   ]);
 });
 
@@ -107,11 +107,11 @@ test("entry set: a file only in the rc launcher is refused", async () => {
 
 test("mode: the same bytes with a different mode are refused", async () => {
   const final = launcher(X);
-  final["bin/quest.cjs"] = { body: "#!/usr/bin/env node\n", mode: 0o644 };
+  final["bin/opum-tasks.cjs"] = { body: "#!/usr/bin/env node\n", mode: 0o644 };
   const out = await compare(launcher(RC), final);
   expect(out.ok).toBe(false);
   expect(out.problems).toEqual([
-    "package/bin/quest.cjs: mode 755 in the rc launcher, 644 in the final one",
+    "package/bin/opum-tasks.cjs: mode 755 in the rc launcher, 644 in the final one",
   ]);
 });
 
@@ -127,27 +127,27 @@ test("platform pins: an rc pinning its platforms at X-rc.N is refused, though it
   const pinned = (pin: string): Tree => ({
     ...launcher(RC),
     "package.json": {
-      body: `${JSON.stringify({ name: "@opum-ai/quest", version: RC, optionalDependencies: { "@opum-ai/quest-linux-x64": pin } }, null, 2)}\n`,
+      body: `${JSON.stringify({ name: "@opum-ai/tasks", version: RC, optionalDependencies: { "@opum-ai/tasks-linux-x64": pin } }, null, 2)}\n`,
     },
   });
   const out = await compare(pinned(RC), launcher(X));
   expect(out).toEqual({
     ok: false,
     problems: [
-      'the rc launcher pins @opum-ai/quest-linux-x64 at "9.9.9-rc.1", expected exactly 9.9.9',
+      'the rc launcher pins @opum-ai/tasks-linux-x64 at "9.9.9-rc.1", expected exactly 9.9.9',
     ],
   });
   const none = await compare(
     {
       ...launcher(RC),
       "package.json": {
-        body: `${JSON.stringify({ name: "@opum-ai/quest", version: RC }, null, 2)}\n`,
+        body: `${JSON.stringify({ name: "@opum-ai/tasks", version: RC }, null, 2)}\n`,
       },
     },
     {
       ...launcher(X),
       "package.json": {
-        body: `${JSON.stringify({ name: "@opum-ai/quest", version: X }, null, 2)}\n`,
+        body: `${JSON.stringify({ name: "@opum-ai/tasks", version: X }, null, 2)}\n`,
       },
     },
   );

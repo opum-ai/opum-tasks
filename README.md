@@ -13,7 +13,7 @@ machine-readable `--json`).
 - Built on **Bun + TypeScript** with an exact-pinned **Commander** parser; a
   versioned capability manifest (`quest manifest --json`) is the live,
   authoritative description of the command surface.
-- Published on npm as **`@opum-ai/quest`** (bin `quest`) with six
+- Published on npm as **`@opum-ai/tasks`** (bin `opum-tasks`) with six
   exact-pinned platform packages, including Windows ARM64.
 - The agent bridge is a generated managed block in **`CLAUDE.md`**,
   **`AGENTS.md`**, or **`GEMINI.md`** (Claude Code, Codex/OpenCode/pi/etc., and
@@ -21,7 +21,7 @@ machine-readable `--json`).
   just-in-time, task-shaped guidance.
 
 > **Status: released.** The release tag, the qualified workflow artifacts, all
-> seven public `@opum-ai/quest*` npm packages, and a clean registry install
+> seven public `@opum-ai/tasks*` npm packages, and a clean registry install
 > agree on one published version. This file deliberately does not restate that
 > number, and `bun run check:packages` fails the release if it reappears: a
 > version hand-maintained here goes stale the moment the next release lands,
@@ -69,17 +69,17 @@ directly. `lore` is the reference consumer — see
 
 ## Install
 
-The package and bin are `@opum-ai/quest` and `quest`:
+The package and bin are `@opum-ai/tasks` and `opum-tasks`:
 
 ```bash
 # Node / npm
-npx @opum-ai/quest --help
+npx @opum-ai/tasks --help
 
 # Bun
-bunx @opum-ai/quest --help
+bunx @opum-ai/tasks --help
 
 # Global npm install
-npm install -g @opum-ai/quest
+npm install -g @opum-ai/tasks
 ```
 
 The launcher installs only the matching script-free platform package for your
@@ -89,7 +89,7 @@ exception. There is no native addon and nothing to compile locally.
 Or add it to a project:
 
 ```bash
-bun add -d @opum-ai/quest   # or: npm i -D @opum-ai/quest
+bun add -d @opum-ai/tasks   # or: npm i -D @opum-ai/tasks
 ```
 
 The npm package is a dual artifact: a tiny Node `.cjs` launcher plus a

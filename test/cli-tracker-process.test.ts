@@ -18,9 +18,9 @@ const compiled = join(
   import.meta.dir,
   "..",
   "npm",
-  `quest-${process.platform}-${process.arch}`,
+  `tasks-${process.platform}-${process.arch}`,
   "bin",
-  process.platform === "win32" ? "quest.exe" : "quest",
+  process.platform === "win32" ? "opum-tasks.exe" : "opum-tasks",
 );
 const conformance = join(
   import.meta.dir,

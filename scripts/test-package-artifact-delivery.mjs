@@ -65,8 +65,8 @@ async function fixture() {
     `
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 const target = process.env.QUEST_BUN_TARGET;
-const executable = target.startsWith("win32-") ? "quest.exe" : "quest";
-const directory = \`npm/quest-\${target}\`;
+const executable = target.startsWith("win32-") ? "opum-tasks.exe" : "opum-tasks";
+const directory = \`npm/tasks-\${target}\`;
 await mkdir(\`\${directory}/bin\`, { recursive: true });
 await writeFile(\`\${directory}/package.json\`, "{}\\n");
 await writeFile(\`\${directory}/bin/\${executable}\`, target);
@@ -121,7 +121,7 @@ try {
   assert(
     paths.length === 19 &&
       paths.includes("package.json") &&
-      paths.includes("npm/quest-win32-x64/bin/quest.exe"),
+      paths.includes("npm/tasks-win32-x64/bin/opum-tasks.exe"),
     "Delivery commit did not contain the exact artifact paths.",
   );
   const status = await run(realGit, ["status", "--porcelain"], success);
@@ -183,7 +183,7 @@ try {
   const visible = await run(realGit, ["status", "--porcelain"], killed);
   assert(
     visible.stdout.includes("M  package.json") &&
-      visible.stdout.includes("A  npm/quest-darwin-arm64/bin/quest"),
+      visible.stdout.includes("A  npm/tasks-darwin-arm64/bin/opum-tasks"),
     "Staging failure did not leave partial ordinary staging visibly inspectable.",
   );
   process.stdout.write("package artifact delivery fixture passed\n");

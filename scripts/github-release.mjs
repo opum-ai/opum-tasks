@@ -32,7 +32,7 @@ import { resolveTagCommit } from "./qualification/pair-receipt.mjs";
 
 const execFile = promisify(execFileCallback);
 
-export const RELEASE_REPOSITORY = "github.com/opum-ai/quest-cli";
+export const RELEASE_REPOSITORY = "github.com/opum-ai/opum-tasks";
 
 /** The same repository as it is addressed under `gh api repos/<this>`. */
 const REPOSITORY_PATH = RELEASE_REPOSITORY.replace(/^github\.com\//, "");

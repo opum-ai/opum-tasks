@@ -242,13 +242,13 @@ jobs:
           # The qualified archive, byte-for-byte -- never `npm publish` in the
           # package directory, which repacks the working tree (QCLI-368).
           for target in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64; do
-            echo "::group::@opum-ai/quest-${target}"
-            npm publish "candidate/tarballs/opum-ai-quest-${target}-${version}.tgz" --access public --tag release-candidate --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ $DRY
+            echo "::group::@opum-ai/tasks-${target}"
+            npm publish "candidate/tarballs/opum-ai-tasks-${target}-${version}.tgz" --access public --tag release-candidate --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ $DRY
             echo "::endgroup::"
           done
 
       # QCLI-300. The gate, not a confirmation: it runs BETWEEN the platform
-      # loop and the wrapper publish, so a failure leaves @opum-ai/quest
+      # loop and the wrapper publish, so a failure leaves @opum-ai/tasks
       # unpublished. The propagation loop further down runs AFTER the wrapper
       # is already on the registry and can only report -- which is exactly the
       # shape QCLI-299 removed from scripts/publish-release.mjs, and which this
@@ -279,8 +279,8 @@ jobs:
           set -euo pipefail
           unset NODE_AUTH_TOKEN
           launcher=$(node -p "require('./candidate/evidence/package-metadata.json').launcher.stagedVersion")
-          echo "::group::@opum-ai/quest@${launcher}"
-          npm publish "candidate/tarballs/opum-ai-quest-${launcher}.tgz" --access public --tag release-candidate --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ $DRY
+          echo "::group::@opum-ai/tasks@${launcher}"
+          npm publish "candidate/tarballs/opum-ai-tasks-${launcher}.tgz" --access public --tag release-candidate --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ $DRY
           echo "::endgroup::"
 
       # Retries, because npm's CDN does not serve a version the instant the
@@ -315,7 +315,7 @@ jobs:
           version=$(node -p "require('./package.json').version")
           launcher=$(node -p "require('./candidate/evidence/package-metadata.json').launcher.stagedVersion")
           # The launcher is staged at its rc version (QCLI-399), the platforms at X.
-          specs="quest@${launcher} quest-darwin-arm64@${version} quest-darwin-x64@${version} quest-linux-arm64@${version} quest-linux-x64@${version} quest-win32-arm64@${version} quest-win32-x64@${version}"
+          specs="tasks@${launcher} tasks-darwin-arm64@${version} tasks-darwin-x64@${version} tasks-linux-arm64@${version} tasks-linux-x64@${version} tasks-win32-arm64@${version} tasks-win32-x64@${version}"
           max_attempts=12
           delay=15
           elapsed=0
@@ -329,7 +329,7 @@ jobs:
               break
             fi
             if [ "$attempt" -eq "$max_attempts" ]; then
-              echo "::error::registry verification failed: ${missing} still not visible after ${attempt} checks over ~${elapsed}s (~$((elapsed / 60))m). DO NOT ASSUME THIS IS PROPAGATION LAG (QCLI-300). Before the visibility gate was added upstream of the wrapper publish, that was the likely reading and this message asserted it. It is no longer: the gate has already confirmed a consumer-side read of all six PLATFORM packages at this version, so their lag is the one explanation now ruled out. What remains is a failed release until proven otherwise -- most likely the WRAPPER (@opum-ai/quest) never landed, or a package that resolved for the gate stopped resolving, which is the CDN serving two documents and is a real fault rather than a slow one. Read the per-package lines above and the Publish the wrapper step's own output; treat the release as incomplete. This is NOT a content mismatch: a package visible under the right version but serving the wrong bytes is a different, real failure and is reported separately below, after this loop passes."
+              echo "::error::registry verification failed: ${missing} still not visible after ${attempt} checks over ~${elapsed}s (~$((elapsed / 60))m). DO NOT ASSUME THIS IS PROPAGATION LAG (QCLI-300). Before the visibility gate was added upstream of the wrapper publish, that was the likely reading and this message asserted it. It is no longer: the gate has already confirmed a consumer-side read of all six PLATFORM packages at this version, so their lag is the one explanation now ruled out. What remains is a failed release until proven otherwise -- most likely the WRAPPER (@opum-ai/tasks) never landed, or a package that resolved for the gate stopped resolving, which is the CDN serving two documents and is a real fault rather than a slow one. Read the per-package lines above and the Publish the wrapper step's own output; treat the release as incomplete. This is NOT a content mismatch: a package visible under the right version but serving the wrong bytes is a different, real failure and is reported separately below, after this loop passes."
               exit 1
             fi
             echo "still waiting for CDN propagation (attempt ${attempt}/${max_attempts}, next check in ${delay}s):${missing}"

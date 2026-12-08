@@ -3,15 +3,15 @@ import { expect, test } from "bun:test";
 import { verifyPublishedRelease } from "../scripts/publish-release.mjs";
 
 /**
- * QCLI-304. The 0.7.1 publish printed "@opum-ai/quest 0.7.1 published and
- * verified (1 check)" and exited 0 while `npm install -g @opum-ai/quest@0.7.1`
+ * QCLI-304. The 0.7.1 publish printed "@opum-ai/tasks 0.7.1 published and
+ * verified (1 check)" and exited 0 while `npm install -g @opum-ai/tasks@0.7.1`
  * failed with notarget: a plain read of the registry did not list the wrapper
  * for about another minute. These drive that on purpose, through the REAL
  * consumer gate and its REAL anonymous read -- only the network and the clock
  * are fakes -- so what passes here is the read an installer makes.
  */
 
-const WRAPPER = "@opum-ai/quest";
+const WRAPPER = "@opum-ai/tasks";
 const VERSION = "0.7.1";
 
 function fakeClock() {
@@ -32,7 +32,7 @@ function laggingRegistry(lagReads: number, events: string[]) {
   let reads = 0;
   const fetchImpl = async (url: string, init: Init) => {
     inits.push(init);
-    expect(url).toBe("https://registry.npmjs.org/@opum-ai%2fquest");
+    expect(url).toBe("https://registry.npmjs.org/@opum-ai%2ftasks");
     reads += 1;
     if (reads <= lagReads) {
       events.push("read:absent");
@@ -61,8 +61,8 @@ function baseOptions(events: string[]) {
     version: VERSION,
     receipt: {
       platforms: [
-        { packageName: "@opum-ai/quest-darwin-arm64" },
-        { packageName: "@opum-ai/quest-linux-x64" },
+        { packageName: "@opum-ai/tasks-darwin-arm64" },
+        { packageName: "@opum-ai/tasks-linux-x64" },
       ],
     },
     receiptPath: "receipt.json",

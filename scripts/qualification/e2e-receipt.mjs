@@ -40,7 +40,7 @@ const execFile = promisify(execFileCallback);
 export const RECEIPT_KIND = "opum.qualification-receipt.v1";
 export const RECEIPT_REPOSITORY = "opum-ai/opum-cli-e2e";
 export const PRODUCT = "quest";
-export const LAUNCHER = "@opum-ai/quest";
+export const LAUNCHER = "@opum-ai/tasks";
 
 const OVERRIDE_FIELDS = Object.freeze(["by", "reason", "task", "adr"]);
 const COMMIT_HEX = /^[0-9a-f]{40}$/;
@@ -65,7 +65,7 @@ export function isLauncherVersionOf(version, launcherVersion) {
   );
 }
 
-/** `@opum-ai/quest-linux-x64` -> `opum-ai-quest-linux-x64-<v>.tgz`, as npm pack names it. */
+/** `@opum-ai/tasks-linux-x64` -> `opum-ai-tasks-linux-x64-<v>.tgz`, as npm pack names it. */
 export function tarballName(pkgName, version) {
   return `${pkgName.replace("@", "").replace("/", "-")}-${version}.tgz`;
 }

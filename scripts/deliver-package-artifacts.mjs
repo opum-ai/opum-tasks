@@ -12,19 +12,21 @@ const targets = [
 ];
 const scopes = [
   "package.json",
-  ...targets.map((target) => `npm/quest-${target}`),
+  ...targets.map((target) => `npm/tasks-${target}`),
 ];
 const required = [
   "package.json",
   ...targets.flatMap((target) => {
-    const executable = target.startsWith("win32-") ? "quest.exe" : "quest";
+    const executable = target.startsWith("win32-")
+      ? "opum-tasks.exe"
+      : "opum-tasks";
     return [
-      `npm/quest-${target}/package.json`,
-      `npm/quest-${target}/bin/${executable}`,
+      `npm/tasks-${target}/package.json`,
+      `npm/tasks-${target}/bin/${executable}`,
     ];
   }),
 ].sort();
-const optional = targets.map((target) => `npm/quest-${target}/LICENSE`);
+const optional = targets.map((target) => `npm/tasks-${target}/LICENSE`);
 
 const messageIndex = process.argv.indexOf("--message");
 const message = messageIndex >= 0 ? process.argv[messageIndex + 1] : undefined;
@@ -174,7 +176,7 @@ try {
   await step("stage:package-json", () => git(["add", "--", "package.json"]));
   for (const target of targets)
     await step(`stage:${target}`, () =>
-      git(["add", "--", `npm/quest-${target}`]),
+      git(["add", "--", `npm/tasks-${target}`]),
     );
   await step("validate-staged", async () => {
     const staged = await stagedPaths();

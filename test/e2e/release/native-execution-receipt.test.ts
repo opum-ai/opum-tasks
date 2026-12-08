@@ -26,16 +26,18 @@ async function fixture(
 ): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "quest-receipt-fixture-"));
   for (const platform of REQUIRED_PLATFORMS) {
-    const executable = platform.startsWith("win32-") ? "quest.exe" : "quest";
-    const packageDirectory = join(directory, "npm", `quest-${platform}`);
+    const executable = platform.startsWith("win32-")
+      ? "opum-tasks.exe"
+      : "opum-tasks";
+    const packageDirectory = join(directory, "npm", `tasks-${platform}`);
     await mkdir(join(packageDirectory, "bin"), { recursive: true });
     const bytes = mutate(platform, Buffer.from(`binary for ${platform}`));
     await writeFile(join(packageDirectory, "bin", executable), bytes);
     await writeFile(
       join(packageDirectory, "package.json"),
       JSON.stringify({
-        name: `@opum-ai/quest-${platform}`,
-        questBinarySha256: sha256(bytes),
+        name: `@opum-ai/tasks-${platform}`,
+        taskBinarySha256: sha256(bytes),
       }),
     );
   }
@@ -149,10 +151,10 @@ test("a manifest that disagrees with the binary beside it never reaches a receip
   const directory = await fixture();
   try {
     await writeFile(
-      join(directory, "npm", "quest-darwin-x64", "package.json"),
+      join(directory, "npm", "tasks-darwin-x64", "package.json"),
       JSON.stringify({
-        name: "@opum-ai/quest-darwin-x64",
-        questBinarySha256: "b".repeat(64),
+        name: "@opum-ai/tasks-darwin-x64",
+        taskBinarySha256: "b".repeat(64),
       }),
     );
     await expect(
@@ -222,7 +224,7 @@ test("the gate re-derives digests from disk, so a self-consistent receipt is not
     // Swap the artifact after the receipt was written. Nothing inside the
     // document changed, so a validator that trusted it would still pass.
     await writeFile(
-      join(directory, "npm", "quest-linux-arm64", "bin", "quest"),
+      join(directory, "npm", "tasks-linux-arm64", "bin", "opum-tasks"),
       "a different binary entirely",
     );
     const result = await validateReceipt(receipt, {
@@ -261,7 +263,7 @@ test("the emitted document satisfies the downstream validator's rules", async ()
     ).toEqual([...REQUIRED_PLATFORMS].sort());
     for (const row of receipt.platforms) {
       expect(row.executableSha256).toMatch(/^[0-9a-f]{64}$/);
-      expect(row.declaredIn).toContain("questBinarySha256");
+      expect(row.declaredIn).toContain("taskBinarySha256");
     }
     // "These bytes were published" and "these bytes ran here" are different
     // claims; a receipt that merges them certifies more than it earned.

@@ -50,11 +50,11 @@ async function makeSourceRoot(options: FixtureOptions = {}): Promise<string> {
     const digest = createHash("sha256").update(body).digest("hex");
     const name =
       options.mislabelTarget === target
-        ? "@opum-ai/quest-something-else"
+        ? "@opum-ai/tasks-something-else"
         : packageNameFor(target);
     await writeFile(
       join(directory, "package.json"),
-      `${JSON.stringify({ name, version: "0.13.0", license: "MIT", questBinarySha256: digest }, null, 2)}\n`,
+      `${JSON.stringify({ name, version: "0.13.0", license: "MIT", taskBinarySha256: digest }, null, 2)}\n`,
     );
   }
   if (options.tamperTarget) {
@@ -76,9 +76,9 @@ async function makeWritableRoot(): Promise<{
   const writableRoot = await mkdtemp(join(tmpdir(), "qcli305-writable-"));
   const before = `${JSON.stringify(
     {
-      name: "@opum-ai/quest",
+      name: "@opum-ai/tasks",
       version: "0.13.0",
-      questPlatformPackages: {},
+      taskPlatformPackages: {},
     },
     null,
     2,
@@ -128,7 +128,7 @@ test("an artifact whose manifest names the wrong package is refused", async () =
   expect(verified).toBe(5);
   expect(problems).toHaveLength(1);
   expect(problems[0]).toContain("quest-package-darwin-arm64");
-  expect(problems[0]).toContain("expected @opum-ai/quest-darwin-arm64");
+  expect(problems[0]).toContain("expected @opum-ai/tasks-darwin-arm64");
 });
 
 test("a tampered artifact stops the install with nothing written", async () => {
@@ -153,7 +153,7 @@ test("a clean set installs every platform package and rewrites the root checksum
     log: () => {},
   });
   for (const target of TARGETS) {
-    const directory = join(writableRoot, "npm", `quest-${target}`);
+    const directory = join(writableRoot, "npm", `tasks-${target}`);
     const manifest = JSON.parse(
       await readFile(join(directory, "package.json"), "utf8"),
     );
@@ -161,18 +161,18 @@ test("a clean set installs every platform package and rewrites the root checksum
       join(directory, "bin", binaryNameFor(target)),
     );
     const digest = createHash("sha256").update(binary).digest("hex");
-    expect(manifest.questBinarySha256).toBe(digest);
+    expect(manifest.taskBinarySha256).toBe(digest);
     expect(digest).toBe(digests[packageNameFor(target)]);
     expect((await stat(join(directory, "LICENSE"))).isFile()).toBe(true);
   }
   const rootPackage = JSON.parse(
     await readFile(join(writableRoot, "package.json"), "utf8"),
   );
-  expect(rootPackage.questPlatformPackages).toEqual(digests);
+  expect(rootPackage.taskPlatformPackages).toEqual(digests);
   // darwin-arm64's binary is the last thing written.
   expect(
     written[written.length - 1].endsWith(
-      join("npm", "quest-darwin-arm64", "bin", "quest"),
+      join("npm", "tasks-darwin-arm64", "bin", "opum-tasks"),
     ),
   ).toBe(true);
 });
@@ -193,8 +193,14 @@ test("the install recreates the destination as a fresh file, never in place (QCL
   // reuse. With the handle open, the destination's (dev, ino) differing from
   // the handle's AND the handle still reading the OLD bytes together prove a
   // different file took the path.
-  const stale = join(writableRoot, "npm", "quest-darwin-arm64", "bin", "quest");
-  await mkdir(join(writableRoot, "npm", "quest-darwin-arm64", "bin"), {
+  const stale = join(
+    writableRoot,
+    "npm",
+    "tasks-darwin-arm64",
+    "bin",
+    "opum-tasks",
+  );
+  await mkdir(join(writableRoot, "npm", "tasks-darwin-arm64", "bin"), {
     recursive: true,
   });
   await writeFile(stale, "stale\n");
