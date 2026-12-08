@@ -98,6 +98,7 @@ async function rig(lifeline: boolean, detached: boolean): Promise<Rig> {
 import { writeFileSync } from "node:fs";
 import { armLifeline } from ${JSON.stringify(lifelineSource)};
 const dir = ${JSON.stringify(dir)};
+writeFileSync(dir + "/mode.txt", String(process.env.OPUM_TASKS_LIFELINE ?? "").split(":")[1] ?? "unarmed");
 armLifeline();
 writeFileSync(dir + "/native.pid", String(process.pid));
 if (${detached}) {
@@ -134,7 +135,7 @@ async function scenario(
       const inner = `node ${JSON.stringify(wrapper)} & echo $! > ${JSON.stringify(join(dir, "wrapper.pid"))}; wait; sleep 9`;
       const argv =
         process.platform === "linux"
-          ? ["script", "-qec", `sh -c ${JSON.stringify(inner)}`, "/dev/null"]
+          ? ["script", "-qec", inner, "/dev/null"]
           : ["script", "-q", "/dev/null", "sh", "-c", inner];
       // The sh stays session leader after the wrapper dies (valid pty form);
       // with the wrapper as leader the hangup would do the killing instead.
@@ -153,6 +154,12 @@ async function scenario(
       pids.set(
         name,
         await waitFor(`${name} pid`, () => readPid(join(dir, `${name}.pid`))),
+      );
+    // The shared scenarios are only meaningful if the native really ran in the
+    // caller's group (a tty on fds 0-2), and the own ones only if it did not.
+    if (lifeline)
+      expect(await readFile(join(dir, "mode.txt"), "utf8")).toBe(
+        how === "shared" ? "shared" : "own",
       );
     for (const [name, pid] of pids)
       expect(alive(pid), `${name} before`).toBe(true);
