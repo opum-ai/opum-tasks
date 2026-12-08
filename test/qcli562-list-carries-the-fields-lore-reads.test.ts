@@ -71,13 +71,13 @@ test("every list row, archived included, carries the five fields lore reads and 
 
 test("a record moved by complete or archive shows its new path in the very next list call", async () => {
   const root = await workspace();
-  expect(row(listed(root), "T-1").path).toBe(".quest/tasks/T-1.json");
+  expect(row(listed(root), "T-1").path).toBe(".opum/tasks/tasks/T-1.json");
   quest(root, ["task", "edit", "T-1", "--status", "In Progress", ...ACTOR]);
   expect(quest(root, ["task", "complete", "T-1", ...ACTOR]).exitCode).toBe(0);
-  expect(row(listed(root), "T-1").path).toBe(".quest/completed/T-1.json");
+  expect(row(listed(root), "T-1").path).toBe(".opum/tasks/completed/T-1.json");
   expect(quest(root, ["task", "archive", "T-1", ...ACTOR]).exitCode).toBe(0);
   const archived = row(listed(root), "T-1");
-  expect(archived.path).toBe(".quest/archive/tasks/T-1.json");
+  expect(archived.path).toBe(".opum/tasks/archive/tasks/T-1.json");
   // The untouched record keeps its own path throughout.
-  expect(row(listed(root), "T-2").path).toBe(".quest/tasks/T-2.json");
+  expect(row(listed(root), "T-2").path).toBe(".opum/tasks/tasks/T-2.json");
 });

@@ -12,6 +12,12 @@ import {
   canonicalId,
   RecordValidationError,
 } from "../../domain/records.ts";
+import {
+  activeDataDirectory,
+  classifyDataDirectory,
+  LEGACY_DATA_DIRECTORY,
+  NEW_DATA_DIRECTORY,
+} from "../../domain/data-directory.ts";
 import { type TaskState, taskState } from "../../domain/tasks/tasks.ts";
 import type {
   ClaimEvidencePort,
@@ -26,6 +32,32 @@ import type { GitPort } from "../../ports/git.ts";
  */
 export function safeStorageName(identity: string): string {
   return `${createHash("sha256").update(identity, "utf8").digest("hex")}`;
+}
+
+/** OTSK-601: which data directory a commit carries. Adapters may not import
+ * the application's shared helper, so the ref rule lives here too: the new
+ * directory wins when present, the legacy one otherwise. */
+async function dataDirectoryAtRevision(
+  git: GitPort,
+  repositoryPath: string,
+  revision: string,
+): Promise<string> {
+  const hasTree = async (path: string): Promise<boolean> => {
+    try {
+      await git.treeHash(repositoryPath, revision, path);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (await hasTree(NEW_DATA_DIRECTORY))
+    return activeDataDirectory(
+      classifyDataDirectory({ hasNew: true, hasLegacy: false }),
+    );
+  const hasLegacy = await hasTree(LEGACY_DATA_DIRECTORY);
+  return activeDataDirectory(
+    classifyDataDirectory({ hasNew: false, hasLegacy }),
+  );
 }
 
 function unreadable(): OpumAgentWorkflowError {
@@ -169,12 +201,26 @@ export class GitSnapshotEvidence implements ClaimEvidencePort {
     readonly revision: string,
   ) {}
 
+  private directoryPromise?: Promise<string>;
+
+  private directory(): Promise<string> {
+    if (this.directoryPromise === undefined)
+      this.directoryPromise = dataDirectoryAtRevision(
+        this.git,
+        this.repositoryPath,
+        this.revision,
+      );
+    return this.directoryPromise;
+  }
+
   private async blob(path: string): Promise<string | null> {
     return this.git.readBlob(this.repositoryPath, this.revision, path);
   }
 
   async events(taskId: CanonicalId): Promise<readonly ClaimEvent[]> {
-    const text = await this.blob(`.quest/claims/${String(taskId)}.jsonl`);
+    const text = await this.blob(
+      `${await this.directory()}/claims/${String(taskId)}.jsonl`,
+    );
     if (text === null) return [];
     const seen = new Set<string>();
     const events: ClaimEvent[] = [];
@@ -199,7 +245,9 @@ export class GitSnapshotEvidence implements ClaimEvidencePort {
   }
 
   async actors(): Promise<readonly Actor[]> {
-    const text = await this.blob(".quest/claims/actors.json");
+    const text = await this.blob(
+      `${await this.directory()}/claims/actors.json`,
+    );
     if (text === null) return [];
     try {
       const parsed: unknown = JSON.parse(text);
@@ -213,7 +261,7 @@ export class GitSnapshotEvidence implements ClaimEvidencePort {
 
   async relationship(id: string): Promise<TaskRelationshipRecord | null> {
     const text = await this.blob(
-      `.quest/relationships/${safeStorageName(id)}.json`,
+      `${await this.directory()}/relationships/${safeStorageName(id)}.json`,
     );
     if (text === null) return null;
     let parsed: unknown;
@@ -236,7 +284,7 @@ export class GitSnapshotEvidence implements ClaimEvidencePort {
       ...(await this.git.listFiles(
         this.repositoryPath,
         this.revision,
-        ".quest/relationships",
+        `${await this.directory()}/relationships`,
       )),
     ]
       .filter((file) => file.endsWith(".json"))
@@ -348,7 +396,7 @@ export class GitSnapshotEvidence implements ClaimEvidencePort {
       await this.git.listFiles(
         this.repositoryPath,
         this.revision,
-        ".quest/tasks",
+        `${await this.directory()}/tasks`,
       )
     )
       .filter((file) => file.endsWith(".json"))
@@ -436,10 +484,15 @@ export class LocalClaimRepository {
       this.repositoryPath,
       revision,
     );
+    const dataDirectory = await dataDirectoryAtRevision(
+      this.git,
+      this.repositoryPath,
+      revision,
+    );
     const files = await this.git.listFiles(
       this.repositoryPath,
       revision,
-      ".quest/tasks",
+      `${dataDirectory}/tasks`,
     );
     const tasks: { id: string; aliases: readonly string[] }[] = [];
     const seenIds = new Set<string>();
@@ -480,7 +533,7 @@ export class LocalClaimRepository {
     for (const file of await this.git.listFiles(
       this.repositoryPath,
       revision,
-      ".quest/claims",
+      `${dataDirectory}/claims`,
     )) {
       if (!file.endsWith(".jsonl")) continue;
       const text = await this.git.readBlob(this.repositoryPath, revision, file);
@@ -511,7 +564,12 @@ export class LocalClaimRepository {
     // The sole authoritative path is derived internally from the validated
     // canonical event taskId; caller-selected paths are never trusted.
     const canonicalTaskId = String(canonicalId(String(request.event.taskId)));
-    const derivedPath = `.quest/claims/${canonicalTaskId}.jsonl`;
+    const directory = await dataDirectoryAtRevision(
+      this.git,
+      this.repositoryPath,
+      this.targetRef,
+    );
+    const derivedPath = `${directory}/claims/${canonicalTaskId}.jsonl`;
     const ownedPaths = [...request.ownedPaths];
     if (ownedPaths.length !== 1 || ownedPaths[0] !== derivedPath) {
       throw new RecordValidationError("claim_owned_path_mismatch");
@@ -582,7 +640,12 @@ export class LocalTaskRelationshipCasWriter
         operationId: request.operationId,
       };
     }
-    const path = `.quest/relationships/${safeStorageName(request.record.id)}.json`;
+    const directory = await dataDirectoryAtRevision(
+      this.git,
+      this.repositoryPath,
+      actual,
+    );
+    const path = `${directory}/relationships/${safeStorageName(request.record.id)}.json`;
     const result = await this.git.commit({
       repositoryPath: this.repositoryPath,
       targetRef: this.targetRef,

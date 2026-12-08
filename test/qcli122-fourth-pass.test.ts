@@ -31,9 +31,9 @@ function spawnJson(workspace: string, args: readonly string[]) {
 }
 
 async function seed(root: string, id: string, title: string) {
-  await mkdir(join(root, ".quest", "tasks"), { recursive: true });
+  await mkdir(join(root, ".opum/tasks", "tasks"), { recursive: true });
   await writeFile(
-    join(root, ".quest", "tasks", `${id}.json`),
+    join(root, ".opum/tasks", "tasks", `${id}.json`),
     `${JSON.stringify(createTask(id, { title }))}\n`,
   );
 }
@@ -41,7 +41,7 @@ async function seed(root: string, id: string, title: string) {
 test("red: session-start journal persists before the first record write", async () => {
   const root = await mkdtemp(join(tmpdir(), "qcli122-4-journal-"));
   try {
-    const repo = new LocalTaskRepository(join(root, ".quest", "tasks"));
+    const repo = new LocalTaskRepository(join(root, ".opum/tasks", "tasks"));
     await seed(root, "T-1", "Journal order");
     await repo.readAll();
     const opened = await repo.beginTaskBatch((await repo.readAll()).revision);
@@ -50,10 +50,10 @@ test("red: session-start journal persists before the first record write", async 
     // Blocker #1: the journal must ALREADY exist (session-start record)
     // before any record write happens.
     expect(
-      existsSync(join(root, ".quest", "tasks", ".batch.journal.jsonl")),
+      existsSync(join(root, ".opum/tasks", "tasks", ".batch.journal.jsonl")),
     ).toBe(true);
     const raw = await readFile(
-      join(root, ".quest", "tasks", ".batch.journal.jsonl"),
+      join(root, ".opum/tasks", "tasks", ".batch.journal.jsonl"),
       "utf8",
     );
     const header = JSON.parse(raw.trim().split("\n")[0] ?? "{}") as {
@@ -65,7 +65,7 @@ test("red: session-start journal persists before the first record write", async 
     await opened.session.finish();
     // finish removes it again.
     expect(
-      existsSync(join(root, ".quest", "tasks", ".batch.journal.jsonl")),
+      existsSync(join(root, ".opum/tasks", "tasks", ".batch.journal.jsonl")),
     ).toBe(false);
     void unlink;
   } finally {
@@ -85,7 +85,7 @@ test("red: production kill between rename and mark is recovered by next entry wi
       env: { ...process.env },
     });
     spawnJson(workspace, ["init"]);
-    const dir = join(workspace, ".quest", "tasks");
+    const dir = join(workspace, ".opum/tasks", "tasks");
     await mkdir(dir, { recursive: true });
     const seedEval = `import { createTask } from "${process.cwd()}/src/domain/tasks/tasks.ts";
       const { writeFile } = await import("node:fs/promises");
@@ -224,11 +224,11 @@ test("red: graph canonical record parity across persisted bytes, result row, and
     await seed(root, "T-2", "Alias consumer");
     // Give T-2 a raw alias spelling of T-1 plus a dependency on that alias.
     const t2raw = JSON.parse(
-      await readFile(join(root, ".quest", "tasks", "T-2.json"), "utf8"),
+      await readFile(join(root, ".opum/tasks", "tasks", "T-2.json"), "utf8"),
     );
     t2raw.aliases = ["ALIAS-ONE"];
     await writeFile(
-      join(root, ".quest", "tasks", "T-2.json"),
+      join(root, ".opum/tasks", "tasks", "T-2.json"),
       `${JSON.stringify(t2raw)}\n`,
     );
     const file = join(root, "ops.jsonl");
@@ -270,7 +270,7 @@ test("red: graph canonical record parity across persisted bytes, result row, and
     expect(first.task.dependencies).toEqual(["T-2"]);
     // Persisted-byte parity: disk shows identical canonical dependency.
     const persisted = JSON.parse(
-      await readFile(join(root, ".quest", "tasks", "T-1.json"), "utf8"),
+      await readFile(join(root, ".opum/tasks", "tasks", "T-1.json"), "utf8"),
     );
     expect(persisted.dependencies).toEqual(["T-2"]);
     // Following-fold parity: second updated row reflects the same canonical
@@ -351,7 +351,7 @@ async function seedDirect(dir: string, id: string) {
 test("red: uncreatable journal path rejects begin and leaves the lock absent", async () => {
   const root = await mkdtemp(join(tmpdir(), "qcli122-5-journal-"));
   try {
-    const tasksDir = join(root, ".quest", "tasks");
+    const tasksDir = join(root, ".opum/tasks", "tasks");
     const repo = new LocalTaskRepository(tasksDir);
     await seed(root, "T-1", "Journal failure");
     // Make journal creation impossible: create a DIRECTORY at the journal
@@ -382,7 +382,7 @@ test("red: uncreatable journal path rejects begin and leaves the lock absent", a
 test("red: recovered stale-revision conflict leaves no lock; current revision reacquires", async () => {
   const root = await mkdtemp(join(tmpdir(), "qcli122-5-reclock-"));
   try {
-    const tasksDir = join(root, ".quest", "tasks");
+    const tasksDir = join(root, ".opum/tasks", "tasks");
     const repository = () => new LocalTaskRepository(tasksDir);
     await seed(root, "T-1", "Recover conflict");
     // Fabricate a crash: foreign dead pid holds lock + journal.
@@ -622,7 +622,7 @@ test("red: strict JSONL grammar — duplicates, atomic neighbour rejection, wron
       expect(viewBefore().length > 0, name).toBe(true);
       // Whole-input atomicity: nothing persisted for ANY rejected batch.
       const stored = JSON.parse(
-        await readFile(join(root, ".quest", "tasks", "T-1.json"), "utf8"),
+        await readFile(join(root, ".opum/tasks", "tasks", "T-1.json"), "utf8"),
       );
       expect(stored.labels ?? [], name).toEqual([]);
     }
@@ -667,7 +667,7 @@ test("red: SIGKILL after begin (before write) recovers with truthful empty recei
       env: { ...process.env },
     });
     spawnJson(workspace, ["init"]);
-    const dir = join(workspace, ".quest", "tasks");
+    const dir = join(workspace, ".opum/tasks", "tasks");
     await mkdir(dir, { recursive: true });
     for (const id of ["T-1", "T-2"]) await seedDirect(dir, id);
     // Child A: begin then die before any write.
@@ -718,7 +718,7 @@ test("red: SIGKILL between writeRecord rename and markApplied recovers with trut
       env: { ...process.env },
     });
     spawnJson(workspace, ["init"]);
-    const dir = join(workspace, ".quest", "tasks");
+    const dir = join(workspace, ".opum/tasks", "tasks");
     await mkdir(dir, { recursive: true });
     for (const id of ["T-1", "T-2"]) await seedDirect(dir, id);
     // Child B: begin, atomic rename of T-1, die BEFORE markApplied.

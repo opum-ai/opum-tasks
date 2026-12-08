@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DATA_DIRECTORY } from "./helpers/data-directory.ts";
 import { runCommand } from "./helpers/spawn.ts";
 
 /**
@@ -101,13 +102,13 @@ for (const [name, argv, location, prepare] of RELOCATING) {
       const result = quest(root, [...argv(id), ...HUMAN, "--plain"]);
       expect(result.exitCode).toBe(0);
       expect(result.stdout).toContain(
-        `the record moved to .quest/${location}/${id}.json`,
+        `the record moved to ${DATA_DIRECTORY}/${location}/${id}.json`,
       );
-      expect(result.stdout).toContain("git add -A .quest/");
+      expect(result.stdout).toContain(`git add -A ${DATA_DIRECTORY}/`);
       // The hint is only worth printing if it describes what happened.
-      expect(existsSync(join(root, `.quest/${location}/${id}.json`))).toBe(
-        true,
-      );
+      expect(
+        existsSync(join(root, `${DATA_DIRECTORY}/${location}/${id}.json`)),
+      ).toBe(true);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -152,7 +153,9 @@ test("a demote that does not relocate prints no staging hint (QCLI-412)", async 
     expect(result.exitCode).toBe(0);
     expect(result.stdout).not.toContain("the record moved to");
     expect(result.stdout).not.toContain("git add");
-    expect(existsSync(join(root, ".quest/tasks/T-1.json"))).toBe(true);
+    expect(existsSync(join(root, `${DATA_DIRECTORY}/tasks/T-1.json`))).toBe(
+      true,
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -171,8 +174,10 @@ test("the hint names the destination, not the command's usual one (QCLI-412)", a
       "--plain",
     ]);
     expect(archived.exitCode).toBe(0);
-    expect(archived.stdout).toContain(".quest/archive/tasks/T-1.json");
-    expect(archived.stdout).not.toContain(".quest/completed/");
+    expect(archived.stdout).toContain(
+      `${DATA_DIRECTORY}/archive/tasks/T-1.json`,
+    );
+    expect(archived.stdout).not.toContain(`${DATA_DIRECTORY}/completed/`);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

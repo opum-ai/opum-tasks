@@ -179,9 +179,9 @@ test("AC3: a decision written before the widened fields existed still reads, and
     // Exactly the pre-QCLI-447 shape: no source, decidedBy, scope, adrs or
     // supersedes. Written straight to the store, the way an older release
     // would have left it.
-    await mkdir(join(root, ".quest"), { recursive: true });
+    await mkdir(join(root, ".opum/tasks"), { recursive: true });
     await writeFile(
-      join(root, ".quest", "planning.json"),
+      join(root, ".opum/tasks", "planning.json"),
       `${JSON.stringify({
         milestones: [],
         decisions: [

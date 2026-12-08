@@ -99,7 +99,7 @@ async function sourceFixture(): Promise<string> {
  *  1. Used only as the control -- both halves of the proof are asserted, so a
  *  fixture that could not have shown the collision says so. */
 async function oldRuleIds(worktree: string, count: number): Promise<string[]> {
-  const directory = join(worktree, ".quest", "tasks");
+  const directory = join(worktree, ".opum", "tasks", "tasks");
   const names = await readdir(directory).catch(() => [] as string[]);
   const highest = names
     .filter((name) => name.endsWith(".json"))
@@ -117,7 +117,7 @@ async function oldRuleIds(worktree: string, count: number): Promise<string[]> {
 }
 
 async function taskIdsIn(worktree: string): Promise<string[]> {
-  const directory = join(worktree, ".quest", "tasks");
+  const directory = join(worktree, ".opum", "tasks", "tasks");
   const names = await readdir(directory).catch(() => [] as string[]);
   return names
     .filter((name) => name.endsWith(".json"))
@@ -127,7 +127,7 @@ async function taskIdsIn(worktree: string): Promise<string[]> {
 
 async function milestoneIdsIn(worktree: string): Promise<string[]> {
   const planning = JSON.parse(
-    await readFile(join(worktree, ".quest", "planning.json"), "utf8"),
+    await readFile(join(worktree, ".opum", "tasks", "planning.json"), "utf8"),
   ) as { milestones?: readonly { id: string }[] };
   return (planning.milestones ?? []).map((entry) => entry.id).sort();
 }
@@ -280,9 +280,9 @@ test("a task record committed on a branch no worktree has checked out raises the
     // tree nor the worktree scan can see it. The refs scan is the only source
     // that can, and the migration must read it exactly as `task create` does.
     git(primary, "checkout", "-q", "-b", "hidden");
-    await mkdir(join(primary, ".quest", "tasks"), { recursive: true });
+    await mkdir(join(primary, ".opum", "tasks", "tasks"), { recursive: true });
     await writeFile(
-      join(primary, ".quest", "tasks", "T-5.json"),
+      join(primary, ".opum", "tasks", "tasks", "T-5.json"),
       `${JSON.stringify({ id: "T-5", title: "branch-only", status: "To Do" })}\n`,
       "utf8",
     );

@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
 
+import {
+  activeDataDirectory,
+  classifyDataDirectory,
+  LEGACY_DATA_DIRECTORY,
+  NEW_DATA_DIRECTORY,
+} from "../../domain/data-directory.ts";
 import { aliasKey, RecordValidationError } from "../../domain/records.ts";
 import {
   compareTaskIds,
@@ -14,6 +20,7 @@ import {
 import type { GitPort } from "../../ports/git.ts";
 import type { RefDiscoveryPort } from "../../ports/ref-discovery.ts";
 import { CONTINUITY_TASK_LOCATIONS } from "../checks/continuity.ts";
+import { dataDirectoryAtRevision } from "../tasks/data-directory-at-ref.ts";
 import {
   type AcrossRefsCachePort,
   type AcrossRefsCachedFile,
@@ -547,6 +554,9 @@ function materialize(locations: AcrossRefsCachedLocations): Materialized {
 interface RefProbe {
   readonly present: boolean;
   readonly treeKey: string | null;
+  /** OTSK-601: which data directory the commit carries (`.opum/tasks` when it
+   * has the new layout, `.quest` otherwise). */
+  readonly directory: string;
 }
 
 export class AcrossRefsViewService {
@@ -697,7 +707,12 @@ export class AcrossRefsViewService {
     if (shas.length === 0) return probes;
     const specs: string[] = [];
     for (const sha of shas)
-      specs.push(`${sha}^{commit}`, `${sha}:.quest`, `${sha}^{tree}`);
+      specs.push(
+        `${sha}^{commit}`,
+        `${sha}:${NEW_DATA_DIRECTORY}`,
+        `${sha}:${LEGACY_DATA_DIRECTORY}`,
+        `${sha}^{tree}`,
+      );
     let answers: ReadonlyMap<string, string | null>;
     try {
       answers = await this.git.batchCheck(repositoryPath, specs);
@@ -711,18 +726,41 @@ export class AcrossRefsViewService {
       if (!answers.has(commitSpec)) continue;
       const commit = answers.get(commitSpec) ?? null;
       if (commit === null) {
-        probes.set(sha, { present: false, treeKey: null });
+        probes.set(sha, {
+          present: false,
+          treeKey: null,
+          directory: LEGACY_DATA_DIRECTORY,
+        });
         continue;
       }
-      const quest = answers.get(`${sha}:.quest`) ?? null;
-      if (quest !== null) {
-        probes.set(sha, { present: true, treeKey: quest });
+      // OTSK-601: one git process answers both layouts. The new directory wins
+      // when the commit carries it, the legacy one otherwise -- the `both`
+      // read policy of DEC-317 (a9), applied to a ref.
+      const next = answers.get(`${sha}:${NEW_DATA_DIRECTORY}`) ?? null;
+      const legacy = answers.get(`${sha}:${LEGACY_DATA_DIRECTORY}`) ?? null;
+      if (next !== null) {
+        probes.set(sha, {
+          present: true,
+          treeKey: next,
+          directory: activeDataDirectory(
+            classifyDataDirectory({ hasNew: true, hasLegacy: legacy !== null }),
+          ),
+        });
+        continue;
+      }
+      if (legacy !== null) {
+        probes.set(sha, {
+          present: true,
+          treeKey: legacy,
+          directory: LEGACY_DATA_DIRECTORY,
+        });
         continue;
       }
       const root = answers.get(`${sha}^{tree}`) ?? null;
       probes.set(sha, {
         present: true,
         treeKey: root === null ? null : `root-${root}`,
+        directory: LEGACY_DATA_DIRECTORY,
       });
     }
     return probes;
@@ -1104,6 +1142,11 @@ export class AcrossRefsViewService {
         );
     }
 
+    // OTSK-601: the ref's own layout. A batch probe that spoke for a PRESENT
+    // commit already decided it; after a fetch, or with no probe, derive it.
+    const dataDirectory = probe?.present
+      ? probe.directory
+      : await dataDirectoryAtRevision(this.git, repositoryPath, planned.sha);
     let treeKey: string | undefined;
     let rewriteBlobs = false;
     if (cache !== null) {
@@ -1160,7 +1203,7 @@ export class AcrossRefsViewService {
           this.git.listBlobsRequired(
             repositoryPath,
             planned.sha,
-            `.quest/${location}`,
+            `${dataDirectory}/${location}`,
           ),
         ),
       );

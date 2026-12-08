@@ -231,7 +231,9 @@ test("rollback gives the tree back (QCLI-436)", async () => {
     const applied = await tree(root);
     expect(applied).not.toEqual(before);
     expect(
-      Object.keys(applied).filter((one) => one.startsWith(".quest/tasks/")),
+      Object.keys(applied).filter((one) =>
+        one.startsWith(".opum/tasks/tasks/"),
+      ),
     ).not.toEqual([]);
 
     envelope(root, [
@@ -250,8 +252,8 @@ test("rollback gives the tree back (QCLI-436)", async () => {
     // Stated as "everything before is still here" rather than "the tree is
     // equal", because the tree is NOT equal and pretending otherwise would be
     // the test lying: a rolled-back migration leaves its own receipt under
-    // .quest/migrations/ (that is how `status --digest` can still answer) and
-    // an empty .quest/planning.json. Neither is a record, and neither is
+    // .opum/tasks/migrations/ (that is how `status --digest` can still answer) and
+    // an empty .opum/tasks/planning.json. Neither is a record, and neither is
     // something rollback should take away.
     const after = await tree(root);
     for (const [path, contents] of Object.entries(before)) {
@@ -260,10 +262,12 @@ test("rollback gives the tree back (QCLI-436)", async () => {
     // What it did undo: the migrated records are gone rather than left behind
     // half-rolled-back.
     expect(
-      Object.keys(after).filter((one) => one.startsWith(".quest/tasks/")),
+      Object.keys(after).filter((one) => one.startsWith(".opum/tasks/tasks/")),
     ).toEqual([]);
     expect(
-      Object.keys(after).filter((one) => one.startsWith(".quest/migrations/")),
+      Object.keys(after).filter((one) =>
+        one.startsWith(".opum/tasks/migrations/"),
+      ),
     ).toHaveLength(1);
   } finally {
     await rm(root, { recursive: true, force: true });

@@ -76,10 +76,10 @@ test("an explicit --id held by an ARCHIVED record is validation, and names where
 
     // The hint must not send the caller into the retry that cannot work.
     expect(String(error.hint)).not.toContain("retry");
-    expect(String(error.hint)).toContain(".quest/archive/tasks/T-89.json");
+    expect(String(error.hint)).toContain(".opum/tasks/archive/tasks/T-89.json");
     expect(error.input).toMatchObject({
       id: "T-89",
-      heldAt: ".quest/archive/tasks/T-89.json",
+      heldAt: ".opum/tasks/archive/tasks/T-89.json",
     });
 
     // The reserved slot's position is normative, not incidental (QCLI-289).
@@ -105,7 +105,7 @@ test("an explicit --id held by a LIVE record is validation too, not only the arc
     expect(collision.exitCode).toBe(6);
     const error = JSON.parse(collision.stderr) as Record<string, unknown>;
     expect(error.error_type).toBe("validation");
-    expect(String(error.hint)).toContain(".quest/tasks/T-5.json");
+    expect(String(error.hint)).toContain(".opum/tasks/tasks/T-5.json");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

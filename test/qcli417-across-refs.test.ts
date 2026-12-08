@@ -156,7 +156,7 @@ async function createFixture(): Promise<Fixture> {
   git(work, "add", "-A");
   git(work, "commit", "-qm", "T-1 and T-2 on dev");
   const devSha = git(work, "rev-parse", "dev");
-  const devT1Blob = git(work, "rev-parse", "dev:.quest/tasks/T-1.json");
+  const devT1Blob = git(work, "rev-parse", "dev:.opum/tasks/tasks/T-1.json");
 
   git(work, "checkout", "-q", "-b", "feature");
   questOk(work, ["task", "create", "only on the pr head", ...ACTOR]);
@@ -164,7 +164,7 @@ async function createFixture(): Promise<Fixture> {
   git(work, "add", "-A");
   git(work, "commit", "-qm", "T-3, and T-1 In Progress");
   const prSha = git(work, "rev-parse", "feature");
-  const prT1Blob = git(work, "rev-parse", "feature:.quest/tasks/T-1.json");
+  const prT1Blob = git(work, "rev-parse", "feature:.opum/tasks/tasks/T-1.json");
   git(work, "checkout", "-q", "dev");
 
   // `origin` is a real remote (a local bare repository), so `git remote
@@ -206,7 +206,7 @@ async function createFixture(): Promise<Fixture> {
   // record (a different creation stamp and title), the shape two uncommitted
   // `create` calls in two checkouts produce (QCLI-431). The record is rewritten
   // on a branch off dev, which is what a second `create` would have committed.
-  const t1Path = join(work, ".quest/tasks/T-1.json");
+  const t1Path = join(work, ".opum/tasks/tasks/T-1.json");
   const t1Record = JSON.parse(await readFile(t1Path, "utf8")) as Record<
     string,
     unknown
@@ -235,12 +235,12 @@ async function createFixture(): Promise<Fixture> {
   // `unresolved`. This is what pins the `states.length < 2` guard -- without
   // it a lone record lacking createdAt would read as an unresolved collision.
   const t2Record = JSON.parse(
-    await readFile(join(work, ".quest/tasks/T-2.json"), "utf8"),
+    await readFile(join(work, ".opum/tasks/tasks/T-2.json"), "utf8"),
   ) as Record<string, unknown>;
   const loneNoCreatedAt: Record<string, unknown> = { ...t2Record, id: "T-9" };
   delete loneNoCreatedAt.createdAt;
   await writeFile(
-    join(work, ".quest/tasks/T-9.json"),
+    join(work, ".opum/tasks/tasks/T-9.json"),
     JSON.stringify(loneNoCreatedAt),
   );
   git(work, "add", "-A");
@@ -487,7 +487,7 @@ test("a genuine id collision -- two different records sharing an id -- is report
   // The two states really are different records' bytes, read from dev and the
   // colliding PR head -- the view is not inventing the distinction.
   expect(fixture.devT1Blob).not.toBe(
-    git(fixture.work, "rev-parse", "collision:.quest/tasks/T-1.json"),
+    git(fixture.work, "rev-parse", "collision:.opum/tasks/tasks/T-1.json"),
   );
   // Both states are still listed, one per ref, with their own provenance.
   expect(collision.states.map((state) => state.refProvenance.ref)).toEqual([
@@ -953,8 +953,11 @@ test("the view is read-only: no record, ref or branch is written (QCLI-417 AC6)"
     ),
     head: git(fixture.work, "rev-parse", "HEAD"),
     status: git(fixture.work, "status", "--porcelain"),
-    record: await readFile(join(fixture.work, ".quest/tasks/T-1.json"), "utf8"),
-    tracked: git(fixture.work, "ls-files", ".quest/"),
+    record: await readFile(
+      join(fixture.work, ".opum/tasks/tasks/T-1.json"),
+      "utf8",
+    ),
+    tracked: git(fixture.work, "ls-files", ".opum/tasks/"),
   };
   questOk(fixture.work, ["task", "list", "--across-refs", "--pr", "1"]);
   expect(
@@ -963,9 +966,9 @@ test("the view is read-only: no record, ref or branch is written (QCLI-417 AC6)"
   expect(git(fixture.work, "rev-parse", "HEAD")).toBe(before.head);
   expect(git(fixture.work, "status", "--porcelain")).toBe(before.status);
   expect(
-    await readFile(join(fixture.work, ".quest/tasks/T-1.json"), "utf8"),
+    await readFile(join(fixture.work, ".opum/tasks/tasks/T-1.json"), "utf8"),
   ).toBe(before.record);
-  expect(git(fixture.work, "ls-files", ".quest/")).toBe(before.tracked);
+  expect(git(fixture.work, "ls-files", ".opum/tasks/")).toBe(before.tracked);
 }, 60_000);
 
 test("the working tree is not the view: a record that exists only uncommitted is absent (QCLI-417)", async () => {
@@ -1000,7 +1003,7 @@ test("the working tree is not the view: a record that exists only uncommitted is
   expect(acrossIds).toContain("T-1");
   expect(acrossIds).not.toContain(id);
   // Leave the shared fixture as it was found.
-  await rm(join(fixture.work, `.quest/tasks/${id}.json`), { force: true });
+  await rm(join(fixture.work, `.opum/tasks/tasks/${id}.json`), { force: true });
 }, 60_000);
 
 test("an origin that is not GitHub is a named coverage failure through the REAL adapter (QCLI-417)", async () => {
@@ -1231,9 +1234,12 @@ test("a duplicate id inside one ref makes that ref unreadable, naming both paths
     // completed/ at once. Written directly because every quest write refuses
     // this state -- which is the point: the view must not read a record set
     // the repository itself calls corrupt.
-    const task = await readFile(join(root, ".quest/tasks/T-1.json"), "utf8");
-    await mkdir(join(root, ".quest/completed"), { recursive: true });
-    await writeFile(join(root, ".quest/completed/T-1.json"), task);
+    const task = await readFile(
+      join(root, ".opum/tasks/tasks/T-1.json"),
+      "utf8",
+    );
+    await mkdir(join(root, ".opum/tasks/completed"), { recursive: true });
+    await writeFile(join(root, ".opum/tasks/completed/T-1.json"), task);
     git(root, "add", "-A");
     git(root, "commit", "-qm", "duplicate T-1");
 
@@ -1256,8 +1262,8 @@ test("a duplicate id inside one ref makes that ref unreadable, naming both paths
     const [unreadable] = diagnostic.input.coverage.refsUnreadable;
     expect(unreadable?.ref).toBe("refs/heads/dev");
     // Both paths, so a reader can act on it without a second command.
-    expect(unreadable?.reason).toContain(".quest/tasks/T-1.json");
-    expect(unreadable?.reason).toContain(".quest/completed/T-1.json");
+    expect(unreadable?.reason).toContain(".opum/tasks/tasks/T-1.json");
+    expect(unreadable?.reason).toContain(".opum/tasks/completed/T-1.json");
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -1345,7 +1351,7 @@ test("a committed dot-prefixed journal beside the records is not read as one (F7
     // Operational metadata that will never parse as a record. The repository
     // reader skips dot-prefixed files for exactly this reason.
     await writeFile(
-      join(root, ".quest/tasks/.lifecycle.journal.json"),
+      join(root, ".opum/tasks/tasks/.lifecycle.journal.json"),
       '{"journal": true}\n',
     );
     git(root, "add", "-A");
@@ -1661,7 +1667,7 @@ test("a fetch that the origin rejects fails the ref closed, naming the fetch", a
     git(work, "config", "user.name", "T");
     // A workspace, so the CLI can resolve a root -- but no objects: the
     // records the view must read live at the advertised SHA, which this clone
-    // has never seen. `.quest/` stays uncommitted and is irrelevant to a view
+    // has never seen. `.opum/tasks/` stays uncommitted and is irrelevant to a view
     // that reads refs.
     questOk(work, ["init", "--name", "BadFetch", "--task-id-prefix", "T"]);
     await setOriginUrl(work, origin);

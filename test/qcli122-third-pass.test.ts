@@ -29,18 +29,18 @@ import { runCommand } from "./helpers/spawn.ts";
 const MAIN = new URL("../src/cli/main.ts", import.meta.url).pathname;
 
 function repository(root: string) {
-  return new LocalTaskRepository(join(root, ".quest", "tasks"));
+  return new LocalTaskRepository(join(root, ".opum/tasks", "tasks"));
 }
 
 async function seed(root: string, id: string, title: string, deps?: string[]) {
-  await mkdir(join(root, ".quest", "tasks"), { recursive: true });
+  await mkdir(join(root, ".opum/tasks", "tasks"), { recursive: true });
   const base = createTask(id, { title });
   const record = {
     ...base,
     dependencies: [...base.dependencies, ...(deps ?? [])],
   };
   await writeFile(
-    join(root, ".quest", "tasks", `${id}.json`),
+    join(root, ".opum/tasks", "tasks", `${id}.json`),
     `${JSON.stringify(record)}\n`,
   );
 }
@@ -66,7 +66,7 @@ test("red: injected read failure after lock acquisition must not leak the lock",
         return super.snapshot();
       }
     }
-    const repo = new FailingReadRepository(join(root, ".quest", "tasks"));
+    const repo = new FailingReadRepository(join(root, ".opum/tasks", "tasks"));
     await seed(root, "T-1", "Leak probe");
     const revision = (await repo.readAll()).revision;
     repo.failNextRead = true;
@@ -96,11 +96,16 @@ test("red: journal receipts exist for before-write, after-write-before-mark, and
     const repo = repository(root);
     await seed(root, "T-1", "Journal probe");
     await repo.readAll();
-    const journalPath = join(root, ".quest", "tasks", ".batch.journal.jsonl");
+    const journalPath = join(
+      root,
+      ".opum/tasks",
+      "tasks",
+      ".batch.journal.jsonl",
+    );
 
     // Window A: crash before any durable write — empty/absent journal but
     // lock present still recovers (pid proven dead because it is fabricated).
-    await mkdir(join(root, ".quest", "tasks", ".write.lock"), {
+    await mkdir(join(root, ".opum/tasks", "tasks", ".write.lock"), {
       recursive: true,
     });
     await appendFile(
@@ -116,7 +121,7 @@ test("red: journal receipts exist for before-write, after-write-before-mark, and
 
     // Window B/C: crashed holder recorded applied operations before dying;
     // receipt lists them and the lock is reclaimed once only.
-    await mkdir(join(root, ".quest", "tasks", ".write.lock"), {
+    await mkdir(join(root, ".opum/tasks", "tasks", ".write.lock"), {
       recursive: true,
     });
     await rm(journalPath, { force: true });
@@ -217,7 +222,7 @@ test("red: A->B existing edge blocks B->A cycle swap without invalid persistence
     expect(result.items[0].kind).toBe("error");
     // No invalid persistence: T-2 on disk keeps zero dependencies.
     const raw = JSON.parse(
-      await readFile(join(root, ".quest", "tasks", "T-2.json"), "utf8"),
+      await readFile(join(root, ".opum/tasks", "tasks", "T-2.json"), "utf8"),
     );
     expect(raw.dependencies).toEqual([]);
     const linkSessionRows = [createTask("T-1", { title: "A" })];

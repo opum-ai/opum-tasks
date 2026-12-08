@@ -30,3 +30,14 @@ export async function resolveDataDirectory(
   ]);
   return classifyDataDirectory({ hasNew, hasLegacy });
 }
+
+/** Whether `root` carries either data directory. The write guard uses this to
+ * answer for the current directory cheaply, without resolving the whole Git
+ * worktree when nothing tracker-shaped is here. */
+export async function hasDataDirectory(root: string): Promise<boolean> {
+  const [hasNew, hasLegacy] = await Promise.all([
+    isDirectory(join(root, NEW_DATA_DIRECTORY)),
+    isDirectory(join(root, LEGACY_DATA_DIRECTORY)),
+  ]);
+  return hasNew || hasLegacy;
+}

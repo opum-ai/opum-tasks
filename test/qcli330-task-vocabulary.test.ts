@@ -64,7 +64,7 @@ async function workspace(): Promise<string> {
   return root;
 }
 
-const tomlPath = (root: string) => join(root, ".quest", "workspace.toml");
+const tomlPath = (root: string) => join(root, ".opum/tasks", "workspace.toml");
 
 async function writeToml(root: string, content: string) {
   await writeFile(tomlPath(root), content);
@@ -142,7 +142,7 @@ test("AC3: task create stores a case-only difference in the configured spelling"
 test("AC3: task edit refuses an out-of-set priority and leaves the record byte-identical", async () => {
   const root = await workspace();
   expect(create(root, "a", "--priority", "low").exitCode).toBe(0);
-  const record = join(root, ".quest", "tasks", "T-1.json");
+  const record = join(root, ".opum/tasks", "tasks", "T-1.json");
   const before = await readFile(record, "utf8");
   const refused = quest(root, [
     "task",
@@ -261,8 +261,8 @@ test("AC6: doctor reports each off-set value in every location, marks a case-onl
     root,
     `schemaVersion = 1\n\n[tasks]\ntypes = ["bug"]\npriorities = ${JSON.stringify(DEFAULT_PRIORITIES)}\n`,
   );
-  const active = join(root, ".quest", "tasks", "T-1.json");
-  const completed = join(root, ".quest", "completed", "T-2.json");
+  const active = join(root, ".opum/tasks", "tasks", "T-1.json");
+  const completed = join(root, ".opum/tasks", "completed", "T-2.json");
   const before = [
     await readFile(active, "utf8"),
     await readFile(completed, "utf8"),

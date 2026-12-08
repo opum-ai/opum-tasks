@@ -46,7 +46,7 @@ async function workspace() {
 /** Counted from the filesystem, so no assertion here rests on the CLI's own view. */
 function onDisk(root: string, location: string): number {
   try {
-    return readdirSync(join(root, ".quest", location)).filter((name) =>
+    return readdirSync(join(root, ".opum/tasks", location)).filter((name) =>
       name.endsWith(".json"),
     ).length;
   } catch {

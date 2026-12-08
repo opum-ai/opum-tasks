@@ -31,14 +31,24 @@ export function classifyDataDirectory(presence: {
   return presence.hasLegacy ? "legacy" : "none";
 }
 
-/** The directory to read for a classification (a write on `both` refuses). `legacy` and `none`
- * resolve to the legacy directory until the writers convert (OTSK-601): `none`
- * keeps today's behaviour for a workspace nothing has initialised. */
+/** The directory a command uses for a classification (a write on `both`
+ * refuses). `legacy` resolves to the legacy directory so a not-yet-migrated
+ * workspace keeps reading its records. `none` resolves to the NEW directory:
+ * OTSK-601's writers now create the new layout, so the very first write to an
+ * uninitialised workspace starts it correctly rather than creating `.quest`
+ * and then tripping the legacy-only write refusal on the next command. */
 export function activeDataDirectory(kind: DataDirectoryKind): string {
-  return kind === "new" || kind === "both"
-    ? NEW_DATA_DIRECTORY
-    : LEGACY_DATA_DIRECTORY;
+  return kind === "legacy" ? LEGACY_DATA_DIRECTORY : NEW_DATA_DIRECTORY;
 }
+
+/** Declared data directories, newest first, for callers that must inspect both
+ * without a resolved classification (a ref tree, a workspace-config lookup).
+ * The order is the preference {@link activeDataDirectory} applies. */
+export const DATA_DIRECTORIES = [NEW_DATA_DIRECTORY, LEGACY_DATA_DIRECTORY];
+
+/** The directory `init` creates on a workspace that has neither: the new
+ * layout (DEC-305 (11)). */
+export const INITIALIZATION_DATA_DIRECTORY = NEW_DATA_DIRECTORY;
 
 /** The one line a write command prints on a legacy-only directory, naming the
  * one command to run (DEC-317 Q3). Exit 6, error_type `drift`. */

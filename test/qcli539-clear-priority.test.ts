@@ -38,7 +38,7 @@ const edit = (root: string, ...args: string[]) =>
 
 async function stored(root: string): Promise<Record<string, unknown>> {
   return JSON.parse(
-    await readFile(join(root, ".quest", "tasks", "T-1.json"), "utf8"),
+    await readFile(join(root, ".opum/tasks", "tasks", "T-1.json"), "utf8"),
   );
 }
 

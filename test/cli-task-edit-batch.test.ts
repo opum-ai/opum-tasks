@@ -47,7 +47,7 @@ async function seedWorkspace(size: number): Promise<string> {
       const [root, countArg] = process.argv.slice(1);
       const count = Number(countArg);
       const { mkdir, writeFile } = await import("node:fs/promises");
-      const dir = root + "/.quest/tasks";
+      const dir = root + "/.opum/tasks/tasks";
       await mkdir(dir, { recursive: true });
       for (let i = 0; i < count; i++) {
         const t = createTask("T-" + (i + 1), { title: "Seed " + (i + 1) });
@@ -324,13 +324,17 @@ test("a batch edit reaches a completed or archived record and writes back to its
       "note on archived via batch",
     ]);
 
-    expect(existsSync(join(root, ".quest", "tasks", "T-2.json"))).toBe(false);
-    expect(existsSync(join(root, ".quest", "completed", "T-2.json"))).toBe(
+    expect(existsSync(join(root, ".opum/tasks", "tasks", "T-2.json"))).toBe(
+      false,
+    );
+    expect(existsSync(join(root, ".opum/tasks", "completed", "T-2.json"))).toBe(
       true,
     );
-    expect(existsSync(join(root, ".quest", "tasks", "T-3.json"))).toBe(false);
+    expect(existsSync(join(root, ".opum/tasks", "tasks", "T-3.json"))).toBe(
+      false,
+    );
     expect(
-      existsSync(join(root, ".quest", "archive", "tasks", "T-3.json")),
+      existsSync(join(root, ".opum/tasks", "archive", "tasks", "T-3.json")),
     ).toBe(true);
   } finally {
     await rm(root, { recursive: true, force: true });

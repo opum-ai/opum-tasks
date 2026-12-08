@@ -736,12 +736,12 @@ test("list sees completed tasks by default and archived tasks behind --include-a
           path: string;
         }
       ).path;
-    expect(await pathOf(activeId)).toBe(`.quest/tasks/${activeId}.json`);
+    expect(await pathOf(activeId)).toBe(`.opum/tasks/tasks/${activeId}.json`);
     expect(await pathOf(completedId)).toBe(
-      `.quest/completed/${completedId}.json`,
+      `.opum/tasks/completed/${completedId}.json`,
     );
     expect(await pathOf(archivedId)).toBe(
-      `.quest/archive/tasks/${archivedId}.json`,
+      `.opum/tasks/archive/tasks/${archivedId}.json`,
     );
 
     const ids = (result: { stdout: string }): string[] =>
@@ -773,12 +773,12 @@ test("list sees completed tasks by default and archived tasks behind --include-a
         task.path,
       ]),
     );
-    expect(pathsById.get(activeId)).toBe(`.quest/tasks/${activeId}.json`);
+    expect(pathsById.get(activeId)).toBe(`.opum/tasks/tasks/${activeId}.json`);
     expect(pathsById.get(completedId)).toBe(
-      `.quest/completed/${completedId}.json`,
+      `.opum/tasks/completed/${completedId}.json`,
     );
     expect(pathsById.get(archivedId)).toBe(
-      `.quest/archive/tasks/${archivedId}.json`,
+      `.opum/tasks/archive/tasks/${archivedId}.json`,
     );
   });
 });
@@ -1314,10 +1314,12 @@ test("status and on-disk location are independent: task edit --status <terminal>
     ]);
     expect(edited.exitCode).toBe(0);
     // Reached Done through edit: stays in tasks/, not relocated to completed/.
-    expect(existsSync(join(store, ".quest", "tasks", "T-1.json"))).toBe(true);
-    expect(existsSync(join(store, ".quest", "completed", "T-1.json"))).toBe(
-      false,
+    expect(existsSync(join(store, ".opum/tasks", "tasks", "T-1.json"))).toBe(
+      true,
     );
+    expect(
+      existsSync(join(store, ".opum/tasks", "completed", "T-1.json")),
+    ).toBe(false);
 
     await run(["task", "create", "Completed via complete", ...actor, "--json"]);
     await run([
@@ -1338,10 +1340,12 @@ test("status and on-disk location are independent: task edit --status <terminal>
     ]);
     expect(completed.exitCode).toBe(0);
     // Reached Done through complete: relocated to completed/.
-    expect(existsSync(join(store, ".quest", "completed", "T-2.json"))).toBe(
-      true,
+    expect(
+      existsSync(join(store, ".opum/tasks", "completed", "T-2.json")),
+    ).toBe(true);
+    expect(existsSync(join(store, ".opum/tasks", "tasks", "T-2.json"))).toBe(
+      false,
     );
-    expect(existsSync(join(store, ".quest", "tasks", "T-2.json"))).toBe(false);
 
     // Both are still Done, both still resolve identically to any caller,
     // regardless of which physical location holds their record.
@@ -1503,7 +1507,7 @@ test("a record parked at the retired paused literal is named by doctor and leave
     // `task pause` wrote, read back by a CLI whose default is "Paused".
     const path = join(
       process.env.OPUM_TASKS_TASK_STORE as string,
-      ".quest",
+      ".opum/tasks",
       "tasks",
       "T-1.json",
     );

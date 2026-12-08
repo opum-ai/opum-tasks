@@ -443,7 +443,7 @@ test("a refused answer releases the store lock, so the next write proceeds (QCLI
 
     // The lock directory is gone...
     await expect(
-      access(join(store, ".quest", "questions", ".write.lock")),
+      access(join(store, ".opum", "tasks", "questions", ".write.lock")),
     ).rejects.toMatchObject({ code: "ENOENT" });
     // ...and the next write succeeds, proving the store is not stuck.
     const next = await ask(run);
@@ -463,7 +463,7 @@ test("question records are newline-terminated like every other record (QCLI-445)
   try {
     await ask((argv) => runQuest(argv, false));
     const bytes = await readFile(
-      join(store, ".quest", "questions", "Q-1.json"),
+      join(store, ".opum", "tasks", "questions", "Q-1.json"),
     );
     expect(bytes.toString().endsWith("\n")).toBe(true);
   } finally {
@@ -562,7 +562,7 @@ test("concurrent asks cannot mint the same id; the loser reports a conflict (QCL
     );
     expect(new Set(ids).size).toBe(ids.length);
     // The store holds exactly the ids that succeeded.
-    const stored = (await readdir(join(store, ".quest", "questions")))
+    const stored = (await readdir(join(store, ".opum", "tasks", "questions")))
       .filter((name) => name.endsWith(".json"))
       .map((name) => name.slice(0, -".json".length))
       .sort();
