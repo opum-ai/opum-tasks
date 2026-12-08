@@ -89,11 +89,11 @@ project into one that has adopted Quest without losing data and without an
 unrecoverable half-migrated state? For the contract-side view of where this
 procedure sits in Quest's own proposed delivery sequence, see `QCLI-2.8`'s
 [component contracts and delivery
-graph](quest-cli-component-contracts-and-delivery-graph.md#proposed-component-delivery-graph-dormant),
+graph](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-component-contracts-and-delivery-graph.md#proposed-component-delivery-graph-dormant),
 Phase 4 ("Backlog migration") — an informational cross-reference only; this
 playbook is not one of that document's synthesis inputs (per the [research
 program
-Spec](../specs/quest-cli-pre-implementation-research-program.md)'s dependency
+Spec](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/specs/quest-cli-pre-implementation-research-program.md)'s dependency
 table) and this note adds no dependency in either direction.
 
 This document is:
@@ -118,7 +118,7 @@ This document is **not**:
   project could paste and run end to end as a migration tool;
 - a claim that Quest exists as installable software — `@opum-ai/quest` is
   unpublished (per the [research source
-  register](quest-cli-research-source-register.md#quest-cli-repository-and-npm-package-identity-owner-decision-2026-08-04)'s
+  register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-research-source-register.md#quest-cli-repository-and-npm-package-identity-owner-decision-2026-08-04)'s
   "quest-cli repository and npm package identity" slice) and this task
   authorizes no scaffolding toward that. Every step below that names an
   action "Quest" takes describes a requirement Quest's eventual migration
@@ -408,7 +408,7 @@ Step 3 above so a project sees them before consenting to apply):
   as evidence of what `browser` serves, but... not treated as a citable
   public contract") — the same self-imposed-rather-than-register-derived
   pattern `QCLI-2.8`'s own [residual-gap
-  note](quest-cli-component-contracts-and-delivery-graph.md#reconciliation-across-the-ten-dependencies)
+  note](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-component-contracts-and-delivery-graph.md#reconciliation-across-the-ten-dependencies)
   identifies for a different evidence class (process-level responses).
   Every read step above uses only the CLI and on-disk artifacts;
   `browser`'s HTTP API is never a migration evidence source.

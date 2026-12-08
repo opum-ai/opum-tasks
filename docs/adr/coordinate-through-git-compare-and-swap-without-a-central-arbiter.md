@@ -22,7 +22,7 @@ does not make a new one.
 Settled by `QCLI-2.6`, recorded in the
 [Git, filesystem, and concurrency threat model](../reference/quest-cli-git-filesystem-and-concurrency-threat-model.md)
 under "Topology and trust model", and carried into contracts 2 and 4 of the
-[component contracts and delivery graph](../reference/quest-cli-component-contracts-and-delivery-graph.md).
+[component contracts and delivery graph](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-component-contracts-and-delivery-graph.md).
 
 ## Context
 
@@ -69,7 +69,7 @@ Concretely:
 Deliberately **not** decided here: the locking primitive used for purely local,
 within-clone serialisation, and the merge or rebase strategy applied to authored records.
 Both remain open in the
-[open component decisions register](../reference/quest-cli-open-component-decisions.md).
+[open component decisions register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-open-component-decisions.md).
 
 ## Consequences
 

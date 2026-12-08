@@ -11,5 +11,4 @@
 - [Ratify the Quest CLI result contract: envelope, exit codes, not-found, and anomaly](ratify-the-quest-cli-result-contract-envelope-exit-codes-not-found-and-anomaly.md)
 - [Require atomic idempotent operation-owned mutations](require-atomic-idempotent-operation-owned-mutations.md)
 - [Treat Git-tracked authored records as the sole authority](treat-git-tracked-authored-records-as-the-sole-authority.md)
-- [Use quest-cli for the Quest package and command](use-quest-cli-for-the-quest-package-and-command.md)
 <!-- lore:index:end -->

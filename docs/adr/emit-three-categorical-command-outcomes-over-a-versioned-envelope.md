@@ -18,11 +18,11 @@ timestamp: 2026-08-05T11:44:34.843Z
 
 Accepted as to the **shape** of the contract. The literal envelope keys, the exit-code
 table, and the not-found signal convention remain open and are tracked in the
-[open component decisions register](../reference/quest-cli-open-component-decisions.md).
+[open component decisions register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-open-component-decisions.md).
 
 This record promotes a decision the research campaign already settled; it does not make a
 new one. Settled by `QCLI-2.3`, `QCLI-2.7`, and `QCLI-2.8`, recorded as contract 3 of the
-[component contracts and delivery graph](../reference/quest-cli-component-contracts-and-delivery-graph.md)
+[component contracts and delivery graph](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-component-contracts-and-delivery-graph.md)
 and as line 24 of the [component charter](../reference/quest-cli-component-charter.md).
 
 ## Context

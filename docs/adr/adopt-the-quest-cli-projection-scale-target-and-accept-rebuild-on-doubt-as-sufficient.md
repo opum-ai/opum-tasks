@@ -18,18 +18,18 @@ timestamp: 2026-08-05T22:53:44.432Z
 
 Accepted. This record ratifies the component owner's ruling in a live session on
 2026-08-05, captured in the
-[Ratify the Quest CLI Phase 1 component decisions Story](../stories/ratify-the-quest-cli-phase-1-component-decisions.md).
+[Ratify the Quest CLI Phase 1 component decisions Story](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/stories/ratify-the-quest-cli-phase-1-component-decisions.md).
 
 Unlike this bundle's other ADRs, which each promote a decision the completed research
 campaign already settled, this record ratifies a decision made *after* that campaign
-closed. [`QCLI-20`'s scale target proposal](../reference/quest-cli-scale-target-proposal.md)
+closed. [`QCLI-20`'s scale target proposal](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-scale-target-proposal.md)
 did the reasoning and proposed design points, a rebuild time budget, and a
 rebuild-on-doubt conclusion for owner ruling — but that document is explicit that it
 "proposes; it does not decide," created no ADR, and chose no storage or index engine.
 This document performs the acceptance act; the reasoning it accepts is `QCLI-20`'s own,
 restated here rather than reconstructed.
 
-Register entry [D5](../reference/quest-cli-open-component-decisions.md) is closed by
+Register entry [D5](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-open-component-decisions.md) is closed by
 this ADR. Reconciling the open component decisions register's own table row, the
 component contracts and delivery graph, and the delivery roadmap's Phase 1 exit-criteria
 table against this ADR is a separate task (`QCLI-28`) and is not performed here.
@@ -40,7 +40,7 @@ The [architecture Spec](../specs/quest-cli-architecture.md) left an open questio
 the projection port need transactional semantics, or is rebuild-on-doubt sufficient? That
 question "cannot be settled before the scale target (D5)" — and D5 itself had no target,
 only a placeholder in the
-[open component decisions register](../reference/quest-cli-open-component-decisions.md)
+[open component decisions register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-open-component-decisions.md)
 blocking Phase 3 storage and index design.
 
 `QCLI-20` supplied that missing target: a reasoned record count, event count, enrolled-
@@ -50,7 +50,7 @@ enrollment, a non-hosted first release), plus a rebuild time budget for the docu
 forced-full-rebuild escape hatch (`FR-PROJ-5`, `BB-08`). It also reasoned from that target
 to a conclusion about the transactional-semantics question, and separately explained why
 it chose no storage or index engine at that time: D2 had not yet been ruled, and the
-[research programme Spec](../specs/quest-cli-pre-implementation-research-program.md)
+[research programme Spec](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/specs/quest-cli-pre-implementation-research-program.md)
 prohibits "freezing runtime... packaging, supported-platform, or integration choices
 whose required Lore evidence is unfinished" — a concrete engine choice is exactly such a
 freeze, because it is made in the vocabulary of a runtime that this component has not yet

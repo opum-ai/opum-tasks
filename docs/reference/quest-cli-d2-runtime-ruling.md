@@ -42,7 +42,7 @@ The owner's live ruling on 2026-08-09 is the provenance, in the same shape as
 `QCLI-27`'s D1 and D3 rulings.
 
 The comparison the ruling was made against is the
-[D2 runtime proposal](quest-cli-d2-runtime-proposal.md) (`QCLI-58`), which
+[D2 runtime proposal](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-d2-runtime-proposal.md) (`QCLI-58`), which
 deliberately scored, ranked, and recommended nothing, and stated only what is
 true of each candidate. That document proposed; this one decides.
 

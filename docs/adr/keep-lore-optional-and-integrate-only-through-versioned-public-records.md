@@ -20,9 +20,9 @@ Accepted. This record promotes a decision the research campaign already settled;
 does not make a new one.
 
 Settled by `QCLI-2.7` and `QCLI-2.4`, recorded in the
-[Lore dependency and adapter contract evidence](../reference/quest-cli-lore-dependency-and-adapter-contract-evidence.md),
+[Lore dependency and adapter contract evidence](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-lore-dependency-and-adapter-contract-evidence.md),
 as contract 7 of the
-[component contracts and delivery graph](../reference/quest-cli-component-contracts-and-delivery-graph.md),
+[component contracts and delivery graph](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-component-contracts-and-delivery-graph.md),
 and in the [component charter](../reference/quest-cli-component-charter.md) under
 "Sources of truth".
 
@@ -83,7 +83,7 @@ override, and the probe sequence; whether Lore's write path accepts a JSON-flagg
 or edit response; and whether the coupling convention reuses the literal `doc:` label
 format. Assuming that last one is free reuse is itself a finding, not a given. All three
 are tracked in the
-[open component decisions register](../reference/quest-cli-open-component-decisions.md).
+[open component decisions register](https://github.com/opum-ai/quest-cli/blob/d05ced37fe94337f38a9d4f36d5f4b940c1d9c15/docs/reference/quest-cli-open-component-decisions.md).
 
 ## Consequences
 

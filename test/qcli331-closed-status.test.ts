@@ -483,16 +483,20 @@ test("a record without a resolution still parses and round-trips byte-stable", a
   edit(root, "T-1", "In Progress");
   expect(quest(root, ["task", "complete", "T-1", ...ACTOR]).exitCode).toBe(0);
   const fixtures = [readFileSync(recordPath(root, "completed", "T-1"), "utf8")];
-  // AC3 names these records; read-only here, never written.
-  const quest_ = new URL("../.quest/", import.meta.url).pathname;
+  // AC3 names these records; read-only here, never written. The import move
+  // set keeps them in the archive, so the exact frozen bytes are a fixture
+  // (DEC-322 (iii)).
+  const frozen = JSON.parse(
+    readFileSync(
+      new URL("./fixtures/qcli331-stay-behind-records.json", import.meta.url),
+      "utf8",
+    ),
+  ) as { id: string; path: string; raw: string }[];
   for (const id of ["QCLI-259", "QCLI-97", "QCLI-200", "QCLI-201"]) {
-    const location = ["tasks", "completed", "archive/tasks"].find((where) =>
-      existsSync(join(quest_, where, `${id}.json`)),
-    );
-    expect(location, id).toBeDefined();
-    fixtures.push(
-      readFileSync(join(quest_, location as string, `${id}.json`), "utf8"),
-    );
+    const entry = frozen.find((candidate) => candidate.id === id);
+    expect(entry, id).toBeDefined();
+    if (entry === undefined) throw new Error(`no frozen fixture for ${id}`);
+    fixtures.push(entry.raw);
   }
   // Positive control: all five were actually read.
   expect(fixtures.length).toBe(5);
