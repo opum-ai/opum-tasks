@@ -13,7 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import {
   applyQuestAgentInstructions,
   checkQuestAgentInstructions,
@@ -21,6 +21,7 @@ import {
 import {
   migrateDataDirectory,
   rewriteManagedBlock,
+  rewriteSchemaPathValue,
   rewriteSchemaPaths,
 } from "../src/application/migration/data-directory-migrate.ts";
 import { runQuest } from "../src/cli/main.ts";
@@ -43,15 +44,30 @@ afterEach(async () => {
 const BLOCK_TEXT =
   "hand-written .quest/ mention\n<!-- quest:agent-instructions:begin -->\nDrive state through `quest`, never by editing `.quest/` by hand.\n<!-- quest:agent-instructions:end -->\nanother .quest/ mention outside the block\n";
 /** A `$schema` value with Windows separators, JSON-escaped as a JSON string
- * holds them, and the same bytes re-encoded as latin-1 would be destroyed. */
+ * holds them: the path maths must see the decoded value, not the escapes. */
 const WINDOWS_SCHEMA =
   '{"$schema":"..\\\\..\\\\.quest\\\\schemas\\\\task.json","id":"W-1"}\n';
+/** Bytes that are not UTF-8 at all, carrying a `$schema` a decoder would
+ * happily rewrite and re-encode into something else. */
 const NOT_UTF8 = Buffer.from(
   '{"$schema":"../../.quest/schemas/task.json","t":"caf\xe9"}\n',
   "latin1",
 );
 const TASK =
   '{"$schema":"../../.quest/schemas/task.json","id":"T-1","title":"mentions .quest/ in a title"}\n';
+/** The file that TASK's `$schema` points at moves with the directory, so after
+ * the move the value is the MINIMAL relative path to the same file: from
+ * `.opum/tasks/tasks/` the sibling `schemas/` is one level up. (The leader's
+ * worked example wrote `../../../.opum/tasks/schemas/task.json`, which resolves
+ * to the same file but is not what `path.relative` returns; the invariant is
+ * the resolved file, and it is asserted directly below.) */
+const TASK_SCHEMA_AFTER = '"$schema":"../schemas/task.json"';
+/** A synthetic workspace for the pure rewrite functions. */
+const SYNTHETIC = {
+  root: "/repo",
+  from: "/repo/.quest/tasks",
+  to: "/repo/.opum/tasks/tasks",
+} as const;
 
 function git(root: string, args: readonly string[]) {
   const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
@@ -190,7 +206,7 @@ test("a real run moves the directory and rewrites ONLY $schema paths and the man
   expect(await exists(join(root, ".quest"))).toBe(false);
   const task = await readFile(join(root, ".opum/tasks/tasks/T-1.json"), "utf8");
   // The $schema value moved; the same text in a title did not.
-  expect(task).toContain('"$schema":"../../.opum/tasks/schemas/task.json"');
+  expect(task).toContain(TASK_SCHEMA_AFTER);
   expect(task).toContain("mentions .quest/ in a title");
   const claude = await readFile(join(root, "CLAUDE.md"), "utf8");
   expect(claude).toContain("never by editing `.opum/tasks/` by hand.");
@@ -306,7 +322,7 @@ test("outside a git worktree the move is a plain rename and nothing is staged", 
   expect(await exists(join(root, ".quest"))).toBe(false);
   expect(
     await readFile(join(root, ".opum/tasks/tasks/T-1.json"), "utf8"),
-  ).toContain(".opum/tasks/schemas");
+  ).toContain(TASK_SCHEMA_AFTER);
 });
 
 test("every instruction file migrate rewrites is covered, not just CLAUDE.md", async () => {
@@ -397,34 +413,130 @@ test("a gitignored .quest still moves: plain rename, and the new directory is st
   expect(await exists(join(root, ".quest"))).toBe(false);
   expect(
     await readFile(join(root, ".opum/tasks/tasks/T-1.json"), "utf8"),
-  ).toContain(".opum/tasks/schemas");
+  ).toContain(TASK_SCHEMA_AFTER);
   expect(git(root, ["status", "--porcelain"])).toContain(
     "A  .opum/tasks/tasks/T-1.json",
   );
 });
 
-test("the rewrite functions touch only $schema values and the managed block", () => {
+test("a move that fails after the rewrites is undone, so the workspace is byte-identical and a re-run completes", async () => {
+  const root = await legacyRepo();
+  // A read-only `.opum` makes both the `git mv` and the plain-rename fallback
+  // fail, which is the window the rewrites used to survive into.
+  await mkdir(join(root, ".opum"));
+  await chmod(join(root, ".opum"), 0o555);
+  const before = await snapshot(root);
+  const failed = await migrate(root);
+  expect(failed.exitCode).not.toBe(0);
+  // The RENAME is what failed, not a write: the message names it, so this test
+  // cannot pass vacuously by breaking the writes instead.
+  expect(JSON.parse(failed.stderr).error_type).toBe("denied");
+  expect(JSON.parse(failed.stderr).message).toContain("rename");
+  expect(await snapshot(root)).toBe(before);
+  expect(git(root, ["status", "--porcelain"])).toBe("");
+  expect(await exists(join(root, ".quest"))).toBe(true);
+  await chmod(join(root, ".opum"), 0o755);
+  expect((await migrate(root)).exitCode).toBe(0);
+  expect(await exists(join(root, ".quest"))).toBe(false);
   expect(
-    rewriteSchemaPaths('{"$schema":"../.quest/x.json","t":".quest/y"}'),
-  ).toBe('{"$schema":"../.opum/tasks/x.json","t":".quest/y"}');
+    await readFile(join(root, ".opum/tasks/tasks/T-1.json"), "utf8"),
+  ).toContain(TASK_SCHEMA_AFTER);
+});
+
+test("a staging failure after a successful move says so, keeps the move, and exits 6", async () => {
+  // `.opum/` ignored makes `git add` refuse the moved paths. The move itself
+  // still succeeds, so the honest answer is "moved and rewritten, staging
+  // failed" with the git command, not a rollback of correct work.
+  const root = await legacyRepo({ gitignore: ".opum/\n" });
+  const result = await migrate(root);
+  expect(result.exitCode).toBe(6);
+  const error = JSON.parse(result.stderr);
+  expect(error.error_type).toBe("drift");
+  expect(error.message).toContain("staging them failed");
+  expect(error.message).toContain("git add -A --");
+  expect(await exists(join(root, ".quest"))).toBe(false);
+  expect(
+    await readFile(join(root, ".opum/tasks/tasks/T-1.json"), "utf8"),
+  ).toContain(TASK_SCHEMA_AFTER);
+});
+
+test("the rewrite functions touch only $schema values and the managed block", () => {
+  // `../../` from `.quest/tasks/` reaches the workspace root, so this names
+  // `.quest/x.json`; the moved file reaches the same file one level up.
   expect(
     rewriteSchemaPaths(
-      "# yaml-language-server: $schema=../.quest/s.json\nbody .quest/",
+      '{"$schema":"../../.quest/x.json","t":".quest/y"}',
+      SYNTHETIC,
     ),
-  ).toBe("# yaml-language-server: $schema=../.opum/tasks/s.json\nbody .quest/");
+  ).toBe('{"$schema":"../x.json","t":".quest/y"}');
+  expect(
+    rewriteSchemaPaths(
+      "# yaml-language-server: $schema=../../.quest/s.json\nbody .quest/",
+      SYNTHETIC,
+    ),
+  ).toBe("# yaml-language-server: $schema=../s.json\nbody .quest/");
   expect(rewriteManagedBlock(BLOCK_TEXT)).toContain("`.opum/tasks/` by hand");
   expect(rewriteManagedBlock("no markers .quest/")).toBe("no markers .quest/");
 });
 
-test("a $schema value with Windows separators is rewritten and keeps its own separator", () => {
-  expect(rewriteSchemaPaths(WINDOWS_SCHEMA)).toBe(
-    `${String.raw`{"$schema":"..\\..\\.opum/tasks\\schemas\\task.json","id":"W-1"}`}\n`,
+test("a rewritten value resolves to the file the old value resolved to, never to a shifted one", () => {
+  // The leader's worked case: `.quest/tasks/T-1.json` naming
+  // `../../.quest/schemas/task.json` resolves to <root>/.quest/schemas/task.json;
+  // after the move the same file is <root>/.opum/tasks/schemas/task.json, and
+  // the value written into `.opum/tasks/tasks/` must resolve there.
+  const before = posix.resolve(
+    SYNTHETIC.from,
+    "../../.quest/schemas/task.json",
+  );
+  expect(before).toBe("/repo/.quest/schemas/task.json");
+  const next = rewriteSchemaPathValue(
+    "../../.quest/schemas/task.json",
+    SYNTHETIC,
+  );
+  expect(next).toBe("../schemas/task.json");
+  expect(posix.resolve(SYNTHETIC.to, next)).toBe(
+    "/repo/.opum/tasks/schemas/task.json",
+  );
+  // A relative value that never mentioned .quest/ still shifts by one level.
+  expect(rewriteSchemaPathValue("../../schemas/task.json", SYNTHETIC)).toBe(
+    "../../../schemas/task.json",
+  );
+  // A URL is not a path and is left alone, even when it says .quest/.
+  expect(
+    rewriteSchemaPathValue(
+      "https://example.test/.quest/schema.json",
+      SYNTHETIC,
+    ),
+  ).toBe("https://example.test/.quest/schema.json");
+  // An absolute path under the legacy directory maps directly and stays
+  // absolute; one outside it is untouched.
+  expect(
+    rewriteSchemaPathValue("/repo/.quest/schemas/task.json", SYNTHETIC),
+  ).toBe("/repo/.opum/tasks/schemas/task.json");
+  expect(rewriteSchemaPathValue("/opt/schemas/task.json", SYNTHETIC)).toBe(
+    "/opt/schemas/task.json",
+  );
+});
+
+test("a $schema value with Windows separators is recomputed and keeps its own separator", () => {
+  expect(rewriteSchemaPaths(WINDOWS_SCHEMA, SYNTHETIC)).toBe(
+    `${String.raw`{"$schema":"..\\schemas\\task.json","id":"W-1"}`}\n`,
   );
   expect(
     rewriteSchemaPaths(
       String.raw`# yaml-language-server: $schema=..\.quest\s.json`,
+      SYNTHETIC,
     ),
-  ).toBe(String.raw`# yaml-language-server: $schema=..\.opum/tasks\s.json`);
+  ).toBe(String.raw`# yaml-language-server: $schema=..\.quest\s.json`);
+  // `../.quest/s.json` really names `.quest/.quest/s.json`, so it is left as it
+  // is: the resolved file did not move. Substitution would have "fixed" it into
+  // a path that no longer resolves.
+  expect(
+    rewriteSchemaPaths(
+      String.raw`# yaml-language-server: $schema=..\..\.quest\s.json`,
+      SYNTHETIC,
+    ),
+  ).toBe(String.raw`# yaml-language-server: $schema=..\s.json`);
 });
 
 test("every managed block in a file is rewritten, not only the first", () => {

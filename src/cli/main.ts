@@ -150,6 +150,7 @@ import { initGate, nonInteractiveInitNotice } from "./init-gate.ts";
 import {
   leftoverSkillLines,
   MigrationConflict,
+  MigrationStagingFailure,
   migrateDataDirectory,
 } from "../application/migration/data-directory-migrate.ts";
 import { migrationSmokeResult } from "./migration-smoke.ts";
@@ -2325,6 +2326,10 @@ async function runQuestInvocation(
       } catch (error) {
         if (error instanceof MigrationConflict)
           return failure("conflict", error.message);
+        // Exit 6: the workspace moved and was rewritten, and only the index is
+        // behind. A retry reports already-migrated and never repairs it.
+        if (error instanceof MigrationStagingFailure)
+          return failure("drift", error.message);
         throw error;
       }
     }
