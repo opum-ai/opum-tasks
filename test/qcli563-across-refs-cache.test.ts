@@ -34,18 +34,18 @@ import type {
 
 /**
  * QCLI-563: `quest task list --across-refs` caches each ref's RAW record files
- * under the clone's git common dir, keyed by that ref's `.quest` tree hash
- * (`git rev-parse <sha>:.quest`), and re-runs the dot-file filter, `JSON.parse`,
+ * under the clone's git common dir, keyed by that ref's `.opum/tasks` tree hash
+ * (`git rev-parse <sha>:.opum/tasks`), and re-runs the dot-file filter, `JSON.parse`,
  * `taskState` and the duplicate-id check on every read.
  *
  * Pinned here:
  *   - a second call with unchanged refs reads NO record (AC4), counted through
  *     the injected port, never by timing;
  *   - a changed ref re-reads ONLY that ref;
- *   - two refs whose commits differ but whose `.quest` tree is identical share
+ *   - two refs whose commits differ but whose `.opum/tasks` tree is identical share
  *     one read, which is what makes the key the TREE and not the ref or sha;
  *   - a corrupt, truncated or no-longer-valid entry falls back to a fresh read;
- *   - an UNREADABLE ref is never cached, and a no-`.quest` ref is cached as its
+ *   - an UNREADABLE ref is never cached, and a no-`.opum/tasks` ref is cached as its
  *     own `root-<sha>` state;
  *   - the cache is bounded (newest N by mtime), a hit touches, and a failed
  *     write leaves no temp file.
@@ -161,7 +161,7 @@ interface Fixture {
   readonly featureSha: string;
   readonly brokenSha: string;
   readonly noQuestSha: string;
-  /** dev plus a NON-selected file (`.quest/tasks/.journal`) beside the records. */
+  /** dev plus a NON-selected file (`.opum/tasks/tasks/.journal`) beside the records. */
   readonly extrasSha: string;
 }
 
@@ -174,34 +174,34 @@ async function createFixture(): Promise<Fixture> {
     quest(root, ["init", "--name", "Q563", "--task-id-prefix", "T", "--json"])
       .exitCode,
   ).toBe(0);
-  await mkdir(join(root, ".quest", "tasks"), { recursive: true });
+  await mkdir(join(root, ".opum/tasks", "tasks"), { recursive: true });
   await writeFile(
-    join(root, ".quest", "tasks", "T-1.json"),
+    join(root, ".opum/tasks", "tasks", "T-1.json"),
     taskRecord("T-1", "on dev"),
   );
   await writeFile(
-    join(root, ".quest", "tasks", "T-2.json"),
+    join(root, ".opum/tasks", "tasks", "T-2.json"),
     taskRecord("T-2", "also on dev", "In Progress"),
   );
   await writeFile(
-    join(root, ".quest", "tasks", "T-10.json"),
+    join(root, ".opum/tasks", "tasks", "T-10.json"),
     gateRecord("T-10", "a gated task"),
   );
   git(root, "add", "-A");
   git(root, "commit", "-qm", "dev records");
   const devSha = git(root, "rev-parse", "refs/heads/dev");
 
-  // Distinct commit, identical `.quest` tree.
+  // Distinct commit, identical `.opum/tasks` tree.
   git(root, "checkout", "-q", "-b", "copy", "dev");
-  await writeFile(join(root, "outside.txt"), "a change outside .quest\n");
+  await writeFile(join(root, "outside.txt"), "a change outside .opum/tasks\n");
   git(root, "add", "outside.txt");
-  git(root, "commit", "-qm", "outside .quest only");
+  git(root, "commit", "-qm", "outside .opum/tasks only");
   const copySha = git(root, "rev-parse", "refs/heads/copy");
   git(root, "checkout", "-q", "dev");
 
   git(root, "checkout", "-q", "-b", "feature", "dev");
   await writeFile(
-    join(root, ".quest", "tasks", "T-3.json"),
+    join(root, ".opum/tasks", "tasks", "T-3.json"),
     taskRecord("T-3", "only on feature"),
   );
   git(root, "add", "-A");
@@ -211,7 +211,7 @@ async function createFixture(): Promise<Fixture> {
 
   git(root, "checkout", "-q", "-b", "broken", "dev");
   await writeFile(
-    join(root, ".quest", "tasks", "T-4.json"),
+    join(root, ".opum/tasks", "tasks", "T-4.json"),
     "{ not valid json",
   );
   git(root, "add", "-A");
@@ -220,15 +220,18 @@ async function createFixture(): Promise<Fixture> {
   git(root, "checkout", "-q", "dev");
 
   git(root, "checkout", "-q", "-b", "noquest", "dev");
-  git(root, "rm", "-rq", ".quest");
-  git(root, "commit", "-qm", "no .quest at all");
+  git(root, "rm", "-rq", ".opum/tasks");
+  git(root, "commit", "-qm", "no .opum/tasks at all");
   const noQuestSha = git(root, "rev-parse", "refs/heads/noquest");
   git(root, "checkout", "-q", "dev");
 
   // A NON-selected file beside the records: dot-prefixed operational metadata,
   // which the writer lists but does not read (S3).
   git(root, "checkout", "-q", "-b", "extras", "dev");
-  await writeFile(join(root, ".quest", "tasks", ".journal"), "journal line\n");
+  await writeFile(
+    join(root, ".opum/tasks", "tasks", ".journal"),
+    "journal line\n",
+  );
   git(root, "add", "-A");
   git(root, "commit", "-qm", "a journal beside the records");
   const extrasSha = git(root, "rev-parse", "refs/heads/extras");
@@ -368,11 +371,11 @@ test("a second call with unchanged refs reads NO record (AC4)", async () => {
   ]);
 });
 
-test("the cache key is the .quest TREE, not the ref or its sha", async () => {
+test("the cache key is the .opum/tasks TREE, not the ref or its sha", async () => {
   await clearCache(fixture.root);
   expect(fixture.devSha).not.toBe(fixture.copySha);
-  expect(git(fixture.root, "rev-parse", "refs/heads/dev:.quest")).toBe(
-    git(fixture.root, "rev-parse", "refs/heads/copy:.quest"),
+  expect(git(fixture.root, "rev-parse", "refs/heads/dev:.opum/tasks")).toBe(
+    git(fixture.root, "rev-parse", "refs/heads/copy:.opum/tasks"),
   );
   const { entries } = await viewWith(fixture.root, [
     "refs/heads/dev",
@@ -391,16 +394,16 @@ test("a changed ref re-reads ONLY that ref, and shows the edit (F7/F8)", async (
     git(root, "init", "-q", "-b", "dev", ".");
     git(root, "config", "user.email", "t@example.invalid");
     git(root, "config", "user.name", "T");
-    await mkdir(join(root, ".quest", "tasks"), { recursive: true });
+    await mkdir(join(root, ".opum/tasks", "tasks"), { recursive: true });
     await writeFile(
-      join(root, ".quest", "tasks", "T-1.json"),
+      join(root, ".opum/tasks", "tasks", "T-1.json"),
       taskRecord("T-1", "original title"),
     );
     git(root, "add", "-A");
     git(root, "commit", "-qm", "dev");
     git(root, "checkout", "-q", "-b", "feature", "dev");
     await writeFile(
-      join(root, ".quest", "tasks", "T-2.json"),
+      join(root, ".opum/tasks", "tasks", "T-2.json"),
       taskRecord("T-2", "on feature"),
     );
     git(root, "add", "-A");
@@ -411,7 +414,7 @@ test("a changed ref re-reads ONLY that ref, and shows the edit (F7/F8)", async (
     await viewWith(root, ["refs/heads/dev", "refs/heads/feature"]);
 
     await writeFile(
-      join(root, ".quest", "tasks", "T-1.json"),
+      join(root, ".opum/tasks", "tasks", "T-1.json"),
       taskRecord("T-1", "edited on dev"),
     );
     git(root, "add", "-A");
@@ -454,7 +457,7 @@ test("a realistic gated record survives warm == cold, identity included (F6/R2-7
 
   // The cache holds RAW text (with the gate event stream), not parsed records:
   // the manifest names the blob, and the blob file holds the text.
-  const key = git(fixture.root, "rev-parse", "refs/heads/feature:.quest");
+  const key = git(fixture.root, "rev-parse", "refs/heads/feature:.opum/tasks");
   const manifest = JSON.parse(
     await readFile(
       join(cacheDirectory(fixture.root), "manifests", `${key}.json`),
@@ -462,7 +465,7 @@ test("a realistic gated record survives warm == cold, identity included (F6/R2-7
     ),
   ) as { entries: { path: string; blob: string | null }[] };
   const gated = manifest.entries.find(
-    (entry) => entry.path === ".quest/tasks/T-10.json",
+    (entry) => entry.path === ".opum/tasks/tasks/T-10.json",
   );
   expect(gated?.blob).toMatch(/^[0-9a-f]{40}$/u);
   const blob = await readFile(
@@ -476,7 +479,7 @@ test("a corrupt cache entry falls back to a normal read, never fails", async () 
   await clearCache(fixture.root);
   const refs = ["refs/heads/feature"];
   const first = await viewWith(fixture.root, refs);
-  const key = git(fixture.root, "rev-parse", "refs/heads/feature:.quest");
+  const key = git(fixture.root, "rev-parse", "refs/heads/feature:.opum/tasks");
   const entryPath = join(
     cacheDirectory(fixture.root),
     "manifests",
@@ -501,11 +504,11 @@ test("a corrupt cache entry falls back to a normal read, never fails", async () 
 
 test("a well-formed document whose record fails taskState reads fresh (F9)", async () => {
   await clearCache(fixture.root);
-  const key = git(fixture.root, "rev-parse", "refs/heads/feature:.quest");
+  const key = git(fixture.root, "rev-parse", "refs/heads/feature:.opum/tasks");
   await writeCacheDocument(fixture.root, key, {
     tasks: [
       {
-        path: ".quest/tasks/T-3.json",
+        path: ".opum/tasks/tasks/T-3.json",
         // Valid JSON, but not a task record: taskState must reject it.
         text: JSON.stringify({ id: "T-3" }),
       },
@@ -522,12 +525,12 @@ test("a well-formed document whose record fails taskState reads fresh (F9)", asy
 
 test("a document missing a location is a cache miss", async () => {
   await clearCache(fixture.root);
-  const key = git(fixture.root, "rev-parse", "refs/heads/feature:.quest");
+  const key = git(fixture.root, "rev-parse", "refs/heads/feature:.opum/tasks");
   // Only `tasks` present: `completed` and `archive/tasks` are absent.
   await writeCacheDocument(fixture.root, key, {
     tasks: [
       {
-        path: ".quest/tasks/T-3.json",
+        path: ".opum/tasks/tasks/T-3.json",
         text: taskRecord("T-3", "from a truncated cache"),
       },
     ],
@@ -539,12 +542,12 @@ test("a document missing a location is a cache miss", async () => {
 
 test("a cached path the writer did not read is a MISS for a wider filter (R2-2)", async () => {
   await clearCache(fixture.root);
-  const key = git(fixture.root, "rev-parse", "refs/heads/feature:.quest");
+  const key = git(fixture.root, "rev-parse", "refs/heads/feature:.opum/tasks");
   // The entry lists the path but stores `text: null`: the writing build's filter
   // did not read it. A reader that selects it must re-read, never be served a
   // shorter record set.
   await writeCacheDocument(fixture.root, key, {
-    tasks: [{ path: ".quest/tasks/T-3.json", text: null }],
+    tasks: [{ path: ".opum/tasks/tasks/T-3.json", text: null }],
     completed: [],
     "archive/tasks": [],
   });
@@ -555,16 +558,16 @@ test("a cached path the writer did not read is a MISS for a wider filter (R2-2)"
 
 test("the dot-file filter is re-run on every read (a cached journal is ignored)", async () => {
   await clearCache(fixture.root);
-  const key = git(fixture.root, "rev-parse", "refs/heads/feature:.quest");
+  const key = git(fixture.root, "rev-parse", "refs/heads/feature:.opum/tasks");
   await writeCacheDocument(fixture.root, key, {
     tasks: [
       {
-        path: ".quest/tasks/T-3.json",
+        path: ".opum/tasks/tasks/T-3.json",
         text: taskRecord("T-3", "from cache"),
       },
       // Operational metadata beside the records: a writer stores it with
       // `text: null`; the reader's filter must skip it, whatever it holds.
-      { path: ".quest/tasks/.journal", text: null },
+      { path: ".opum/tasks/tasks/.journal", text: null },
     ],
     completed: [],
     "archive/tasks": [],
@@ -577,7 +580,7 @@ test("the dot-file filter is re-run on every read (a cached journal is ignored)"
 
 test("an UNREADABLE ref is never cached as empty, and stays unreadable", async () => {
   await clearCache(fixture.root);
-  const key = git(fixture.root, "rev-parse", "refs/heads/broken:.quest");
+  const key = git(fixture.root, "rev-parse", "refs/heads/broken:.opum/tasks");
   const entryPath = join(
     cacheDirectory(fixture.root),
     "manifests",
@@ -615,7 +618,7 @@ test("an UNREADABLE ref is never cached as empty, and stays unreadable", async (
   ]);
 });
 
-test("a ref with NO .quest tree is cached as its own distinct state", async () => {
+test("a ref with NO .opum/tasks tree is cached as its own distinct state", async () => {
   await clearCache(fixture.root);
   const key = await acrossRefsRefKey(
     new LocalGitPort(),
@@ -645,7 +648,7 @@ test("a non-selected file is written with text: null (S3)", async () => {
   expect(entriesById(entries).has("T-1")).toBe(true);
   // ...and the written manifest still names it, with `blob: null`, so a wider
   // filter would miss rather than be served a shorter set.
-  const key = git(fixture.root, "rev-parse", "refs/heads/extras:.quest");
+  const key = git(fixture.root, "rev-parse", "refs/heads/extras:.opum/tasks");
   const manifest = JSON.parse(
     await readFile(
       join(cacheDirectory(fixture.root), "manifests", `${key}.json`),
@@ -660,14 +663,16 @@ test("a non-selected file is written with text: null (S3)", async () => {
 
 test("the per-process materialized cache reads a shared tree once (S2)", async () => {
   await clearCache(fixture.root);
-  const key = git(fixture.root, "rev-parse", "refs/heads/dev:.quest");
-  // dev and copy share one `.quest` tree, so they share one cache key.
-  expect(key).toBe(git(fixture.root, "rev-parse", "refs/heads/copy:.quest"));
+  const key = git(fixture.root, "rev-parse", "refs/heads/dev:.opum/tasks");
+  // dev and copy share one `.opum/tasks` tree, so they share one cache key.
+  expect(key).toBe(
+    git(fixture.root, "rev-parse", "refs/heads/copy:.opum/tasks"),
+  );
   const reads: string[] = [];
   const locations: AcrossRefsCachedLocations = {
     tasks: [
       {
-        path: ".quest/tasks/T-1.json",
+        path: ".opum/tasks/tasks/T-1.json",
         text: taskRecord("T-1", "shared tree record"),
       },
     ],
@@ -803,16 +808,16 @@ test("the CLI is unchanged when the cache dir is unwritable (S5)", async () => {
       quest(root, ["init", "--name", "RO", "--task-id-prefix", "T", "--json"])
         .exitCode,
     ).toBe(0);
-    await mkdir(join(root, ".quest", "tasks"), { recursive: true });
+    await mkdir(join(root, ".opum/tasks", "tasks"), { recursive: true });
     await writeFile(
-      join(root, ".quest", "tasks", "T-1.json"),
+      join(root, ".opum/tasks", "tasks", "T-1.json"),
       taskRecord("T-1", "on dev"),
     );
     git(root, "add", "-A");
     git(root, "commit", "-qm", "dev");
     git(root, "checkout", "-q", "-b", "feature", "dev");
     await writeFile(
-      join(root, ".quest", "tasks", "T-2.json"),
+      join(root, ".opum/tasks", "tasks", "T-2.json"),
       taskRecord("T-2", "on feature"),
     );
     git(root, "add", "-A");
@@ -854,9 +859,9 @@ test("a sha that became present is not fetched twice (R2-4)", async () => {
     git(root, "init", "-q", "-b", "dev", work);
     git(work, "config", "user.email", "t@example.invalid");
     git(work, "config", "user.name", "T");
-    await mkdir(join(work, ".quest", "tasks"), { recursive: true });
+    await mkdir(join(work, ".opum/tasks", "tasks"), { recursive: true });
     await writeFile(
-      join(work, ".quest", "tasks", "T-1.json"),
+      join(work, ".opum/tasks", "tasks", "T-1.json"),
       taskRecord("T-1", "on dev"),
     );
     git(work, "add", "-A");
@@ -867,9 +872,9 @@ test("a sha that became present is not fetched twice (R2-4)", async () => {
     git(root, "clone", "-q", origin, outsider);
     git(outsider, "config", "user.email", "t@example.invalid");
     git(outsider, "config", "user.name", "T");
-    await mkdir(join(outsider, ".quest", "tasks"), { recursive: true });
+    await mkdir(join(outsider, ".opum/tasks", "tasks"), { recursive: true });
     await writeFile(
-      join(outsider, ".quest", "tasks", "T-2.json"),
+      join(outsider, ".opum/tasks", "tasks", "T-2.json"),
       taskRecord("T-2", "on the shared head"),
     );
     git(outsider, "add", "-A");
@@ -919,12 +924,12 @@ test("a sha that became present is not fetched twice (R2-4)", async () => {
 
 test("the injected cache is consulted by tree hash and re-materialized", async () => {
   await clearCache(fixture.root);
-  const key = git(fixture.root, "rev-parse", "refs/heads/feature:.quest");
+  const key = git(fixture.root, "rev-parse", "refs/heads/feature:.opum/tasks");
   const touched: string[] = [];
   const locations: AcrossRefsCachedLocations = {
     tasks: [
       {
-        path: ".quest/tasks/T-77.json",
+        path: ".opum/tasks/tasks/T-77.json",
         text: taskRecord("T-77", "from the injected cache"),
       },
     ],
@@ -1037,7 +1042,7 @@ test("the CLI writes the shared cache under the git common dir (composition, R2-
 test("batchCheck answers present/absent and refuses a poisoned spec (R2-3/R2-6)", async () => {
   const port = new LocalGitPort();
   const present = `${fixture.devSha}^{commit}`;
-  const tree = `${fixture.devSha}:.quest`;
+  const tree = `${fixture.devSha}:.opum/tasks`;
   const absent = `${"0".repeat(40)}^{commit}`;
   const answers = await port.batchCheck(fixture.root, [present, tree, absent]);
   expect(answers.get(present)).toBe(fixture.devSha);
@@ -1191,14 +1196,14 @@ test("prune GCs blobs referenced by no surviving manifest (S1)", async () => {
   memory.seed(
     manifestFile(directory, keyFor(1)),
     manifestJson(keyFor(1), [
-      { location: "tasks", path: ".quest/tasks/T-1.json", blob: survivor },
+      { location: "tasks", path: ".opum/tasks/tasks/T-1.json", blob: survivor },
     ]),
     2,
   );
   memory.seed(
     manifestFile(directory, keyFor(2)),
     manifestJson(keyFor(2), [
-      { location: "tasks", path: ".quest/tasks/T-2.json", blob: stale },
+      { location: "tasks", path: ".opum/tasks/tasks/T-2.json", blob: stale },
     ]),
     1,
   );
@@ -1311,7 +1316,7 @@ test("a MISSING blob is a MISS that repairs, never a shorter set (S1)", async ()
   await clearCache(fixture.root);
   const refs = ["refs/heads/feature"];
   const first = await viewWith(fixture.root, refs);
-  const key = git(fixture.root, "rev-parse", "refs/heads/feature:.quest");
+  const key = git(fixture.root, "rev-parse", "refs/heads/feature:.opum/tasks");
   const manifest = JSON.parse(
     await readFile(
       join(cacheDirectory(fixture.root), "manifests", `${key}.json`),
@@ -1319,7 +1324,7 @@ test("a MISSING blob is a MISS that repairs, never a shorter set (S1)", async ()
     ),
   ) as { entries: { path: string; blob: string | null }[] };
   const entry = manifest.entries.find(
-    (row) => row.path === ".quest/tasks/T-3.json",
+    (row) => row.path === ".opum/tasks/tasks/T-3.json",
   );
   expect(entry?.blob).toMatch(/^[0-9a-f]{40}$/u);
   const blobPath = join(
@@ -1395,7 +1400,7 @@ test("a hostile manifest location is CORRUPT, never a prototype key (QCLI-568 ni
         key,
         locations: [hostile],
         entries: [
-          { location: hostile, path: ".quest/tasks/T-1.json", blob: null },
+          { location: hostile, path: ".opum/tasks/tasks/T-1.json", blob: null },
         ],
       }),
       1,
@@ -1424,7 +1429,7 @@ test("a manifest row outside its declared locations is corrupt (QCLI-568 nit 5)"
         // the document contradicts itself, so it is not trustworthy raw text.
         {
           location: "archive/tasks",
-          path: ".quest/archive/tasks/T-1.json",
+          path: ".opum/tasks/archive/tasks/T-1.json",
           blob: null,
         },
       ],

@@ -106,7 +106,7 @@ test("the path function: codex and antigravity get .agents, claude keeps .claude
   ]);
 });
 
-test("a Codex-only init writes the skill at .agents/skills and nothing under .claude/ or in a SKILL.md under .quest/ -- the exact file set", async () => {
+test("a Codex-only init writes the skill at .agents/skills and nothing under .claude/ or in a SKILL.md under .opum/tasks/ -- the exact file set", async () => {
   const root = await repository();
   const init = await run(
     root,
@@ -124,11 +124,11 @@ test("a Codex-only init writes the skill at .agents/skills and nothing under .cl
   expect(listed.filter((path) => path.startsWith(".claude/"))).toEqual([]);
   expect(
     listed.filter(
-      (path) => path.startsWith(".quest/") && /SKILL\.md$/.test(path),
+      (path) => path.startsWith(".opum/tasks/") && /SKILL\.md$/.test(path),
     ),
   ).toEqual([]);
   // The exact set, so a stray file anywhere else also fails.
-  expect(listed.filter((path) => !path.startsWith(".quest/"))).toEqual([
+  expect(listed.filter((path) => !path.startsWith(".opum/tasks/"))).toEqual([
     ".agents/skills/tasks/SKILL.md",
     "AGENTS.md",
   ]);
@@ -272,7 +272,7 @@ test("an Antigravity-only init writes .agents/skills and GEMINI.md, and nothing 
   ).toBe(0);
   expect(await files(root)).toEqual([
     ".agents/skills/tasks/SKILL.md",
-    ".quest/workspace.toml",
+    ".opum/tasks/workspace.toml",
     "GEMINI.md",
   ]);
   const check = await run(
@@ -428,7 +428,7 @@ test("a bare init under the test harness (no TTY) prints the notice on stderr, e
     `QCLI-543 isTTY ${process.platform}/${process.arch}: runner stdin=${process.stdin.isTTY} stdout=${process.stdout.isTTY}; child notice: ${result.stderr.split("\n")[0]}`,
   );
   expect(result.stderr).toContain("--agent-instructions --target");
-  expect(await exists(join(bare, ".quest/workspace.toml"))).toBe(true);
+  expect(await exists(join(bare, ".opum/tasks/workspace.toml"))).toBe(true);
   expect(await exists(join(bare, "AGENTS.md"))).toBe(false);
   expect(await exists(join(bare, ".agents"))).toBe(false);
   expect(await exists(join(bare, ".claude"))).toBe(false);

@@ -100,9 +100,9 @@ test("the executable safely bootstraps a clean worktree and preserves authored C
       kind: "workspace.initialized",
       data: { instructions: { state: "current" } },
     });
-    expect(await readFile(join(root, ".quest", "workspace.toml"), "utf8")).toBe(
-      `schemaVersion = 1\n${DEFAULT_TASKS_TOML}`,
-    );
+    expect(
+      await readFile(join(root, ".opum/tasks", "workspace.toml"), "utf8"),
+    ).toBe(`schemaVersion = 1\n${DEFAULT_TASKS_TOML}`);
     const currentInstructions = await readFile(join(root, "AGENTS.md"), "utf8");
     expect(currentInstructions).toStartWith(authored);
     expect(currentInstructions).toContain("# Quest agent instructions");
@@ -114,9 +114,9 @@ test("the executable safely bootstraps a clean worktree and preserves authored C
       message: "Workspace is already initialized.",
       hint: expect.stringContaining("--reconfigure"),
     });
-    expect(await readFile(join(root, ".quest", "workspace.toml"), "utf8")).toBe(
-      `schemaVersion = 1\n${DEFAULT_TASKS_TOML}`,
-    );
+    expect(
+      await readFile(join(root, ".opum/tasks", "workspace.toml"), "utf8"),
+    ).toBe(`schemaVersion = 1\n${DEFAULT_TASKS_TOML}`);
 
     // A version-only difference does not gate CI (QCLI-228): agents --check
     // --require-installed used to fail on this alone, on every patch/minor
@@ -214,7 +214,7 @@ test("quest init --reconfigure refuses on a directory that was never initialized
     expect(bare).toMatchObject({ exitCode: 6, stdout: "" });
     expect(JSON.parse(bare.stderr)).toMatchObject({ error_type: "validation" });
     await expect(
-      readFile(join(root, ".quest/workspace.toml")),
+      readFile(join(root, ".opum/tasks/workspace.toml")),
     ).rejects.toThrow();
 
     const neverInitialized = await run(
@@ -228,7 +228,7 @@ test("quest init --reconfigure refuses on a directory that was never initialized
     expect(neverInitialized.exitCode).not.toBe(0);
     expect(JSON.parse(neverInitialized.stderr).error_type).toBe("validation");
     await expect(
-      readFile(join(root, ".quest/workspace.toml")),
+      readFile(join(root, ".opum/tasks/workspace.toml")),
     ).rejects.toThrow();
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -245,9 +245,9 @@ test("a directory left with task records but no workspace.toml refuses plain ini
     const created = await run(root, "task", "create", "Survivor", ...human);
     expect(JSON.parse(created.stdout).data).toMatchObject({ id: "OLD-1" });
 
-    // The state a partial `rm` (or a raw `rm -rf .quest` that only got as
+    // The state a partial `rm` (or a raw `rm -rf .opum/tasks` that only got as
     // far as the config file) leaves behind: real content, no config.
-    await rm(join(root, ".quest", "workspace.toml"));
+    await rm(join(root, ".opum/tasks", "workspace.toml"));
 
     const plain = await run(root, "init", "--json");
     expect(plain).toMatchObject({ exitCode: 6, stdout: "" });
@@ -256,7 +256,7 @@ test("a directory left with task records but no workspace.toml refuses plain ini
       hint: expect.stringContaining("--reconfigure"),
     });
     await expect(
-      readFile(join(root, ".quest/workspace.toml")),
+      readFile(join(root, ".opum/tasks/workspace.toml")),
     ).rejects.toThrow();
 
     const recovered = await run(
@@ -566,7 +566,9 @@ test("--skill-source plugin given alongside --agent-instructions on the same cal
     });
     expect(initializedBody.data.skill).toBeUndefined();
     await expect(readFile(skillFile, "utf8")).rejects.toThrow();
-    expect(await readFile(join(root, ".quest/workspace.toml"), "utf8")).toBe(
+    expect(
+      await readFile(join(root, ".opum/tasks/workspace.toml"), "utf8"),
+    ).toBe(
       `schemaVersion = 1\n\n[agents]\nskill_source = "plugin"\n${DEFAULT_TASKS_TOML}`,
     );
 
@@ -613,7 +615,9 @@ test("--skill-source none stops the Claude-provider skill file being written on 
     expect(initializedBody.data.skill).toBeUndefined();
     expect(await readFile(join(root, "AGENTS.md"), "utf8")).toContain("quest");
     await expect(readFile(skillFile, "utf8")).rejects.toThrow();
-    expect(await readFile(join(root, ".quest/workspace.toml"), "utf8")).toBe(
+    expect(
+      await readFile(join(root, ".opum/tasks/workspace.toml"), "utf8"),
+    ).toBe(
       `schemaVersion = 1\n\n[agents]\nskill_source = "none"\n${DEFAULT_TASKS_TOML}`,
     );
 
@@ -1113,7 +1117,7 @@ test("record and planning commands share the initialized root from a nested dire
       message:
         "Workspace is not initialized. Run quest init from a Git worktree.",
     });
-    await expect(stat(join(root, ".quest"))).rejects.toThrow();
+    await expect(stat(join(root, ".opum/tasks"))).rejects.toThrow();
 
     expect(await run(root, "init", "--json")).toMatchObject({ exitCode: 0 });
     const created = await run(root, "task", "create", "Root task", ...human);
@@ -1165,7 +1169,7 @@ test("record and planning commands share the initialized root from a nested dire
         (task: { readonly id: string }) => task.id,
       ),
     ).toEqual(["T-1", "T-2"]);
-    await expect(stat(join(nested, ".quest"))).rejects.toThrow();
+    await expect(stat(join(nested, ".opum/tasks"))).rejects.toThrow();
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -1184,7 +1188,7 @@ test("implicit storage fails closed while OPUM_TASKS_TASK_STORE remains an expli
         "No Git repository was found here. Run `git init` to create one, then re-run `quest init`.",
       hint: "Quest requires an existing Git worktree; it does not create one for you.",
     });
-    await expect(stat(join(cwd, ".quest"))).rejects.toThrow();
+    await expect(stat(join(cwd, ".opum/tasks"))).rejects.toThrow();
 
     const explicit = await runWithTaskStore(
       cwd,
@@ -1203,8 +1207,10 @@ test("implicit storage fails closed while OPUM_TASKS_TASK_STORE remains an expli
         (await runWithTaskStore(cwd, store, "task", "list", "--json")).stdout,
       ).data,
     ).toEqual([expect.objectContaining({ id: "T-1" })]);
-    await expect(stat(join(cwd, ".quest"))).rejects.toThrow();
-    expect(await stat(join(store, ".quest", "tasks", "T-1.json"))).toBeTruthy();
+    await expect(stat(join(cwd, ".opum/tasks"))).rejects.toThrow();
+    expect(
+      await stat(join(store, ".opum/tasks", "tasks", "T-1.json")),
+    ).toBeTruthy();
   } finally {
     await rm(cwd, { recursive: true, force: true });
     await rm(store, { recursive: true, force: true });
@@ -1222,7 +1228,7 @@ test("quest init outside a Git repository names the missing repository and names
         "No Git repository was found here. Run `git init` to create one, then re-run `quest init`.",
       hint: "Quest requires an existing Git worktree; it does not create one for you.",
     });
-    await expect(stat(join(cwd, ".quest"))).rejects.toThrow();
+    await expect(stat(join(cwd, ".opum/tasks"))).rejects.toThrow();
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
@@ -1237,7 +1243,7 @@ test("quest init inside a real Git worktree is unaffected by the missing-reposit
     expect(JSON.parse(result.stdout)).toMatchObject({
       kind: "workspace.initialized",
     });
-    expect(await stat(join(cwd, ".quest", "workspace.toml"))).toBeTruthy();
+    expect(await stat(join(cwd, ".opum/tasks", "workspace.toml"))).toBeTruthy();
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
@@ -1252,9 +1258,9 @@ test("--name configures the workspace without changing task ID generation", asyn
     expect(JSON.parse(init.stdout)).toMatchObject({
       data: { configuration: { name: "My Project" } },
     });
-    expect(await readFile(join(cwd, ".quest", "workspace.toml"), "utf8")).toBe(
-      `schemaVersion = 1\nname = "My Project"\n${DEFAULT_TASKS_TOML}`,
-    );
+    expect(
+      await readFile(join(cwd, ".opum/tasks", "workspace.toml"), "utf8"),
+    ).toBe(`schemaVersion = 1\nname = "My Project"\n${DEFAULT_TASKS_TOML}`);
 
     const created = await run(
       cwd,
@@ -1281,9 +1287,9 @@ test("init with no name/agent-instructions flags writes schemaVersion plus the d
     await Bun.spawn(["git", "init", "-q"], { cwd }).exited;
     const init = await run(cwd, "init", "--json");
     expect(init.exitCode).toBe(0);
-    expect(await readFile(join(cwd, ".quest", "workspace.toml"), "utf8")).toBe(
-      `schemaVersion = 1\n${DEFAULT_TASKS_TOML}`,
-    );
+    expect(
+      await readFile(join(cwd, ".opum/tasks", "workspace.toml"), "utf8"),
+    ).toBe(`schemaVersion = 1\n${DEFAULT_TASKS_TOML}`);
 
     const created = await run(
       cwd,
@@ -1383,7 +1389,7 @@ test("an unusable task ID prefix fails at init rather than at the first write", 
         "Task ID prefix must start with a letter and contain only letters and digits: 1BAD",
     });
     // Nothing was provisioned by the rejected run.
-    await expect(stat(join(cwd, ".quest"))).rejects.toThrow();
+    await expect(stat(join(cwd, ".opum/tasks"))).rejects.toThrow();
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }

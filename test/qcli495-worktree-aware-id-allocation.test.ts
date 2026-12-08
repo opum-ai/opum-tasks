@@ -15,8 +15,8 @@ import { dirname, join } from "node:path";
  * QCLI-495 (DEC-179 part 1, closing its measurement m1). The allocators were
  * refs-aware only: a record created in a sibling worktree and not yet
  * committed is invisible both to a ref listing and to this checkout's own
- * `.quest`, so two worktrees of one repository each minted N+1 and the merge
- * was an add/add conflict on the same `.quest/tasks/<P>-<N+1>.json`.
+ * `.opum/tasks`, so two worktrees of one repository each minted N+1 and the merge
+ * was an add/add conflict on the same `.opum/tasks/tasks/<P>-<N+1>.json`.
  *
  * These run the real CLI in real repositories, as QCLI-279's and QCLI-290's
  * suites do, because the defect lives in the interaction between processes and
@@ -266,7 +266,7 @@ test("auto-allocated ids cross a digit boundary numerically, never by characters
   }
 }, 60_000);
 
-test("a .quest with no Git repository behind it allocates exactly as before (QCLI-495 AC 6)", async () => {
+test("a .opum/tasks with no Git repository behind it allocates exactly as before (QCLI-495 AC 6)", async () => {
   const store = await mkdtemp(join(tmpdir(), "qcli495-plain-"));
   const previous = process.env.OPUM_TASKS_TASK_STORE;
   process.env.OPUM_TASKS_TASK_STORE = store;
@@ -401,7 +401,7 @@ test("an isolated worktree scan: an uncommitted --id record in one worktree rais
   try {
     // `--id` takes no lock and writes no ledger entry (idForCreate), so the
     // ONLY thing that can tell the other worktree about T-5 is the scan of that
-    // worktree's own, uncommitted `.quest`.
+    // worktree's own, uncommitted `.opum/tasks`.
     const explicit = runQuest(root, [
       "task",
       "create",
@@ -470,7 +470,7 @@ test("a live holder that never lets go makes a create fail as a conflict whose h
     // The live holder's lock was not touched, and nothing was created.
     expect(await readFile(lockPath, "utf8")).toStartWith(`${process.pid}\n`);
     expect(
-      await readdir(join(root, ".quest", "tasks"))
+      await readdir(join(root, ".opum/tasks", "tasks"))
         .catch(() => [] as string[])
         .then((names) => names.filter((name) => name.endsWith(".json"))),
     ).toEqual([]);

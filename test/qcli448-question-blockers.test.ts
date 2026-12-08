@@ -84,7 +84,7 @@ async function readyIds(run: Run): Promise<readonly string[]> {
 }
 
 function taskPath(store: string, id: string): string {
-  return join(store, ".quest", "tasks", `${id}.json`);
+  return join(store, ".opum/tasks", "tasks", `${id}.json`);
 }
 
 test("a question blocker excludes the task from --ready while the question is open and returns it when answered, with no second task write (QCLI-448)", async () => {
@@ -848,7 +848,7 @@ test("TaskService.ready derives question blockers from its question store (QCLI-
       ).exitCode,
     ).toBe(0);
 
-    const service = createTaskService(store);
+    const service = await createTaskService(store);
     const blocked = await service.ready(new Date());
     expect(blocked.ready).not.toContain(taskId);
     expect(blocked.excluded).toContainEqual({

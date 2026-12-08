@@ -10,7 +10,7 @@ import { runCommand } from "./helpers/spawn.ts";
  * second, plausibly more common cause produces the identical fail-closed
  * state: a lifecycle move left uncommitted on a branch, followed by an
  * operation that discards the tracked deletion (`git switch -f`,
- * `git reset --hard`, `git restore`/`git checkout` of .quest) while the
+ * `git reset --hard`, `git restore`/`git checkout` of .opum/tasks) while the
  * untracked completed/ copy survives. The stale tasks/ copy then sits beside
  * the completed/ copy and every quest command exits 5.
  *
@@ -49,7 +49,7 @@ async function workspace() {
 /**
  * Creates and claims a task, then commits the baseline the move is measured
  * against -- the tasks/ copy must be tracked at HEAD for the completion to
- * leave the observable ` D .quest/tasks/<id>.json` deletion.
+ * leave the observable ` D .opum/tasks/tasks/<id>.json` deletion.
  */
 function claimedTask(root: string) {
   quest(root, ["task", "create", "Ship the thing", ...HUMAN, "--json"]);
@@ -57,7 +57,7 @@ function claimedTask(root: string) {
   expect(quest(root, ["task", "start", id, ...HUMAN, "--json"]).exitCode).toBe(
     0,
   );
-  expect(git(root, ["add", "-A", ".quest/"]).exitCode).toBe(0);
+  expect(git(root, ["add", "-A", ".opum/tasks/"]).exitCode).toBe(0);
   expect(git(root, ["commit", "-qm", "baseline"]).exitCode).toBe(0);
   return id;
 }
@@ -69,14 +69,14 @@ function duplicateViaReset(root: string) {
     quest(root, ["task", "complete", id, ...HUMAN, "--json"]).exitCode,
   ).toBe(0);
   const moved = git(root, ["status", "--porcelain"]).stdout;
-  expect(moved).toContain(`D .quest/tasks/${id}.json`);
-  expect(moved).toContain("?? .quest/completed/");
+  expect(moved).toContain(`D .opum/tasks/tasks/${id}.json`);
+  expect(moved).toContain("?? .opum/tasks/completed/");
   expect(git(root, ["reset", "--hard", "-q"]).exitCode).toBe(0);
   const duplicated = git(root, ["status", "--porcelain"]).stdout;
   // The tracked deletion is gone from the worktree; the untracked addition
   // survived the reset, which is what makes the id exist twice.
-  expect(duplicated).not.toContain("D .quest/tasks/");
-  expect(duplicated).toContain("?? .quest/completed/");
+  expect(duplicated).not.toContain("D .opum/tasks/tasks/");
+  expect(duplicated).toContain("?? .opum/tasks/completed/");
   return id;
 }
 
@@ -125,12 +125,12 @@ test("the duplicate-identity hint names the discarded-deletion cause and its hal
     expect(duplicates[0].id).toBe("T-1");
     expect(
       duplicates[0].paths.some((p) =>
-        relative(p).endsWith(".quest/tasks/T-1.json"),
+        relative(p).endsWith(".opum/tasks/tasks/T-1.json"),
       ),
     ).toBe(true);
     expect(
       duplicates[0].paths.some((p) =>
-        relative(p).endsWith(".quest/completed/T-1.json"),
+        relative(p).endsWith(".opum/tasks/completed/T-1.json"),
       ),
     ).toBe(true);
   } finally {
@@ -146,7 +146,7 @@ test("the recovery the hint names: rm the stale copy, land the move, and the dup
     expect(conflictBody(root).error_type).toBe("conflict");
 
     // Removing the stale copy alone unblocks the very next command...
-    await rm(join(root, ".quest", "tasks", `${id}.json`));
+    await rm(join(root, ".opum/tasks", "tasks", `${id}.json`));
     const unblocked = quest(root, ["task", "view", id, "--json"]);
     expect(unblocked.exitCode).toBe(0);
     expect(
@@ -161,11 +161,11 @@ test("the recovery the hint names: rm the stale copy, land the move, and the dup
 
     // The recovery executed verbatim: remove the stale copy AND land the move
     // by committing both sides of the rename.
-    await rm(join(root, ".quest", "tasks", `${id}.json`));
-    expect(git(root, ["add", "-A", ".quest/"]).exitCode).toBe(0);
+    await rm(join(root, ".opum/tasks", "tasks", `${id}.json`));
+    expect(git(root, ["add", "-A", ".opum/tasks/"]).exitCode).toBe(0);
     const staged = git(root, ["diff", "--cached", "--name-status"]).stdout;
-    expect(staged).toContain(`A\t.quest/completed/${id}.json`);
-    expect(staged).toContain(`D\t.quest/tasks/${id}.json`);
+    expect(staged).toContain(`A\t.opum/tasks/completed/${id}.json`);
+    expect(staged).toContain(`D\t.opum/tasks/tasks/${id}.json`);
     expect(git(root, ["commit", "-qm", "land the move"]).exitCode).toBe(0);
 
     // Landed: a further restoring operation must NOT recreate it.
@@ -196,7 +196,7 @@ test("a plain switch carries the uncommitted move; only a discarding operation d
     // completed/ -- no duplicate, no conflict.
     expect(git(root, ["switch", "other"]).exitCode).toBe(0);
     expect(git(root, ["status", "--porcelain"]).stdout).toContain(
-      `D .quest/tasks/${id}.json`,
+      `D .opum/tasks/tasks/${id}.json`,
     );
     const consistent = quest(root, ["task", "view", id, "--json"]);
     expect(consistent.exitCode).toBe(0);
@@ -241,10 +241,13 @@ test("a duplicate that is not the restore shape gets no shape sentence (QCLI-429
     expect(
       quest(root, ["task", "complete", id, ...HUMAN, "--json"]).exitCode,
     ).toBe(0);
-    expect(git(root, ["add", "-A", ".quest/"]).exitCode).toBe(0);
+    expect(git(root, ["add", "-A", ".opum/tasks/"]).exitCode).toBe(0);
     expect(git(root, ["commit", "-qm", "land the move"]).exitCode).toBe(0);
-    const old = git(root, ["show", `HEAD~1:.quest/tasks/${id}.json`]).stdout;
-    await Bun.write(join(root, ".quest", "tasks", `${id}.json`), old);
+    const old = git(root, [
+      "show",
+      `HEAD~1:.opum/tasks/tasks/${id}.json`,
+    ]).stdout;
+    await Bun.write(join(root, ".opum/tasks", "tasks", `${id}.json`), old);
     const body = conflictBody(root);
     expect(body.error_type).toBe("conflict");
     expect(body.hint).not.toContain("Detected shape");

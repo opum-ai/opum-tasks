@@ -68,7 +68,7 @@ function close(root: string, id: string, ...flags: string[]) {
 }
 
 function recordPath(root: string, location: string, id: string): string {
-  return join(root, ".quest", location, `${id}.json`);
+  return join(root, ".opum/tasks", location, `${id}.json`);
 }
 
 afterAll(async () => {
@@ -102,7 +102,7 @@ test("To Do -> close duplicate: Closed, moved to completed/, survivor stored can
   const viewed = view(root, "T-2");
   expect(viewed.status).toBe("Closed");
   expect(viewed.resolution).toEqual({ kind: "duplicate", survivor: "T-1" });
-  expect(viewed.path).toBe(".quest/completed/T-2.json");
+  expect(viewed.path).toBe(".opum/tasks/completed/T-2.json");
 });
 
 test("In Progress -> close wont-do records no survivor", async () => {
@@ -411,7 +411,7 @@ async function handEdit(
 }
 
 test("doctor reports each inconsistent resolution shape and rewrites none of them", async () => {
-  // Crafted directly in a TEMP workspace, never in this repository's .quest/.
+  // Crafted directly in a TEMP workspace, never in this repository's .opum/tasks/.
   const root = await workspace(5);
   // T-1: Closed, no resolution. T-2: Closed, duplicate with no survivor.
   // T-3: Closed, well-formed, survivor that does not exist.
