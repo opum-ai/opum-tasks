@@ -218,7 +218,7 @@ test("writeInitInstructions: --skill-source plugin given explicitly skips the sk
     );
     expect(single.skill).toBeUndefined();
     await expect(
-      readFile(join(root, ".claude", "skills", "quest", "SKILL.md"), "utf8"),
+      readFile(join(root, ".claude", "skills", "tasks", "SKILL.md"), "utf8"),
     ).rejects.toThrow();
 
     const multi = await writeInitInstructions(

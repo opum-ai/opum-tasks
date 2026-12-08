@@ -36,7 +36,7 @@ bun run lint
 
 Tasks are tracked with `quest` itself, dogfooded on this repository. Run
 `quest instructions overview` and `quest task list --json` before starting —
-see [`.claude/skills/quest/SKILL.md`](.claude/skills/quest/SKILL.md) for the
+see [`.claude/skills/tasks/SKILL.md`](.claude/skills/tasks/SKILL.md) for the
 full loop.
 
 ## Branching & commits

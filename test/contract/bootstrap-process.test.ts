@@ -279,7 +279,7 @@ test("a directory left with task records but no workspace.toml refuses plain ini
 
 test("--agent-instructions also installs the quest skill, and agents --check/--update-instructions cover both targets", async () => {
   const root = await repository();
-  const skillFile = join(root, ".agents", "skills", "quest", "SKILL.md");
+  const skillFile = join(root, ".agents", "skills", "tasks", "SKILL.md");
   try {
     const initialized = await run(
       root,
@@ -543,7 +543,7 @@ test("--target is rejected without --agent-instructions on init, and with an inv
 
 test("--skill-source plugin given alongside --agent-instructions on the same call skips the skill write entirely -- explicit versus explicit, not explicit beats config (QCLI-254, superseding QCLI-236's prior expectation)", async () => {
   const root = await repository();
-  const skillFile = join(root, ".claude", "skills", "quest", "SKILL.md");
+  const skillFile = join(root, ".claude", "skills", "tasks", "SKILL.md");
   try {
     // Two explicit instructions on the same command line: "set up agent
     // instructions" and "do not generate a skill here". The more specific
@@ -587,7 +587,7 @@ test("--skill-source plugin given alongside --agent-instructions on the same cal
 
 test("--skill-source none stops the Claude-provider skill file being written on a --target codex init, without asserting a plugin provides it (QCLI-309)", async () => {
   const root = await repository();
-  const skillFile = join(root, ".claude", "skills", "quest", "SKILL.md");
+  const skillFile = join(root, ".claude", "skills", "tasks", "SKILL.md");
   try {
     // The reporter's scenario exactly: a Codex-only workspace. Before
     // QCLI-309 the only way to stop the Claude-provider file appearing was
@@ -647,7 +647,7 @@ test("--skill-source none stops the Claude-provider skill file being written on 
 
 test("--skill-source none: a leftover skill file reports orphaned with a message that never claims a plugin ships it, and --force removes a byte-exact one (QCLI-309)", async () => {
   const root = await repository();
-  const skillFile = join(root, ".agents", "skills", "quest", "SKILL.md");
+  const skillFile = join(root, ".agents", "skills", "tasks", "SKILL.md");
   try {
     // An already-initialized workspace that already has the stray file --
     // the state the reporter was actually in. --reconfigure persists the
@@ -681,7 +681,7 @@ test("--skill-source none: a leftover skill file reports orphaned with a message
     expect(drift).toMatchObject({ error_type: "drift" });
     // The whole point of the value: the diagnosis names the file and the
     // reason without asserting anything false about where a skill comes from.
-    expect(drift.message).toContain(".agents/skills/quest/SKILL.md");
+    expect(drift.message).toContain(".agents/skills/tasks/SKILL.md");
     expect(drift.message).toContain('agents.skillSource is "none"');
     expect(drift.message).not.toContain("plugin");
 
@@ -718,7 +718,7 @@ test("--skill-source none: a leftover skill file reports orphaned with a message
 
 test("--skill-source none: --force never deletes a hand-edited skill file, exactly as under plugin (QCLI-309)", async () => {
   const root = await repository();
-  const skillFile = join(root, ".agents", "skills", "quest", "SKILL.md");
+  const skillFile = join(root, ".agents", "skills", "tasks", "SKILL.md");
   try {
     expect(
       await run(root, "init", "--agent-instructions", "--json"),
@@ -756,7 +756,7 @@ test("--skill-source none: --force never deletes a hand-edited skill file, exact
 
 test("--skill-source plugin persisted from a prior call still lets a LATER, bare --agent-instructions request materialize the skill once -- explicit beats a PERSISTED config, unlike an explicit --skill-source given in the same breath (QCLI-254)", async () => {
   const root = await repository();
-  const skillFile = join(root, ".agents", "skills", "quest", "SKILL.md");
+  const skillFile = join(root, ".agents", "skills", "tasks", "SKILL.md");
   try {
     expect(await run(root, "init", "--json")).toMatchObject({ exitCode: 0 });
     expect(
@@ -834,7 +834,7 @@ test("--skill-source plugin persisted from a prior call still lets a LATER, bare
 
 test("--skill-source plugin: --force never deletes a hand-edited skill file (QCLI-236)", async () => {
   const root = await repository();
-  const skillFile = join(root, ".claude", "skills", "quest", "SKILL.md");
+  const skillFile = join(root, ".claude", "skills", "tasks", "SKILL.md");
   try {
     expect(await run(root, "init", "--json")).toMatchObject({ exitCode: 0 });
     expect(
@@ -847,7 +847,7 @@ test("--skill-source plugin: --force never deletes a hand-edited skill file (QCL
         "--json",
       ),
     ).toMatchObject({ exitCode: 0 });
-    await mkdir(join(root, ".claude", "skills", "quest"), { recursive: true });
+    await mkdir(join(root, ".claude", "skills", "tasks"), { recursive: true });
     await writeFile(skillFile, "a human wrote this on purpose\n");
 
     // --target claude: the .claude path is a claude target's own orphan. For a

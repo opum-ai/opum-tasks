@@ -238,13 +238,22 @@ export async function inspectQuestAgentInstructions(
 
 /** The Claude Code skill location: where a claude target writes its skill.
  * Kept under its original name so existing importers do not change. */
-export const questSkillPath = ".claude/skills/quest/SKILL.md";
+export const questSkillPath = ".claude/skills/tasks/SKILL.md";
 
 /** QCLI-543 / ODOC-556: where Codex reads repository skills --
  * `$REPO_ROOT/.agents/skills`, per Codex's own documentation
  * (learn.chatgpt.com/docs/build-skills, read 2026-10-31); `.codex/skills` is
  * not documented there. lore writes `.agents/skills/lore/SKILL.md`. */
-export const codexQuestSkillPath = ".agents/skills/quest/SKILL.md";
+export const codexQuestSkillPath = ".agents/skills/tasks/SKILL.md";
+
+/** Where the pre-rename release wrote the Claude skill. A file still there is
+ * a leftover: reported as drift and never deleted (ODOC-556), whatever target
+ * is selected, because no target writes the old path any more. */
+export const legacyClaudeQuestSkillPath = ".claude/skills/quest/SKILL.md";
+
+/** Where the pre-rename release wrote the Codex/Antigravity skill. The same
+ * leftover rule as {@link legacyClaudeQuestSkillPath}. */
+export const legacyCodexQuestSkillPath = ".agents/skills/quest/SKILL.md";
 
 /** The skill file a target reads. A codex or antigravity target gets the
  * `.agents` path, the same file, and never `.claude/` (opum-doc ODOC-556,
@@ -265,38 +274,60 @@ export function questSkillPathsForTargets(
   return [...new Set(targets.map((target) => questSkillPathForTarget(target)))];
 }
 
-/** A Claude-path skill left behind in a workspace that no longer targets
- * it. `claudePathInUse` is true when CLAUDE.md carries a Quest block (only a
- * claude target reads that path since the Antigravity ruling, ODOC-556
- * 28b8ed5), which is the only record of such a target there is. Reported,
- * never deleted (opum-doc ruling, ODOC-556). A codex or antigravity target can
- * be the one that left it. */
-export function checkLeftoverClaudeSkill(
-  leftover: string | undefined,
+/** A skill file left behind in a workspace. Two kinds, both reported and
+ * never deleted (opum-doc ruling, ODOC-556):
+ *
+ * - the CURRENT Claude path (`.claude/skills/tasks/SKILL.md`) in a workspace
+ *   with no Claude target -- the pre-existing rule, now pointed at the moved
+ *   path. `claudePathInUse` (CLAUDE.md carries a Quest block) and repo mode
+ *   exempt it, because a claude target legitimately uses that file then;
+ * - a file the pre-rename release wrote at an old `skills/quest` path, which
+ *   is a leftover whatever the target, including claude, because no target
+ *   writes either old path any more.
+ *
+ * The checks run in a fixed order so the diagnosis is deterministic. */
+export function checkLeftoverQuestSkill(
   target: AgentInstructionTarget,
+  claudePathLeftover: string | undefined,
+  legacyClaudeLeftover: string | undefined,
+  legacyCodexLeftover: string | undefined,
   claudePathInUse: boolean,
   generatesSkill = true,
 ): { readonly state: "drift"; readonly message: string } | undefined {
-  // The in-use exemption is repo mode's: only there does a claude target keep
-  // a per-repository skill at the Claude path. Under
-  // plugin or none no target does, so the file is a leftover whatever else
-  // the workspace targets.
-  if (
-    target === "claude" ||
-    (claudePathInUse && generatesSkill) ||
-    leftover === undefined
-  )
-    return undefined;
-  const [name, article] =
+  const name =
     target === "antigravity"
-      ? (["Antigravity", "an antigravity"] as const)
-      : (["Codex", "a codex"] as const);
-  return {
-    state: "drift",
+      ? "Antigravity"
+      : target === "claude"
+        ? "Claude"
+        : "Codex";
+  const article =
+    target === "antigravity"
+      ? "an antigravity"
+      : target === "claude"
+        ? "a claude"
+        : "a codex";
+  const expected = questSkillPathForTarget(target);
+  const describe = (stale: string) => ({
+    state: "drift" as const,
     message: generatesSkill
-      ? `${questSkillPath} is a leftover: quest now writes its ${name} skill to ${codexQuestSkillPath}. Move or delete it by hand; quest never deletes it.`
-      : `${questSkillPath} is a leftover: ${article} target reads its skill from ${codexQuestSkillPath} and this workspace generates none. Move or delete it by hand; quest never deletes it, --force included.`,
-  };
+      ? `${stale} is a leftover: quest now writes its ${name} skill to ${expected}. Move or delete it by hand; quest never deletes it.`
+      : `${stale} is a leftover: ${article} target reads its skill from ${expected} and this workspace generates none. Move or delete it by hand; quest never deletes it, --force included.`,
+  });
+  // The current Claude path is a claude target's own file. For a codex or
+  // antigravity target it is a leftover -- but only when a claude target is
+  // not in use: in repo mode a CLAUDE.md Quest block means the file is that
+  // target's own, so it stays green (ODOC-556, ruling 28b8ed5).
+  if (
+    target !== "claude" &&
+    claudePathLeftover !== undefined &&
+    !(claudePathInUse && generatesSkill)
+  )
+    return describe(questSkillPath);
+  if (legacyClaudeLeftover !== undefined)
+    return describe(legacyClaudeQuestSkillPath);
+  if (legacyCodexLeftover !== undefined)
+    return describe(legacyCodexQuestSkillPath);
+  return undefined;
 }
 
 /** Where the opum-tasks Claude Code plugin's copy of the skill is committed,
