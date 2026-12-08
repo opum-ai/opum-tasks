@@ -19,10 +19,12 @@ each is dated by its own tag. No date here is inferred (QCLI-398).
   writes nothing. There is no backup copy: a dirty tree under the touched paths
   refuses with exit 5, as does a workspace holding both directories, which it
   names and never merges. Inside a Git worktree it stages the move with
-  `git mv` and never commits. It prints, and never deletes, a leftover
-  pre-rename skill file (DEC-317 (a3)). Every write command still refuses a
-  legacy-only workspace with exit 6 `drift`; `migrate` is the one command that
-  runs on one.
+  `git mv` and never commits. A `.quest/` that is a symbolic link is refused
+  with exit 5 rather than followed, and a rewrite that fails part way is rolled
+  back, so a failed run leaves the workspace exactly as it was. It prints, and
+  never deletes, a leftover pre-rename skill file (DEC-317 (a3)). Every command
+  that writes tracker state still refuses a legacy-only workspace with exit 6
+  `drift`; `migrate` is the one command that runs on one.
 
 - **`@opum-ai/quest` alias package** (`npm/quest-alias/`, DEC-317 Q8). It pins
   `@opum-ai/tasks` exactly, installs the `quest` command, and runs the module's
