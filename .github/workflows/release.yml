@@ -58,7 +58,8 @@ jobs:
       # quarter and surfaces as a stalled release rather than a warning.
       #
       # Requires a one-time setup per package at
-      # https://www.npmjs.com/package/<name>/access — all seven names
+      # https://www.npmjs.com/package/<name>/access — all eight names
+      # (the six platforms, @opum-ai/tasks and @opum-ai/quest)
       # separately — naming this repository, this workflow filename, and the
       # publish action. npm does not validate those fields on save, so a typo
       # shows up only as a failed publish.
@@ -283,6 +284,44 @@ jobs:
           npm publish "candidate/tarballs/opum-ai-tasks-${launcher}.tgz" --access public --tag release-candidate --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ $DRY
           echo "::endgroup::"
 
+      # OTSK-594 / DEC-317 (a1) clause 1. The same rule as the platform gate, one
+      # level up: @opum-ai/quest pins @opum-ai/tasks at exactly the staged
+      # version, so it must not be published until a CONSUMER-SIDE READ confirms
+      # the module resolves at that version, not merely that its write returned.
+      # An alias on the registry ahead of a visible module installs and leaves no
+      # `tasks` binary. A failed gate leaves the alias unpublished, so nothing
+      # advertises a module version that does not resolve.
+      #
+      # Skipped on a dry run because nothing was published to become visible.
+      - name: Gate -- the module must resolve for a consumer before the alias is published
+        if: ${{ inputs.publish == true }}
+        run: |
+          set -euo pipefail
+          launcher=$(node -p "require('./candidate/evidence/package-metadata.json').launcher.stagedVersion")
+          node scripts/qualification/require-platform-visibility.mjs --module "$launcher"
+
+      # OTSK-594: the quest alias stages with the module, at the module's rc, and
+      # reaches latest only through scripts/promote-release.mjs, like the
+      # launcher. The two staged versions are both read and a difference is
+      # refused by name: the builder makes them equal, so a mismatch is a builder
+      # defect and must become a refused publish, not a mismatched pair.
+      - name: Publish the alias
+        env:
+          NPM_CONFIG_LOGLEVEL: verbose
+          DRY: ${{ inputs.publish == true && ' ' || '--dry-run' }}
+        run: |
+          set -euo pipefail
+          unset NODE_AUTH_TOKEN
+          launcher=$(node -p "require('./candidate/evidence/package-metadata.json').launcher.stagedVersion")
+          alias=$(node -p "require('./candidate/evidence/package-metadata.json').alias.stagedVersion")
+          if [ "$alias" != "$launcher" ]; then
+            echo "::error::refusing to publish: alias.stagedVersion ${alias} differs from launcher.stagedVersion ${launcher}; they stage together"
+            exit 1
+          fi
+          echo "::group::@opum-ai/quest@${alias}"
+          npm publish "candidate/tarballs/opum-ai-quest-${alias}.tgz" --access public --tag release-candidate --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ $DRY
+          echo "::endgroup::"
+
       # Retries, because npm's CDN does not serve a version the instant the
       # publish returns. The first run of this step failed with "E404 No match
       # found for version 0.3.0" SECONDS AFTER a successful publish, marking a
@@ -305,7 +344,7 @@ jobs:
       # failed twice, not a fresh guess: up to 12 checks with exponential
       # backoff (15s, 30s, 60s, then 90s), ~13m45s of total wait before giving
       # up. That clears "shortly after" a 5-minute miss with roughly 2.75x
-      # margin, while the doubling keeps the common case (all seven visible on
+      # margin, while the doubling keeps the common case (all eight visible on
       # the first check) just as fast as before and avoids hammering the
       # registry once a package is already known to be lagging.
       - name: Verify the registry serves what was published
@@ -315,7 +354,7 @@ jobs:
           version=$(node -p "require('./package.json').version")
           launcher=$(node -p "require('./candidate/evidence/package-metadata.json').launcher.stagedVersion")
           # The launcher is staged at its rc version (QCLI-399), the platforms at X.
-          specs="tasks@${launcher} tasks-darwin-arm64@${version} tasks-darwin-x64@${version} tasks-linux-arm64@${version} tasks-linux-x64@${version} tasks-win32-arm64@${version} tasks-win32-x64@${version}"
+          specs="tasks@${launcher} quest@${launcher} tasks-darwin-arm64@${version} tasks-darwin-x64@${version} tasks-linux-arm64@${version} tasks-linux-x64@${version} tasks-win32-arm64@${version} tasks-win32-x64@${version}"
           max_attempts=12
           delay=15
           elapsed=0
@@ -325,7 +364,7 @@ jobs:
               npm view "@opum-ai/${spec}" version --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ >/dev/null 2>&1 || missing="${missing} ${spec}"
             done
             if [ -z "$missing" ]; then
-              echo "all seven packages visible on the registry (after ${attempt} checks, ~${elapsed}s elapsed)"
+              echo "all eight packages visible on the registry (after ${attempt} checks, ~${elapsed}s elapsed)"
               break
             fi
             if [ "$attempt" -eq "$max_attempts" ]; then
@@ -348,13 +387,13 @@ jobs:
           # under the right version -- a real mismatch, not propagation lag.
           if ! node scripts/qualification/native-execution-receipt.mjs \
             --verify-published "$version" --receipt receipt/native-execution-receipt.json; then
-            echo "::error::registry content mismatch: all seven packages are visible as ${version}, but the published bytes do not match the native-execution receipt (mismatch detail above). This is a real defect, not propagation lag."
+            echo "::error::registry content mismatch: all eight packages are visible as ${version}, but the published bytes do not match the native-execution receipt (mismatch detail above). This is a real defect, not propagation lag."
             exit 1
           fi
 
       # QCLI-368. The step above compares executables, which is why it could
       # not see win32 tarballs that differed only in LICENSE and package.json
-      # line endings. This compares npm's dist.integrity for all seven
+      # line endings. This compares npm's dist.integrity for all eight
       # tarballs with the qualified bundle files that were published.
       - name: Verify npm serves the qualified bundle, tarball for tarball
         if: ${{ inputs.publish == true }}

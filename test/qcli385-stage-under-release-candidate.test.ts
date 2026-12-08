@@ -86,7 +86,8 @@ test("every npm publish in release.yml stages under release-candidate", async ()
     .split("\n")
     .filter((line) => /^\s*npm publish /.test(line));
   // Read the count, so a refactor that removes the lines cannot pass vacuously.
-  expect(publishes.length).toBe(2);
+  // Three: the platform loop, the module, and (OTSK-594) the quest alias.
+  expect(publishes.length).toBe(3);
   for (const line of publishes)
     expect(line).toContain("--tag release-candidate");
 });

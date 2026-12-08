@@ -35,6 +35,7 @@ const names = () => expectedTarballNames(VERSION, LAUNCHER_VERSION);
 let bundleDir: string;
 let digests: Record<string, string>;
 let finalDigest: string;
+let aliasFinalDigest: string;
 let equivalence: { ok: boolean; problems: string[] };
 let aliasEquivalence: { ok: boolean; problems: string[] };
 
@@ -45,10 +46,9 @@ beforeEach(async () => {
   await mkdir(join(bundleDir, "evidence"));
   const finalBytes = Buffer.from("the X launcher");
   await writeFile(join(bundleDir, "final", FINAL), finalBytes);
-  await writeFile(
-    join(bundleDir, "final", ALIAS_FINAL),
-    Buffer.from("the X alias"),
-  );
+  const aliasBytes = Buffer.from("the X alias");
+  await writeFile(join(bundleDir, "final", ALIAS_FINAL), aliasBytes);
+  aliasFinalDigest = createHash("sha256").update(aliasBytes).digest("hex");
   finalDigest = createHash("sha256").update(finalBytes).digest("hex");
   equivalence = { ok: true, problems: [] };
   aliasEquivalence = { ok: true, problems: [] };
@@ -81,6 +81,7 @@ async function writeMetadata(overrides: Record<string, unknown>) {
         stagedTarball: `opum-ai-tasks-${LAUNCHER_VERSION}.tgz`,
         finalVersion: VERSION,
         finalTarball: `final/${FINAL}`,
+        finalSha256: finalDigest,
       },
       // OTSK-594: the alias stages with the launcher.
       alias: {
@@ -89,6 +90,7 @@ async function writeMetadata(overrides: Record<string, unknown>) {
         stagedTarball: `opum-ai-quest-${LAUNCHER_VERSION}.tgz`,
         finalVersion: VERSION,
         finalTarball: `final/${ALIAS_FINAL}`,
+        finalSha256: aliasFinalDigest,
       },
       ...overrides,
     }),
@@ -525,7 +527,9 @@ test("QCLI-399: the final digest is re-derived from the bundle's bytes, not its 
   await writeFile(join(bundleDir, "final", FINAL), "different bytes");
   const result = await gate(receipt());
   expect(result.ok).toBe(false);
-  expect(result.problems[0]).toContain("finalTarball.sha256");
+  // The bundle's own finalSha256 no longer matches the hashed file, which is
+  // caught before the receipt is even read (OTSK-594).
+  expect(result.problems[0]).toContain("launcher.finalSha256");
 });
 
 test("QCLI-399: the substitution check re-runs on the bundle being published", async () => {
@@ -643,4 +647,69 @@ test("OTSK-594: final/ must hold the launcher and the alias, and nothing else", 
   const result = await gate(receipt());
   expect(result.ok).toBe(false);
   expect(result.problems.join("\n")).toContain("final/ must hold exactly");
+});
+
+// OTSK-594 (B2a review note 2): finalSha256 is read, never trusted. Both blocks,
+// a wrong value and a missing one, each on its own.
+
+test("OTSK-594: the launcher's and the alias's finalSha256 are checked against the hashed final/ files", async () => {
+  for (const [overrides, expected] of [
+    [
+      {
+        launcher: {
+          name: "@opum-ai/tasks",
+          stagedVersion: LAUNCHER_VERSION,
+          finalVersion: VERSION,
+          finalSha256: "f".repeat(64),
+        },
+      },
+      "launcher.finalSha256",
+    ],
+    [
+      {
+        alias: {
+          name: "@opum-ai/quest",
+          stagedVersion: LAUNCHER_VERSION,
+          finalVersion: VERSION,
+          finalSha256: "f".repeat(64),
+        },
+      },
+      "alias.finalSha256",
+    ],
+  ] as const) {
+    await writeMetadata(overrides);
+    const result = await gate(receipt());
+    expect(result.ok).toBe(false);
+    expect(result.problems.join("\n")).toContain(expected);
+  }
+});
+
+test("OTSK-594: a missing finalSha256 refuses for each block", async () => {
+  for (const [overrides, expected] of [
+    [
+      {
+        launcher: {
+          name: "@opum-ai/tasks",
+          stagedVersion: LAUNCHER_VERSION,
+          finalVersion: VERSION,
+        },
+      },
+      "bundle launcher records no finalSha256",
+    ],
+    [
+      {
+        alias: {
+          name: "@opum-ai/quest",
+          stagedVersion: LAUNCHER_VERSION,
+          finalVersion: VERSION,
+        },
+      },
+      "bundle alias records no finalSha256",
+    ],
+  ] as const) {
+    await writeMetadata(overrides);
+    const result = await gate(receipt());
+    expect(result.ok).toBe(false);
+    expect(result.problems.join("\n")).toContain(expected);
+  }
 });

@@ -52,6 +52,7 @@ import {
   verifyRegistryHoldsBundle,
 } from "./qualification/bundle-integrity.mjs";
 import {
+  ALIAS,
   describeOverride,
   requireQualification,
   tarballName,
@@ -334,6 +335,7 @@ export { registryHoldsTarball };
 export async function publishPlatformsThenWrapper({
   platforms,
   wrapper,
+  alias,
   publish,
   alreadyPublished,
   gate,
@@ -359,7 +361,60 @@ export async function publishPlatformsThenWrapper({
   if (await alreadyPublished(wrapper.name))
     log(`${wrapper.name} ... skip (already on the registry at this version)`);
   else await publish(wrapper);
-  return { ok: true, wrapperPublished: true, visibility, platformNames };
+  if (!alias)
+    return { ok: true, wrapperPublished: true, visibility, platformNames };
+
+  // OTSK-594 / DEC-317 (a1) clause 1: the same rule one level up. The alias
+  // pins the module exactly, so it is not published until a consumer-side read
+  // confirms the MODULE resolves at that version, not merely that its write
+  // returned. An alias on the registry ahead of a visible module installs and
+  // leaves no `tasks` binary; a failed gate leaves the alias unpublished, so
+  // nothing advertises a module version that does not resolve.
+  log(
+    `\nGating the alias publish on ${wrapper.name}@${wrapper.version} resolving for a consumer -- not on its write having returned success...`,
+  );
+  const moduleVisibility = await gate([wrapper.name], wrapper.version);
+  if (!moduleVisibility.ok)
+    return {
+      ok: false,
+      stage: "module",
+      wrapperPublished: true,
+      aliasPublished: false,
+      visibility,
+      moduleVisibility,
+      platformNames,
+    };
+  if (await alreadyPublished(alias.name))
+    log(`${alias.name} ... skip (already on the registry at this version)`);
+  else await publish(alias);
+  return {
+    ok: true,
+    wrapperPublished: true,
+    aliasPublished: true,
+    visibility,
+    moduleVisibility,
+    platformNames,
+  };
+}
+
+/**
+ * OTSK-594: the alias stages with the launcher. The bundle builder makes the two
+ * staged versions equal, so a difference here means a builder defect, and it
+ * becomes a refused publish rather than a mismatched pair on the registry.
+ * Returns the alias's own staged version, which is the one it publishes at.
+ */
+export function requireAliasStagedWithLauncher(metadata) {
+  const launcher = metadata?.launcher?.stagedVersion;
+  const alias = metadata?.alias?.stagedVersion;
+  if (typeof alias !== "string" || !alias)
+    throw new Error(
+      "refusing to publish: the bundle records no alias.stagedVersion; it predates the quest alias (OTSK-594)",
+    );
+  if (alias !== launcher)
+    throw new Error(
+      `refusing to publish: alias.stagedVersion ${JSON.stringify(alias)} differs from launcher.stagedVersion ${JSON.stringify(launcher)}; they stage together`,
+    );
+  return alias;
 }
 
 /**
@@ -620,6 +675,9 @@ async function main(argv) {
   // QCLI-399: the launcher stages at its rc version; the X launcher in the
   // bundle's final/ is published only by scripts/promote-release.mjs.
   const launcherVersion = qualified.launcher.stagedVersion;
+  const aliasVersion = requireAliasStagedWithLauncher(
+    qualified.bundle.metadata,
+  );
   console.log(
     `opum-cli-e2e receipt ${qualified.source} binds ${version} at ${commit.slice(0, 7)}, run ${qualificationRun}, and all ${Object.keys(qualified.bundle.tarballs).length} staged tarballs, the launcher at ${launcherVersion}. Staging those files byte-for-byte.`,
   );
@@ -675,6 +733,13 @@ async function main(argv) {
       tarball: tarballFor("@opum-ai/tasks", launcherVersion),
     };
 
+    const alias = {
+      name: ALIAS,
+      cwd: root,
+      version: aliasVersion,
+      tarball: tarballFor(ALIAS, aliasVersion),
+    };
+
     const publish = async (target) => {
       const options = {
         dryRun,
@@ -700,9 +765,10 @@ async function main(argv) {
     const outcome = await publishPlatformsThenWrapper({
       platforms,
       wrapper,
+      alias,
       publish,
       alreadyPublished: async (name) => {
-        const target = [...platforms, wrapper].find(
+        const target = [...platforms, wrapper, alias].find(
           (candidate) => candidate.name === name,
         );
         if (dryRun || !(await isPublished(name, target.version))) return false;
@@ -721,10 +787,10 @@ async function main(argv) {
         }
         return true;
       },
-      gate: (names) =>
+      gate: (names, atVersion = version) =>
         dryRun
           ? Promise.resolve({ ok: true, attempts: 0, missing: [] })
-          : waitForConsumerVisibility(names, version, {
+          : waitForConsumerVisibility(names, atVersion, {
               onProgress: (event) => {
                 if (event.state === "visible")
                   console.log(`  resolves for consumers: ${event.name}`);
@@ -741,6 +807,22 @@ async function main(argv) {
       log: console.log,
     });
 
+    if (!outcome.ok && outcome.stage === "module") {
+      const { lines } = await describeUnresolvedPackages(
+        outcome.moduleVisibility.missing,
+        launcherVersion,
+      );
+      console.error(
+        `\nTHE ALIAS WAS NOT PUBLISHED. ${wrapper.name}@${launcherVersion} did not resolve for a consumer after ${outcome.moduleVisibility.attempts} check(s) across the full wait window.\n` +
+          `${ALIAS}@${aliasVersion} is NOT on the registry, so nothing is advertising a module version that does not resolve.\n` +
+          "That is this gate working, not a new failure. Do NOT run npm unpublish.\n\nPer-package state, read from the public registry just now:",
+      );
+      for (const line of lines) console.error(line);
+      console.error(
+        "\nRe-run this script once the state above is resolved; packages already on the registry are skipped, not re-attempted.",
+      );
+      process.exit(1);
+    }
     if (!outcome.ok) {
       const { lines, states } = await describeUnresolvedPackages(
         outcome.visibility.missing,

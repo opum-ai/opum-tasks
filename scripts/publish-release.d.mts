@@ -89,17 +89,24 @@ export interface GateResult {
 
 export interface PublishOutcome {
   readonly ok: boolean;
+  /** "module": the alias was held back because the module did not resolve. */
+  readonly stage?: "module";
   readonly wrapperPublished: boolean;
+  readonly aliasPublished?: boolean;
   readonly visibility: GateResult;
+  readonly moduleVisibility?: GateResult;
   readonly platformNames: readonly string[];
 }
+
+export function requireAliasStagedWithLauncher(metadata: unknown): string;
 
 export function publishPlatformsThenWrapper(options: {
   platforms: readonly PublishTarget[];
   wrapper: PublishTarget;
+  alias?: PublishTarget;
   publish: (target: PublishTarget) => Promise<unknown>;
   alreadyPublished: (name: string) => Promise<boolean>;
-  gate: (names: readonly string[]) => Promise<GateResult>;
+  gate: (names: readonly string[], atVersion?: string) => Promise<GateResult>;
   log?: (message: string) => void;
 }): Promise<PublishOutcome>;
 

@@ -165,6 +165,21 @@ export function bundleLauncher(bundle, version) {
     problems.push(
       `bundle final/ must hold exactly ${wantedFinal.join(" and ")}, holds ${JSON.stringify(finalFiles)}`,
     );
+  // The metadata's own digest is checked against the hashed file, never
+  // trusted: a field nobody reads is a field that can be wrong unnoticed.
+  for (const [label, block, file] of [
+    ["launcher", launcher, finalName],
+    ["alias", bundle.metadata?.alias, aliasFinalName],
+  ]) {
+    if (!block || typeof block !== "object") continue;
+    const actual = bundle.final?.[file];
+    if (!SHA256_HEX.test(String(block.finalSha256 ?? "")))
+      problems.push(`bundle ${label} records no finalSha256`);
+    else if (actual && block.finalSha256 !== actual)
+      problems.push(
+        `bundle ${label}.finalSha256 is ${block.finalSha256}, the hashed final/${file} is ${actual}`,
+      );
+  }
   const alias = bundle.metadata?.alias;
   if (!alias || typeof alias !== "object" || Array.isArray(alias))
     problems.push(
