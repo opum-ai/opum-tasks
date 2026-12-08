@@ -10,6 +10,19 @@ each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ## Unreleased
 
+### Changed
+
+- **The plugin is `opum-tasks` and its skill is `tasks`** (DEC-317 Q6). It
+  installs and routes as `opum-tasks:tasks`, the board dashboard tool is
+  `mcp__opum-tasks__dashboard`, and the per-repository generated skill moves to
+  `.claude/skills/tasks/SKILL.md`, or under `.agents/skills/tasks/` for the
+  codex and antigravity targets. A stale `skills/quest` file is reported as a
+  leftover and is never deleted: `agents --update-instructions` writes the new
+  file but does not remove the old one, so remove it by hand.
+- **Board view preferences reset once on upgrade**, because the saved keys move
+  from `opum-quest.board.*` to `opum-tasks.board.*`. The board's layout, view,
+  detail and alert settings return to their defaults one time.
+
 ## 0.15.1
 
 **0.15.0 was a release candidate only.** It was published solely under the
