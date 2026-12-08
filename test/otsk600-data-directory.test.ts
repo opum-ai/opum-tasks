@@ -192,6 +192,29 @@ test("a write on a legacy-only workspace exits 6 drift naming migrate, in every 
   }
 });
 
+test("a usage error in a legacy-only or both-present workspace exits 2, not 6: argument validation precedes the guard", async () => {
+  // Each of these writes would be refused with 6 if its arguments were valid;
+  // a usage error is decided from argv alone, so none of them reaches the guard.
+  const invalid = [
+    ["task", "create", "t", "--description=a", "--description", "b"],
+    ["milestone", "edit", "M-1", "--title=a", "--title", "b"],
+    ["decision", "edit", "DEC-1", "--context=a", "--context", "b"],
+    ["task", "create", "t", "--actor-kind", "agent", "--actor", "t"],
+  ];
+  for (const layout of [{ legacy: true }, { legacy: true, next: true }]) {
+    const root = await workspace(layout);
+    for (const argv of invalid) {
+      const result = await cli(root, argv, undefined);
+      expect(result.exitCode, argv.join(" ")).toBe(2);
+      expect(JSON.parse(result.stderr).error_type).toBe("usage");
+    }
+  }
+  // Control: the same workspace still refuses a VALID write.
+  const root = await workspace({ legacy: true });
+  const valid = await cli(root, ["task", "create", "t", ...ACTOR], undefined);
+  expect(valid.exitCode).toBe(6);
+});
+
 test("a read on a legacy-only workspace still works", async () => {
   const root = await workspace({ legacy: true });
   const result = await cli(root, ["task", "list", "--json"], true);
