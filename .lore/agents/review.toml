@@ -1,0 +1,16 @@
+schema_version = 1
+name = "review"
+description = "Reviews quest-cli changes against the governing Lore-integration ADR and ranked repository authority: architecture, component contracts, ownership, operations, and the active Story."
+kind = "specialist"
+max_tokens = 32351
+pinned = [
+  "adr/keep-lore-optional-and-integrate-only-through-versioned-public-records",
+]
+sources = [
+  "reference/quest-cli-component-contracts-and-delivery-graph",
+  "specs/quest-cli-architecture",
+  "reference/quest-cli-component-charter",
+  "runbooks/quest-cli-operations",
+  "stories/harden-and-qualify-quest-cli-0-2-x",
+  "adr/ratify-the-quest-cli-result-contract-envelope-exit-codes-not-found-and-anomaly",
+]
