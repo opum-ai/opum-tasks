@@ -1,6 +1,6 @@
 schemaVersion = 1
-name = "quest-cli"
-taskIdPrefix = "QCLI"
+name = "opum-tasks"
+taskIdPrefix = "OTSK"
 
 [agents]
 skill_source = "plugin"
