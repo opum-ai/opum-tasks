@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "@opum-ai/quest",
+      "name": "@opum-ai/tasks",
       "dependencies": {
         "@clack/prompts": "^1.8.0",
         "commander": "15.0.0",
@@ -18,12 +18,12 @@
         "typescript": "7.0.2",
       },
       "optionalDependencies": {
-        "@opum-ai/quest-darwin-arm64": "0.15.1",
-        "@opum-ai/quest-darwin-x64": "0.15.1",
-        "@opum-ai/quest-linux-arm64": "0.15.1",
-        "@opum-ai/quest-linux-x64": "0.15.1",
-        "@opum-ai/quest-win32-arm64": "0.15.1",
-        "@opum-ai/quest-win32-x64": "0.15.1",
+        "@opum-ai/tasks-darwin-arm64": "0.15.1",
+        "@opum-ai/tasks-darwin-x64": "0.15.1",
+        "@opum-ai/tasks-linux-arm64": "0.15.1",
+        "@opum-ai/tasks-linux-x64": "0.15.1",
+        "@opum-ai/tasks-win32-arm64": "0.15.1",
+        "@opum-ai/tasks-win32-x64": "0.15.1",
       },
     },
   },

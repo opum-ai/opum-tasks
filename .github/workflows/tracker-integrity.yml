@@ -11,7 +11,7 @@ name: Tracker integrity
 #      copy, with no commit here to blame.
 #
 # WHY THIS REPOSITORY RUNS ITS OWN BUILD RATHER THAN THE PUBLISHED PACKAGE.
-# The fleet's reference job installs @opum-ai/quest from npm at the version
+# The fleet's reference job installs @opum-ai/tasks from npm at the version
 # CLAUDE.md declares. That is right everywhere else and wrong here: quest-cli
 # AUTHORS the CLI, so a job pinned to the last published version cannot see a
 # regression introduced by the pull request it is running on. It would report

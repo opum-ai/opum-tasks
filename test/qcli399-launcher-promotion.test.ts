@@ -44,10 +44,10 @@ async function launcherTarball(
   await mkdir(join(root, "package", "bin"), { recursive: true });
   await writeFile(
     join(root, "package", "package.json"),
-    `${JSON.stringify({ name: "@opum-ai/quest", version, optionalDependencies: { "@opum-ai/quest-linux-x64": X } }, null, 2)}\n`,
+    `${JSON.stringify({ name: "@opum-ai/tasks", version, optionalDependencies: { "@opum-ai/tasks-linux-x64": X } }, null, 2)}\n`,
   );
   await writeFile(
-    join(root, "package", "bin", "quest.cjs"),
+    join(root, "package", "bin", "opum-tasks.cjs"),
     "#!/usr/bin/env node\n",
   );
   await writeFile(join(root, "package", "README.md"), readme);
@@ -92,7 +92,7 @@ test("step 6: the served rc is the qualified rc, and X is it with only the versi
     problems: [],
   });
   // Read from the registry at the rc version, never at X.
-  expect(specs).toEqual([`@opum-ai/quest@${RC}`]);
+  expect(specs).toEqual([`@opum-ai/tasks@${RC}`]);
 });
 
 test("step 6: an rc npm serves with different bytes from the qualified one refuses", async () => {
@@ -101,7 +101,7 @@ test("step 6: an rc npm serves with different bytes from the qualified one refus
   expect(result.ok).toBe(false);
   // Both halves fail, each for its own reason: the digest, and the substitution.
   expect(result.problems[0]).toContain(
-    `npm serves @opum-ai/quest@${RC} as sha256`,
+    `npm serves @opum-ai/tasks@${RC} as sha256`,
   );
   expect(result.problems.join("\n")).toContain("package/README.md");
 });
@@ -144,7 +144,7 @@ test("step 6: an rc that cannot be downloaded refuses rather than passing", asyn
   expect(result).toEqual({
     ok: false,
     problems: [
-      `@opum-ai/quest@${RC} could not be downloaded from the registry (E404 Not Found)`,
+      `@opum-ai/tasks@${RC} could not be downloaded from the registry (E404 Not Found)`,
     ],
   });
 });
@@ -164,7 +164,7 @@ function publisher({
   const run = () =>
     publishFinalLauncher({
       version: X,
-      finalTarball: "/bundle/final/opum-ai-quest-9.9.9.tgz",
+      finalTarball: "/bundle/final/opum-ai-tasks-9.9.9.tgz",
       recheck: async () => {
         calls.push("recheck");
         return recheck;
@@ -190,7 +190,7 @@ test("the launcher publish re-runs step 6 first, then publishes the bundle's fin
   expect(await run()).toBe("published");
   expect(calls).toEqual([
     "recheck",
-    "publish /bundle/final/opum-ai-quest-9.9.9.tgz",
+    "publish /bundle/final/opum-ai-tasks-9.9.9.tgz",
   ]);
 });
 
@@ -205,7 +205,7 @@ test("a re-check that no longer holds stops before anything irreversible", async
 test("a rerun after X landed as the qualified bytes moves the tag instead of republishing", async () => {
   const { calls, run } = publisher({ published: true });
   expect(await run()).toContain("already published");
-  expect(calls).toEqual(["recheck", "tag @opum-ai/quest@9.9.9 latest"]);
+  expect(calls).toEqual(["recheck", "tag @opum-ai/tasks@9.9.9 latest"]);
 });
 
 test("an X already on npm as other bytes refuses, and neither publishes nor tags", async () => {
@@ -226,7 +226,7 @@ test("the pre-flight slot check: absent and qualified pass, foreign and unreadab
   const slot = (published: boolean, actual: string | null) =>
     checkFinalLauncherSlot({
       version: X,
-      finalTarball: "/bundle/final/opum-ai-quest-9.9.9.tgz",
+      finalTarball: "/bundle/final/opum-ai-tasks-9.9.9.tgz",
       alreadyPublished: async () => published,
       holds: async () => ({
         ok: actual === "sha512-final",
@@ -248,10 +248,10 @@ test("the pre-flight slot check refuses when the registry cannot say whether X e
   await expect(
     checkFinalLauncherSlot({
       version: X,
-      finalTarball: "/bundle/final/opum-ai-quest-9.9.9.tgz",
+      finalTarball: "/bundle/final/opum-ai-tasks-9.9.9.tgz",
       alreadyPublished: async () => {
         throw new Error(
-          "could not tell whether @opum-ai/quest@9.9.9 is on the registry: ETIMEDOUT",
+          "could not tell whether @opum-ai/tasks@9.9.9 is on the registry: ETIMEDOUT",
         );
       },
     }),
@@ -279,7 +279,7 @@ test("step 7: npm serving X as the final tarball passes; other bytes fail at onc
   });
   expect(reads).toBe(1);
   expect(other.problems).toEqual([
-    "@opum-ai/quest@9.9.9: npm serves b, the qualified final launcher is a",
+    "@opum-ai/tasks@9.9.9: npm serves b, the qualified final launcher is a",
   ]);
 });
 
@@ -357,11 +357,11 @@ test("release.yml stages the launcher at the bundle's recorded rc, and reads it 
   );
   expect(wrapper).toContain(staged);
   expect(wrapper).toContain(
-    'npm publish "candidate/tarballs/opum-ai-quest-${launcher}.tgz" --access public --tag release-candidate',
+    'npm publish "candidate/tarballs/opum-ai-tasks-${launcher}.tgz" --access public --tag release-candidate',
   );
   // Nothing in the workflow publishes the X launcher from final/.
-  expect(workflow).not.toContain("candidate/final/opum-ai-quest");
-  expect(workflow).toContain("quest@${launcher}");
+  expect(workflow).not.toContain("candidate/final/opum-ai-tasks");
+  expect(workflow).toContain("tasks@${launcher}");
   expect(workflow).toContain(
     "release-provenance.mjs --post \\\n            --version",
   );

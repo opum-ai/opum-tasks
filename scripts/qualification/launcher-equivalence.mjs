@@ -1,7 +1,7 @@
 // The root launcher's rc-to-final equivalence (QCLI-399; constitution Article 3
 // clause 5 as amended by ODOC-302, read at opum-doc f322cff).
 //
-// The root launcher @opum-ai/quest stages as X-rc.N and opum-cli-e2e qualifies
+// The root launcher @opum-ai/tasks stages as X-rc.N and opum-cli-e2e qualifies
 // it. It then reaches `latest` by a fresh publish of X, because a dist-tag move
 // never populates npm's packument readme. The amendment allows exactly one
 // difference between the qualified and the published launcher: "identical

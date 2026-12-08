@@ -80,7 +80,7 @@ const FAILING_CONCLUSIONS = new Set([
 ]);
 
 export function executableFor(platform) {
-  return platform.startsWith("win32-") ? "quest.exe" : "quest";
+  return platform.startsWith("win32-") ? "opum-tasks.exe" : "opum-tasks";
 }
 
 export function sha256(bytes) {
@@ -94,14 +94,14 @@ export function sha256(bytes) {
  * rule out, so it is an error here rather than a value to be copied through.
  */
 export async function platformEvidence(platform, { directory = root } = {}) {
-  const packageDirectory = join(directory, "npm", `quest-${platform}`);
+  const packageDirectory = join(directory, "npm", `tasks-${platform}`);
   const manifest = JSON.parse(
     await readFile(join(packageDirectory, "package.json"), "utf8"),
   );
-  const declared = manifest.questBinarySha256;
+  const declared = manifest.taskBinarySha256;
   if (!SHA256_HEX.test(String(declared ?? "")))
     throw new Error(
-      `${platform}: questBinarySha256 is not a lowercase sha256 hex digest`,
+      `${platform}: taskBinarySha256 is not a lowercase sha256 hex digest`,
     );
   const binary = join(packageDirectory, "bin", executableFor(platform));
   const actual = sha256(await readFile(binary));
@@ -113,7 +113,7 @@ export async function platformEvidence(platform, { directory = root } = {}) {
     platform,
     packageName: manifest.name,
     executableSha256: declared,
-    declaredIn: `npm/quest-${platform}/package.json#questBinarySha256`,
+    declaredIn: `npm/tasks-${platform}/package.json#taskBinarySha256`,
   };
 }
 
@@ -172,14 +172,14 @@ export async function buildReceipt({
     schemaVersion: 1,
     kind: "opum.native-execution-receipt.v1",
     source: {
-      repository: "opum-ai/quest-cli",
+      repository: "opum-ai/opum-tasks",
       commit,
       ...(version ? { version } : {}),
     },
     ciRun: {
       id: runId,
       url:
-        runUrl ?? `https://github.com/opum-ai/quest-cli/actions/runs/${runId}`,
+        runUrl ?? `https://github.com/opum-ai/opum-tasks/actions/runs/${runId}`,
       event: runEvent ?? "workflow_dispatch",
       headSha: commit,
       // Derived from the jobs the claim rests on, every one of which has
@@ -209,7 +209,7 @@ export async function buildReceipt({
 /** Fetches the run's jobs through the GitHub API, for use inside Actions. */
 async function fetchJobs(runId, token) {
   const response = await fetch(
-    `https://api.github.com/repos/opum-ai/quest-cli/actions/runs/${runId}/jobs?per_page=100`,
+    `https://api.github.com/repos/opum-ai/opum-tasks/actions/runs/${runId}/jobs?per_page=100`,
     {
       headers: {
         accept: "application/vnd.github+json",
@@ -419,7 +419,7 @@ export async function validateReceipt(
 export async function verifyCommitted(target, { directory = root } = {}) {
   if (!REQUIRED_PLATFORMS.includes(target))
     throw new Error(`unknown platform target: ${target}`);
-  const relative = `npm/quest-${target}/bin/${executableFor(target)}`;
+  const relative = `npm/tasks-${target}/bin/${executableFor(target)}`;
   const { stdout } = await execFile("git", ["rev-parse", `HEAD:${relative}`], {
     cwd: directory,
   });
@@ -432,17 +432,17 @@ export async function verifyCommitted(target, { directory = root } = {}) {
 
   const manifest = JSON.parse(
     await readFile(
-      join(directory, "npm", `quest-${target}`, "package.json"),
+      join(directory, "npm", `tasks-${target}`, "package.json"),
       "utf8",
     ),
   );
   const digest = sha256(await readFile(join(directory, relative)));
   return {
-    ok: committedBlob === workingBlob && manifest.questBinarySha256 === digest,
+    ok: committedBlob === workingBlob && manifest.taskBinarySha256 === digest,
     target,
     committedBlob,
     workingBlob,
-    declared: manifest.questBinarySha256,
+    declared: manifest.taskBinarySha256,
     digest,
   };
 }

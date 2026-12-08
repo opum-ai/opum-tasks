@@ -45,7 +45,7 @@ test("QCLI-399: the launcher is read at its staged rc version and file, the plat
     sleep: async () => {},
   });
   expect(asked[0]).toBe(
-    "@opum-ai/quest@9.9.9-rc.2 /b/tarballs/opum-ai-quest-9.9.9-rc.2.tgz",
+    "@opum-ai/tasks@9.9.9-rc.2 /b/tarballs/opum-ai-tasks-9.9.9-rc.2.tgz",
   );
   expect(asked.slice(1).every((line) => line.includes("@9.9.9 "))).toBe(true);
 });
@@ -55,11 +55,11 @@ test("QCLI-399: a failed launcher read names the rc version it read", async () =
     bundleDir: "/unused",
     version: "9.9.9",
     launcherVersion: "9.9.9-rc.2",
-    check: async (name: string) => (name === "@opum-ai/quest" ? differs : held),
+    check: async (name: string) => (name === "@opum-ai/tasks" ? differs : held),
     sleep: async () => {},
   });
   expect(result.problems).toEqual([
-    "@opum-ai/quest@9.9.9-rc.2: npm serves sha512-y, the qualified bundle file is sha512-x",
+    "@opum-ai/tasks@9.9.9-rc.2: npm serves sha512-y, the qualified bundle file is sha512-x",
   ]);
 });
 
@@ -70,7 +70,7 @@ test("one different tarball fails at once, naming it, with no retry", async () =
     version: "9.9.9",
     launcherVersion: "9.9.9-rc.2",
     check: async (name: string) =>
-      name === "@opum-ai/quest-win32-x64" ? differs : held,
+      name === "@opum-ai/tasks-win32-x64" ? differs : held,
     sleep: async () => {
       sleeps += 1;
     },
@@ -78,7 +78,7 @@ test("one different tarball fails at once, naming it, with no retry", async () =
   expect(result.ok).toBe(false);
   expect(sleeps).toBe(0);
   expect(result.problems).toEqual([
-    "@opum-ai/quest-win32-x64@9.9.9: npm serves sha512-y, the qualified bundle file is sha512-x",
+    "@opum-ai/tasks-win32-x64@9.9.9: npm serves sha512-y, the qualified bundle file is sha512-x",
   ]);
 });
 
@@ -89,7 +89,7 @@ test("an unreadable integrity is retried, then fails rather than passes", async 
     version: "9.9.9",
     launcherVersion: "9.9.9-rc.2",
     attempts: 3,
-    check: async (name: string) => (name === "@opum-ai/quest" ? unread : held),
+    check: async (name: string) => (name === "@opum-ai/tasks" ? unread : held),
     sleep: async () => {
       sleeps += 1;
     },
@@ -106,7 +106,7 @@ test("a package that becomes readable on retry passes", async () => {
     version: "9.9.9",
     launcherVersion: "9.9.9-rc.2",
     check: async (name: string) => {
-      if (name !== "@opum-ai/quest") return held;
+      if (name !== "@opum-ai/tasks") return held;
       calls += 1;
       return calls < 2 ? unread : held;
     },

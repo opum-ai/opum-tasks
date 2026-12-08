@@ -29,7 +29,7 @@ try {
   const rootTarball = join(root, packedEntry(packed).filename);
   tarballs.push(rootTarball);
   await Bun.$`tar -xzf ${rootTarball} -C ${work}`;
-  const quest = join(work, "package", "bin", "quest.cjs");
+  const quest = join(work, "package", "bin", "opum-tasks.cjs");
   const missingPlatform = Bun.spawnSync(["node", quest, "--version"], {
     stderr: "pipe",
   });
@@ -37,13 +37,13 @@ try {
     missingPlatform.exitCode !== 1 ||
     !new TextDecoder()
       .decode(missingPlatform.stderr)
-      .includes("optional package @opum-ai/quest-")
+      .includes("optional package @opum-ai/tasks-")
   )
     throw new Error("Packed launcher missing-platform diagnostic failed.");
   const platformDirectory = join(
     root,
     "npm",
-    `quest-${process.platform}-${process.arch}`,
+    `tasks-${process.platform}-${process.arch}`,
   );
   const platformPacked = await Bun.$`npm pack --json --cache ${npmCache}`
     .cwd(platformDirectory)
@@ -66,7 +66,7 @@ try {
       "package",
       "node_modules",
       "@opum-ai",
-      `quest-${process.platform}-${process.arch}`,
+      `tasks-${process.platform}-${process.arch}`,
     ),
     { recursive: true },
   );

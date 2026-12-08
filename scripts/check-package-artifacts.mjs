@@ -53,12 +53,13 @@ for (const directory of packages.sort()) {
     manifest.cpu.length !== 1
   )
     throw new Error(`Platform constraints are incomplete for ${directory}.`);
-  const suffix = directory.replace(/^quest-/, "");
+  const suffix = directory.replace(/^tasks-/, "");
   if (`${manifest.os[0]}-${manifest.cpu[0]}` !== suffix)
     throw new Error(
       `Platform constraints do not match package suffix for ${directory}.`,
     );
-  const executable = manifest.os[0] === "win32" ? "quest.exe" : "quest";
+  const executable =
+    manifest.os[0] === "win32" ? "opum-tasks.exe" : "opum-tasks";
   const binary = join(root, "npm", directory, "bin", executable);
   if (!(await stat(binary)).isFile())
     throw new Error(`Missing binary for ${directory}.`);
@@ -66,8 +67,8 @@ for (const directory of packages.sort()) {
     .update(await readFile(binary))
     .digest("hex");
   if (
-    manifest.questBinarySha256 !== digest ||
-    rootPackage.questPlatformPackages?.[manifest.name] !== digest
+    manifest.taskBinarySha256 !== digest ||
+    rootPackage.taskPlatformPackages?.[manifest.name] !== digest
   )
     throw new Error(`Checksum failed for ${directory}.`);
   const packed = await Bun.$`npm pack --dry-run --json --cache ${npmCache}`
@@ -99,22 +100,23 @@ for (const directory of packages.sort()) {
 const hostTarget = hostPlatformTarget();
 const releaseProbe = releaseProbeEnablement({ target: hostTarget });
 if (releaseProbe.enabled && hostTarget) {
-  const executable = process.platform === "win32" ? "quest.exe" : "quest";
-  const binary = join(root, "npm", `quest-${hostTarget}`, "bin", executable);
+  const executable =
+    process.platform === "win32" ? "opum-tasks.exe" : "opum-tasks";
+  const binary = join(root, "npm", `tasks-${hostTarget}`, "bin", executable);
   const probe = await probeReleaseBinary({
     run: spawnRunner(binary, root),
   });
   if (!probe.ok)
     throw new Error(
       [
-        `The ${hostTarget} binary at npm/quest-${hostTarget}/bin/${executable} does not implement capabilities this source tree has: the committed bytes are stale relative to src/, or -- on a dispatched run, where this file was just rebuilt here -- the build itself is broken.`,
+        `The ${hostTarget} binary at npm/tasks-${hostTarget}/bin/${executable} does not implement capabilities this source tree has: the committed bytes are stale relative to src/, or -- on a dispatched run, where this file was just rebuilt here -- the build itself is broken.`,
         "A checksum map regenerated from that same binary cannot see this -- that is the defect QCLI-509 exists to close.",
         "Rebuild the platform packages from this tree and commit the new bytes with their checksums (release runbook, 'Why strings first, then bytes').",
         ...probe.problems.map((problem) => `  - ${problem}`),
       ].join("\n"),
     );
   console.log(
-    `${hostTarget}: the binary at npm/quest-${hostTarget}/bin/${executable} answers the release probes (${probe.probesRun} probes, task ${probe.id} read).`,
+    `${hostTarget}: the binary at npm/tasks-${hostTarget}/bin/${executable} answers the release probes (${probe.probesRun} probes, task ${probe.id} read).`,
   );
 } else if (hostTarget) {
   console.log(
@@ -130,13 +132,13 @@ const rootFiles = packedEntry(rootPacked)
   .sort();
 if (
   rootFiles?.join(",") !==
-  ["LICENSE", "README.md", "bin/quest.cjs", "package.json"].join(",")
+  ["LICENSE", "README.md", "bin/opum-tasks.cjs", "package.json"].join(",")
 )
   throw new Error(`Unexpected root package files: ${rootFiles?.join(",")}`);
 
 if (
   rootPackage.private ||
-  rootPackage.bin?.quest !== "./bin/quest.cjs" ||
+  rootPackage.bin?.["opum-tasks"] !== "./bin/opum-tasks.cjs" ||
   rootPackage.engines?.node === undefined ||
   rootPackage.engines?.bun !== undefined
 )
@@ -182,7 +184,7 @@ if (
 //      why A5 exists.
 //      PROVEN AGAINST BOTH SHAPES SEPARATELY, which is the part that matters
 //      and does not follow from the run count: one defect run reintroduces a
-//      package-name-adjacent site (`@opum-ai/quest@0.6.0`) and the other a
+//      package-name-adjacent site (`@opum-ai/tasks@0.6.0`) and the other a
 //      `Status:`-style site whose nearest package name is on the NEXT line.
 //      A gate proved twice against the same shape shows that it runs, not
 //      that it catches; only the second shape distinguishes this rule from

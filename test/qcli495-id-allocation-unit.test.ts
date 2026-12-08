@@ -24,7 +24,7 @@ import {
 import type { GitPort } from "../src/ports/git.ts";
 
 /**
- * QCLI-495, round 1 review of opum-ai/quest-cli#646. The two blocking findings
+ * QCLI-495, round 1 review of opum-ai/opum-tasks#646. The two blocking findings
  * were reasoned from the code and never run, and no CLI-level test could see
  * either: both need the allocator's own seams (the clock, the pid, the Git
  * port) to hold the critical section open and look at what the lock and the

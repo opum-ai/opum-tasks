@@ -3,7 +3,7 @@
 // `check-package-artifacts.mjs` has always hashed each committed platform
 // binary and compared the digest to two copies of a number that is
 // regenerated FROM THAT SAME BINARY: the platform manifest's
-// `questBinarySha256` and root `questPlatformPackages[...]`. The map can never
+// `taskBinarySha256` and root `taskPlatformPackages[...]`. The map can never
 // disagree with the bytes it was computed from, and nothing rebuilds from the
 // current `src/` and compares, so a binary stale relative to the source passes
 // by construction. QCLI-438 records the measured consequence: five of the six

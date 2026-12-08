@@ -1,5 +1,5 @@
 /**
- * The gate that must pass BEFORE `@opum-ai/quest` is published in CI
+ * The gate that must pass BEFORE `@opum-ai/tasks` is published in CI
  * (QCLI-300).
  *
  * QCLI-299 established the rule and fixed it in `scripts/publish-release.mjs`
@@ -43,7 +43,7 @@ export const REQUIRED_PLATFORMS = [
 ];
 
 export function platformPackageNames(platforms = REQUIRED_PLATFORMS) {
-  return platforms.map((platform) => `@opum-ai/quest-${platform}`);
+  return platforms.map((platform) => `@opum-ai/tasks-${platform}`);
 }
 
 /**
@@ -61,7 +61,7 @@ export async function requirePlatformVisibility({
   waitOptions = {},
 } = {}) {
   log(
-    `Gating the @opum-ai/quest publish on all ${names.length} platform packages` +
+    `Gating the @opum-ai/tasks publish on all ${names.length} platform packages` +
       ` resolving for a consumer at ${version} -- not on their writes having returned success.`,
   );
 
@@ -95,7 +95,7 @@ export async function requirePlatformVisibility({
     `\nTHE WRAPPER WAS NOT PUBLISHED. ${visibility.missing.length} of ${names.length}` +
       ` platform packages did not resolve for a consumer after ${visibility.attempts}` +
       " check(s) across the full wait window.\n" +
-      "The @opum-ai/quest launcher rc is NOT on the registry, so nothing is advertising an" +
+      "The @opum-ai/tasks launcher rc is NOT on the registry, so nothing is advertising an" +
       " optionalDependency that does not resolve.\n" +
       "That is this gate working, not a new failure. Do NOT run npm unpublish.\n\n" +
       "Per-package state, read from the public registry just now:",

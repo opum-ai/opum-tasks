@@ -156,13 +156,13 @@ async function stagePromoteRoot(root: string, version: string) {
   await cp(join(REPO, "scripts"), join(root, "scripts"), { recursive: true });
   await writeFile(
     join(root, "package.json"),
-    `${JSON.stringify({ name: "@opum-ai/quest", version }, null, 2)}\n`,
+    `${JSON.stringify({ name: "@opum-ai/tasks", version }, null, 2)}\n`,
   );
   const bin = join(root, "bin");
   await mkdir(bin, { recursive: true });
   const log = join(root, "calls.log");
   await writeFile(log, "");
-  const tagPath = `repos/opum-ai/quest-cli/git/ref/tags/v${version}`;
+  const tagPath = `repos/opum-ai/opum-tasks/git/ref/tags/v${version}`;
   const tagAnswer = JSON.stringify({
     ref: `refs/tags/v${version}`,
     object: { type: "commit", sha: "a".repeat(40) },

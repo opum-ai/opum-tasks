@@ -100,7 +100,7 @@ export function publishArgs(tarball, { dryRun = false, otp } = {}) {
     ...(otp ? ["--otp", otp] : []),
   ];
 }
-const REPOSITORY = "opum-ai/quest-cli";
+const REPOSITORY = "opum-ai/opum-tasks";
 const QUALIFICATION_WORKFLOW =
   ".github/workflows/prepublication-qualification.yml";
 
@@ -663,16 +663,16 @@ async function main(argv) {
     // directory: `npm publish <dir>` repacks the working tree, and those bytes
     // are not the ones the receipt binds (QCLI-368).
     const platforms = REQUIRED_PLATFORMS.map((platform) => ({
-      name: `@opum-ai/quest-${platform}`,
+      name: `@opum-ai/tasks-${platform}`,
       cwd: root,
       version,
-      tarball: tarballFor(`@opum-ai/quest-${platform}`, version),
+      tarball: tarballFor(`@opum-ai/tasks-${platform}`, version),
     }));
     const wrapper = {
-      name: "@opum-ai/quest",
+      name: "@opum-ai/tasks",
       cwd: root,
       version: launcherVersion,
-      tarball: tarballFor("@opum-ai/quest", launcherVersion),
+      tarball: tarballFor("@opum-ai/tasks", launcherVersion),
     };
 
     const publish = async (target) => {
@@ -749,7 +749,7 @@ async function main(argv) {
       console.error(
         `\nTHE WRAPPER WAS NOT PUBLISHED. ${outcome.visibility.missing.length} of ${platforms.length} platform packages did not resolve for a consumer` +
           ` after ${outcome.visibility.attempts} check(s) across the full wait window.\n` +
-          `@opum-ai/quest@${launcherVersion} is NOT on the registry, so nothing is advertising an optionalDependency that does not resolve.\n` +
+          `@opum-ai/tasks@${launcherVersion} is NOT on the registry, so nothing is advertising an optionalDependency that does not resolve.\n` +
           "That is this gate working, not a new failure: an install inside that window succeeds and leaves no binary.\n" +
           "Do NOT run npm unpublish.\n\nPer-package state, read from the public registry just now:",
       );

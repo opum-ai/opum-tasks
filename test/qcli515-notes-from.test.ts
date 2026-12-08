@@ -22,9 +22,9 @@ const compareReturning =
   (answer: unknown, onDev: unknown = { status: "identical" }): ExecFile =>
   async (_file, args) => {
     const url = String(args.at(-1));
-    if (url === `repos/opum-ai/quest-cli/compare/${TAG}...${GOOD}`)
+    if (url === `repos/opum-ai/opum-tasks/compare/${TAG}...${GOOD}`)
       return { stdout: JSON.stringify(answer) };
-    if (url === `repos/opum-ai/quest-cli/compare/dev...${GOOD}`)
+    if (url === `repos/opum-ai/opum-tasks/compare/dev...${GOOD}`)
       return { stdout: JSON.stringify(onDev) };
     throw new Error(`unexpected read: ${url}`);
   };
@@ -192,7 +192,7 @@ test("repair hint: the hand-cut route when notes came from --notes-from, the too
   // QCLI-516: host-pinned like the tool, and the notes file is the section BODY
   // (a heading in it makes every later preflight refuse with "notes differ").
   expect(handCut).toContain(
-    'gh release create v0.14.1 -R github.com/opum-ai/quest-cli --verify-tag --title "Quest CLI 0.14.1" --notes-file <the section body, without its ## heading> --latest',
+    'gh release create v0.14.1 -R github.com/opum-ai/opum-tasks --verify-tag --title "Quest CLI 0.14.1" --notes-file <the section body, without its ## heading> --latest',
   );
   expect(handCut).toContain(GOOD);
 });
@@ -282,9 +282,9 @@ const realRange = (name: string, sha: string): ExecFile => {
   const range = fixture(name);
   return async (_file, args) => {
     const url = String(args.at(-1));
-    if (url === `repos/opum-ai/quest-cli/compare/${TAG}...${sha}`)
+    if (url === `repos/opum-ai/opum-tasks/compare/${TAG}...${sha}`)
       return { stdout: JSON.stringify(range) };
-    if (url === `repos/opum-ai/quest-cli/compare/dev...${sha}`)
+    if (url === `repos/opum-ai/opum-tasks/compare/dev...${sha}`)
       return { stdout: JSON.stringify({ status: "behind" }) };
     throw new Error(`unexpected read: ${url}`);
   };

@@ -45,12 +45,12 @@ async function promoteAt(version: string) {
   await cp(join(REPO, "scripts"), join(root, "scripts"), { recursive: true });
   await writeFile(
     join(root, "package.json"),
-    `${JSON.stringify({ name: "@opum-ai/quest", version }, null, 2)}\n`,
+    `${JSON.stringify({ name: "@opum-ai/tasks", version }, null, 2)}\n`,
   );
   const bin = join(root, "bin");
   const log = join(root, "calls.log");
   await writeFile(log, "");
-  const tagPath = `repos/opum-ai/quest-cli/git/ref/tags/v${version}`;
+  const tagPath = `repos/opum-ai/opum-tasks/git/ref/tags/v${version}`;
   const tagAnswer = JSON.stringify({
     ref: `refs/tags/v${version}`,
     object: { type: "commit", sha: "a".repeat(40) },
@@ -131,12 +131,12 @@ test("the write detector recognises the writes promotion would make", () => {
   // The negative assertions above rest on this matcher, so it is pinned
   // against the argv shapes promote-release.mjs actually sends.
   for (const call of [
-    "npm dist-tag add @opum-ai/quest-linux-x64@9.9.9 latest --registry=x",
+    "npm dist-tag add @opum-ai/tasks-linux-x64@9.9.9 latest --registry=x",
     "npm publish final.tgz --tag latest",
   ])
     expect(isRegistryWrite(call)).toBe(true);
   for (const call of [
-    "npm view @opum-ai/quest dist-tags --json",
+    "npm view @opum-ai/tasks dist-tags --json",
     "gh api repos/x",
   ])
     expect(isRegistryWrite(call)).toBe(false);

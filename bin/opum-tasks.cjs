@@ -9,15 +9,15 @@ const { join } = require("node:path");
 
 const platform = process.platform;
 const arch = process.arch;
-const packageName = `@opum-ai/quest-${platform}-${arch}`;
-const executable = platform === "win32" ? "quest.exe" : "quest";
+const packageName = `@opum-ai/tasks-${platform}-${arch}`;
+const executable = platform === "win32" ? "opum-tasks.exe" : "opum-tasks";
 
 let packageDirectory;
 try {
   packageDirectory = require.resolve(`${packageName}/package.json`);
 } catch {
   console.error(
-    `Quest does not support ${platform}-${arch}: optional package ${packageName} is not installed. Reinstall @opum-ai/quest with optional dependencies enabled.`,
+    `Opum Tasks does not support ${platform}-${arch}: optional package ${packageName} is not installed. Reinstall @opum-ai/tasks with optional dependencies enabled.`,
   );
   process.exitCode = 1;
   return;
@@ -25,7 +25,7 @@ try {
 
 const binary = join(packageDirectory, "..", "bin", executable);
 if (!existsSync(binary)) {
-  console.error(`Quest platform package ${packageName} is missing ${executable}.`);
+  console.error(`Opum Tasks platform package ${packageName} is missing ${executable}.`);
   process.exitCode = 1;
   return;
 }
@@ -111,7 +111,7 @@ process.on("exit", sweepGroup);
 
 function startFailed(error) {
   spawnFailed = true;
-  console.error(`Quest could not start ${packageName}: ${error.message}`);
+  console.error(`Opum Tasks could not start ${packageName}: ${error.message}`);
   process.exitCode = 1;
 }
 

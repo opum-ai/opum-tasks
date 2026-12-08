@@ -1,7 +1,7 @@
 // Types for the GitHub Release step (QCLI-398). The implementation is plain
 // ESM so it runs with node, in the terminal an operator promotes from.
 
-export const RELEASE_REPOSITORY: "github.com/opum-ai/quest-cli";
+export const RELEASE_REPOSITORY: "github.com/opum-ai/opum-tasks";
 
 export function changelogSection(
   changelog: string,

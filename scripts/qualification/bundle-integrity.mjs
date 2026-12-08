@@ -52,8 +52,8 @@ export async function registryHoldsTarball(
 /** The seven package names, in the order expectedTarballNames lists them. */
 export function packageNames() {
   return [
-    "@opum-ai/quest",
-    ...REQUIRED_PLATFORMS.map((platform) => `@opum-ai/quest-${platform}`),
+    "@opum-ai/tasks",
+    ...REQUIRED_PLATFORMS.map((platform) => `@opum-ai/tasks-${platform}`),
   ];
 }
 

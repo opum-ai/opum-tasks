@@ -27,7 +27,7 @@ const integrity = (name: string) => `sha512-${name}`;
 const observed = {
   gitHead: null,
   commit: HEAD,
-  commitSource: "opum-ai/quest-cli tag v9.9.9",
+  commitSource: "opum-ai/opum-tasks tag v9.9.9",
   integrities: Object.fromEntries(names.map((name) => [name, integrity(name)])),
 };
 
@@ -138,7 +138,7 @@ test("a missing archive, an extra archive and a changed digest each refuse", () 
 
   const extra = receipt();
   (extra.pair.quest.tarballs as Record<string, unknown>)[
-    "opum-ai-quest-extra-9.9.9.tgz"
+    "opum-ai-tasks-extra-9.9.9.tgz"
   ] = {
     distIntegrity: "sha512-x",
   };
@@ -197,13 +197,13 @@ test("no receipt (404, 403, network) refuses and names where it looked", async (
 const TAG_OBJECT = "84cc917d52b8c60a66b19b07b34e1bfc5875ebc2";
 const RELEASE = "eb1d9f466db49f03c763f94c06347e78b969eab5";
 const QUEST_PACKAGES = [
-  "@opum-ai/quest-darwin-arm64",
-  "@opum-ai/quest-darwin-x64",
-  "@opum-ai/quest-linux-arm64",
-  "@opum-ai/quest-linux-x64",
-  "@opum-ai/quest-win32-arm64",
-  "@opum-ai/quest-win32-x64",
-  "@opum-ai/quest",
+  "@opum-ai/tasks-darwin-arm64",
+  "@opum-ai/tasks-darwin-x64",
+  "@opum-ai/tasks-linux-arm64",
+  "@opum-ai/tasks-linux-x64",
+  "@opum-ai/tasks-win32-arm64",
+  "@opum-ai/tasks-win32-x64",
+  "@opum-ai/tasks",
 ];
 const integrityOf = (name: string) => `sha512-${name}`;
 
@@ -260,7 +260,7 @@ function pairReceiptFor(commit: string) {
   doc.pair.quest.commit = commit;
   doc.pair.quest.tarballs = Object.fromEntries(
     QUEST_PACKAGES.map((name) => [
-      `${name.replace("@", "").replace("/", "-")}-${name === "@opum-ai/quest" ? LV : V}.tgz`,
+      `${name.replace("@", "").replace("/", "-")}-${name === "@opum-ai/tasks" ? LV : V}.tgz`,
       { sha256: "c".repeat(64), distIntegrity: integrityOf(name) },
     ]),
   );
@@ -375,12 +375,12 @@ test("QCLI-399: a missing or malformed launcherVersion refuses", () => {
 test("QCLI-399: the launcher entry keyed at X instead of its rc refuses", () => {
   const doc = receipt();
   const tarballs = doc.pair.quest.tarballs as Record<string, unknown>;
-  tarballs["opum-ai-quest-9.9.9.tgz"] = tarballs[names[0] as string];
+  tarballs["opum-ai-tasks-9.9.9.tgz"] = tarballs[names[0] as string];
   delete tarballs[names[0] as string];
   const result = verdictOf(doc);
   expect(result.ok).toBe(false);
   expect(result.problems.join("\n")).toContain(
-    "opum-ai-quest-9.9.9-rc.1.tgz: not in the pair receipt",
+    "opum-ai-tasks-9.9.9-rc.1.tgz: not in the pair receipt",
   );
 });
 
@@ -389,15 +389,15 @@ test("QCLI-399: the registry is read for the launcher at launcherVersion, the pl
   const result = await gate(liveShapes());
   expect(result.ok).toBe(true);
   expect(result.launcherVersion).toBe(LV);
-  expect(npmViews).toContain("@opum-ai/quest@9.9.9-rc.1");
-  expect(npmViews).not.toContain("@opum-ai/quest@9.9.9");
+  expect(npmViews).toContain("@opum-ai/tasks@9.9.9-rc.1");
+  expect(npmViews).not.toContain("@opum-ai/tasks@9.9.9");
   expect(npmViews.filter((spec) => spec.endsWith("@9.9.9"))).toHaveLength(6);
 });
 
 test("QCLI-399: an rc npm no longer serves as qualified refuses", async () => {
   const doc = pairReceiptFor(RELEASE);
   (doc.pair.quest.tarballs as Record<string, { distIntegrity: string }>)[
-    "opum-ai-quest-9.9.9-rc.1.tgz"
+    "opum-ai-tasks-9.9.9-rc.1.tgz"
   ] = {
     distIntegrity: "sha512-something-else",
   };
@@ -413,6 +413,6 @@ test("QCLI-399: an rc npm no longer serves as qualified refuses", async () => {
   });
   expect(result.ok).toBe(false);
   expect(result.problems).toEqual([
-    "opum-ai-quest-9.9.9-rc.1.tgz: qualified sha512-something-else, npm serves sha512-@opum-ai/quest",
+    "opum-ai-tasks-9.9.9-rc.1.tgz: qualified sha512-something-else, npm serves sha512-@opum-ai/tasks",
   ]);
 });

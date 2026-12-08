@@ -178,7 +178,7 @@ test("no Keychain state description carries the token value", async () => {
 test("isPublished is true when npm view resolves the exact version, false only on E404", async () => {
   const calls: unknown[] = [];
   const publishedResult = await isPublished(
-    "@opum-ai/quest-linux-x64",
+    "@opum-ai/tasks-linux-x64",
     "0.6.2",
     {
       execFile: async (...args: unknown[]) => {
@@ -191,12 +191,12 @@ test("isPublished is true when npm view resolves the exact version, false only o
   expect(calls).toEqual([
     [
       "npm",
-      ["view", "@opum-ai/quest-linux-x64@0.6.2", "version", ...REGISTRY_PINS],
+      ["view", "@opum-ai/tasks-linux-x64@0.6.2", "version", ...REGISTRY_PINS],
     ],
   ]);
 
   const unpublishedResult = await isPublished(
-    "@opum-ai/quest-linux-x64",
+    "@opum-ai/tasks-linux-x64",
     "0.6.2",
     {
       execFile: async () => {
@@ -210,10 +210,10 @@ test("isPublished is true when npm view resolves the exact version, false only o
   // unknown package. Both carry E404 on stderr, exit 1.
   for (const stderr of [
     "npm error code E404\nnpm error 404 No match found for version 0.6.2\n",
-    "npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@opum-ai%2fquest-linux-x64 - Not found\n",
+    "npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@opum-ai%2ftasks-linux-x64 - Not found\n",
   ])
     expect(
-      await isPublished("@opum-ai/quest-linux-x64", "0.6.2", {
+      await isPublished("@opum-ai/tasks-linux-x64", "0.6.2", {
         execFile: async () => {
           throw Object.assign(new Error("Command failed: npm view"), {
             stderr,
@@ -227,16 +227,16 @@ test("isPublished throws on a failed read that is not E404, instead of reading i
   // lore-cli LCLI-621: an ETIMEDOUT read as absent turns the pre-flight that
   // relies on this into a no-op.
   await expect(
-    isPublished("@opum-ai/quest-linux-x64", "0.6.2", {
+    isPublished("@opum-ai/tasks-linux-x64", "0.6.2", {
       execFile: async () => {
         throw Object.assign(new Error("Command failed: npm view"), {
           stderr:
-            "npm error code ETIMEDOUT\nnpm error network request to https://registry.npmjs.org/@opum-ai%2fquest-linux-x64 failed, reason: ETIMEDOUT\n",
+            "npm error code ETIMEDOUT\nnpm error network request to https://registry.npmjs.org/@opum-ai%2ftasks-linux-x64 failed, reason: ETIMEDOUT\n",
         });
       },
     }),
   ).rejects.toThrow(
-    "could not tell whether @opum-ai/quest-linux-x64@0.6.2 is on the registry: npm error code ETIMEDOUT",
+    "could not tell whether @opum-ai/tasks-linux-x64@0.6.2 is on the registry: npm error code ETIMEDOUT",
   );
 });
 
@@ -249,10 +249,10 @@ test("isPublished throws on a failed read that is not E404, instead of reading i
  */
 
 const PLATFORMS = [
-  { name: "@opum-ai/quest-darwin-arm64", cwd: "/npm/quest-darwin-arm64" },
-  { name: "@opum-ai/quest-darwin-x64", cwd: "/npm/quest-darwin-x64" },
+  { name: "@opum-ai/tasks-darwin-arm64", cwd: "/npm/tasks-darwin-arm64" },
+  { name: "@opum-ai/tasks-darwin-x64", cwd: "/npm/tasks-darwin-x64" },
 ];
-const WRAPPER = { name: "@opum-ai/quest", cwd: "/" };
+const WRAPPER = { name: "@opum-ai/tasks", cwd: "/" };
 
 test("a published-but-not-yet-visible platform package blocks the wrapper publish", async () => {
   const published: string[] = [];
@@ -270,17 +270,17 @@ test("a published-but-not-yet-visible platform package blocks the wrapper publis
       ok: false,
       timedOut: true,
       attempts: 9,
-      missing: ["@opum-ai/quest-darwin-x64"],
+      missing: ["@opum-ai/tasks-darwin-x64"],
     }),
   });
 
   expect(outcome.ok).toBe(false);
   expect(outcome.wrapperPublished).toBe(false);
   expect(published).toEqual([
-    "@opum-ai/quest-darwin-arm64",
-    "@opum-ai/quest-darwin-x64",
+    "@opum-ai/tasks-darwin-arm64",
+    "@opum-ai/tasks-darwin-x64",
   ]);
-  expect(published).not.toContain("@opum-ai/quest");
+  expect(published).not.toContain("@opum-ai/tasks");
 });
 
 test("the wrapper is published only after the gate confirms every platform package resolves", async () => {
@@ -302,10 +302,10 @@ test("the wrapper is published only after the gate confirms every platform packa
   expect(outcome.ok).toBe(true);
   expect(outcome.wrapperPublished).toBe(true);
   expect(order).toEqual([
-    "@opum-ai/quest-darwin-arm64",
-    "@opum-ai/quest-darwin-x64",
+    "@opum-ai/tasks-darwin-arm64",
+    "@opum-ai/tasks-darwin-x64",
     "gate(2)",
-    "@opum-ai/quest",
+    "@opum-ai/tasks",
   ]);
 });
 
@@ -319,16 +319,16 @@ test("a rerun skips what already landed and still gates before the wrapper", asy
       published.push(target.name);
     },
     alreadyPublished: async (name: string) =>
-      name === "@opum-ai/quest-darwin-arm64",
+      name === "@opum-ai/tasks-darwin-arm64",
     gate: async () => ({ ok: true, timedOut: false, attempts: 1, missing: [] }),
   });
 
-  expect(published).toEqual(["@opum-ai/quest-darwin-x64", "@opum-ai/quest"]);
+  expect(published).toEqual(["@opum-ai/tasks-darwin-x64", "@opum-ai/tasks"]);
 });
 
 test("a staged package produces the staged outcome with its operator action, not a lag message", async () => {
   const { lines, states } = await describeUnresolvedPackages(
-    ["@opum-ai/quest-darwin-x64"],
+    ["@opum-ai/tasks-darwin-x64"],
     "0.7.0",
     {
       classify: async () => ({
@@ -341,7 +341,7 @@ test("a staged package produces the staged outcome with its operator action, not
   );
 
   const text = lines.join("\n");
-  expect(states).toEqual({ "@opum-ai/quest-darwin-x64": "staged" });
+  expect(states).toEqual({ "@opum-ai/tasks-darwin-x64": "staged" });
   expect(text).toContain("staged");
   expect(text).toContain("npm stage approve stage_0715");
   expect(text).not.toContain("read-after-write lag");
@@ -349,14 +349,14 @@ test("a staged package produces the staged outcome with its operator action, not
 });
 
 /**
- * QCLI-350. The 0.9.0 success line said "@opum-ai/quest 0.9.0 published and
+ * QCLI-350. The 0.9.0 success line said "@opum-ai/tasks 0.9.0 published and
  * verified (1 check)" while the one check was of the six platform packages
  * against the receipt, and an anonymous read of the wrapper still 404'd.
  */
 test("the success line names the platform packages as what the receipt checks verified, and the wrapper's consumer read separately", () => {
   const line = describeVerifiedRelease({
     version: "0.9.0",
-    wrapperName: "@opum-ai/quest",
+    wrapperName: "@opum-ai/tasks",
     platformCount: 6,
     receiptChecks: 1,
     wrapperPublishedAt: "2026-09-18T20:00:00.000Z",
@@ -369,13 +369,13 @@ test("the success line names the platform packages as what the receipt checks ve
     "all 7 tarballs npm serves are byte-identical to the qualified bundle",
   );
   expect(line).toContain(
-    "@opum-ai/quest@0.9.0 resolves for an anonymous consumer (published 2026-09-18T20:00:00.000Z)",
+    "@opum-ai/tasks@0.9.0 resolves for an anonymous consumer (published 2026-09-18T20:00:00.000Z)",
   );
 });
 
 test("the staged probe reads a 409 as staged and a success as never-landed", async () => {
   const staged = await diagnoseStaged(
-    { name: "@opum-ai/quest-darwin-x64", cwd: "/npm/quest-darwin-x64" },
+    { name: "@opum-ai/tasks-darwin-x64", cwd: "/npm/tasks-darwin-x64" },
     {
       publish: async () => {
         throw Object.assign(new Error("publish failed"), {
@@ -388,8 +388,8 @@ test("the staged probe reads a 409 as staged and a success as never-landed", asy
   expect(staged.state).toBe("staged");
 
   const neverLanded = await diagnoseStaged(
-    { name: "@opum-ai/quest-darwin-x64", cwd: "/npm/quest-darwin-x64" },
-    { publish: async () => "+ @opum-ai/quest-darwin-x64@0.7.0" },
+    { name: "@opum-ai/tasks-darwin-x64", cwd: "/npm/tasks-darwin-x64" },
+    { publish: async () => "+ @opum-ai/tasks-darwin-x64@0.7.0" },
   );
   expect(neverLanded.state).toBe("was-absent-now-published");
 });

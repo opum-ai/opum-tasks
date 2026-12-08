@@ -106,7 +106,7 @@ async function handWrittenBundle() {
     JSON.stringify({ sourceCommit: SHA }),
   );
   await writeFile(
-    join(out, "tarballs", `opum-ai-quest-${version}-rc.1.tgz`),
+    join(out, "tarballs", `opum-ai-tasks-${version}-rc.1.tgz`),
     TARBALL_BYTES,
   );
   return out;
@@ -169,8 +169,8 @@ test("the served tarball plus a hand-written sourceCommit is refused: no receipt
 
 const launcher = {
   stagedVersion: "0.0.0-rc.1",
-  stagedTarball: "/bundle/tarballs/opum-ai-quest-0.0.0-rc.1.tgz",
-  final: { path: "/bundle/final/opum-ai-quest-0.0.0.tgz" },
+  stagedTarball: "/bundle/tarballs/opum-ai-tasks-0.0.0-rc.1.tgz",
+  final: { path: "/bundle/final/opum-ai-tasks-0.0.0.tgz" },
 };
 
 function route(
@@ -179,7 +179,7 @@ function route(
   receipt: Record<string, unknown> = {},
 ) {
   return verifyTarballRoute({
-    name: "@opum-ai/quest",
+    name: "@opum-ai/tasks",
     bundleDir: "/bundle",
     version: "0.0.0",
     postVersion: "0.0.0-rc.1",

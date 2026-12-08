@@ -215,12 +215,12 @@ const reader = (answers: (() => string)[]) => {
 
 test("readme read-back: the empty packument field npm serves today reads as 0 bytes, not as unknown", async () => {
   // Measured 2026-09-28 on 0.11.0: `readme` is a present, empty string, and
-  // `npm view @opum-ai/quest readme` prints nothing with exit 0.
+  // `npm view @opum-ai/tasks readme` prints nothing with exit 0.
   const { calls, read } = reader([() => ""]);
   expect(await read()).toEqual({ bytes: 0, attempts: 3 });
   expect(calls[0]).toEqual([
     "view",
-    "@opum-ai/quest",
+    "@opum-ai/tasks",
     "readme",
     "--prefer-online",
     ...REGISTRY_PINS,

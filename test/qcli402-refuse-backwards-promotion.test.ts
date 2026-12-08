@@ -16,7 +16,7 @@ import {
  * and rollback never meet a record they would refuse.
  */
 
-const LAUNCHER = "@opum-ai/quest";
+const LAUNCHER = "@opum-ai/tasks";
 
 /** Every package staged at `version` (the launcher at its rc), latest at `latest`. */
 const registry =

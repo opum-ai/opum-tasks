@@ -36,13 +36,13 @@ const packument = (versions: string[], time: Record<string, string> = {}) =>
   }) satisfies FakeResponse;
 
 test("a consumer read escapes the scope separator and sends no credential", async () => {
-  expect(packumentUrl("@opum-ai/quest-darwin-x64")).toBe(
-    "https://registry.npmjs.org/@opum-ai%2fquest-darwin-x64",
+  expect(packumentUrl("@opum-ai/tasks-darwin-x64")).toBe(
+    "https://registry.npmjs.org/@opum-ai%2ftasks-darwin-x64",
   );
 
   const seen: { url: string; init: RequestInit }[] = [];
   const result = await readConsumerVersion(
-    "@opum-ai/quest-darwin-x64",
+    "@opum-ai/tasks-darwin-x64",
     "0.7.0",
     {
       fetchImpl: async (url: string, init: RequestInit) => {
@@ -65,22 +65,22 @@ test("a consumer read escapes the scope separator and sends no credential", asyn
 });
 
 test("a version missing from the packument is absent; a read that failed is unreadable, not absent", async () => {
-  const missing = await readConsumerVersion("@opum-ai/quest", "0.7.0", {
+  const missing = await readConsumerVersion("@opum-ai/tasks", "0.7.0", {
     fetchImpl: async () => packument(["0.6.2"]),
   });
   expect(missing.state).toBe("absent");
 
-  const notFound = await readConsumerVersion("@opum-ai/quest", "0.7.0", {
+  const notFound = await readConsumerVersion("@opum-ai/tasks", "0.7.0", {
     fetchImpl: async () => ({ ok: false, status: 404, json: async () => ({}) }),
   });
   expect(notFound.state).toBe("absent");
 
-  const serverError = await readConsumerVersion("@opum-ai/quest", "0.7.0", {
+  const serverError = await readConsumerVersion("@opum-ai/tasks", "0.7.0", {
     fetchImpl: async () => ({ ok: false, status: 503, json: async () => ({}) }),
   });
   expect(serverError.state).toBe("unreadable");
 
-  const offline = await readConsumerVersion("@opum-ai/quest", "0.7.0", {
+  const offline = await readConsumerVersion("@opum-ai/tasks", "0.7.0", {
     fetchImpl: async () => {
       throw new Error("ENOTFOUND registry.npmjs.org");
     },
@@ -108,7 +108,7 @@ test("the gate holds the measured publisher-early-lag margin after the last pack
   const reads: string[] = [];
 
   const result = await waitForConsumerVisibility(
-    ["@opum-ai/quest-darwin-arm64", "@opum-ai/quest-linux-x64"],
+    ["@opum-ai/tasks-darwin-arm64", "@opum-ai/tasks-linux-x64"],
     "0.7.0",
     {
       now,
@@ -137,7 +137,7 @@ test("a package that resolves and then stops resolving goes back to not-visible 
   ];
   let index = 0;
 
-  const result = await waitForConsumerVisibility(["@opum-ai/quest"], "0.7.0", {
+  const result = await waitForConsumerVisibility(["@opum-ai/tasks"], "0.7.0", {
     now,
     sleep,
     read: async () => ({
@@ -156,7 +156,7 @@ test("the gate times out reporting exactly which packages a consumer cannot reso
   const { now, sleep } = fakeClock();
 
   const result = await waitForConsumerVisibility(
-    ["@opum-ai/quest-darwin-x64", "@opum-ai/quest-linux-x64"],
+    ["@opum-ai/tasks-darwin-x64", "@opum-ai/tasks-linux-x64"],
     "0.7.0",
     {
       now,
@@ -172,11 +172,11 @@ test("the gate times out reporting exactly which packages a consumer cannot reso
 
   expect(result.ok).toBe(false);
   expect(result.timedOut).toBe(true);
-  expect(result.missing).toEqual(["@opum-ai/quest-darwin-x64"]);
+  expect(result.missing).toEqual(["@opum-ai/tasks-darwin-x64"]);
 });
 
 test("classifyVersion names staged when the stage list can see it", async () => {
-  const classification = await classifyVersion("@opum-ai/quest", "0.7.0", {
+  const classification = await classifyVersion("@opum-ai/tasks", "0.7.0", {
     read: async () => ({ state: "absent", publishedAt: null, problem: null }),
     stageList: async () => ({
       supported: true,
@@ -190,7 +190,7 @@ test("classifyVersion names staged when the stage list can see it", async () => 
 });
 
 test("an empty stage list is reported as undetermined, not as absent -- the publisher is blind to its own stage", async () => {
-  const classification = await classifyVersion("@opum-ai/quest", "0.7.0", {
+  const classification = await classifyVersion("@opum-ai/tasks", "0.7.0", {
     read: async () => ({ state: "absent", publishedAt: null, problem: null }),
     stageList: async () => ({ supported: true, entries: [], problem: null }),
   });
@@ -200,7 +200,7 @@ test("an empty stage list is reported as undetermined, not as absent -- the publ
 });
 
 test("a staged package reports the operator action and never calls itself lag", async () => {
-  const staged = describeVersionState("@opum-ai/quest-darwin-x64", "0.7.0", {
+  const staged = describeVersionState("@opum-ai/tasks-darwin-x64", "0.7.0", {
     state: "staged",
     publishedAt: null,
     stageId: "stage_abc",
@@ -213,7 +213,7 @@ test("a staged package reports the operator action and never calls itself lag", 
   expect(staged).not.toContain("lag");
   expect(staged).not.toContain("not a failed release");
 
-  const undetermined = describeVersionState("@opum-ai/quest", "0.7.0", {
+  const undetermined = describeVersionState("@opum-ai/tasks", "0.7.0", {
     state: "absent-or-staged",
     publishedAt: null,
     stageId: null,
@@ -230,7 +230,7 @@ test("a staged package reports the operator action and never calls itself lag", 
  */
 test("an undetermined package names SLOW beside staged and never-landed, and says to re-read before probing", () => {
   const undetermined = describeVersionState(
-    "@opum-ai/quest-linux-arm64",
+    "@opum-ai/tasks-linux-arm64",
     "0.9.0",
     {
       state: "absent-or-staged",

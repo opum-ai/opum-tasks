@@ -114,7 +114,7 @@ test("create: an absent release is created from the notes, host pinned, tag veri
   expect(create).toContain("--verify-tag");
   expect(create).toContain("--latest=true");
   expect(create?.slice(create.indexOf("-R"), create.indexOf("-R") + 2)).toEqual(
-    ["-R", "github.com/opum-ai/quest-cli"],
+    ["-R", "github.com/opum-ai/opum-tasks"],
   );
 });
 
@@ -145,7 +145,7 @@ test("already exists: never recreated or re-noted; marked latest when asked", as
     "edit",
     "v1.2.3",
     "-R",
-    "github.com/opum-ai/quest-cli",
+    "github.com/opum-ai/opum-tasks",
     "--latest",
   ]);
 });

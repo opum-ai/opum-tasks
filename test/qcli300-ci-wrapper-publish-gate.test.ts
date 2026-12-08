@@ -42,7 +42,7 @@ test("the gate refuses, reports per-package state, and does not report success",
       ok: false,
       timedOut: true,
       attempts: 3,
-      missing: ["@opum-ai/quest-win32-arm64"],
+      missing: ["@opum-ai/tasks-win32-arm64"],
       settleMs: 0,
       lastSeen: Object.fromEntries(
         names.map((name) => [
@@ -69,7 +69,7 @@ test("the gate refuses, reports per-package state, and does not report success",
   const report = errored.join("\n");
   expect(report).toContain("THE WRAPPER WAS NOT PUBLISHED");
   // The actionable half: which package, and what the registry says about it.
-  expect(report).toContain("@opum-ai/quest-win32-arm64");
+  expect(report).toContain("@opum-ai/tasks-win32-arm64");
   expect(report).toContain("Do NOT run npm unpublish");
   // A failed gate must never read as a completed release.
   expect(logged.join("\n")).not.toContain("Publishing the wrapper is now safe");
@@ -97,7 +97,7 @@ test("the gate passes only when every platform package resolves", async () => {
 
 test("the gate covers all six platforms, matching the publish loop", () => {
   expect(REQUIRED_PLATFORMS).toHaveLength(6);
-  expect(platformPackageNames()).toContain("@opum-ai/quest-win32-arm64");
+  expect(platformPackageNames()).toContain("@opum-ai/tasks-win32-arm64");
 });
 
 test("release.yml gates the wrapper publish on the visibility check, in that order", async () => {

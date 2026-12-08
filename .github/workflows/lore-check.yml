@@ -6,7 +6,7 @@ name: lore check
 # whoever remembered to run it by hand before opening a PR. Measured by
 # opum-agent on 2026-09-15 across the fleet, eight of ten repos had the gap.
 #
-# WHY THIS JOB DOES NOT INSTALL @opum-ai/quest, UNLIKE THE FLEET REFERENCE JOB.
+# WHY THIS JOB DOES NOT INSTALL @opum-ai/tasks, UNLIKE THE FLEET REFERENCE JOB.
 # lore's quest adapter shells out to the `quest` binary on PATH -- a subprocess
 # contract, not a file read. It probes `quest --version` first and throws
 # validation ("did not report a supported Quest version") when that fails, so a

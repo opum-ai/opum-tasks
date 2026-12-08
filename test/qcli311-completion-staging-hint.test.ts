@@ -10,7 +10,7 @@ import { runCommand } from "./helpers/spawn.ts";
  * The dangerous habit is a repo-wide `git add -A`, which also stages any
  * unrelated tracked file merely missing from the working tree -- measured in
  * this repository on 2026-09-15, when a "tracker-only" commit also deleted
- * npm/quest-darwin-arm64 and only the package-artifact gate caught it.
+ * npm/tasks-darwin-arm64 and only the package-artifact gate caught it.
  *
  * Option 2 keeps the fix on the human surface: a staging hint in the
  * completion's text output, the prose in the task-finalization guide, and NO

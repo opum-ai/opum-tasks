@@ -190,7 +190,7 @@ export async function viewVersion(
 /** Annotated tags can in principle point at other tags; nothing legitimate nests this deep. */
 export const MAX_PEEL_DEPTH = 8;
 const SHA1_HEX = /^[0-9a-f]{40}$/;
-const OWN_REPOSITORY = "opum-ai/quest-cli";
+const OWN_REPOSITORY = "opum-ai/opum-tasks";
 const firstLine = (error) =>
   String(error?.stderr || error?.message || error)
     .trim()

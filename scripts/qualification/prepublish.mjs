@@ -191,7 +191,7 @@ async function runCandidateSmoke() {
     });
     return;
   }
-  const directory = join(root, "npm", `quest-${target}`);
+  const directory = join(root, "npm", `tasks-${target}`);
   const work = await mkdtemp(join(tmpdir(), "quest-candidate-"));
   const cache = join(work, "npm-cache");
   const install = join(work, "install");
@@ -247,9 +247,9 @@ async function runCandidateSmoke() {
       install,
       "node_modules",
       "@opum-ai",
-      `quest-${target}`,
+      `tasks-${target}`,
       "bin",
-      process.platform === "win32" ? "quest.exe" : "quest",
+      process.platform === "win32" ? "opum-tasks.exe" : "opum-tasks",
     );
     const env = {
       ...process.env,

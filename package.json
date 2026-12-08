@@ -1,7 +1,7 @@
 {
-  "name": "@opum-ai/quest",
+  "name": "@opum-ai/tasks",
   "version": "0.15.1",
-  "description": "Deterministic, LLM-free task tracker CLI — the record layer coding agents and humans write to.",
+  "description": "Opum Tasks: deterministic, LLM-free task tracker CLI — the record layer coding agents and humans write to.",
   "license": "MIT",
   "author": "Opum AI",
   "type": "module",
@@ -11,7 +11,7 @@
   },
   "homepage": "https://questgraph.dev",
   "bugs": {
-    "url": "https://github.com/opum-ai/quest-cli/issues"
+    "url": "https://github.com/opum-ai/opum-tasks/issues"
   },
   "keywords": [
     "cli",
@@ -23,13 +23,13 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/opum-ai/quest-cli.git"
+    "url": "git+https://github.com/opum-ai/opum-tasks.git"
   },
   "bin": {
-    "quest": "./bin/quest.cjs"
+    "opum-tasks": "./bin/opum-tasks.cjs"
   },
   "files": [
-    "bin/quest.cjs",
+    "bin/opum-tasks.cjs",
     "README.md",
     "LICENSE"
   ],
@@ -60,20 +60,20 @@
     "publish:release": "node scripts/publish-release.mjs"
   },
   "optionalDependencies": {
-    "@opum-ai/quest-darwin-arm64": "0.15.1",
-    "@opum-ai/quest-darwin-x64": "0.15.1",
-    "@opum-ai/quest-linux-arm64": "0.15.1",
-    "@opum-ai/quest-linux-x64": "0.15.1",
-    "@opum-ai/quest-win32-arm64": "0.15.1",
-    "@opum-ai/quest-win32-x64": "0.15.1"
+    "@opum-ai/tasks-darwin-arm64": "0.15.1",
+    "@opum-ai/tasks-darwin-x64": "0.15.1",
+    "@opum-ai/tasks-linux-arm64": "0.15.1",
+    "@opum-ai/tasks-linux-x64": "0.15.1",
+    "@opum-ai/tasks-win32-arm64": "0.15.1",
+    "@opum-ai/tasks-win32-x64": "0.15.1"
   },
-  "questPlatformPackages": {
-    "@opum-ai/quest-darwin-arm64": "4da982de8872fb73a1bcde3cd559811a6f8e61a6036142cfd06f04b462d4a008",
-    "@opum-ai/quest-darwin-x64": "9a019590386a992d1feee8b3c545c46e1f90549dbd3b1c670561e6e727579d5a",
-    "@opum-ai/quest-linux-arm64": "cf2016f885417ae13679b4ce3698a6de4c5b9e4102f0f6f29ab5db785e259a0b",
-    "@opum-ai/quest-linux-x64": "f66cc2d1990e50cdf7590b458234e5dcabae5c8b058a045d6e04702cb8e99495",
-    "@opum-ai/quest-win32-arm64": "fadd9586f9e6bff679a45b852b1f172d59e49adf04c37528691017f606c66269",
-    "@opum-ai/quest-win32-x64": "c2c6d8147e4b7118a8a268a14c9bc31a5ae972d9f0c5ddc955976ce55c2ea721"
+  "taskPlatformPackages": {
+    "@opum-ai/tasks-darwin-arm64": "4da982de8872fb73a1bcde3cd559811a6f8e61a6036142cfd06f04b462d4a008",
+    "@opum-ai/tasks-darwin-x64": "9a019590386a992d1feee8b3c545c46e1f90549dbd3b1c670561e6e727579d5a",
+    "@opum-ai/tasks-linux-arm64": "cf2016f885417ae13679b4ce3698a6de4c5b9e4102f0f6f29ab5db785e259a0b",
+    "@opum-ai/tasks-linux-x64": "f66cc2d1990e50cdf7590b458234e5dcabae5c8b058a045d6e04702cb8e99495",
+    "@opum-ai/tasks-win32-arm64": "fadd9586f9e6bff679a45b852b1f172d59e49adf04c37528691017f606c66269",
+    "@opum-ai/tasks-win32-x64": "c2c6d8147e4b7118a8a268a14c9bc31a5ae972d9f0c5ddc955976ce55c2ea721"
   },
   "dependencies": {
     "@clack/prompts": "^1.8.0",

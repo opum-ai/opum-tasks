@@ -70,7 +70,7 @@ test("a read failure refuses rather than passes", async () => {
 test("malformed JSON, another package, and a missing version all refuse", async () => {
   for (const stdout of [
     "<html>",
-    JSON.stringify({ name: "@opum-ai/quest", version: "0.11.0" }),
+    JSON.stringify({ name: "@opum-ai/tasks", version: "0.11.0" }),
     JSON.stringify({ name: "@opum-ai/lore" }),
   ]) {
     const read = await readPeerVersion({ execFile: answering(stdout) });

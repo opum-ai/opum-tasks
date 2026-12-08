@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 const fixture = JSON.parse(
   await readFile(new URL("./conformance.json", import.meta.url), "utf8"),
 );
-const executable = process.env.QUEST_EXECUTABLE ?? "quest";
+const executable = process.env.QUEST_EXECUTABLE ?? "opum-tasks";
 const executableArgs = JSON.parse(process.env.QUEST_EXECUTABLE_ARGS ?? "[]");
 
 async function run(argv) {
