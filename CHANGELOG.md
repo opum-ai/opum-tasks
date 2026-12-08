@@ -24,7 +24,9 @@ each is dated by its own tag. No date here is inferred (QCLI-398).
   is undone, so a failed run leaves the workspace exactly as it was. If the
   move succeeds and staging it does not, it exits 6 naming the `git add` to
   run, because the workspace is migrated and only the index is behind. It
-  prints, and never deletes, a leftover pre-rename skill file (DEC-317 (a3)).
+  prints, and never deletes, a leftover pre-rename skill file (DEC-317 (a3)):
+  the line names the file and the one manual remedy — regenerate the skill,
+  then delete `.claude/skills/quest/` or `.agents/skills/quest/` by hand.
   Every command that writes tracker state still refuses a legacy-only
   workspace with exit 6 `drift`; `migrate` is the one command that runs on
   one.

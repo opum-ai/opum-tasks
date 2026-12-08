@@ -80,6 +80,8 @@ function git(root: string, args: readonly string[]) {
 async function legacyRepo(
   options: {
     skill?: boolean;
+    /** The codex/antigravity pre-rename skill path, beside {@link skill}. */
+    codexSkill?: boolean;
     /** Extra instruction files, each carrying the same managed block. */
     instructions?: boolean;
     /** The managed block to install in CLAUDE.md instead of {@link BLOCK_TEXT}. */
@@ -112,6 +114,13 @@ async function legacyRepo(
     await mkdir(join(root, ".claude", "skills", "quest"), { recursive: true });
     await writeFile(
       join(root, ".claude", "skills", "quest", "SKILL.md"),
+      "s\n",
+    );
+  }
+  if (options.codexSkill) {
+    await mkdir(join(root, ".agents", "skills", "quest"), { recursive: true });
+    await writeFile(
+      join(root, ".agents", "skills", "quest", "SKILL.md"),
       "s\n",
     );
   }
@@ -298,6 +307,61 @@ test("a leftover pre-rename skill is printed, with and without --dry-run, and ne
     false,
   );
   expect(plain.stdout).toContain("Leftover: .claude/skills/quest/SKILL.md");
+});
+
+test("both legacy skill paths are reported with the manual remedy on a real run, and neither file is rewritten or removed", async () => {
+  const root = await legacyRepo({ skill: true, codexSkill: true });
+  const real = await migrate(root);
+  expect(real.exitCode).toBe(0);
+  const data = JSON.parse(real.stdout).data;
+  expect(data.leftovers).toEqual([
+    ".claude/skills/quest/SKILL.md",
+    ".agents/skills/quest/SKILL.md",
+  ]);
+  // Read for rewrite? No: the rewrite set is the moved `$schema` files and the
+  // managed blocks, and it names neither skill path.
+  const rewritten = data.rewrites.map(
+    (rewrite: { path: string }) => rewrite.path,
+  );
+  expect(rewritten).not.toContain(".claude/skills/quest/SKILL.md");
+  expect(rewritten).not.toContain(".agents/skills/quest/SKILL.md");
+  // Removed? No: both are still on disk, byte for byte.
+  expect(
+    await readFile(join(root, ".claude/skills/quest/SKILL.md"), "utf8"),
+  ).toBe("s\n");
+  expect(
+    await readFile(join(root, ".agents/skills/quest/SKILL.md"), "utf8"),
+  ).toBe("s\n");
+
+  // A REAL run in the human form prints the line and its manual remedy.
+  const plainRoot = await legacyRepo({ skill: true, codexSkill: true });
+  process.env.OPUM_TASKS_TASK_STORE = plainRoot;
+  const plain = await runQuest(["migrate"], false, false);
+  expect(plain.exitCode).toBe(0);
+  expect(plain.stdout).toContain(
+    "Leftover: .claude/skills/quest/SKILL.md is from the pre-rename release and is not removed by migrate.",
+  );
+  expect(plain.stdout).toContain(
+    "Regenerate the skill, then delete .claude/skills/quest/ by hand.",
+  );
+  expect(plain.stdout).toContain(
+    "Regenerate the skill, then delete .agents/skills/quest/ by hand.",
+  );
+  expect(
+    await readFile(join(plainRoot, ".claude/skills/quest/SKILL.md"), "utf8"),
+  ).toBe("s\n");
+});
+
+test("with no legacy skill path, migrate reports no leftover and prints no line, in either mode", async () => {
+  const root = await legacyRepo();
+  const result = await migrate(root);
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(result.stdout).data.leftovers).toEqual([]);
+  const plainRoot = await legacyRepo();
+  process.env.OPUM_TASKS_TASK_STORE = plainRoot;
+  const plain = await runQuest(["migrate"], false, false);
+  expect(plain.exitCode).toBe(0);
+  expect(plain.stdout).not.toContain("Leftover:");
 });
 
 test("exit codes come from the existing table: usage is 2, refusals are 5, success is 0", async () => {
