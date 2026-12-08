@@ -11,8 +11,10 @@ import {
  * or both directories, refuses to WRITE; reads are not refused ((a6) Q4 (i)).
  *
  * "Write" is the manifest's own `mutates` flag, so a new mutating command is
- * covered without touching this file. Three entries are exempt, each for a
+ * covered without touching this file. Four entries are exempt, each for a
  * stated reason:
+ *   - `migrate`: it is the one command that runs ON a legacy or both-present
+ *     directory, and it carries its own refusals (exit 5).
  *   - `init`, `init --reconfigure`: they have their own answer on a workspace
  *     that already has a directory ("already initialized"), and must stay
  *     reachable on one that has none.
@@ -32,7 +34,7 @@ import {
  */
 export const LEGACY_WRITE_GUARD_ACTIVE = true;
 
-const EXEMPT = new Set(["init", "init --reconfigure", "agents"]);
+const EXEMPT = new Set(["init", "init --reconfigure", "agents", "migrate"]);
 
 /** Words of `argv` before the first flag, which is how the manifest names a
  * command ("task create", "migration backlog apply"). */
@@ -106,6 +108,12 @@ export function bothPresentReadNotice(
 ): string | null {
   const entry = manifestEntryFor(argv);
   if (kind !== "both" || entry === undefined) return null;
-  if (isWriteCommand(argv) || NO_WORKSPACE.has(entry.name)) return null;
+  // migrate carries its own both-present refusal (exit 5), which names both paths.
+  if (
+    isWriteCommand(argv) ||
+    NO_WORKSPACE.has(entry.name) ||
+    entry.name === "migrate"
+  )
+    return null;
   return BOTH_PRESENT_READ_NOTICE;
 }

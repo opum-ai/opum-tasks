@@ -147,6 +147,12 @@ import {
   taskStoreOverride,
 } from "./composition.ts";
 import { initGate, nonInteractiveInitNotice } from "./init-gate.ts";
+import {
+  leftoverSkillLines,
+  MigrationConflict,
+  MigrationStagingFailure,
+  migrateDataDirectory,
+} from "../application/migration/data-directory-migrate.ts";
 import { migrationSmokeResult } from "./migration-smoke.ts";
 import { renderHumanPayload, renderTabSeparatedRows } from "./render.ts";
 
@@ -2295,6 +2301,37 @@ async function runQuestInvocation(
         modeFor(parsed),
         HELP_PRIORITY_KEYS,
       );
+    }
+    if (arguments_[0] === "migrate") {
+      const parsed = flags(arguments_.slice(1));
+      const migrateFlags = ["--dry-run"];
+      if (!parsed || !only(parsed, migrateFlags))
+        return usageFailure(
+          parsed,
+          migrateFlags,
+          "migrate accepts only --dry-run, --json, and --plain.",
+        );
+      try {
+        const report = await migrateDataDirectory(await resolvedRoot(), {
+          dryRun: parsed.values.has("--dry-run"),
+        });
+        const result = output(
+          { schemaVersion: 1, kind: "data-directory.migrated", data: report },
+          modeFor(parsed),
+        );
+        const lines = leftoverSkillLines(report);
+        return lines.length === 0 || modeFor(parsed) === "json"
+          ? result
+          : { ...result, stdout: `${result.stdout}${lines.join("\n")}\n` };
+      } catch (error) {
+        if (error instanceof MigrationConflict)
+          return failure("conflict", error.message);
+        // Exit 6: the workspace moved and was rewritten, and only the index is
+        // behind. A retry reports already-migrated and never repairs it.
+        if (error instanceof MigrationStagingFailure)
+          return failure("drift", error.message);
+        throw error;
+      }
     }
     if (arguments_[0] === "init") {
       const parsed = flags(arguments_.slice(1));

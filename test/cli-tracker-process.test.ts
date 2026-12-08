@@ -819,7 +819,8 @@ const SWEEP_GROUPS: readonly SweepGroup[] = [
   },
   {
     label: "workspace init",
-    matches: (name) => name === "init" || name === "init --reconfigure",
+    matches: (name) =>
+      name === "init" || name === "init --reconfigure" || name === "migrate",
   },
   {
     label: "migration backlog",
@@ -1107,6 +1108,7 @@ async function buildSweepHarness(
       "instructions <guide>": ["instructions", "overview", "--plain"],
       agents: ["agents", "--update-instructions", "--plain"],
       completion: ["completion", "bash", "--plain"],
+      migrate: ["migrate", "--dry-run", "--plain"],
       "migration backlog preview": [
         "migration",
         "backlog",

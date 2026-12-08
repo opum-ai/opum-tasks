@@ -103,7 +103,7 @@ const VALID: Record<string, readonly string[]> = {
   cleanup: ["cleanup", "--confirm", ...ACTOR],
 };
 
-const EXEMPT = new Set(["init", "init --reconfigure", "agents"]);
+const EXEMPT = new Set(["init", "init --reconfigure", "agents", "migrate"]);
 
 const writers: string[] = commandManifest.commands
   .filter((entry) => entry.mutates && !EXEMPT.has(entry.name))

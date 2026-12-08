@@ -69,6 +69,7 @@ export interface CommandManifestEntry {
     | "instructions --list"
     | "instructions <guide>"
     | "agents"
+    | "migrate"
     | "completion"
     | "migration backlog preview"
     | "migration backlog apply"
@@ -192,6 +193,23 @@ export const commandManifest = {
       schemaVersion: 1,
       kind: "agent.instructions-status",
       mutates: true,
+    },
+    {
+      name: "migrate",
+      schemaVersion: 1,
+      kind: "data-directory.migrated",
+      mutates: true,
+      fields: [
+        "dryRun",
+        "from",
+        "leftovers",
+        "message",
+        "moves",
+        "outcome",
+        "rewrites",
+        "staged",
+        "to",
+      ],
     },
     {
       name: "completion",
