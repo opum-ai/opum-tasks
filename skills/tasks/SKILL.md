@@ -1,11 +1,11 @@
 ---
-name: quest
+name: tasks
 description: "Drive this repo's task tracker with the quest CLI instead of editing backlog/tracker state directly. Use whenever creating, listing, viewing, editing, completing, or archiving tasks, drafts, milestones, or decisions in a Quest-initialized workspace. Run `quest instructions --list` for the workflow guides and `quest help [command]` for full usage."
 ---
 
 # quest — tracker CLI
 
-This skill is a pointer, not a manual, installed from the `opum-quest` Claude Code
+This skill is a pointer, not a manual, installed from the `opum-tasks` Claude Code
 plugin rather than generated into this repository. The guidance ships inside the CLI,
 so it cannot drift from the release you have installed:
 
@@ -15,7 +15,7 @@ so it cannot drift from the release you have installed:
 - `quest help [command]` — exact flags; `quest manifest --json` for the machine registry.
 
 `quest dashboard` — then `full` or a task id, in any combination — opens the board in ONE
-call to `mcp__opum-quest__dashboard` (`full`, `task`), so "quest dashboard full" asks for
+call to `mcp__opum-tasks__dashboard` (`full`, `task`), so "quest dashboard full" asks for
 both. Every argument that does not start at `dashboard` goes to the `quest` CLI as before
 — "quest board" included, which the CLI already serves. Where the tool is unavailable
 (Claude Code older than 2.1.287, a `claude -p` run, or mods off), say the pane is

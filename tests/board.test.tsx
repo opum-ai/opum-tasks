@@ -262,7 +262,7 @@ test("list, detail and kanban draw on terminal and desktop", async ($, on) => {
 
   for (const surface of ["terminal", "desktop"] as const) {
     const ui = await $.ui.mount({
-      plugin: "opum-quest",
+      plugin: "opum-tasks",
       surface,
       component: "Pane",
       requestId: "quest-board",
@@ -331,7 +331,7 @@ test("this session's own repository, when it cannot be read, draws its error row
   });
 
   const ui = await $.ui.mount({
-    plugin: "opum-quest",
+    plugin: "opum-tasks",
     surface: "terminal",
     component: "Pane",
     requestId: "quest-board",
@@ -363,7 +363,7 @@ test("the refs toggle reads across refs and the pane says what was not read", as
   });
 
   const ui = await $.ui.mount({
-    plugin: "opum-quest",
+    plugin: "opum-tasks",
     surface: "terminal",
     component: "Pane",
     requestId: "quest-board",
@@ -544,12 +544,12 @@ test("the z hotkey switches to the full size and remembers it", async ($, on) =>
   });
   on("ui.close", async () => ({ value: undefined }));
   on("ui.panes", async () => ({ value: [] }));
-  const storedView = () => entries.get("opum-quest.board.view");
+  const storedView = () => entries.get("opum-tasks.board.view");
 
   for (const surface of ["terminal", "desktop"] as const) {
     opens.length = 0;
     const ui = await $.ui.mount({
-      plugin: "opum-quest",
+      plugin: "opum-tasks",
       surface,
       component: "Pane",
       requestId: "quest-board",
@@ -608,7 +608,7 @@ test("a full ask is made once per toggle: a resize never re-asks", async ($, on)
     rows: number,
   ) =>
     $.ui.mount({
-      plugin: "opum-quest",
+      plugin: "opum-tasks",
       surface,
       component: "Pane",
       requestId: "quest-board",
@@ -668,7 +668,7 @@ test("a stored full mode asks once on its first render", async ($, on) => {
   // writer and `isStoredView` the reader, and this is the reader's path
   // through a session start.
   const entries = new Map<string, unknown>();
-  entries.set("opum-quest.board.view", {
+  entries.set("opum-tasks.board.view", {
     tab: "list",
     scope: "fleet",
     status: "In Progress",
@@ -714,7 +714,7 @@ test("a stored full mode asks once on its first render", async ($, on) => {
   on("ui.panes", async () => ({ value: [] }));
   on("session.start", async (_$, e) => ({ cwd: e.cwd }));
   on("tool.register", async (_$, e) => ({
-    value: { tool: `mcp__opum-quest__${e.name}` },
+    value: { tool: `mcp__opum-tasks__${e.name}` },
   }));
 
   // `session.start` runs before any draw and cannot size the pane, so a stored
@@ -725,7 +725,7 @@ test("a stored full mode asks once on its first render", async ($, on) => {
   opens.length = 0;
 
   const ui = await $.ui.mount({
-    plugin: "opum-quest",
+    plugin: "opum-tasks",
     surface: "terminal",
     component: "Pane",
     requestId: "quest-board",
@@ -754,7 +754,7 @@ test("a stored full mode asks once on its first render", async ($, on) => {
   // makes no further ask: the one the mode owed has been made.
   opens.length = 0;
   const again = await $.ui.mount({
-    plugin: "opum-quest",
+    plugin: "opum-tasks",
     surface: "terminal",
     component: "Pane",
     requestId: "quest-board",
@@ -785,7 +785,7 @@ test("the detail draws beside the list from 120 body columns", async ($, on) => 
       [119, "column"],
     ] as const) {
       const ui = await $.ui.mount({
-        plugin: "opum-quest",
+        plugin: "opum-tasks",
         surface,
         component: "Pane",
         requestId: "quest-board",
@@ -842,7 +842,7 @@ test("the pane says so when the surface kept the person's size", async ($, on) =
     // kept width and the board names it rather than claiming the size
     // (DEC-154 rules 2 as amended and 3).
     const ui = await $.ui.mount({
-      plugin: "opum-quest",
+      plugin: "opum-tasks",
       surface,
       component: "Pane",
       requestId: "quest-board",
@@ -896,11 +896,11 @@ test("the pane says so when the surface kept the person's size", async ($, on) =
 // --- The dashboard tool (QCLI-441) -----------------------------------------
 //
 // The board's way in since the slash command's removal: the mod registers
-// `mcp__opum-quest__dashboard` at `session.start` and serves it from a
+// `mcp__opum-tasks__dashboard` at `session.start` and serves it from a
 // `tool.call` hook. The pane id and the `ui.render` requestId stay
 // `quest-board`; only the command is gone.
 
-const TOOL = "mcp__opum-quest__dashboard";
+const TOOL = "mcp__opum-tasks__dashboard";
 
 type Open = {
   id?: string;
@@ -982,7 +982,7 @@ function mockBoard(
   on("tool.register", async (_$, e) => {
     registers.push(e);
 
-    return { value: { tool: `mcp__opum-quest__${e.name}` } };
+    return { value: { tool: `mcp__opum-tasks__${e.name}` } };
   });
   on("process.run", async (_$, e) => {
     asked?.push([e.init?.cwd ?? "", ...e.argv]);
@@ -1044,7 +1044,7 @@ test("the dashboard tool registers at session start and opens without focus", as
 
   await $.session.start({ ...START });
   // The engine builds the listed name from the plugin's and the short name --
-  // `mcp__opum-quest__dashboard` -- so what this asserts is the registration
+  // `mcp__opum-tasks__dashboard` -- so what this asserts is the registration
   // the mod made, read back from the recorded call: the kit's `$` carries no
   // `tool.list` to read a registry from.
   expect(registers).toHaveLength(1);
@@ -1074,7 +1074,7 @@ test("the dashboard tool registers at session start and opens without focus", as
     ]);
     expect(answer).toEqual({ result: "Opened the Quest." });
     const ui = await $.ui.mount({
-      plugin: "opum-quest",
+      plugin: "opum-tasks",
       surface,
       component: "Pane",
       requestId: "quest-board",
@@ -1092,7 +1092,7 @@ test("the pane draws no fleet toggle once fleet mode is gone (QCLI-490)", async 
 
   await $.tool.call({ tool: TOOL });
   const ui = await $.ui.mount({
-    plugin: "opum-quest",
+    plugin: "opum-tasks",
     surface: "terminal",
     component: "Pane",
     requestId: "quest-board",
@@ -1118,7 +1118,7 @@ test("the full input lands in the size the tool opens", async ($, on) => {
     // floor, and 60 rows less the prompt floor and the transcript peek
     // (DEC-154 rule 2 as amended, rule 1).
     const ui = await $.ui.mount({
-      plugin: "opum-quest",
+      plugin: "opum-tasks",
       surface,
       component: "Pane",
       requestId: "quest-board",
@@ -1164,7 +1164,7 @@ test("the full input lands in the size the tool opens", async ($, on) => {
   // An inline block is content-sized: short of the ask, the line gives the
   // drawn rows and the screen's reason, with no kept-width story (DEC-154).
   const inline = await $.ui.mount({
-    plugin: "opum-quest",
+    plugin: "opum-tasks",
     surface: "terminal",
     component: "Pane",
     requestId: "quest-board",
@@ -1203,7 +1203,7 @@ test("a dock the surface keeps is asked for the terminal's width and named plain
 
   for (const surface of ["terminal", "desktop"] as const) {
     const ui = await $.ui.mount({
-      plugin: "opum-quest",
+      plugin: "opum-tasks",
       surface,
       component: "Pane",
       requestId: "quest-board",
@@ -1265,7 +1265,7 @@ test("a widening resize after a granted full ask shows no kept-width line", asyn
   await $.session.start({ ...START });
 
   const ui = await $.ui.mount({
-    plugin: "opum-quest",
+    plugin: "opum-tasks",
     surface: "terminal",
     component: "Pane",
     requestId: "quest-board",
@@ -1290,7 +1290,7 @@ test("a widening resize after a granted full ask shows no kept-width line", asyn
   // still short of what a fresh ask would name -- and no ask was made.
   opens.length = 0;
   const wider = await $.ui.mount({
-    plugin: "opum-quest",
+    plugin: "opum-tasks",
     surface: "terminal",
     component: "Pane",
     requestId: "quest-board",
@@ -1320,7 +1320,7 @@ test("a short dock that holds nothing says the pane kept its width (seq 234)", a
   await $.session.start({ ...START });
 
   const ui = await $.ui.mount({
-    plugin: "opum-quest",
+    plugin: "opum-tasks",
     surface: "terminal",
     component: "Pane",
     requestId: "quest-board",
@@ -1339,7 +1339,7 @@ test("a short dock that holds nothing says the pane kept its width (seq 234)", a
   // No new ask: the standing ask is still the granted 176.
   opens.length = 0;
   const short = await $.ui.mount({
-    plugin: "opum-quest",
+    plugin: "opum-tasks",
     surface: "terminal",
     component: "Pane",
     requestId: "quest-board",
@@ -1376,7 +1376,7 @@ test("the task input opens that task in the detail view", async ($, on) => {
         .length,
     ).toBeGreaterThan(0);
     const ui = await $.ui.mount({
-      plugin: "opum-quest",
+      plugin: "opum-tasks",
       surface,
       component: "Pane",
       requestId: "quest-board",
@@ -1402,7 +1402,7 @@ test("an unknown task id comes back an error and opens nothing", async ($, on) =
 
   for (const surface of ["terminal", "desktop"] as const) {
     const ui = await $.ui.mount({
-      plugin: "opum-quest",
+      plugin: "opum-tasks",
       surface,
       component: "Pane",
       requestId: "quest-board",
@@ -1470,7 +1470,7 @@ test("the tool's result reports the engine's record, not what its open asked for
   // drawing below is where that work settles, and the test ends as its
   // siblings do rather than mid-refresh.
   const ui = await $.ui.mount({
-    plugin: "opum-quest",
+    plugin: "opum-tasks",
     surface: "terminal",
     component: "Pane",
     requestId: "quest-board",
@@ -1515,7 +1515,7 @@ test("a waiting pane is offered by a band, and its Open press is the person's as
   await $.session.start({ ...START });
 
   const ui = await $.ui.mount({
-    plugin: "opum-quest",
+    plugin: "opum-tasks",
     surface: "terminal",
     component: "AbovePrompt",
     props: BAND,
@@ -1568,7 +1568,7 @@ test("no band is drawn once the pane is placed", async ($, on) => {
   await $.session.start({ ...START });
 
   const ui = await $.ui.mount({
-    plugin: "opum-quest",
+    plugin: "opum-tasks",
     surface: "terminal",
     component: "AbovePrompt",
     props: BAND,
@@ -1593,7 +1593,7 @@ test("no band is drawn once the pane is placed", async ($, on) => {
 const ALERTS_MS = 120_000;
 
 /** The store key the check keeps its last state under, as register.tsx spells it. */
-const ALERTS_KEY = "opum-quest.board.alerts";
+const ALERTS_KEY = "opum-tasks.board.alerts";
 
 const ALERTS_NOW = Date.UTC(2026, 10, 3, 9, 0, 0);
 
@@ -1682,7 +1682,7 @@ function mockAlerts(on: On, canned: Canned, calls: string[][] = []) {
 
 function mountAlertPane($: Engine) {
   return $.ui.mount({
-    plugin: "opum-quest",
+    plugin: "opum-tasks",
     surface: "terminal",
     component: "Pane",
     requestId: "quest-board",
@@ -2229,7 +2229,7 @@ test("the auto-start gate starts nothing when gated, and a person's session does
   on("session.root", async () => ({ value: "/repos/opum-cli" }));
   on("session.start", async (_$, e) => ({ cwd: e.cwd }));
   on("tool.register", async (_$, e) => ({
-    value: { tool: `mcp__opum-quest__${e.name}` },
+    value: { tool: `mcp__opum-tasks__${e.name}` },
   }));
   on("process.run", async (_$, e) => {
     asked.push([e.init?.cwd ?? "", ...e.argv]);
@@ -2335,7 +2335,7 @@ test("an alerts tick counts the child that names the repository (QCLI-494 AC2)",
   // The pane render with NO `session.start`, which resolves `/repos/prime-cli`
   // and starts the check. Its own tick is not the one under test.
   const ui = await $.ui.mount({
-    plugin: "opum-quest",
+    plugin: "opum-tasks",
     surface: "terminal",
     component: "Pane",
     requestId: "quest-board",

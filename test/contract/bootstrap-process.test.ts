@@ -295,7 +295,7 @@ test("--agent-instructions also installs the quest skill, and agents --check/--u
       },
     });
     const skillContent = await readFile(skillFile, "utf8");
-    expect(skillContent).toContain("name: quest");
+    expect(skillContent).toContain("name: tasks");
     expect(skillContent).toContain("quest instructions");
     // Default (no --target) CI hint stays untargeted -- no regression from
     // making the block target-aware for --target claude.
@@ -350,7 +350,7 @@ test("--agent-instructions also installs the quest skill, and agents --check/--u
       "--json",
     );
     expect(restored.exitCode).toBe(0);
-    expect(await readFile(skillFile, "utf8")).toContain("name: quest");
+    expect(await readFile(skillFile, "utf8")).toContain("name: tasks");
     expect(await readFile(join(root, "AGENTS.md"), "utf8")).toContain(
       "# Quest agent instructions",
     );
@@ -591,7 +591,7 @@ test("--skill-source none stops the Claude-provider skill file being written on 
   try {
     // The reporter's scenario exactly: a Codex-only workspace. Before
     // QCLI-309 the only way to stop the Claude-provider file appearing was
-    // --skill-source plugin, which asserts the opum-quest CLAUDE CODE plugin
+    // --skill-source plugin, which asserts the opum-tasks CLAUDE CODE plugin
     // ships the skill -- something this consumer does not have.
     const initialized = await run(
       root,
@@ -655,7 +655,7 @@ test("--skill-source none: a leftover skill file reports orphaned with a message
     expect(
       await run(root, "init", "--agent-instructions", "--json"),
     ).toMatchObject({ exitCode: 0 });
-    expect(await readFile(skillFile, "utf8")).toContain("name: quest");
+    expect(await readFile(skillFile, "utf8")).toContain("name: tasks");
 
     expect(
       await run(
@@ -785,7 +785,7 @@ test("--skill-source plugin persisted from a prior call still lets a LATER, bare
     expect(JSON.parse(laterRequest.stdout)).toMatchObject({
       data: { skill: { state: "current" } },
     });
-    expect(await readFile(skillFile, "utf8")).toContain("name: quest");
+    expect(await readFile(skillFile, "utf8")).toContain("name: tasks");
 
     // A bare `agents --update-instructions` now respects the persisted
     // opt-out: the file exists, so this reports it as a leftover.
@@ -799,7 +799,7 @@ test("--skill-source plugin persisted from a prior call still lets a LATER, bare
     expect(JSON.parse(bareUpdate.stdout)).toMatchObject({
       data: { skill: { state: "orphaned" } },
     });
-    expect(await readFile(skillFile, "utf8")).toContain("name: quest"); // untouched, no --force
+    expect(await readFile(skillFile, "utf8")).toContain("name: tasks"); // untouched, no --force
 
     const check = await run(root, "agents", "--check", "--json");
     expect(check.exitCode).toBe(6);

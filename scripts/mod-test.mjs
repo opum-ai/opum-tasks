@@ -26,7 +26,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-// What the opum-quest plugin ships. Everything here is staged; nothing the CLI
+// What the opum-tasks plugin ships. Everything here is staged; nothing the CLI
 // owns is, which is the whole point of the stage.
 const SHIPPED = ["hooks", "types", "tests", "skills"];
 const MINIMUM_CLAUDE = [2, 1, 287];

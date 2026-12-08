@@ -132,7 +132,7 @@ test("a Codex-only init writes the skill at .agents/skills and nothing under .cl
   ]);
   expect(
     await readFile(join(root, ".agents/skills/quest/SKILL.md"), "utf8"),
-  ).toContain("name: quest");
+  ).toContain("name: tasks");
 });
 
 test("a claude-target init keeps .claude/skills and writes no .agents/", async () => {

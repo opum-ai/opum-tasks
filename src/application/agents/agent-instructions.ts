@@ -299,10 +299,10 @@ export function checkLeftoverClaudeSkill(
   };
 }
 
-/** Where the opum-quest Claude Code plugin's copy of the skill is committed,
+/** Where the opum-tasks Claude Code plugin's copy of the skill is committed,
  * relative to the repository root. The marketplace federates the plugin from
  * this repository at a release tag, so this file is what plugin users get. */
-export const pluginSkillRelPath = "skills/quest/SKILL.md";
+export const pluginSkillRelPath = "skills/tasks/SKILL.md";
 
 /** The Quest skill, generated for where it ships from. "repo" is the copy
  * `quest agents` writes into a workspace; "plugin" is the committed
@@ -313,13 +313,13 @@ export const pluginSkillRelPath = "skills/quest/SKILL.md";
 export function questSkillDoc(source: "repo" | "plugin"): string {
   const provenance =
     source === "plugin"
-      ? `This skill is a pointer, not a manual, installed from the \`opum-quest\` Claude Code
+      ? `This skill is a pointer, not a manual, installed from the \`opum-tasks\` Claude Code
 plugin rather than generated into this repository. The guidance ships inside the CLI,
 so it cannot drift from the release you have installed:`
       : `This skill is a pointer, not a manual. The guidance ships inside the CLI, so it cannot
 drift from the release you have installed:`;
   return `---
-name: quest
+name: tasks
 description: "Drive this repo's task tracker with the quest CLI instead of editing backlog/tracker state directly. Use whenever creating, listing, viewing, editing, completing, or archiving tasks, drafts, milestones, or decisions in a Quest-initialized workspace. Run \`quest instructions --list\` for the workflow guides and \`quest help [command]\` for full usage."
 ---
 
@@ -333,7 +333,7 @@ ${provenance}
 - \`quest help [command]\` — exact flags; \`quest manifest --json\` for the machine registry.
 
 \`quest dashboard\` — then \`full\` or a task id, in any combination — opens the board in ONE
-call to \`mcp__opum-quest__dashboard\` (\`full\`, \`task\`), so "quest dashboard full" asks for
+call to \`mcp__opum-tasks__dashboard\` (\`full\`, \`task\`), so "quest dashboard full" asks for
 both. Every argument that does not start at \`dashboard\` goes to the \`quest\` CLI as before
 — "quest board" included, which the CLI already serves. Where the tool is unavailable
 (Claude Code older than 2.1.287, a \`claude -p\` run, or mods off), say the pane is
@@ -363,7 +363,7 @@ export function generatesQuestSkillFile(
 
 /** Whole-file check: the skill is entirely Quest-owned, so any content other
  * than an exact match is drift, not something to merge. Under
- * skillSource "plugin", the skill ships from the opum-quest Claude Code
+ * skillSource "plugin", the skill ships from the opum-tasks Claude Code
  * plugin instead of this repository; under "none" it ships from nowhere and
  * this workspace has no quest skill at all. In BOTH cases absence is the
  * healthy state, and any present file (byte-exact or not) is reported
@@ -379,7 +379,7 @@ export function checkQuestSkillFile(
     if (content === undefined) return { state: "current" };
     const reason =
       skillSource === "plugin"
-        ? 'this workspace\'s agents.skillSource is "plugin", so the quest skill ships from the opum-quest Claude Code plugin instead of this repository'
+        ? 'this workspace\'s agents.skillSource is "plugin", so the quest skill ships from the opum-tasks Claude Code plugin instead of this repository'
         : 'this workspace\'s agents.skillSource is "none", so it generates no quest skill file and none ships from anywhere else';
     return {
       state: "orphaned",

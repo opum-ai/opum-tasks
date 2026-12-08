@@ -43,8 +43,8 @@ a broken reference. A Story's `<!-- lore:tasks -->` block rendering bare task id
 (`QCLI-1`) instead of hyperlinks into `backlog/` is expected post-cutover behavior —
 already observed and reported to `lore-cli` — not local breakage.
 
-- **Skill:** `opum-quest:quest`, installed from the `opum-quest` Claude Code plugin
-  rather than from this checkout. Its source is `skills/quest/SKILL.md` in this
+- **Skill:** `opum-tasks:tasks`, installed from the `opum-tasks` Claude Code plugin
+  rather than from this checkout. Its source is `skills/tasks/SKILL.md` in this
   repository. It is a pointer to the guides above, not a manual.
 
 </CRITICAL_INSTRUCTION>

@@ -44,15 +44,15 @@ import type {
 
 const PANE = "quest-board";
 // The pane's way in since QCLI-441: the engine lists this tool to Claude as
-// `mcp__opum-quest__dashboard`, and the generated `quest` skill routes
+// `mcp__opum-tasks__dashboard`, and the generated `quest` skill routes
 // "quest dashboard" -- with `full` or a task id after it, fleet mode having
 // gone with QCLI-490 -- to it, sending every other argument to the CLI. There
 // is no slash command:
-// the plugin's own skill owns `/opum-quest:quest`, so a command named `quest`
+// the plugin's own skill owns `/opum-tasks:tasks`, so a command named `quest`
 // is refused by the engine, and a refused registration makes the whole
 // `session.start` hook throw (measured, QCLI-440).
 const DASHBOARD_TOOL = "dashboard";
-const DASHBOARD_TOOL_NAME = `mcp__opum-quest__${DASHBOARD_TOOL}`;
+const DASHBOARD_TOOL_NAME = `mcp__opum-tasks__${DASHBOARD_TOOL}`;
 const REFRESH_MS = 60_000;
 // No clock tick may spawn more than this many subprocesses (QCLI-490, DEC-172
 // (4bg) item 1 (d)). The refresh tick runs two -- one `task list` and one
@@ -61,14 +61,14 @@ const REFRESH_MS = 60_000;
 // plus -- still inside this budget -- the `task view` it uses to tell a Done
 // task from a Closed one.
 const MAX_TICK_CHILDREN = 3;
-const PREFS_KEY = "opum-quest.board.view";
+const PREFS_KEY = "opum-tasks.board.view";
 
-const board = atom({ plugin: "opum-quest", key: "board" } as const, {
+const board = atom({ plugin: "opum-tasks", key: "board" } as const, {
   rows: [],
   refreshedAt: null,
   isLoading: false,
 });
-const view = atom({ plugin: "opum-quest", key: "view" } as const, {
+const view = atom({ plugin: "opum-tasks", key: "view" } as const, {
   tab: "list",
   status: "In Progress",
   query: "",
@@ -78,13 +78,13 @@ const view = atom({ plugin: "opum-quest", key: "view" } as const, {
   selected: null,
   pending: null,
 });
-const detail = atom({ plugin: "opum-quest", key: "detail" } as const, {
+const detail = atom({ plugin: "opum-tasks", key: "detail" } as const, {
   key: null,
   task: null,
   error: null,
   isLoading: false,
 });
-const edits = atom({ plugin: "opum-quest", key: "edits" } as const, {
+const edits = atom({ plugin: "opum-tasks", key: "edits" } as const, {
   isWriting: false,
   uncommitted: 0,
 });
@@ -382,7 +382,7 @@ async function ensureUncommitted($: EngineInterface): Promise<void> {
 // because an alert matters most when the pane is closed: it is the one read
 // here that is not about what the pane is showing.
 const ALERTS_MS = 120_000;
-const ALERTS_KEY = "opum-quest.board.alerts";
+const ALERTS_KEY = "opum-tasks.board.alerts";
 
 // Whether the check has been started, and whether it has run once. The first
 // check of a session records a baseline -- or, when a state was already stored,
@@ -1143,7 +1143,7 @@ export const register: Register = (on, options) => {
     }
 
     // The board's way in. No slash command is registered: the plugin's own
-    // skill owns `/opum-quest:quest`, so the engine refuses a command named
+    // skill owns `/opum-tasks:tasks`, so the engine refuses a command named
     // `quest`, and `quest-board` was dropped with it (QCLI-440, seq 176). The
     // skill routes the board's words to this tool instead.
     //
@@ -1220,7 +1220,7 @@ export const register: Register = (on, options) => {
   });
 
   // The engine lists the registered `dashboard` tool to Claude as
-  // `mcp__opum-quest__dashboard` and routes a call here.
+  // `mcp__opum-tasks__dashboard` and routes a call here.
   on("tool.call", { tool: DASHBOARD_TOOL_NAME }, async ($, e) => {
     // Bad input is reported, never guessed at -- the design's rule for a task
     // id applies to `full` as well, and a rejected call opens nothing at all.

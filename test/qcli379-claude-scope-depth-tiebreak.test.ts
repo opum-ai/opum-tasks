@@ -48,7 +48,7 @@ async function stateAt(cwd: string, rows: readonly Row[]) {
   await writeFile(
     listing,
     JSON.stringify(
-      rows.map((row) => ({ id: "opum-quest@opum", version: "1", ...row })),
+      rows.map((row) => ({ id: "opum-tasks@opum", version: "1", ...row })),
     ),
   );
   const script = `#!/bin/sh
