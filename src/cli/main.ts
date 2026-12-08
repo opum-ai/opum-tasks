@@ -4,6 +4,11 @@ import { readFile, stat, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { Command } from "commander";
 import {
+  bothPresentReadNotice,
+  LEGACY_WRITE_GUARD_ACTIVE,
+  legacyOnlyWriteRefusal,
+} from "../application/legacy-write-guard.ts";
+import {
   agentInstructionPathForTarget,
   type AgentInstructionCheck,
   type AgentInstructionTarget,
@@ -133,6 +138,7 @@ import {
   createTaskBindingModel,
   createTaskService,
   createWorkspacePort,
+  resolveDataDirectory,
   taskStoreOverride,
 } from "./composition.ts";
 import { initGate, nonInteractiveInitNotice } from "./init-gate.ts";
@@ -2047,6 +2053,29 @@ export async function runQuest(
   input: readonly string[],
   stdoutIsTty: boolean,
   stdinIsTty: boolean = process.stdin.isTTY === true,
+  options: { readonly legacyWriteGuard?: boolean } = {},
+): Promise<InvocationResult> {
+  const state: { stderrNotice: string | null } = { stderrNotice: null };
+  const result = await runQuestInvocation(
+    input,
+    stdoutIsTty,
+    stdinIsTty,
+    options,
+    state,
+  );
+  // DEC-317 (a9): the both-present read notice goes to stderr, after anything
+  // the command wrote there, and never to stdout.
+  return state.stderrNotice === null
+    ? result
+    : { ...result, stderr: `${result.stderr}${state.stderrNotice}\n` };
+}
+
+async function runQuestInvocation(
+  input: readonly string[],
+  stdoutIsTty: boolean,
+  stdinIsTty: boolean,
+  options: { readonly legacyWriteGuard?: boolean },
+  state: { stderrNotice: string | null },
 ): Promise<InvocationResult> {
   try {
     // OTSK-594: the alias launcher's marker, consumed before anything reads
@@ -2198,6 +2227,23 @@ export async function runQuest(
         modeFor(parsed),
         HELP_PRIORITY_KEYS,
       );
+    }
+    // OTSK-600 / DEC-317 Q3 and (a9): a write on a legacy-only data directory,
+    // or with both present, refuses (exit 6 drift); a read with both present
+    // takes the new directory and prints one stderr line.
+    if (options.legacyWriteGuard ?? LEGACY_WRITE_GUARD_ACTIVE) {
+      let guardRoot: string | undefined;
+      try {
+        guardRoot = await resolvedRoot();
+      } catch {
+        // No resolvable workspace: the command's own error names it.
+      }
+      if (guardRoot !== undefined) {
+        const kind = await resolveDataDirectory(guardRoot);
+        const refusal = legacyOnlyWriteRefusal(arguments_, kind);
+        if (refusal !== null) return failure("drift", refusal);
+        state.stderrNotice = bothPresentReadNotice(arguments_, kind);
+      }
     }
     if (arguments_[0] === "init") {
       const parsed = flags(arguments_.slice(1));

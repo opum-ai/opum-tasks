@@ -163,6 +163,9 @@ export async function createTaskBindingModel(
   };
 }
 
+/** OTSK-600: the data-directory probe, reached through the composition root. */
+export { resolveDataDirectory } from "../adapters/workspaces/data-directory.ts";
+
 export function createTaskBindingService(model: TaskBindingReadModel) {
   return new OpumAgentWorkflowBindingService(model);
 }
