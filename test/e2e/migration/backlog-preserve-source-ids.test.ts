@@ -10,7 +10,7 @@ async function quest(store: string, argv: readonly string[]) {
     cwd: store,
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...Bun.env, QUEST_TASK_STORE: store },
+    env: { ...Bun.env, OPUM_TASKS_TASK_STORE: store },
   });
   return {
     exitCode: await child.exited,

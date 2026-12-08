@@ -19,7 +19,7 @@ import { join, resolve } from "node:path";
  * grandchild running; only killing the process group reaps it. lore-cli
  * fixed the same defect in dc09ca98 (opum-ai/lore-cli#291).
  *
- * The test times the real CLI's exit, with QUEST_AGENT_PLUGINS_TIMEOUT_MS
+ * The test times the real CLI's exit, with OPUM_TASKS_AGENT_PLUGINS_TIMEOUT_MS
  * shortening the 15s default so the run stays fast.
  */
 const source = resolve(import.meta.dir, "../src/cli/main.ts");
@@ -81,8 +81,13 @@ sleep ${grandchildLifetimeS}
   const env: Record<string, string | undefined> = {
     ...Bun.env,
     PATH: `${bin}:/usr/bin:/bin`,
-    QUEST_AGENT_PLUGINS_TIMEOUT_MS: String(deadlineMs),
+    // DEC-317 Q5: the legacy twin is set to a DIFFERENT deadline, so the
+    // "0.5s" assertion below proves the OPUM_TASKS_* primary won.
+    OPUM_TASKS_AGENT_PLUGINS_TIMEOUT_MS: String(deadlineMs),
+    QUEST_AGENT_PLUGINS_TIMEOUT_MS: "5000",
   };
+  delete env.OPUM_TASKS_AGENT_PLUGINS;
+  delete env.OPUM_TASKS_TASK_STORE;
   delete env.QUEST_AGENT_PLUGINS;
   delete env.QUEST_TASK_STORE;
   const started = Date.now();

@@ -65,7 +65,7 @@ function run(cwd: string, argv: readonly string[]): string {
     cwd,
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...process.env, QUEST_AGENT_PLUGINS: "off" },
+    env: { ...process.env, OPUM_TASKS_AGENT_PLUGINS: "off" },
   });
   if ((child.exitCode ?? 1) !== 0)
     throw new Error(`${argv.join(" ")}: ${child.stderr.toString()}`);

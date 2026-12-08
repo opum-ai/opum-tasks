@@ -36,7 +36,7 @@ async function quest(store: string, argv: readonly string[]) {
     cwd: store,
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...Bun.env, QUEST_TASK_STORE: store },
+    env: { ...Bun.env, OPUM_TASKS_TASK_STORE: store },
   });
   return {
     exitCode: await child.exited,
@@ -55,7 +55,7 @@ async function questWithStdin(
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...Bun.env, QUEST_TASK_STORE: store },
+    env: { ...Bun.env, OPUM_TASKS_TASK_STORE: store },
   });
   child.stdin.write(stdinBody);
   await child.stdin.end();
@@ -71,7 +71,7 @@ async function compiledQuest(store: string, argv: readonly string[]) {
     cwd: store,
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...Bun.env, QUEST_TASK_STORE: store },
+    env: { ...Bun.env, OPUM_TASKS_TASK_STORE: store },
   });
   return {
     exitCode: await child.exited,
@@ -85,7 +85,7 @@ async function questUntilOutput(store: string, argv: readonly string[]) {
     cwd: store,
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...Bun.env, QUEST_TASK_STORE: store },
+    env: { ...Bun.env, OPUM_TASKS_TASK_STORE: store },
   });
   const reader = child.stdout.getReader();
   const { value } = await reader.read();
@@ -581,7 +581,7 @@ test("the versioned fixture runs without importing Quest source", async () => {
       stderr: "pipe",
       env: {
         ...Bun.env,
-        QUEST_TASK_STORE: store,
+        OPUM_TASKS_TASK_STORE: store,
         QUEST_EXECUTABLE: process.execPath,
         QUEST_EXECUTABLE_ARGS: JSON.stringify([source]),
       },
@@ -884,7 +884,7 @@ async function buildSweepHarness(
   const store = await mkdtemp(join(tmpdir(), "quest-human-output-"));
   // A directory of its own: `init`/`init --reconfigure` need a worktree
   // whose Quest content state they actually control, and `store` already
-  // carries task/draft/etc fixtures from QUEST_TASK_STORE writes below that
+  // carries task/draft/etc fixtures from OPUM_TASKS_TASK_STORE writes below that
   // never went through `quest init` -- exactly the "content, no config"
   // state `init` now (correctly) refuses to treat as fresh (QCLI-161).
   const freshWorkspace = await mkdtemp(join(tmpdir(), "quest-fresh-init-"));

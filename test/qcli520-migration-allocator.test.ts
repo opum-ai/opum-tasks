@@ -54,8 +54,8 @@ interface Run {
 }
 
 function run(cwd: string, argv: readonly string[]): Run {
-  const env = { ...process.env, QUEST_AGENT_PLUGINS: "off" };
-  delete (env as Record<string, string | undefined>).QUEST_TASK_STORE;
+  const env = { ...process.env, OPUM_TASKS_AGENT_PLUGINS: "off" };
+  delete (env as Record<string, string | undefined>).OPUM_TASKS_TASK_STORE;
   return runCommand([...argv], { cwd, env });
 }
 

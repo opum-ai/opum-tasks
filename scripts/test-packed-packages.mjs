@@ -8,7 +8,7 @@ import { qualifyMigrationLifecycle } from "./qualification/migration-lifecycle.m
 // QCLI-371: this script runs `quest init --agent-instructions` and
 // `agents --update-instructions` on a release workstation; they must never
 // reach, or update, that machine's real agent plugins.
-process.env.QUEST_AGENT_PLUGINS = "off";
+process.env.OPUM_TASKS_AGENT_PLUGINS = "off";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const rootPackage = JSON.parse(

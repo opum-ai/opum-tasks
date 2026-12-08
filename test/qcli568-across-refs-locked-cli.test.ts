@@ -171,18 +171,18 @@ test("the main checkout and a linked worktree resolve to one lock path (QCLI-568
   }
 }, 120_000);
 
-/** Set QUEST_TASK_STORE for an in-process runQuest, restoring it afterwards. */
+/** Set OPUM_TASKS_TASK_STORE for an in-process runQuest, restoring it afterwards. */
 async function withTaskStore<T>(
   store: string,
   run: () => Promise<T>,
 ): Promise<T> {
-  const previous = process.env.QUEST_TASK_STORE;
-  process.env.QUEST_TASK_STORE = store;
+  const previous = process.env.OPUM_TASKS_TASK_STORE;
+  process.env.OPUM_TASKS_TASK_STORE = store;
   try {
     return await run();
   } finally {
-    if (previous === undefined) delete process.env.QUEST_TASK_STORE;
-    else process.env.QUEST_TASK_STORE = previous;
+    if (previous === undefined) delete process.env.OPUM_TASKS_TASK_STORE;
+    else process.env.OPUM_TASKS_TASK_STORE = previous;
   }
 }
 

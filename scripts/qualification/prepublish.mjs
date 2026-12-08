@@ -42,7 +42,7 @@ async function command(name, file, args, options = {}) {
       maxBuffer: 10 * 1024 * 1024,
       // QCLI-371: no spawned quest may reach the machine's real claude or
       // codex; set here so it is in every child's ORIGINAL environment.
-      env: { ...process.env, QUEST_AGENT_PLUGINS: "off" },
+      env: { ...process.env, OPUM_TASKS_AGENT_PLUGINS: "off" },
       ...(verbatim ? { windowsVerbatimArguments: true } : {}),
       ...options,
     });
@@ -253,8 +253,8 @@ async function runCandidateSmoke() {
     );
     const env = {
       ...process.env,
-      QUEST_TASK_STORE: install,
-      QUEST_AGENT_PLUGINS: "off",
+      OPUM_TASKS_TASK_STORE: install,
+      OPUM_TASKS_AGENT_PLUGINS: "off",
     };
     const version = (
       await command("candidate_version", quest, ["--version"], {

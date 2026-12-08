@@ -516,8 +516,24 @@ command to run next. \`--update-instructions --target <claude|codex>\` runs the 
 the plugin is installed, and never installs or enables it; with no \`--target\`
 it names no runtime, so it only reports. For Codex the update refreshes the
 whole opum marketplace, every opum plugin included, and says so in its output. None of this changes an
-exit code. Set \`QUEST_AGENT_PLUGINS=off\` to skip it, for example in a test
-suite that must not touch the machine's real agent install.
+exit code. Set \`OPUM_TASKS_AGENT_PLUGINS=off\` to skip it, for example in a
+test suite that must not touch the machine's real agent install.
+
+## Environment variables
+
+Every environment variable this CLI reads has an \`OPUM_TASKS_*\` primary:
+\`OPUM_TASKS_TASK_STORE\` (a raw task store, bypassing workspace resolution),
+\`OPUM_TASKS_AGENT_PLUGINS\` (\`off\` skips agent plugin detection entirely),
+\`OPUM_TASKS_AGENT_PLUGINS_TIMEOUT_MS\` and
+\`OPUM_TASKS_AGENT_PLUGINS_UPDATE_TIMEOUT_MS\` (the plugin list and update
+deadlines), and \`OPUM_TASKS_PROJECTION_RELEASE_DIAGNOSTICS\` (\`1\` emits the
+projection's file-release diagnostics).
+
+The pre-rebrand \`QUEST_*\` names remain honoured until at least 2027-04-01.
+When both the primary and its \`QUEST_*\` twin are set the primary wins. A run
+that sets only the legacy name has the same effect, and prints one deprecation
+line on stderr naming the legacy variable and its replacement -- stderr, never
+stdout, so a \`--json\` caller's bytes are unchanged.
 
 ## Coming from Backlog.md
 

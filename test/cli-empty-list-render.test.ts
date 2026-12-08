@@ -31,13 +31,13 @@ test("QCLI-272: an undefined-valued key is omitted, not rendered as the literal 
 
 test("an empty task list renders human output in every mode without changing JSON", async () => {
   const store = await mkdtemp(join(tmpdir(), "quest-empty-list-"));
-  const previousStore = process.env.QUEST_TASK_STORE;
+  const previousStore = process.env.OPUM_TASKS_TASK_STORE;
   try {
     await Bun.spawn(["git", "init", "--quiet", store], {
       stdout: "ignore",
       stderr: "ignore",
     }).exited;
-    process.env.QUEST_TASK_STORE = store;
+    process.env.OPUM_TASKS_TASK_STORE = store;
 
     // The harness drives `task list` against an uninitialized-but-empty
     // store in this scenario; no explicit init is required for reads.
@@ -67,8 +67,8 @@ test("an empty task list renders human output in every mode without changing JSO
     expect(pretty.stdout).not.toBe("[]\n");
     expect(pretty.stdout).toContain("(empty)");
   } finally {
-    if (previousStore === undefined) delete process.env.QUEST_TASK_STORE;
-    else process.env.QUEST_TASK_STORE = previousStore;
+    if (previousStore === undefined) delete process.env.OPUM_TASKS_TASK_STORE;
+    else process.env.OPUM_TASKS_TASK_STORE = previousStore;
     await rm(store, { recursive: true, force: true });
   }
 });

@@ -268,8 +268,8 @@ test("auto-allocated ids cross a digit boundary numerically, never by characters
 
 test("a .quest with no Git repository behind it allocates exactly as before (QCLI-495 AC 6)", async () => {
   const store = await mkdtemp(join(tmpdir(), "qcli495-plain-"));
-  const previous = process.env.QUEST_TASK_STORE;
-  process.env.QUEST_TASK_STORE = store;
+  const previous = process.env.OPUM_TASKS_TASK_STORE;
+  process.env.OPUM_TASKS_TASK_STORE = store;
   try {
     const first = create(store, "task", "First plain task");
     const second = create(store, "task", "Second plain task");
@@ -288,8 +288,8 @@ test("a .quest with no Git repository behind it allocates exactly as before (QCL
       false,
     );
   } finally {
-    if (previous === undefined) delete process.env.QUEST_TASK_STORE;
-    else process.env.QUEST_TASK_STORE = previous;
+    if (previous === undefined) delete process.env.OPUM_TASKS_TASK_STORE;
+    else process.env.OPUM_TASKS_TASK_STORE = previous;
     await rm(store, { recursive: true, force: true });
   }
 }, 60_000);

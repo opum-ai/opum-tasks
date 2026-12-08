@@ -7,6 +7,7 @@ import {
 } from "../../domain/claims/claims.ts";
 import { type Actor, aliasKey, declareActors } from "../../domain/records.ts";
 import { type TaskState, taskState } from "../../domain/tasks/tasks.ts";
+import { readModuleEnv } from "../env.ts";
 
 export const projectionSchemaVersion = 1;
 
@@ -394,7 +395,7 @@ function releaseDiagnostic(
   startedAt: number,
   error?: unknown,
 ): void {
-  if (process.env.QUEST_PROJECTION_RELEASE_DIAGNOSTICS !== "1") return;
+  if (readModuleEnv("PROJECTION_RELEASE_DIAGNOSTICS") !== "1") return;
   const filesystemError = error as
     | { code?: unknown; message?: unknown }
     | undefined;

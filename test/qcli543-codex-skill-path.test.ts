@@ -41,9 +41,9 @@ afterAll(async () => {
 async function run(cwd: string, ...args: readonly string[]) {
   const env: Record<string, string | undefined> = {
     ...Bun.env,
-    QUEST_AGENT_PLUGINS: "off",
+    OPUM_TASKS_AGENT_PLUGINS: "off",
   };
-  delete env.QUEST_TASK_STORE;
+  delete env.OPUM_TASKS_TASK_STORE;
   const child = Bun.spawn([process.execPath, MAIN, ...args], {
     cwd,
     stdout: "pipe",

@@ -386,8 +386,8 @@ test("probe accepts the manifest Quest actually publishes, and the fixture mirro
   // conformance fixture silently breaks every real tracker probe. These two
   // assertions are what makes that fail at test time instead.
   const store = await mkdtemp(join(tmpdir(), "quest-tracker-probe-"));
-  const previous = process.env.QUEST_TASK_STORE;
-  process.env.QUEST_TASK_STORE = store;
+  const previous = process.env.OPUM_TASKS_TASK_STORE;
+  process.env.OPUM_TASKS_TASK_STORE = store;
   try {
     const runner: TrackerProcessRunner = {
       async run(argv) {
@@ -403,8 +403,8 @@ test("probe accepts the manifest Quest actually publishes, and the fixture mirro
       { manifest: { commands: expect.any(Array) } },
     );
   } finally {
-    if (previous === undefined) delete process.env.QUEST_TASK_STORE;
-    else process.env.QUEST_TASK_STORE = previous;
+    if (previous === undefined) delete process.env.OPUM_TASKS_TASK_STORE;
+    else process.env.OPUM_TASKS_TASK_STORE = previous;
     await rm(store, { recursive: true, force: true });
   }
 
@@ -479,8 +479,8 @@ test("the flags the adapter emits are the flags quest accepts (QCLI-146)", async
   // An argv-shape assertion alone would pass against a misspelled flag, so
   // this drives the adapter against the real CLI end to end.
   const store = await mkdtemp(join(tmpdir(), "quest-tracker-checklist-"));
-  const previous = process.env.QUEST_TASK_STORE;
-  process.env.QUEST_TASK_STORE = store;
+  const previous = process.env.OPUM_TASKS_TASK_STORE;
+  process.env.OPUM_TASKS_TASK_STORE = store;
   try {
     const runner: TrackerProcessRunner = {
       async run(argv) {
@@ -620,8 +620,8 @@ test("the flags the adapter emits are the flags quest accepts (QCLI-146)", async
       ),
     ).rejects.toMatchObject({ error_type: "usage" });
   } finally {
-    if (previous === undefined) delete process.env.QUEST_TASK_STORE;
-    else process.env.QUEST_TASK_STORE = previous;
+    if (previous === undefined) delete process.env.OPUM_TASKS_TASK_STORE;
+    else process.env.OPUM_TASKS_TASK_STORE = previous;
     await rm(store, { recursive: true, force: true });
   }
 });

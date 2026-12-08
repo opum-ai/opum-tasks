@@ -11,7 +11,7 @@ async function quest(store: string, argv: readonly string[]) {
     stdout: "pipe",
     stderr: "pipe",
     // QCLI-371: an env-less spawn gets the ORIGINAL environment, which drops
-    // the preload's QUEST_AGENT_PLUGINS=off and reaches the real claude.
+    // the preload's OPUM_TASKS_AGENT_PLUGINS=off and reaches the real claude.
     env: { ...Bun.env },
   });
   return {
