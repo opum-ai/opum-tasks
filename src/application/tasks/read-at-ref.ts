@@ -7,6 +7,7 @@ import {
 } from "../../domain/tasks/tasks.ts";
 import type { GitPort } from "../../ports/git.ts";
 import { CONTINUITY_TASK_LOCATIONS } from "../checks/continuity.ts";
+import { dataDirectoryAtRevision } from "./data-directory-at-ref.ts";
 import { recordRevision } from "./record-revision.ts";
 import type { TaskStateWithPath } from "./tasks.ts";
 
@@ -123,12 +124,6 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** `.quest`-relative directory a record location occupies, matching
- * `TaskService.ownedPathForLocation`. */
-function directoryFor(location: TaskLocation): string {
-  return `.quest/${location}`;
-}
-
 export async function readTaskAtRef(
   request: ReadTaskAtRefRequest,
 ): Promise<TaskAtRef> {
@@ -154,6 +149,14 @@ export async function readTaskAtRef(
       `git resolved it to ${JSON.stringify(sha)}, which is not a commit sha`,
     );
 
+  // OTSK-601: the directory is read from the REVISION, not the working tree --
+  // a ref may carry the new layout, the legacy one, or both.
+  const dataDirectory = await dataDirectoryAtRevision(
+    request.git,
+    request.repositoryPath,
+    sha,
+  );
+
   let listings: readonly (readonly string[])[];
   try {
     listings = await Promise.all(
@@ -161,7 +164,7 @@ export async function readTaskAtRef(
         request.git.listFilesRequired(
           request.repositoryPath,
           sha,
-          directoryFor(location),
+          `${dataDirectory}/${location}`,
         ),
       ),
     );
@@ -169,7 +172,7 @@ export async function readTaskAtRef(
     throw new RefRecordsUnreadableError(
       request.ref,
       sha,
-      `the .quest tree could not be listed (${describe(error)})`,
+      `the ${dataDirectory} tree could not be listed (${describe(error)})`,
     );
   }
 
@@ -248,7 +251,7 @@ export async function readTaskAtRef(
   return {
     task: {
       ...resolved,
-      path: `${directoryFor(record.location)}/${resolved.id}.json`,
+      path: `${dataDirectory}/${record.location}/${resolved.id}.json`,
     },
     revision: recordRevision(record),
     sha,

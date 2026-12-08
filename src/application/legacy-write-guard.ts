@@ -22,15 +22,15 @@ import {
  * `cleanup` without `--confirm` is a dry run and passes.
  */
 /**
- * OTSK-600 ships the guard DORMANT. Every writer still hardcodes `.quest/` and
- * every test fixture is legacy-only, so a live guard would refuse every write
- * until OTSK-601 converts them. OTSK-601 flips this to true in the PR that
- * converts the writers, and OTSK-601's acceptance criteria require it. The
- * 1.0.0 candidate must not be cut with this false.
+ * OTSK-601 activates the guard in the PR that converts the writers: every
+ * writer now resolves its directory through the resolver, so a live guard
+ * refuses only the states DEC-317 rules it must. DEC-317 (a9) condition 1: a
+ * SOURCE constant only -- no environment variable, configuration or tracker
+ * field sets it, as for the alias marker -- and condition 2: the 1.0.0
+ * candidate must not be cut with it false, which
+ * `test/otsk600-data-directory.test.ts` enforces by failing when it is off.
  */
-export const LEGACY_WRITE_GUARD_ACTIVE = false;
-// A source constant and nothing else (DEC-317 (a9) condition 1): no environment
-// variable, configuration or tracker field sets it, as for the alias marker.
+export const LEGACY_WRITE_GUARD_ACTIVE = true;
 
 const EXEMPT = new Set(["init", "init --reconfigure", "agents"]);
 

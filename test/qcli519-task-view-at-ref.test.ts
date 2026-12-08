@@ -150,7 +150,7 @@ test("a task present only at the ref resolves there, and is absent in the workin
   const record = data(result);
   expect(record.id).toBe("T-3");
   expect(record.title).toBe("only on the feature branch");
-  expect(record.path).toBe(".quest/tasks/T-3.json");
+  expect(record.path).toBe(".opum/tasks/tasks/T-3.json");
 });
 
 test("the envelope carries the same shape plus ref provenance, with principal last", () => {
@@ -321,11 +321,11 @@ test("an abbreviated sha resolves to the full commit sha in the envelope (QCLI-5
 
 test("a tree-ish or blob-ish --ref is ref_not_resolvable (exit 3), not a tree read", () => {
   // `HEAD^{tree}` names a tree (before the fix it reported the tree sha as
-  // the commit); `HEAD:.quest/tasks/T-1.json` names a blob (before the fix it
+  // the commit); `HEAD:.opum/tasks/tasks/T-1.json` names a blob (before the fix it
   // failed as ref_records_unreadable, exit 6, falsely claiming tree damage).
   // Both must now be the SAME named failure: the ref does not peel to a
   // commit.
-  for (const ref of ["HEAD^{tree}", "HEAD:.quest/tasks/T-1.json"]) {
+  for (const ref of ["HEAD^{tree}", "HEAD:.opum/tasks/tasks/T-1.json"]) {
     const result = viewAtRef(ref, "T-1");
     expect({ ref, exitCode: result.exitCode }).toEqual({ ref, exitCode: 3 });
     const error = JSON.parse(result.stderr) as Record<string, unknown>;
@@ -369,10 +369,10 @@ test("an ambiguous reference at the ref is a conflict (exit 5), as in the workin
     // the record set is written directly (the F4 recipe): a copy of T-2 whose
     // alias is T-1. The resolver then matches both records for "T-1".
     const second = JSON.parse(
-      await readFile(join(root, ".quest/tasks/T-2.json"), "utf8"),
+      await readFile(join(root, ".opum/tasks/tasks/T-2.json"), "utf8"),
     ) as Record<string, unknown>;
     await writeFile(
-      join(root, ".quest/tasks/T-3.json"),
+      join(root, ".opum/tasks/tasks/T-3.json"),
       JSON.stringify({ ...second, id: "T-3", aliases: ["T-1"] }, null, 2),
     );
     git(root, "add", "-A");
@@ -401,7 +401,7 @@ test("an ambiguous reference at the ref is a conflict (exit 5), as in the workin
   }
 }, 60_000);
 
-test("a ref whose .quest tree cannot be listed is unreadable (exit 6), not empty", async () => {
+test("a ref whose .opum/tasks tree cannot be listed is unreadable (exit 6), not empty", async () => {
   // The F1 recipe, applied to `task view --ref`: delete the commit's root tree
   // object, leaving the commit resolvable. Before the strict listing was
   // used, a refused listing answered [] and the read said task_not_found --
@@ -461,9 +461,12 @@ test("a duplicate id at the ref is ref_record_duplicate (exit 6), naming both pa
     questOk(root, ["task", "create", "on dev", ...ACTOR]);
     git(root, "add", "-A");
     git(root, "commit", "-qm", "T-1 on dev");
-    const task = await readFile(join(root, ".quest/tasks/T-1.json"), "utf8");
-    await mkdir(join(root, ".quest/completed"), { recursive: true });
-    await writeFile(join(root, ".quest/completed/T-1.json"), task);
+    const task = await readFile(
+      join(root, ".opum/tasks/tasks/T-1.json"),
+      "utf8",
+    );
+    await mkdir(join(root, ".opum/tasks/completed"), { recursive: true });
+    await writeFile(join(root, ".opum/tasks/completed/T-1.json"), task);
     git(root, "add", "-A");
     git(root, "commit", "-qm", "duplicate T-1");
     const sha = git(root, "rev-parse", "dev");
@@ -486,7 +489,7 @@ test("a duplicate id at the ref is ref_record_duplicate (exit 6), naming both pa
       ref: "dev",
       sha,
       id: "T-1",
-      paths: [".quest/tasks/T-1.json", ".quest/completed/T-1.json"],
+      paths: [".opum/tasks/tasks/T-1.json", ".opum/tasks/completed/T-1.json"],
     });
   } finally {
     await rm(root, { recursive: true, force: true });

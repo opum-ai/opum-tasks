@@ -1,5 +1,9 @@
 import { join } from "node:path";
 
+import {
+  DATA_DIRECTORIES,
+  INITIALIZATION_DATA_DIRECTORY,
+} from "../../domain/data-directory.ts";
 import { canonicalIdPrefixPattern } from "../../domain/records.ts";
 import {
   defaultTaskVocabulary,
@@ -21,6 +25,14 @@ export {
   type WorkspacePort,
 } from "../../ports/workspaces.ts";
 
+/** Re-exported for the CLI boundary, which may not import the domain layer
+ * (see scripts/check-layers.mjs). */
+export {
+  activeDataDirectory,
+  LEGACY_DATA_DIRECTORY,
+  NEW_DATA_DIRECTORY,
+} from "../../domain/data-directory.ts";
+
 /** Re-exported for the CLI boundary, which may not reach into the domain
  * layer directly (see scripts/check-layers.mjs). */
 export function isValidTaskIdPrefix(value: string): boolean {
@@ -40,7 +52,30 @@ export interface WorkspaceInitializationInput {
   readonly taskVocabulary?: TaskVocabulary;
 }
 
-export const workspaceConfigurationPath = ".quest/workspace.toml";
+/** OTSK-601: the path `init` writes. The new layout (DEC-305 (11)); a
+ * workspace already carrying the legacy file is still "initialized", which is
+ * what {@link configuredWorkspacePaths} answers. */
+export const workspaceConfigurationPath = `${INITIALIZATION_DATA_DIRECTORY}/workspace.toml`;
+
+/** Every layout's workspace-config path, newest first. Callers that only need
+ * "is this workspace initialized?" must accept the legacy file too: a
+ * legacy-only workspace is initialized and reads still work (DEC-317 Q3). */
+export function configuredWorkspacePaths(
+  worktreePath: string,
+): readonly string[] {
+  return DATA_DIRECTORIES.map((directory) =>
+    join(worktreePath, directory, "workspace.toml"),
+  );
+}
+
+async function hasConfiguration(
+  port: WorkspacePort,
+  worktreePath: string,
+): Promise<boolean> {
+  for (const candidate of configuredWorkspacePaths(worktreePath))
+    if (await port.exists(candidate)) return true;
+  return false;
+}
 
 /** Escapes exactly the two TOML basic-string metacharacters; the values
  * Quest writes here are short operator-declared names, never raw input from
@@ -108,9 +143,7 @@ export async function initializeWorkspace(
 ): Promise<WorkspaceIdentity> {
   assertSafeWorkspaceRelativePath(workspaceConfigurationPath);
   const identity = await port.inspect(path);
-  const configured = await port.exists(
-    join(identity.worktreePath, workspaceConfigurationPath),
-  );
+  const configured = await hasConfiguration(port, identity.worktreePath);
   // A directory can hold real task records with no workspace.toml -- e.g.
   // something removed only the config file, or a caller is re-running init
   // against a directory `rm -rf .quest && quest init` already emptied of
@@ -151,9 +184,7 @@ export async function reconfigureWorkspace(
 ): Promise<WorkspaceIdentity> {
   assertSafeWorkspaceRelativePath(workspaceConfigurationPath);
   const identity = await port.inspect(path);
-  const configured = await port.exists(
-    join(identity.worktreePath, workspaceConfigurationPath),
-  );
+  const configured = await hasConfiguration(port, identity.worktreePath);
   if (!configured && !(await port.hasOwnedContent(identity.worktreePath)))
     throw new WorkspaceError(
       "not_initialized",
@@ -205,11 +236,7 @@ export async function resolveInitializedWorkspace(
   path: string,
 ): Promise<WorkspaceIdentity> {
   const identity = await port.inspect(path);
-  if (
-    !(await port.exists(
-      join(identity.worktreePath, workspaceConfigurationPath),
-    ))
-  ) {
+  if (!(await hasConfiguration(port, identity.worktreePath))) {
     throw new WorkspaceError(
       "not_initialized",
       "Workspace is not initialized. Run quest init from a Git worktree.",

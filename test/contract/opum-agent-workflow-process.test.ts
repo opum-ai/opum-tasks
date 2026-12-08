@@ -40,7 +40,7 @@ async function writeRelationship(
   id: string,
   record: Record<string, unknown>,
 ): Promise<void> {
-  const directory = join(workspace, ".quest", "relationships");
+  const directory = join(workspace, ".opum/tasks", "relationships");
   await mkdir(directory, { recursive: true });
   await writeFile(
     join(directory, `${safeStorageName(id)}.json`),
@@ -202,7 +202,7 @@ test("flag transport prints the exact closed-key public v1 envelope", async () =
 });
 
 test("binds a live claim through its current generation, surviving renewal", async () => {
-  const claimsDirectory = join(workspace, ".quest", "claims");
+  const claimsDirectory = join(workspace, ".opum/tasks", "claims");
   await mkdir(claimsDirectory, { recursive: true });
   await Bun.write(
     join(claimsDirectory, "actors.json"),
@@ -391,7 +391,7 @@ async function writeTaskRelationship(
   taskId: string,
   record: Record<string, unknown>,
 ): Promise<void> {
-  const directory = join(workspace, ".quest", "relationships");
+  const directory = join(workspace, ".opum/tasks", "relationships");
   await mkdir(directory, { recursive: true });
   await writeFile(
     join(directory, `${safeStorageName(id)}.json`),
@@ -451,7 +451,7 @@ async function spawnBindingFor(
 test("stdin transport resolves tasks exclusively from the pinned snapshot", async () => {
   await makeReadyTask("T-5");
   // Uncommitted hostile replacement cannot influence the pinned read.
-  const taskPath = join(workspace, ".quest", "tasks", "T-5.json");
+  const taskPath = join(workspace, ".opum/tasks", "tasks", "T-5.json");
   const originalTask = await Bun.file(taskPath).text();
   try {
     await writeFile(taskPath, '{"id":"EVIL"}');
@@ -492,7 +492,7 @@ test("stdin transport binds a committed correlation record end-to-end", async ()
 
 test("stdin transport binds a live claim through CAS replay", async () => {
   await makeReadyTask("T-7");
-  const claimsDirectory = join(workspace, ".quest", "claims");
+  const claimsDirectory = join(workspace, ".opum/tasks", "claims");
   await mkdir(claimsDirectory, { recursive: true });
   await Bun.write(
     join(claimsDirectory, "actors.json"),

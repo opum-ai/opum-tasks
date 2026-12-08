@@ -11,6 +11,7 @@ import {
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
+import { DATA_DIRECTORIES } from "../../domain/data-directory.ts";
 import type { GitPort } from "../../ports/git.ts";
 import { CONTINUITY_TASK_LOCATIONS } from "../checks/continuity.ts";
 
@@ -283,20 +284,25 @@ export function acrossRefsCacheDirectory(commonDirectory: string): string {
   return join(commonDirectory, "quest", "across-refs-cache");
 }
 
-/** The per-ref cache key for a commit: the `.quest` tree hash, or
- *  `root-<root tree hash>` for a ref with no `.quest` tree. `undefined` means no
- *  key could be derived; the caller reads and does not cache that ref. */
+/** The per-ref cache key for a commit: the data-directory tree hash, or
+ *  `root-<root tree hash>` for a ref with neither data directory. OTSK-601: the
+ *  new layout is tried first, then the legacy one, so a ref's key names the
+ *  tree its records were read from. `undefined` means no key could be derived;
+ *  the caller reads and does not cache that ref. */
 export async function acrossRefsRefKey(
   git: GitPort,
   repositoryPath: string,
   sha: string,
 ): Promise<string | undefined> {
-  try {
-    const quest = await git.treeHash(repositoryPath, sha, ".quest");
-    if (SHA_PATTERN.test(quest)) return quest;
-  } catch {
-    // `.quest` may genuinely be absent at this commit; fall back to the root
-    // tree, which content-addresses the whole snapshot either way.
+  for (const directory of DATA_DIRECTORIES) {
+    try {
+      const tree = await git.treeHash(repositoryPath, sha, directory);
+      if (SHA_PATTERN.test(tree)) return tree;
+    } catch {
+      // This directory may genuinely be absent at this commit; try the next,
+      // then fall back to the root tree, which content-addresses the whole
+      // snapshot either way.
+    }
   }
   try {
     const root = await git.readRevision(repositoryPath, `${sha}^{tree}`);

@@ -94,6 +94,7 @@ import {
   RecordDuplicateIdentityError,
 } from "../application/tasks/local-task-repository.ts";
 import { RemovalValueNotFoundError } from "../application/tasks/edit-patch.ts";
+import { dataDirectoryAtRevision } from "../application/tasks/data-directory-at-ref.ts";
 import {
   readTaskAtRef,
   RefNotResolvableError,
@@ -140,6 +141,8 @@ import {
   createTaskBindingModel,
   createTaskService,
   createWorkspacePort,
+  hasDataDirectory,
+  resolveActiveDataDirectory,
   resolveDataDirectory,
   taskStoreOverride,
 } from "./composition.ts";
@@ -599,9 +602,11 @@ async function taskRecordIdsOnOtherRefs(
     if (refs.length === 0) return null;
     const current = await git.currentBranch(root);
     const idsOn = async (ref: string) => {
+      // OTSK-601: each ref carries its own layout.
+      const directory = await dataDirectoryAtRevision(git, root, ref);
       const listings = await Promise.all(
         TASK_LOCATIONS.map((subdirectory) =>
-          git.listFiles(root, ref, `.quest/${subdirectory}`),
+          git.listFiles(root, ref, `${directory}/${subdirectory}`),
         ),
       );
       return new Set(
@@ -715,13 +720,16 @@ function completionWarning(
  * contract change and was explicitly out of scope for this slice. The prose
  * lives in the task-finalization guide (application/agents/guides.ts).
  */
-function relocationStagingHint(
+async function relocationStagingHint(
+  root: string,
   task: { readonly id: string },
   relocatedTo: string | undefined,
   lead: string,
-): string {
+): Promise<string> {
   if (relocatedTo === undefined) return "";
-  return `\n${lead} ${task.id}: the record moved to .quest/${relocatedTo}/${task.id}.json. Stage the move before committing with a scoped add -- git add -A .quest/ -- not a repo-wide git add -A, which would also stage unrelated deletions.\n`;
+  // OTSK-601: name the directory the record actually moved within.
+  const dataDirectory = await resolveActiveDataDirectory(root);
+  return `\n${lead} ${task.id}: the record moved to ${dataDirectory}/${relocatedTo}/${task.id}.json. Stage the move before committing with a scoped add -- git add -A ${dataDirectory}/ -- not a repo-wide git add -A, which would also stage unrelated deletions.\n`;
 }
 
 /**
@@ -756,6 +764,9 @@ function withHelp(entries: ReturnType<typeof manifestCommandsFor>) {
 }
 
 class FlagUsageError extends Error {}
+
+/** OTSK-601: a write the DEC-317 guard refuses; carried to the catch below. */
+class LegacyWriteRefusal extends Error {}
 
 function resolveOutputModes(argv: readonly string[]): {
   readonly arguments: readonly string[];
@@ -1416,8 +1427,10 @@ function updatedMilestoneTaskIds(
   return result;
 }
 
-function createTaskReader(root: string): LocalTaskRepository {
-  return new LocalTaskRepository(join(root, ".quest", "tasks"));
+async function createTaskReader(root: string): Promise<LocalTaskRepository> {
+  return new LocalTaskRepository(
+    join(root, await resolveActiveDataDirectory(root), "tasks"),
+  );
 }
 
 async function taskStoreRoot(): Promise<string> {
@@ -1536,9 +1549,11 @@ async function idsOnOtherRefs(
     const refs = await git.listRefs(root);
     const filesByRef = await Promise.all(
       refs.map(async (ref) => {
+        // OTSK-601: each ref carries its own layout.
+        const directory = await dataDirectoryAtRevision(git, root, ref);
         const filesBySubdirectory = await Promise.all(
           subdirectories.map((subdirectory) =>
-            git.listFiles(root, ref, `.quest/${subdirectory}`),
+            git.listFiles(root, ref, `${directory}/${subdirectory}`),
           ),
         );
         return filesBySubdirectory.flat();
@@ -1924,7 +1939,9 @@ async function planningIdsOnOtherRefs(
     const documents = await Promise.all(
       refs.map(async (ref) => {
         try {
-          return await git.readBlob(root, ref, ".quest/planning.json");
+          // OTSK-601: each ref carries its own layout.
+          const directory = await dataDirectoryAtRevision(git, root, ref);
+          return await git.readBlob(root, ref, `${directory}/planning.json`);
         } catch {
           return null;
         }
@@ -1998,7 +2015,7 @@ async function nextPlanningId(
  * appends one detected-shape sentence to it; the prose itself is unchanged.
  */
 const DUPLICATE_IDENTITY_HINT =
-  "Every quest command fails closed while a task or draft id exists under more than one of tasks/completed/archive/tasks (or drafts/archive/drafts). Two common causes. (1) A partial `git add` that staged a move's addition but not its deletion. (2) A lifecycle move (complete/archive) made on a branch and left uncommitted -- the tasks/<id>.json deletion unstaged or staged beside an untracked completed/<id>.json -- and then an operation that discards the tracked deletion (`git switch -f`, `git reset --hard`, `git restore`/`git checkout` of .quest) while the untracked completed/ copy survives. Compare the listed paths yourself (diff, updatedAt, status): if they are the same record duplicated, keep the one reflecting the record's actual current state and remove the other(s) directly with `rm`/`git rm` -- quest cannot run any command to do this for you while the duplicate exists, so this is a sanctioned exception to editing .quest/ by hand. For cause (2) the completed/ copy is the true current state, so removing the stale tasks/<id>.json is only half the recovery: land the move as well -- commit the deletion and the addition -- because removing the stale copy alone leaves the next restoring operation free to recreate the duplicate. If the records genuinely differ (two unrelated tasks collided on the same id), this is not a stale copy -- do not delete either without reconciling which one keeps the id.";
+  "Every quest command fails closed while a task or draft id exists under more than one of tasks/completed/archive/tasks (or drafts/archive/drafts). Two common causes. (1) A partial `git add` that staged a move's addition but not its deletion. (2) A lifecycle move (complete/archive) made on a branch and left uncommitted -- the tasks/<id>.json deletion unstaged or staged beside an untracked completed/<id>.json -- and then an operation that discards the tracked deletion (`git switch -f`, `git reset --hard`, `git restore`/`git checkout` of the data directory) while the untracked completed/ copy survives. Compare the listed paths yourself (diff, updatedAt, status): if they are the same record duplicated, keep the one reflecting the record's actual current state and remove the other(s) directly with `rm`/`git rm` -- quest cannot run any command to do this for you while the duplicate exists, so this is a sanctioned exception to editing the data directory by hand. For cause (2) the completed/ copy is the true current state, so removing the stale tasks/<id>.json is only half the recovery: land the move as well -- commit the deletion and the addition -- because removing the stale copy alone leaves the next restoring operation free to recreate the duplicate. If the records genuinely differ (two unrelated tasks collided on the same id), this is not a stale copy -- do not delete either without reconciling which one keeps the id.";
 
 /**
  * QCLI-429 (DEC-92 A): ONE sentence naming the branch-switch/restore shape --
@@ -2021,6 +2038,9 @@ async function duplicateIdentityShapeSentence(
 ): Promise<string> {
   try {
     const base = (root.endsWith("/") ? root : `${root}/`).replaceAll("\\", "/");
+    // OTSK-601: the duplicate paths come from this checkout's active
+    // directory, so the prefixes below follow it.
+    const dataDirectory = await resolveActiveDataDirectory(root);
     const shaped: string[] = [];
     for (const duplicate of duplicates) {
       let preMoveAtHead = false;
@@ -2030,11 +2050,11 @@ async function duplicateIdentityShapeSentence(
         if (!normalized.startsWith(base)) continue;
         const workspaceRelative = normalized.slice(base.length);
         const isPreMove =
-          workspaceRelative.startsWith(".quest/tasks/") ||
-          workspaceRelative.startsWith(".quest/drafts/");
+          workspaceRelative.startsWith(`${dataDirectory}/tasks/`) ||
+          workspaceRelative.startsWith(`${dataDirectory}/drafts/`);
         const isMoved =
-          workspaceRelative.startsWith(".quest/completed/") ||
-          workspaceRelative.startsWith(".quest/archive/");
+          workspaceRelative.startsWith(`${dataDirectory}/completed/`) ||
+          workspaceRelative.startsWith(`${dataDirectory}/archive/`);
         if (!isPreMove && !isMoved) continue;
         const atHead =
           (await git.readBlob(root, "HEAD", workspaceRelative)) !== null;
@@ -2098,7 +2118,45 @@ async function runQuestInvocation(
         stdoutIsTty,
       });
     let root: Promise<string> | undefined;
-    const resolvedRoot = () => (root ??= taskStoreRoot());
+    const unguardedRoot = () => (root ??= taskStoreRoot());
+    // OTSK-600 / DEC-317 Q3 and (a9): a write on a legacy-only data directory,
+    // or with both present, refuses (exit 6 drift); a read with both present
+    // takes the new directory and prints one stderr line.
+    //
+    // OTSK-601: the guard runs when a command first asks for its workspace,
+    // never before argument validation -- a usage error is decided from argv
+    // alone, so it must exit 2 whatever the workspace looks like. Every command
+    // reaches its store through resolvedRoot(), so a command that gets past its
+    // own validation still cannot touch a legacy or both-present store.
+    let guardChecked: Promise<void> | undefined;
+    const checkGuard = (): Promise<void> =>
+      (guardChecked ??= (async () => {
+        if (!(options.legacyWriteGuard ?? LEGACY_WRITE_GUARD_ACTIVE)) return;
+        let guardRoot: string | undefined;
+        try {
+          // Answer from the current directory when it carries a data
+          // directory: resolving the Git worktree costs three `git`
+          // processes. A command run from a subdirectory finds nothing here
+          // and falls back to the worktree root, which is exact.
+          if (taskStoreOverride() !== undefined)
+            guardRoot = taskStoreOverride();
+          else if (await hasDataDirectory(process.cwd()))
+            guardRoot = process.cwd();
+          else guardRoot = await unguardedRoot();
+        } catch {
+          // No resolvable workspace: the command's own error names it.
+        }
+        if (guardRoot === undefined) return;
+        const kind = await resolveDataDirectory(guardRoot);
+        const refusal = legacyOnlyWriteRefusal(arguments_, kind);
+        if (refusal !== null) throw new LegacyWriteRefusal(refusal);
+        state.stderrNotice = bothPresentReadNotice(arguments_, kind);
+      })());
+    const resolvedRoot = async () => {
+      const resolved = await unguardedRoot();
+      await checkGuard();
+      return resolved;
+    };
     // QCLI-495: read once per invocation, like the root above -- a create
     // resolves the common dir once, not once per allocation input.
     let commonDirectory: Promise<string | null> | undefined;
@@ -2136,6 +2194,14 @@ async function runQuestInvocation(
           return { vocabulary: {} };
         }
       })());
+    // OTSK-601: a branch that builds its service before it validates its
+    // arguments would reach the legacy-write guard first, and a usage error must
+    // exit 2 whatever the workspace looks like. Those branches take the service
+    // lazily, on the first call that actually needs it.
+    const lazily = <T>(make: () => Promise<T>): (() => Promise<T>) => {
+      let made: Promise<T> | undefined;
+      return () => (made ??= make());
+    };
     const taskService = async () =>
       createTaskService(await resolvedRoot(), await configuredTaskVocabulary());
     const taskReader = async () => createTaskReader(await resolvedRoot());
@@ -2229,23 +2295,6 @@ async function runQuestInvocation(
         modeFor(parsed),
         HELP_PRIORITY_KEYS,
       );
-    }
-    // OTSK-600 / DEC-317 Q3 and (a9): a write on a legacy-only data directory,
-    // or with both present, refuses (exit 6 drift); a read with both present
-    // takes the new directory and prints one stderr line.
-    if (options.legacyWriteGuard ?? LEGACY_WRITE_GUARD_ACTIVE) {
-      let guardRoot: string | undefined;
-      try {
-        guardRoot = await resolvedRoot();
-      } catch {
-        // No resolvable workspace: the command's own error names it.
-      }
-      if (guardRoot !== undefined) {
-        const kind = await resolveDataDirectory(guardRoot);
-        const refusal = legacyOnlyWriteRefusal(arguments_, kind);
-        if (refusal !== null) return failure("drift", refusal);
-        state.stderrNotice = bothPresentReadNotice(arguments_, kind);
-      }
     }
     if (arguments_[0] === "init") {
       const parsed = flags(arguments_.slice(1));
@@ -2797,12 +2846,14 @@ async function runQuestInvocation(
           {
             schemaVersion: 1,
             kind: "migration.backlog-preview",
-            data: await createBacklogImportService(
-              root,
-              source,
-              backlogDirectory,
-              await configuredTaskIdPrefix(),
-              backlogAllocation(),
+            data: await (
+              await createBacklogImportService(
+                root,
+                source,
+                backlogDirectory,
+                await configuredTaskIdPrefix(),
+                backlogAllocation(),
+              )
             ).preview(preservation),
           },
           modeFor(parsed),
@@ -2832,16 +2883,18 @@ async function runQuestInvocation(
           brokeStaleLock: boolean;
           lockPath: string | null;
         } = { brokeStaleLock: false, lockPath: null };
-        const applied = await createBacklogImportService(
-          root,
-          source,
-          backlogDirectory,
-          await configuredTaskIdPrefix(),
-          backlogAllocation((block) => {
-            if (!block.brokeStaleLock) return;
-            allocationNotice.brokeStaleLock = true;
-            allocationNotice.lockPath = block.lockPath;
-          }),
+        const applied = await (
+          await createBacklogImportService(
+            root,
+            source,
+            backlogDirectory,
+            await configuredTaskIdPrefix(),
+            backlogAllocation((block) => {
+              if (!block.brokeStaleLock) return;
+              allocationNotice.brokeStaleLock = true;
+              allocationNotice.lockPath = block.lockPath;
+            }),
+          )
         ).apply(digest, preservation);
         return withAllocationNotice(
           output(
@@ -2862,7 +2915,9 @@ async function runQuestInvocation(
           {
             schemaVersion: 1,
             kind: "migration.backlog-status",
-            data: await createBacklogImportService(root, "").status(digest),
+            data: await (await createBacklogImportService(root, "")).status(
+              digest,
+            ),
           },
           modeFor(parsed),
         );
@@ -2885,7 +2940,9 @@ async function runQuestInvocation(
           {
             schemaVersion: 1,
             kind: "migration.backlog-rolled-back",
-            data: await createBacklogImportService(root, "").rollback(digest),
+            data: await (await createBacklogImportService(root, "")).rollback(
+              digest,
+            ),
           },
           modeFor(parsed),
         );
@@ -3062,7 +3119,7 @@ async function runQuestInvocation(
               resolved: report.resolved,
               missing: report.missing,
             },
-            hint: "A task record may live in .quest/tasks, .quest/completed or .quest/archive/tasks and resolves by id or alias. If a commit moved a record, it must land both halves of the move -- `git add -A .quest/`.",
+            hint: "A task record may live in .opum/tasks/tasks, .opum/tasks/completed or .opum/tasks/archive/tasks and resolves by id or alias. If a commit moved a record, it must land both halves of the move -- `git add -A .opum/tasks/`.",
           },
         );
       }
@@ -3191,17 +3248,17 @@ async function runQuestInvocation(
       );
       if (!action || !parsed)
         return failure("usage", `${group} requires a valid action.`);
-      const planning = await planningService();
+      const planning = lazily(planningService);
       const planningFallback = `${group} action is invalid or missing required arguments.`;
       const listFlags = isMilestone ? ["--include-archived"] : [];
       if (action === "list") {
         if (!only(parsed, listFlags))
           return usageFailure(parsed, listFlags, planningFallback);
         const data = isMilestone
-          ? await planning.listMilestones(
+          ? await (await planning()).listMilestones(
               parsed.values.has("--include-archived"),
             )
-          : await planning.listDecisions();
+          : await (await planning()).listDecisions();
         return output(
           {
             schemaVersion: 1,
@@ -3215,8 +3272,8 @@ async function runQuestInvocation(
         if (!only(parsed, []))
           return usageFailure(parsed, [], planningFallback);
         const data = isMilestone
-          ? await planning.viewMilestone(rest[0])
-          : await planning.viewDecision(rest[0]);
+          ? await (await planning()).viewMilestone(rest[0])
+          : await (await planning()).viewDecision(rest[0]);
         return output(
           {
             schemaVersion: 1,
@@ -3254,7 +3311,7 @@ async function runQuestInvocation(
           );
         const allocation = await idForCreate(one(parsed, "--id"), async () =>
           nextPlanningId(
-            planning,
+            await planning(),
             isMilestone ? "M" : "DEC",
             git,
             await resolvedRoot(),
@@ -3274,7 +3331,7 @@ async function runQuestInvocation(
         const adrs = parsed.values.get("--adr");
         const supersedes = parsed.values.get("--supersedes");
         const result = isMilestone
-          ? await planning.createMilestone(
+          ? await (await planning()).createMilestone(
               {
                 id: id as `M-${number}`,
                 title: rest[0],
@@ -3286,7 +3343,7 @@ async function runQuestInvocation(
               },
               crypto.randomUUID(),
             )
-          : await planning.createDecision(
+          : await (await planning()).createDecision(
               {
                 id: id as `DEC-${number}`,
                 title: rest[0],
@@ -3327,8 +3384,14 @@ async function runQuestInvocation(
             `${group} writes require an explicit actor declaration.`,
           );
         const data = isMilestone
-          ? await planning.deleteMilestone(rest[0], crypto.randomUUID())
-          : await planning.deleteDecision(rest[0], crypto.randomUUID());
+          ? await (await planning()).deleteMilestone(
+              rest[0],
+              crypto.randomUUID(),
+            )
+          : await (await planning()).deleteDecision(
+              rest[0],
+              crypto.randomUUID(),
+            );
         return output(
           {
             schemaVersion: 1,
@@ -3377,10 +3440,10 @@ async function runQuestInvocation(
         const adrs = parsed.values.get("--adr");
         const supersedes = parsed.values.get("--supersedes");
         const existingMilestone = isMilestone
-          ? await planning.viewMilestone(rest[0])
+          ? await (await planning()).viewMilestone(rest[0])
           : undefined;
         const data = existingMilestone
-          ? await planning.updateMilestone(
+          ? await (await planning()).updateMilestone(
               {
                 ...existingMilestone,
                 ...(title ? { title } : {}),
@@ -3398,9 +3461,9 @@ async function runQuestInvocation(
               },
               crypto.randomUUID(),
             )
-          : await planning.updateDecision(
+          : await (await planning()).updateDecision(
               {
-                ...(await planning.viewDecision(rest[0])),
+                ...(await (await planning()).viewDecision(rest[0])),
                 ...(title ? { title } : {}),
                 ...(context !== undefined ? { context } : {}),
                 ...(outcome ? { outcome } : {}),
@@ -3437,7 +3500,9 @@ async function runQuestInvocation(
             schemaVersion: 1,
             kind: "milestone.archived",
             data: (
-              await planning.archiveMilestone(rest[0], crypto.randomUUID())
+              await (
+                await planning()
+              ).archiveMilestone(rest[0], crypto.randomUUID())
             ).record,
           },
           modeFor(parsed),
@@ -3501,7 +3566,7 @@ async function runQuestInvocation(
       );
       if (!action || !parsed)
         return failure("usage", "draft requires a valid action.");
-      const tasks = await taskService();
+      const tasks = lazily(taskService);
       const draftFallback =
         "draft action is invalid or missing required arguments.";
       if (action === "list") {
@@ -3512,7 +3577,9 @@ async function runQuestInvocation(
             schemaVersion: 1,
             kind: "draft.list",
             data: (
-              await tasks.listDrafts(parsed.values.has("--include-archived"))
+              await (
+                await tasks()
+              ).listDrafts(parsed.values.has("--include-archived"))
             ).map(flattenLocatedDraft),
           },
           modeFor(parsed),
@@ -3524,7 +3591,7 @@ async function runQuestInvocation(
           {
             schemaVersion: 1,
             kind: "draft.view",
-            data: flattenLocatedDraft(await tasks.viewDraft(rest[0])),
+            data: flattenLocatedDraft(await (await tasks()).viewDraft(rest[0])),
           },
           modeFor(parsed),
         );
@@ -3549,14 +3616,14 @@ async function runQuestInvocation(
           );
         const allocation = await idForCreate(one(parsed, "--id"), async () =>
           nextDraftId(
-            tasks,
+            await tasks(),
             git,
             await resolvedRoot(),
             await resolvedCommonDirectory(),
           ),
         );
         const data = recordFromMutation(
-          await tasks.createDraft(
+          await (await tasks()).createDraft(
             allocation.id,
             {
               title: rest[0],
@@ -3595,7 +3662,7 @@ async function runQuestInvocation(
           one(parsed, "--task-id"),
           async () =>
             nextTaskId(
-              tasks,
+              await tasks(),
               await configuredTaskIdPrefix(),
               git,
               await resolvedRoot(),
@@ -3603,7 +3670,11 @@ async function runQuestInvocation(
             ),
         );
         const data = recordFromMutation(
-          await tasks.promoteDraft(rest[0], allocation.id, crypto.randomUUID()),
+          await (await tasks()).promoteDraft(
+            rest[0],
+            allocation.id,
+            crypto.randomUUID(),
+          ),
           "task",
         );
         return withAllocationNotice(
@@ -3625,7 +3696,7 @@ async function runQuestInvocation(
             "Draft writes require an explicit actor declaration.",
           );
         const data = recordFromMutation(
-          await tasks.archiveDraft(rest[0], crypto.randomUUID()),
+          await (await tasks()).archiveDraft(rest[0], crypto.randomUUID()),
           "draft",
         );
         return output(
@@ -3653,7 +3724,7 @@ async function runQuestInvocation(
       );
       if (!action || !parsed)
         return failure("usage", "question requires a valid action.");
-      const questions = await questionService();
+      const questions = lazily(questionService);
       const questionFallback =
         "question action is invalid or missing required arguments.";
       if (action === "list") {
@@ -3664,7 +3735,7 @@ async function runQuestInvocation(
           {
             schemaVersion: 1,
             kind: "question.list",
-            data: await questions.list(one(parsed, "--status")),
+            data: await (await questions()).list(one(parsed, "--status")),
           },
           modeFor(parsed),
         );
@@ -3676,7 +3747,7 @@ async function runQuestInvocation(
           {
             schemaVersion: 1,
             kind: "question.view",
-            data: await questions.view(rest[0]),
+            data: await (await questions()).view(rest[0]),
           },
           modeFor(parsed),
         );
@@ -3705,13 +3776,13 @@ async function runQuestInvocation(
         const explicitId = one(parsed, "--id");
         const allocation = await idForCreate(explicitId, async () =>
           nextQuestionId(
-            questions,
+            await questions(),
             git,
             await resolvedRoot(),
             await resolvedCommonDirectory(),
           ),
         );
-        const data = await questions.ask(
+        const data = await (await questions()).ask(
           allocation.id,
           {
             title,
@@ -3756,7 +3827,7 @@ async function runQuestInvocation(
         if (choice === undefined && text === undefined)
           return failure("usage", questionFallback);
         const via = one(parsed, "--via");
-        const data = await questions.answer(rest[0], {
+        const data = await (await questions()).answer(rest[0], {
           ...(choice !== undefined ? { choice } : {}),
           ...(text !== undefined ? { text } : {}),
           actor: writeActor.id,
@@ -3785,7 +3856,7 @@ async function runQuestInvocation(
           );
         const reason = one(parsed, "--reason");
         if (!reason) return failure("usage", questionFallback);
-        const data = await questions.withdraw(rest[0], {
+        const data = await (await questions()).withdraw(rest[0], {
           reason,
           actor: writeActor.id,
           withdrawnAt: new Date().toISOString(),
@@ -3909,7 +3980,7 @@ async function runQuestInvocation(
         mode !== "json" && mutation.kind === "success" && mutation.relocatedTo
           ? {
               ...result,
-              stdout: `${result.stdout}${relocationStagingHint(data, mutation.relocatedTo, RELOCATION_LEAD[command] ?? command)}`,
+              stdout: `${result.stdout}${await relocationStagingHint(await resolvedRoot(), data, mutation.relocatedTo, RELOCATION_LEAD[command] ?? command)}`,
             }
           : result;
       return unresolved
@@ -3993,7 +4064,7 @@ async function runQuestInvocation(
         mutation.relocatedTo
         ? {
             ...result,
-            stdout: `${result.stdout}${relocationStagingHint(data, mutation.relocatedTo, RELOCATION_LEAD[command] ?? command)}`,
+            stdout: `${result.stdout}${await relocationStagingHint(await resolvedRoot(), data, mutation.relocatedTo, RELOCATION_LEAD[command] ?? command)}`,
           }
         : result;
     }
@@ -4108,7 +4179,7 @@ async function runQuestInvocation(
         mutation.relocatedTo
         ? {
             ...result,
-            stdout: `${result.stdout}${relocationStagingHint(data, mutation.relocatedTo, RELOCATION_LEAD[command] ?? command)}`,
+            stdout: `${result.stdout}${await relocationStagingHint(await resolvedRoot(), data, mutation.relocatedTo, RELOCATION_LEAD[command] ?? command)}`,
           }
         : result;
     }
@@ -4329,7 +4400,7 @@ async function runQuestInvocation(
             });
           if (error instanceof RefRecordsUnreadableError)
             return failure("drift", error.message, {
-              hint: "Nothing was written. Retry the read; if it keeps failing, the ref's .quest tree is damaged and the sha in the message is the tree to inspect.",
+              hint: "Nothing was written. Retry the read; if it keeps failing, the ref's data-directory tree is damaged and the sha in the message is the tree to inspect.",
               input: { ref: error.ref, sha: error.sha },
             });
           throw error;
@@ -5145,6 +5216,8 @@ async function runQuestInvocation(
     return failure("usage", "Unknown or missing Quest command.");
   } catch (error) {
     if (error instanceof FlagUsageError) return failure("usage", error.message);
+    if (error instanceof LegacyWriteRefusal)
+      return failure("drift", error.message);
     const message =
       error instanceof Error
         ? error.message
@@ -5175,11 +5248,11 @@ async function runQuestInvocation(
       );
     if (error instanceof WorkspaceError && error.code === "already_initialized")
       return failure("validation", error.message, {
-        hint: "To change name or task-id-prefix on an existing workspace, use `quest init --reconfigure` -- do not delete .quest/ and re-run init, which discards every task record it is not tracked in git.",
+        hint: "To change name or task-id-prefix on an existing workspace, use `quest init --reconfigure` -- do not delete .opum/tasks/ and re-run init, which discards every task record it is not tracked in git.",
       });
     if (error instanceof WorkspaceError && error.code === "stray_content")
       return failure("validation", error.message, {
-        hint: "Use `quest init --reconfigure` to adopt this directory's existing task records under a new configuration, or remove .quest/ yourself if you are certain you want to discard them.",
+        hint: "Use `quest init --reconfigure` to adopt this directory's existing task records under a new configuration, or remove .opum/tasks/ yourself if you are certain you want to discard them.",
       });
     // Carries the itemized collision/unpreservable-record report; the
     // generic `kind === "conflict"` fallback below would keep only the
@@ -5243,7 +5316,7 @@ async function runQuestInvocation(
             value: error.value,
             allowed: error.allowed,
           },
-          hint: `Use one of: ${error.allowed.join(", ")}. A value differing only in case is accepted and stored in the configured spelling. The set is the [tasks] table in .quest/workspace.toml; \`quest manifest --json\` reports it as data.taskVocabulary.`,
+          hint: `Use one of: ${error.allowed.join(", ")}. A value differing only in case is accepted and stored in the configured spelling. The set is the [tasks] table in workspace.toml; \`quest manifest --json\` reports it as data.taskVocabulary.`,
         },
       );
     if (error instanceof RemovalValueNotFoundError)

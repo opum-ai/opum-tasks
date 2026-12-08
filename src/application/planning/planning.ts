@@ -233,7 +233,7 @@ function vocabularyIssues(
         hint:
           `${task.id} has ${drift.field} ${JSON.stringify(drift.value)}, outside the configured set (${allowed.join(", ")}). ` +
           (drift.normalizesTo === undefined
-            ? `Nothing rewrites it. \`quest task edit ${task.id} --${drift.field} <value>\` sets an allowed one, or add the value to [tasks] in .quest/workspace.toml.`
+            ? `Nothing rewrites it. \`quest task edit ${task.id} --${drift.field} <value>\` sets an allowed one, or add the value to [tasks] in workspace.toml.`
             : `Only case differs; \`quest task edit ${task.id} --${drift.field} ${drift.normalizesTo}\` stores the configured spelling. Nothing rewrites it for you.`),
       });
     }

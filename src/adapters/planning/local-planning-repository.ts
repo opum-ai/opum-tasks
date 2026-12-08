@@ -6,6 +6,7 @@ import {
   type Milestone,
   milestone,
 } from "../../domain/planning/planning.ts";
+import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
 import { RecordValidationError } from "../../domain/records.ts";
 import type {
   PlanningRepository,
@@ -28,10 +29,16 @@ function validateUniqueRecords<T extends { readonly id: string }>(
 
 /** A single replace-on-success planning snapshot; unlike task lifecycle it has no cross-file move. */
 export class LocalPlanningRepository implements PlanningRepository {
-  constructor(private readonly root: string) {}
+  constructor(
+    private readonly root: string,
+    /** OTSK-601: the active data directory (DEC-305 (11)). The composition
+     * root resolves it; the legacy default keeps direct constructions --
+     * tests and migration -- on the path they already name. */
+    private readonly dataDirectory: string = LEGACY_DATA_DIRECTORY,
+  ) {}
 
   private path(): string {
-    return join(this.root, ".quest", "planning.json");
+    return join(this.root, this.dataDirectory, "planning.json");
   }
   private lockPath(): string {
     return `${this.path()}.lock`;

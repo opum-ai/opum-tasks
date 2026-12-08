@@ -511,7 +511,7 @@ test("concurrent task writers expose only readable retryable conflicts", async (
 
 test("task-store permission failures are denied without mutation", async () => {
   const store = await mkdtemp(join(tmpdir(), "quest-permissions-"));
-  const taskDirectory = join(store, ".quest", "tasks");
+  const taskDirectory = join(store, ".opum/tasks", "tasks");
   const actor = ["--actor", "person-1", "--actor-kind", "human", "--json"];
   try {
     const created = await quest(store, [
@@ -599,7 +599,7 @@ test("the versioned fixture runs without importing Quest source", async () => {
 test("a live storage lock produces a bounded conflict diagnostic", async () => {
   const store = await mkdtemp(join(tmpdir(), "quest-lock-diagnostic-"));
   try {
-    await mkdir(join(store, ".quest", "tasks", ".write.lock"), {
+    await mkdir(join(store, ".opum/tasks", "tasks", ".write.lock"), {
       recursive: true,
     });
     const started = performance.now();
@@ -1035,7 +1035,7 @@ async function buildSweepHarness(
       "--json",
     ]);
 
-    const relationshipsDirectory = join(store, ".quest", "relationships");
+    const relationshipsDirectory = join(store, ".opum/tasks", "relationships");
     await mkdir(relationshipsDirectory, { recursive: true });
     const commonDirectory = Bun.spawnSync(
       ["git", "rev-parse", "--git-common-dir"],

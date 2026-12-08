@@ -10,6 +10,12 @@ import {
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
+import {
+  activeDataDirectory,
+  classifyDataDirectory,
+  LEGACY_DATA_DIRECTORY,
+  NEW_DATA_DIRECTORY,
+} from "../../domain/data-directory.ts";
 import { compareTaskIds } from "../../domain/tasks/tasks.ts";
 import type { GitPort } from "../../ports/git.ts";
 
@@ -671,10 +677,27 @@ async function planningRecordIds(
   return ids;
 }
 
-/** DEC-179's second source: every worktree's own `.quest`, including records
- * no ref has ever seen. The current worktree is in this list too, so its
- * uncommitted records are read here as well as by the caller -- one listing
- * per source is the point, and a source read twice is not a source missed. */
+/** OTSK-601: which data directory a SIBLING worktree carries. Its working tree
+ * is independent of this one's, so it is classified on its own -- the same
+ * rule {@link activeDataDirectory} applies to this checkout. */
+async function worktreeDataDirectory(worktree: string): Promise<string> {
+  const isDirectory = async (path: string): Promise<boolean> => {
+    try {
+      return (await stat(path)).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  const hasNew = await isDirectory(join(worktree, NEW_DATA_DIRECTORY));
+  const hasLegacy = await isDirectory(join(worktree, LEGACY_DATA_DIRECTORY));
+  return activeDataDirectory(classifyDataDirectory({ hasNew, hasLegacy }));
+}
+
+/** DEC-179's second source: every worktree's own data directory, including
+ * records no ref has ever seen. The current worktree is in this list too, so
+ * its uncommitted records are read here as well as by the caller -- one
+ * listing per source is the point, and a source read twice is not a source
+ * missed. */
 async function worktreeIds(
   request: IdAllocationRequest,
 ): Promise<readonly string[]> {
@@ -688,7 +711,7 @@ async function worktreeIds(
     throw new IdAllocationWorktreeReadError(request.worktreeRoot);
   const ids: string[] = [];
   for (const worktree of worktrees) {
-    const quest = join(worktree, ".quest");
+    const quest = join(worktree, await worktreeDataDirectory(worktree));
     if (request.recordDirectories === null) {
       ids.push(
         ...(await planningRecordIds(

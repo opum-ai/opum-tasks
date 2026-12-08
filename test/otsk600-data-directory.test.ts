@@ -30,8 +30,10 @@ import { runQuest } from "../src/cli/main.ts";
  * OTSK-600 / DEC-305 (11) / DEC-317 Q3 and (a6) Q4. One resolver answers which
  * data directory a workspace has; a write on a legacy-only one refuses with
  * exit 6 / drift naming `opum tasks migrate`; reads keep working. The guard
- * ships dormant (LEGACY_WRITE_GUARD_ACTIVE) until OTSK-601 converts the
- * writers, so the through-the-CLI tests switch it on explicitly.
+ * shipped dormant (LEGACY_WRITE_GUARD_ACTIVE) until OTSK-601 converted the
+ * writers; OTSK-601 activated it, and the last test below fails if it is off.
+ * Most through-the-CLI tests still pass the override explicitly so the guard
+ * is exercised independently of the constant.
  */
 
 const roots: string[] = [];
@@ -92,11 +94,13 @@ test("classification covers new, legacy, both and none", () => {
   );
 });
 
-test("the active directory is the new one only when it exists", () => {
+test("the active directory is the legacy one only while a workspace is unmigrated", () => {
+  // OTSK-601: `none` resolves to the new directory so the first write to an
+  // uninitialised workspace creates the new layout instead of `.quest`.
   expect(activeDataDirectory("new")).toBe(".opum/tasks");
   expect(activeDataDirectory("both")).toBe(".opum/tasks");
   expect(activeDataDirectory("legacy")).toBe(".quest");
-  expect(activeDataDirectory("none")).toBe(".quest");
+  expect(activeDataDirectory("none")).toBe(".opum/tasks");
 });
 
 test("the resolver reads the filesystem for each of the four layouts", async () => {
@@ -188,6 +192,29 @@ test("a write on a legacy-only workspace exits 6 drift naming migrate, in every 
   }
 });
 
+test("a usage error in a legacy-only or both-present workspace exits 2, not 6: argument validation precedes the guard", async () => {
+  // Each of these writes would be refused with 6 if its arguments were valid;
+  // a usage error is decided from argv alone, so none of them reaches the guard.
+  const invalid = [
+    ["task", "create", "t", "--description=a", "--description", "b"],
+    ["milestone", "edit", "M-1", "--title=a", "--title", "b"],
+    ["decision", "edit", "DEC-1", "--context=a", "--context", "b"],
+    ["task", "create", "t", "--actor-kind", "agent", "--actor", "t"],
+  ];
+  for (const layout of [{ legacy: true }, { legacy: true, next: true }]) {
+    const root = await workspace(layout);
+    for (const argv of invalid) {
+      const result = await cli(root, argv, undefined);
+      expect(result.exitCode, argv.join(" ")).toBe(2);
+      expect(JSON.parse(result.stderr).error_type).toBe("usage");
+    }
+  }
+  // Control: the same workspace still refuses a VALID write.
+  const root = await workspace({ legacy: true });
+  const valid = await cli(root, ["task", "create", "t", ...ACTOR], undefined);
+  expect(valid.exitCode).toBe(6);
+});
+
 test("a read on a legacy-only workspace still works", async () => {
   const root = await workspace({ legacy: true });
   const result = await cli(root, ["task", "list", "--json"], true);
@@ -233,13 +260,19 @@ test("a new-only workspace is not refused", async () => {
   expect(result.stderr).not.toContain("migrate");
 });
 
-test("the guard is dormant by default until the writers convert", async () => {
-  expect(LEGACY_WRITE_GUARD_ACTIVE).toBe(false);
+test("the guard is ACTIVE in this build, and a legacy-only write refuses without any override", async () => {
+  // OTSK-601 acceptance criterion 5: this test FAILS when the source constant
+  // is false, which is what stops the 1.0.0 candidate being cut with the guard
+  // off (DEC-317 (a9) condition 2). It is a source constant only -- condition
+  // 1 -- so there is no environment or config to switch it back on here.
+  expect(LEGACY_WRITE_GUARD_ACTIVE).toBe(true);
   const root = await workspace({ legacy: true });
   const result = await cli(
     root,
     ["task", "create", "t", "--json", ...ACTOR],
+    // No explicit override: the constant itself must be what refuses.
     undefined,
   );
-  expect(result.stderr).not.toContain("opum tasks migrate");
+  expect(result.exitCode).toBe(6);
+  expect(JSON.parse(result.stderr).message).toBe(LEGACY_ONLY_WRITE_MESSAGE);
 });

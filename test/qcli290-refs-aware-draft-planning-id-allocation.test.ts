@@ -18,7 +18,7 @@ import { runCommand } from "./helpers/spawn.ts";
  * on demand; that is the choice QCLI-279's own suite made.
  *
  * Two of them exist for reasons no draft-side test can cover, because
- * milestones and decisions share one `.quest/planning.json` where tasks and
+ * milestones and decisions share one `.opum/tasks/planning.json` where tasks and
  * drafts get a file each:
  *
  *   - "does not advance the milestone counter" pins the prefix filter. Both
@@ -176,7 +176,11 @@ test("a corrupt planning.json on one ref does not suppress a higher id on anothe
     // And a sibling whose planning document cannot be parsed at all.
     git(root, ["checkout", "-q", "main"]);
     git(root, ["checkout", "-q", "-b", "broken"]);
-    await writeFile(join(root, ".quest", "planning.json"), "{not json", "utf8");
+    await writeFile(
+      join(root, ".opum/tasks", "planning.json"),
+      "{not json",
+      "utf8",
+    );
     commit(root, "corrupt planning document");
 
     git(root, ["checkout", "-q", "main"]);

@@ -57,7 +57,7 @@ async function workspace() {
 /** A commit of the tracker state as it stands; the check reads refs, so the
  *  state has to be committed for a base to name it. */
 function commit(root: string, message: string): string {
-  expect(git(root, ["add", "-A", ".quest/"]).exitCode).toBe(0);
+  expect(git(root, ["add", "-A", ".opum/tasks/"]).exitCode).toBe(0);
   expect(git(root, ["commit", "-qm", message]).exitCode).toBe(0);
   const sha = git(root, ["rev-parse", "HEAD"]).stdout.trim();
   expect(sha).toMatch(/^[0-9a-f]{40}$/);
@@ -154,7 +154,7 @@ test("a deliberately dropped record goes red and names the id (QCLI-415)", async
     const base = commit(root, "base");
     // The ward-cli shape: the record is simply gone, and the deletion is
     // committed on its own.
-    await rm(join(root, ".quest/tasks/T-2.json"));
+    await rm(join(root, ".opum/tasks/tasks/T-2.json"));
     commit(root, "drop T-2");
     const result = check(root, base);
     expect(result.exitCode).toBe(6);
@@ -202,7 +202,7 @@ test("an alias that stops resolving is reported by name (QCLI-415)", async () =>
     // No command removes an alias today, so the fixture edits the record
     // directly -- the point is the check's read of the alias list, and a
     // hand-edit is the only way to produce this state.
-    const path = join(root, ".quest/tasks/T-1.json");
+    const path = join(root, ".opum/tasks/tasks/T-1.json");
     const record = JSON.parse(await readFile(path, "utf8")) as {
       aliases: string[];
     };
@@ -228,7 +228,7 @@ test("a base with no records is a failure, not a silent clean (QCLI-415)", async
     // A commit before the tracker held any task records. Reading zero records
     // cannot be told apart from a wrong --base by its output alone, so the
     // check refuses to pass -- the positive control DEC-18's item asks for.
-    expect(git(root, ["add", "-A", ".quest/"]).exitCode).toBe(0);
+    expect(git(root, ["add", "-A", ".opum/tasks/"]).exitCode).toBe(0);
     expect(git(root, ["commit", "-qm", "workspace only"]).exitCode).toBe(0);
     const base = git(root, ["rev-parse", "HEAD"]).stdout.trim();
     const result = check(root, base);

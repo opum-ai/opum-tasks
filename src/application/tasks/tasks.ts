@@ -1,3 +1,4 @@
+import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
 import { RecordValidationError } from "../../domain/records.ts";
 import {
   activeBlockers,
@@ -390,8 +391,7 @@ export class TaskService {
   constructor(
     public readonly repository: TaskRepository,
     private readonly lifecyclePolicy: LifecyclePolicy = defaultLifecyclePolicy,
-    private readonly ownedPathFor = (task: TaskState) =>
-      `.quest/tasks/${task.id}.md`,
+    private readonly ownedPathOverride?: (task: TaskState) => string,
     planning?: PlanningRepository,
     batchRepository?: BatchTaskRepository,
     /** Injected so tests can pin task timestamps (QCLI-137). */
@@ -416,6 +416,11 @@ export class TaskService {
      * blocker resolves from its authored open/cleared history alone.
      */
     private readonly questions?: QuestionRepository,
+    /** OTSK-601: the active data directory (DEC-305 (11)). Every record path
+     * this service declares -- the `ownedPaths` writes and the `path` a read
+     * answers with -- is built from it. The legacy default keeps direct
+     * constructions on the path they already name. */
+    private readonly dataDirectory: string = LEGACY_DATA_DIRECTORY,
   ) {
     // Blocker #4 (fourth pass): the batch port is injected as a real typed
     // constructor argument; no structural `as unknown` casting anywhere.
@@ -424,6 +429,13 @@ export class TaskService {
   }
 
   private readonly planning?: PlanningRepository | undefined;
+
+  private ownedPathFor(task: TaskState): string {
+    return (
+      this.ownedPathOverride?.(task) ??
+      `${this.dataDirectory}/tasks/${task.id}.md`
+    );
+  }
 
   /**
    * Persists a task whose milestone reference changed with atomic forward/back
@@ -807,7 +819,7 @@ export class TaskService {
       : result;
   }
   private ownedPathForLocation(id: string, location: TaskLocation): string {
-    return `.quest/${location}/${id}.json`;
+    return `${this.dataDirectory}/${location}/${id}.json`;
   }
   /**
    * Completes the next legal terminal transition and retains the record
@@ -1055,7 +1067,7 @@ export class TaskService {
     const result = await this.lifecycleRepository().writeLifecycle({
       expectedRevision: snapshot.revision,
       operationId,
-      ownedPaths: [`.quest/drafts/${draft.id}.json`],
+      ownedPaths: [`${this.dataDirectory}/drafts/${draft.id}.json`],
       taskChanges: [],
       draftChanges: [{ draft, location: "drafts" }],
     });
@@ -1097,8 +1109,8 @@ export class TaskService {
       expectedRevision: snapshot.revision,
       operationId,
       ownedPaths: [
-        `.quest/drafts/${id}.json`,
-        `.quest/archive/drafts/${id}.json`,
+        `${this.dataDirectory}/drafts/${id}.json`,
+        `${this.dataDirectory}/archive/drafts/${id}.json`,
       ],
       taskChanges: [],
       draftChanges: [
@@ -1141,8 +1153,8 @@ export class TaskService {
       expectedRevision: snapshot.revision,
       operationId,
       ownedPaths: [
-        `.quest/${current.location}/${id}.json`,
-        `.quest/tasks/${task.id}.json`,
+        `${this.dataDirectory}/${current.location}/${id}.json`,
+        `${this.dataDirectory}/tasks/${task.id}.json`,
       ],
       taskChanges: [{ task, location: "tasks" }],
       draftChanges: [{ draftId: id, location: current.location, remove: true }],

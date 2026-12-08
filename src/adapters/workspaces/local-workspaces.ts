@@ -11,9 +11,16 @@ import {
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import {
+  DATA_DIRECTORIES,
+  INITIALIZATION_DATA_DIRECTORY,
+  LEGACY_DATA_DIRECTORY,
+  NEW_DATA_DIRECTORY,
+} from "../../domain/data-directory.ts";
+import {
   type TaskVocabulary,
   vocabularyListProblem,
 } from "../../domain/tasks/vocabulary.ts";
+import { resolveDataDirectory } from "./data-directory.ts";
 import {
   WorkspaceError,
   type WorkspaceConfiguration,
@@ -76,7 +83,10 @@ function tomlTableString(
  * ignores keys it does not read, so a newer Quest can extend the table
  * without an older one failing on it.
  */
-function tomlTaskVocabulary(content: string): TaskVocabulary | undefined {
+function tomlTaskVocabulary(
+  content: string,
+  file: string,
+): TaskVocabulary | undefined {
   let parsed: unknown;
   try {
     parsed = Bun.TOML.parse(content);
@@ -90,7 +100,7 @@ function tomlTaskVocabulary(content: string): TaskVocabulary | undefined {
       return undefined;
     throw new WorkspaceError(
       "invalid_task_vocabulary",
-      ".quest/workspace.toml: the [tasks] table could not be parsed as TOML.",
+      `${file}: the [tasks] table could not be parsed as TOML.`,
     );
   }
   const table = (parsed as { tasks?: unknown }).tasks;
@@ -98,13 +108,13 @@ function tomlTaskVocabulary(content: string): TaskVocabulary | undefined {
   if (table === null || typeof table !== "object" || Array.isArray(table))
     throw new WorkspaceError(
       "invalid_task_vocabulary",
-      ".quest/workspace.toml: [tasks] must be a table.",
+      `${file}: [tasks] must be a table.`,
     );
   const entries = table as Record<string, unknown>;
   if (entries.types === undefined && entries.priorities === undefined)
     throw new WorkspaceError(
       "invalid_task_vocabulary",
-      '.quest/workspace.toml: [tasks] declares neither "types" nor "priorities"; a table that configures nothing cannot be read as open, or `quest init --reconfigure` would overwrite it. Remove the table to leave the fields open.',
+      `${file}: [tasks] declares neither "types" nor "priorities"; a table that configures nothing cannot be read as open, or \`quest init --reconfigure\` would overwrite it. Remove the table to leave the fields open.`,
     );
   const vocabulary: {
     types?: readonly string[];
@@ -117,7 +127,7 @@ function tomlTaskVocabulary(content: string): TaskVocabulary | undefined {
     if (problem !== undefined)
       throw new WorkspaceError(
         "invalid_task_vocabulary",
-        `.quest/workspace.toml: tasks.${key} ${problem}.`,
+        `${file}: tasks.${key} ${problem}.`,
       );
     vocabulary[key] = value as readonly string[];
   }
@@ -215,21 +225,34 @@ export class LocalWorkspacePort implements WorkspacePort {
 
   async writeInitialization(path: string, content: string): Promise<void> {
     const root = await realpath(path);
-    const target = resolve(root, ".quest", "workspace.toml");
+    // OTSK-601: a fresh init creates the NEW layout (DEC-305 (11)).
+    const target = resolve(
+      root,
+      INITIALIZATION_DATA_DIRECTORY,
+      "workspace.toml",
+    );
     if (!contained(root, target))
       throw new WorkspaceError(
         "unsafe_path",
         "Workspace path escapes its root.",
       );
     await assertNoSymlinkEscape(root, target);
-    try {
-      await stat(target);
-      throw new WorkspaceError(
-        "already_initialized",
-        "Workspace is already initialized.",
-      );
-    } catch (error) {
-      if (error instanceof WorkspaceError) throw error;
+    // OTSK-601: a LEGACY config also means already initialized. Init must not
+    // add a new-layout config beside it -- that would manufacture the `both`
+    // state DEC-317 (a9) makes every write refuse.
+    for (const existing of [
+      target,
+      resolve(root, LEGACY_DATA_DIRECTORY, "workspace.toml"),
+    ]) {
+      try {
+        await stat(existing);
+        throw new WorkspaceError(
+          "already_initialized",
+          "Workspace is already initialized.",
+        );
+      } catch (error) {
+        if (error instanceof WorkspaceError) throw error;
+      }
     }
     const parent = dirname(target);
     await mkdir(parent, { recursive: true });
@@ -239,7 +262,16 @@ export class LocalWorkspacePort implements WorkspacePort {
 
   async writeConfiguration(path: string, content: string): Promise<void> {
     const root = await realpath(path);
-    const target = resolve(root, ".quest", "workspace.toml");
+    // OTSK-601: reconfigure UPDATES the config the workspace already has, so a
+    // legacy-only workspace keeps its file in place rather than being moved by
+    // a configuration write. The new directory wins when both exist, and a
+    // workspace with neither gets the new layout.
+    const newTarget = resolve(root, NEW_DATA_DIRECTORY, "workspace.toml");
+    const legacyTarget = resolve(root, LEGACY_DATA_DIRECTORY, "workspace.toml");
+    const target =
+      (await this.exists(newTarget)) || !(await this.exists(legacyTarget))
+        ? newTarget
+        : legacyTarget;
     if (!contained(root, target))
       throw new WorkspaceError(
         "unsafe_path",
@@ -254,21 +286,26 @@ export class LocalWorkspacePort implements WorkspacePort {
 
   async hasOwnedContent(path: string): Promise<boolean> {
     const root = await realpath(path);
-    const questRoot = join(root, ".quest");
-    if (await this.exists(join(questRoot, "planning.json"))) return true;
-    for (const sub of [
-      "tasks",
-      "completed",
-      "drafts",
-      // QCLI-445: a workspace holding only question records owns content too.
-      "questions",
-      join("archive", "tasks"),
-      join("archive", "drafts"),
-    ]) {
-      try {
-        if ((await readdir(join(questRoot, sub))).length > 0) return true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    // OTSK-601: either layout can own content -- a legacy-only workspace is
+    // still "already initialized" territory, and a half-migrated one may hold
+    // records in both.
+    for (const dataDirectory of DATA_DIRECTORIES) {
+      const directory = join(root, dataDirectory);
+      if (await this.exists(join(directory, "planning.json"))) return true;
+      for (const sub of [
+        "tasks",
+        "completed",
+        "drafts",
+        // QCLI-445: a workspace holding only question records owns content too.
+        "questions",
+        join("archive", "tasks"),
+        join("archive", "drafts"),
+      ]) {
+        try {
+          if ((await readdir(join(directory, sub))).length > 0) return true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
       }
     }
     return false;
@@ -276,7 +313,12 @@ export class LocalWorkspacePort implements WorkspacePort {
 
   async readConfiguration(path: string): Promise<WorkspaceConfiguration> {
     const root = await realpath(path);
-    const target = resolve(root, ".quest", "workspace.toml");
+    // OTSK-601: prefer the new layout, fall back to the legacy one. A workspace
+    // migrated in place keeps its config readable either way.
+    const newTarget = resolve(root, NEW_DATA_DIRECTORY, "workspace.toml");
+    const legacyTarget = resolve(root, LEGACY_DATA_DIRECTORY, "workspace.toml");
+    const target = (await this.exists(newTarget)) ? newTarget : legacyTarget;
+    const file = relative(root, target);
     let content: string;
     try {
       content = await readFile(target, "utf8");
@@ -288,7 +330,7 @@ export class LocalWorkspacePort implements WorkspacePort {
     // QCLI-330: the vocabulary is computed BEFORE the skill_source check so
     // an unrelated configuration error can never mask a broken [tasks]
     // table into reading as open (reviewer finding 2, second pass).
-    const taskVocabulary = tomlTaskVocabulary(content);
+    const taskVocabulary = tomlTaskVocabulary(content, file);
     const agentSkillSourceRaw = tomlTableString(
       content,
       "agents",
@@ -302,7 +344,7 @@ export class LocalWorkspacePort implements WorkspacePort {
     )
       throw new WorkspaceError(
         "invalid_configuration",
-        `.quest/workspace.toml: agents.skill_source must be "repo", "plugin", or "none", got "${agentSkillSourceRaw}".`,
+        `${file}: agents.skill_source must be "repo", "plugin", or "none", got "${agentSkillSourceRaw}".`,
       );
     return {
       schemaVersion: 1,

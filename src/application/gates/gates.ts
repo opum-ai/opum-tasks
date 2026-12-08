@@ -1,3 +1,4 @@
+import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
 import {
   type GateDefinition,
   type GateEvent,
@@ -46,9 +47,17 @@ export class GateService {
   constructor(
     private readonly repository: TaskRepository,
     private readonly actors: readonly Actor[],
-    private readonly ownedPathFor = (taskId: string) =>
-      `.quest/tasks/${taskId}.md`,
+    private readonly ownedPathOverride?: (taskId: string) => string,
+    /** OTSK-601: the active data directory (DEC-305 (11)). */
+    private readonly dataDirectory: string = LEGACY_DATA_DIRECTORY,
   ) {}
+
+  private ownedPathFor(taskId: string): string {
+    return (
+      this.ownedPathOverride?.(taskId) ??
+      `${this.dataDirectory}/tasks/${taskId}.md`
+    );
+  }
 
   private async append(
     reference: string,

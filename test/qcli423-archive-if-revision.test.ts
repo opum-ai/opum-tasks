@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DATA_DIRECTORY } from "./helpers/data-directory.ts";
 import { runCommand } from "./helpers/spawn.ts";
 
 /**
@@ -59,7 +60,7 @@ const revisionOf = (root: string, id: string) =>
     .revision as string;
 
 const exists = (root: string, path: string) =>
-  Bun.file(join(root, ".quest", path)).exists();
+  Bun.file(join(root, DATA_DIRECTORY, path)).exists();
 
 test("archiving with the current revision proceeds as today and relocates the record (QCLI-423 AC1)", async () => {
   const root = await workspace();

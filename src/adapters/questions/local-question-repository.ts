@@ -13,6 +13,7 @@ import {
   questionRecord,
   questionRecordSchema,
 } from "../../domain/questions/questions.ts";
+import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
 import { RecordValidationError } from "../../domain/records.ts";
 import type {
   QuestionRepository,
@@ -44,10 +45,14 @@ function sequence(id: string): number {
  * conflict (exit 5) when the lock wait expires.
  */
 export class LocalQuestionRepository implements QuestionRepository {
-  constructor(private readonly root: string) {}
+  constructor(
+    private readonly root: string,
+    /** OTSK-601: the active data directory (DEC-305 (11)). */
+    private readonly dataDirectory: string = LEGACY_DATA_DIRECTORY,
+  ) {}
 
   private directory(): string {
-    return join(this.root, ".quest", "questions");
+    return join(this.root, this.dataDirectory, "questions");
   }
 
   private lockPath(): string {

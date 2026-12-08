@@ -514,7 +514,7 @@ test("init reports each selected runtime's plugin, before writing, and runs only
     ["claude", { claude: { state: "disabled" } }],
     ["codex", { codex: { state: "installed" } }],
   ] as const) {
-    await rm(join(root, ".quest"), { recursive: true, force: true });
+    await rm(join(root, ".opum/tasks"), { recursive: true, force: true });
     const result = await quest(
       "init",
       "--agent-instructions",

@@ -8,7 +8,12 @@ import { readModuleEnv } from "../adapters/env.ts";
 import { BacklogImporter } from "../adapters/migration/backlog/importer.ts";
 import { LocalPlanningRepository } from "../adapters/planning/local-planning-repository.ts";
 import { LocalQuestionRepository } from "../adapters/questions/local-question-repository.ts";
+import {
+  hasDataDirectory,
+  resolveDataDirectory,
+} from "../adapters/workspaces/data-directory.ts";
 import { LocalWorkspacePort } from "../adapters/workspaces/local-workspaces.ts";
+import { activeDataDirectory } from "../application/workspaces/workspaces.ts";
 import {
   type BacklogIdAllocation,
   BacklogImportService,
@@ -64,13 +69,19 @@ export function taskStoreOverride(): string | undefined {
   return readModuleEnv("TASK_STORE");
 }
 
-export function createPlanningService(root: string): PlanningService {
-  return new PlanningService(new LocalPlanningRepository(root));
+export function createPlanningService(root: string): Promise<PlanningService> {
+  return resolveActiveDataDirectory(root).then(
+    (directory) =>
+      new PlanningService(new LocalPlanningRepository(root, directory)),
+  );
 }
 
 /** QCLI-445: the operator-question record store, one file per question. */
-export function createQuestionService(root: string): QuestionService {
-  return new QuestionService(new LocalQuestionRepository(root));
+export async function createQuestionService(
+  root: string,
+): Promise<QuestionService> {
+  const directory = await resolveActiveDataDirectory(root);
+  return new QuestionService(new LocalQuestionRepository(root, directory));
 }
 
 export function createWorkspacePort() {
@@ -85,23 +96,25 @@ export function createWorkspacePort() {
  * resolves null, which the allocator degrades correctly. Omitted is therefore
  * only for `status`/`rollback`, which mint no id.
  */
-export function createBacklogImportService(
+export async function createBacklogImportService(
   root: string,
   source: string,
   backlogDirectory?: string,
   taskIdPrefix?: string,
   allocation?: BacklogIdAllocation,
 ) {
+  const directory = await resolveActiveDataDirectory(root);
   return new BacklogImportService(
     root,
     new BacklogImporter(source, { backlogDirectory }),
     new LocalTaskRepository(
-      join(root, ".quest", "tasks"),
-      new LocalPlanningRepository(root),
+      join(root, directory, "tasks"),
+      new LocalPlanningRepository(root, directory),
     ),
-    new LocalPlanningRepository(root),
+    new LocalPlanningRepository(root, directory),
     taskIdPrefix,
     allocation,
+    directory,
   );
 }
 
@@ -164,34 +177,48 @@ export async function createTaskBindingModel(
 }
 
 /** OTSK-600: the data-directory probe, reached through the composition root. */
-export { resolveDataDirectory } from "../adapters/workspaces/data-directory.ts";
+export { hasDataDirectory, resolveDataDirectory };
+
+/** OTSK-601: the directory every writer and reader uses, resolved once per
+ * construction. The CLI layer may not import the domain, so the decision is
+ * taken here from the adapter's classification. */
+export async function resolveActiveDataDirectory(
+  root: string,
+): Promise<string> {
+  return activeDataDirectory(await resolveDataDirectory(root));
+}
 
 export function createTaskBindingService(model: TaskBindingReadModel) {
   return new OpumAgentWorkflowBindingService(model);
 }
 
 /** Sole composition root for the CLI task service with milestone closure capability. */
-export function createTaskService(
+export async function createTaskService(
   root: string,
   /** QCLI-330: the workspace's `[tasks]` table, plus any problem reading it. */
   context: TaskVocabularyContext = { vocabulary: {} },
-): TaskService {
+): Promise<TaskService> {
+  const directory = await resolveActiveDataDirectory(root);
+  const planning = new LocalPlanningRepository(root, directory);
   const repository = new LocalTaskRepository(
-    join(root, ".quest", "tasks"),
-    new LocalPlanningRepository(root),
+    join(root, directory, "tasks"),
+    planning,
   );
   return new TaskService(
     repository,
     defaultTaskLifecyclePolicy,
     undefined,
-    new LocalPlanningRepository(root),
+    planning,
     // Real typed batch capability port (QCLI-122 blocker #4): no casting.
     repository,
     undefined,
     context.vocabulary,
     context.problem,
     // QCLI-448: readiness derives question-named blockers from this store.
-    new LocalQuestionRepository(root),
+    new LocalQuestionRepository(root, directory),
+    // OTSK-601: the record paths this service declares follow the same
+    // directory the repositories above write to.
+    directory,
   );
 }
 

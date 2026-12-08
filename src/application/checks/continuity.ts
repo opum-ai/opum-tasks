@@ -5,6 +5,7 @@ import {
   TASK_LOCATIONS,
 } from "../../domain/tasks/tasks.ts";
 import type { GitPort } from "../../ports/git.ts";
+import { dataDirectoryAtRevision } from "../tasks/data-directory-at-ref.ts";
 
 /**
  * DEC-18 / QCLI-415: a base-relative record-continuity check.
@@ -195,9 +196,20 @@ export class ContinuityCheckService {
   }
 
   private async recordFiles(base: string): Promise<readonly string[]> {
+    // OTSK-601: the base is a commit, whose layout is independent of the
+    // working tree's.
+    const dataDirectory = await dataDirectoryAtRevision(
+      this.git,
+      this.repositoryPath,
+      base,
+    );
     const listings = await Promise.all(
       CONTINUITY_TASK_LOCATIONS.map((location) =>
-        this.git.listFiles(this.repositoryPath, base, `.quest/${location}`),
+        this.git.listFiles(
+          this.repositoryPath,
+          base,
+          `${dataDirectory}/${location}`,
+        ),
       ),
     );
     return listings.flat().filter((path) => path.endsWith(".json"));

@@ -61,7 +61,7 @@ test("task complete relocates a record already at the terminal status, instead o
     ]);
     expect(moved.exitCode).toBe(0);
     // AC2: `edit --status <terminal>` does NOT relocate (unchanged, QCLI-221).
-    expect(view(root, "T-1").data.path).toBe(".quest/tasks/T-1.json");
+    expect(view(root, "T-1").data.path).toBe(".opum/tasks/tasks/T-1.json");
 
     // One command, no demote-then-complete dance.
     const done = quest(root, ["task", "complete", "T-1", ...ACTOR, "--json"]);
@@ -71,7 +71,7 @@ test("task complete relocates a record already at the terminal status, instead o
     });
     const after = view(root, "T-1").data;
     expect(after.status).toBe("Done");
-    expect(after.path).toBe(".quest/completed/T-1.json");
+    expect(after.path).toBe(".opum/tasks/completed/T-1.json");
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -122,7 +122,7 @@ test("the relocate-completion computes unresolvedAtCompletion and applies finalS
     ]);
     expect(done.exitCode).toBe(0);
     const after = view(root, "T-1").data;
-    expect(after.path).toBe(".quest/completed/T-1.json");
+    expect(after.path).toBe(".opum/tasks/completed/T-1.json");
     expect(after.finalSummary).toBe("closed out");
     expect(after.unresolvedAtCompletion).toEqual({
       acceptanceCriteria: [{ index: 0, text: "open" }],
@@ -161,7 +161,7 @@ test("completing a record already in completed/ still refuses exactly as it did 
     expect(
       quest(root, ["task", "complete", "T-1", ...ACTOR, "--json"]).exitCode,
     ).toBe(0);
-    expect(view(root, "T-1").data.path).toBe(".quest/completed/T-1.json");
+    expect(view(root, "T-1").data.path).toBe(".opum/tasks/completed/T-1.json");
     const again = quest(root, ["task", "complete", "T-1", ...ACTOR, "--json"]);
     expect(again.exitCode).toBe(6);
     const diagnostic = JSON.parse(again.stderr) as {
@@ -207,13 +207,17 @@ test("task complete still refuses a Done record in archive/tasks (QCLI-338 AC1 s
       "--json",
     ]);
     expect(archived.exitCode).toBe(0);
-    expect(view(root, "T-1").data.path).toBe(".quest/archive/tasks/T-1.json");
+    expect(view(root, "T-1").data.path).toBe(
+      ".opum/tasks/archive/tasks/T-1.json",
+    );
     // The relocation this task adds is tasks/ -> completed/ ONLY. A record in
     // archive/tasks is NOT swept into completed/ -- it keeps the pre-QCLI-338
     // refusal, exactly as a record already in completed/ does.
     const done = quest(root, ["task", "complete", "T-1", ...ACTOR, "--json"]);
     expect(done.exitCode).toBe(6);
-    expect(view(root, "T-1").data.path).toBe(".quest/archive/tasks/T-1.json");
+    expect(view(root, "T-1").data.path).toBe(
+      ".opum/tasks/archive/tasks/T-1.json",
+    );
     expect((JSON.parse(done.stderr) as { message?: string }).message).toMatch(
       /^Illegal task transition: Done -> Done\./,
     );
