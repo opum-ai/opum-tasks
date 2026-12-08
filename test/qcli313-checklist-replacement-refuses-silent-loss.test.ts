@@ -37,13 +37,13 @@ import { runQuest } from "../src/cli/main.ts";
 
 async function withStore<T>(run: () => Promise<T>): Promise<T> {
   const store = await mkdtemp(join(tmpdir(), "quest-checklist-"));
-  const previous = process.env.QUEST_TASK_STORE;
-  process.env.QUEST_TASK_STORE = store;
+  const previous = process.env.OPUM_TASKS_TASK_STORE;
+  process.env.OPUM_TASKS_TASK_STORE = store;
   try {
     return await run();
   } finally {
-    if (previous === undefined) delete process.env.QUEST_TASK_STORE;
-    else process.env.QUEST_TASK_STORE = previous;
+    if (previous === undefined) delete process.env.OPUM_TASKS_TASK_STORE;
+    else process.env.OPUM_TASKS_TASK_STORE = previous;
     await rm(store, { recursive: true, force: true });
   }
 }

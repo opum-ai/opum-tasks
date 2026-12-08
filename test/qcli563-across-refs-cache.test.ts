@@ -67,7 +67,7 @@ function run(cwd: string, argv: readonly string[]): Run {
     cwd,
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...process.env, QUEST_AGENT_PLUGINS: "off" },
+    env: { ...process.env, OPUM_TASKS_AGENT_PLUGINS: "off" },
   });
   return {
     exitCode: child.exitCode ?? 1,

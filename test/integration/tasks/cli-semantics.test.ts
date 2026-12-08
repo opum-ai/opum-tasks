@@ -18,13 +18,13 @@ async function withStore(
   ) => Promise<void>,
 ): Promise<void> {
   const store = await mkdtemp(join(tmpdir(), "quest-cli-semantics-"));
-  const previous = process.env.QUEST_TASK_STORE;
-  process.env.QUEST_TASK_STORE = store;
+  const previous = process.env.OPUM_TASKS_TASK_STORE;
+  process.env.OPUM_TASKS_TASK_STORE = store;
   try {
     await body((argv) => runQuest(argv, false));
   } finally {
-    if (previous === undefined) delete process.env.QUEST_TASK_STORE;
-    else process.env.QUEST_TASK_STORE = previous;
+    if (previous === undefined) delete process.env.OPUM_TASKS_TASK_STORE;
+    else process.env.OPUM_TASKS_TASK_STORE = previous;
     await rm(store, { recursive: true, force: true });
   }
 }
@@ -1289,8 +1289,9 @@ test("task edit reaches a completed or archived record instead of reporting the 
 
 test("status and on-disk location are independent: task edit --status <terminal> does not relocate, task complete does (QCLI-221, pinning the decided behavior)", async () => {
   await withStore(async (run) => {
-    const store = process.env.QUEST_TASK_STORE;
-    if (!store) throw new Error("QUEST_TASK_STORE was not set by withStore");
+    const store = process.env.OPUM_TASKS_TASK_STORE;
+    if (!store)
+      throw new Error("OPUM_TASKS_TASK_STORE was not set by withStore");
 
     await run(["task", "create", "Edited to Done", ...actor, "--json"]);
     await run([
@@ -1501,7 +1502,7 @@ test("a record parked at the retired paused literal is named by doctor and leave
     // Strand it the way an upgrade did: the record bytes a 0.6.x
     // `task pause` wrote, read back by a CLI whose default is "Paused".
     const path = join(
-      process.env.QUEST_TASK_STORE as string,
+      process.env.OPUM_TASKS_TASK_STORE as string,
       ".quest",
       "tasks",
       "T-1.json",

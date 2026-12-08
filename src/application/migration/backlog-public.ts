@@ -50,7 +50,7 @@ import {
 export interface BacklogIdAllocation {
   readonly git: GitPort;
   readonly worktreeRoot: string;
-  /** `git rev-parse --git-common-dir`, or null for a raw `QUEST_TASK_STORE`
+  /** `git rev-parse --git-common-dir`, or null for a raw `OPUM_TASKS_TASK_STORE`
    * caller -- the same contract `IdAllocationRequest.commonDirectory` carries. */
   readonly commonDirectory: () => Promise<string | null>;
   /**

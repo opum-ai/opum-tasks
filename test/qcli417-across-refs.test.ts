@@ -67,7 +67,7 @@ function run(cwd: string, argv: readonly string[]): Run {
     cwd,
     // The suite's own harness runs with plugins off; doing it here keeps the
     // fixture's stderr deterministic when a single file is run directly.
-    env: { ...process.env, QUEST_AGENT_PLUGINS: "off" },
+    env: { ...process.env, OPUM_TASKS_AGENT_PLUGINS: "off" },
   });
 }
 

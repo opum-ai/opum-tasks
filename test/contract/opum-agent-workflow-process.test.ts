@@ -23,7 +23,7 @@ async function quest(arguments_: string[], stdin?: string) {
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...Bun.env, QUEST_TASK_STORE: workspace },
+      env: { ...Bun.env, OPUM_TASKS_TASK_STORE: workspace },
     },
   );
   child.stdin.write(stdin);
@@ -429,7 +429,7 @@ async function spawnRawStdin(
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...Bun.env, QUEST_TASK_STORE: workspace },
+      env: { ...Bun.env, OPUM_TASKS_TASK_STORE: workspace },
     },
   );
   child.stdin.write(stdinBody);

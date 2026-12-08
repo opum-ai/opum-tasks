@@ -194,8 +194,8 @@ test("a corrupt planning.json on one ref does not suppress a higher id on anothe
 
 test("draft and planning ids still allocate sequentially in a plain, non-Git task store (QCLI-290)", async () => {
   const store = await mkdtemp(join(tmpdir(), "qcli290-plain-"));
-  const previous = process.env.QUEST_TASK_STORE;
-  process.env.QUEST_TASK_STORE = store;
+  const previous = process.env.OPUM_TASKS_TASK_STORE;
+  process.env.OPUM_TASKS_TASK_STORE = store;
   try {
     for (const family of ["draft", "milestone", "decision"] as const) {
       const first = create(store, family, `First plain ${family}`);
@@ -203,8 +203,8 @@ test("draft and planning ids still allocate sequentially in a plain, non-Git tas
       expect(sequenceOf(second.id)).toBe(sequenceOf(first.id) + 1);
     }
   } finally {
-    if (previous === undefined) delete process.env.QUEST_TASK_STORE;
-    else process.env.QUEST_TASK_STORE = previous;
+    if (previous === undefined) delete process.env.OPUM_TASKS_TASK_STORE;
+    else process.env.OPUM_TASKS_TASK_STORE = previous;
     await rm(store, { recursive: true, force: true });
   }
 }, 60_000);

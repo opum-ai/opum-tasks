@@ -16,7 +16,7 @@ const source = resolve(import.meta.dir, "../src/cli/main.ts");
 
 async function quest(cwd: string, ...arguments_: readonly string[]) {
   const env = { ...Bun.env };
-  delete env.QUEST_TASK_STORE;
+  delete env.OPUM_TASKS_TASK_STORE;
   const child = Bun.spawn([process.execPath, source, ...arguments_], {
     cwd,
     stdout: "pipe",

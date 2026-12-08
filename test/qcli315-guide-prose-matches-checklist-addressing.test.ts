@@ -45,8 +45,8 @@ import { runQuest } from "../src/cli/main.ts";
  */
 test("the guide's checklist-addressing prose matches what the flag actually does", async () => {
   const store = await mkdtemp(join(tmpdir(), "quest-guide-prose-"));
-  const previous = process.env.QUEST_TASK_STORE;
-  process.env.QUEST_TASK_STORE = store;
+  const previous = process.env.OPUM_TASKS_TASK_STORE;
+  process.env.OPUM_TASKS_TASK_STORE = store;
   try {
     await runQuest(
       [
@@ -149,8 +149,8 @@ test("the guide's checklist-addressing prose matches what the flag actually does
     expect(help).toContain("1-based");
     expect(help).toContain("position");
   } finally {
-    if (previous === undefined) delete process.env.QUEST_TASK_STORE;
-    else process.env.QUEST_TASK_STORE = previous;
+    if (previous === undefined) delete process.env.OPUM_TASKS_TASK_STORE;
+    else process.env.OPUM_TASKS_TASK_STORE = previous;
     await rm(store, { recursive: true, force: true });
   }
 });

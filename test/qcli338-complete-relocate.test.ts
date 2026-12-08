@@ -11,7 +11,7 @@ function quest(cwd: string, args: readonly string[]) {
     cwd,
     // QCLI-371: an env-less spawn gets the ORIGINAL environment, which drops
     // any preload setting and can reach the machine's real plugins.
-    env: { ...process.env, QUEST_AGENT_PLUGINS: "off" },
+    env: { ...process.env, OPUM_TASKS_AGENT_PLUGINS: "off" },
   });
 }
 

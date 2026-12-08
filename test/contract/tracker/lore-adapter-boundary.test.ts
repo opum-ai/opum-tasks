@@ -82,12 +82,12 @@ test("the live task.status-flow payload matches the pinned schema-1 contract", a
       stderr: "ignore",
     }).exited;
     const initialized = await quest(["init"], {
-      env: { QUEST_TASK_STORE: store },
+      env: { OPUM_TASKS_TASK_STORE: store },
       cwd: store,
     });
     expect(initialized.exitCode).toBe(0);
     const flow = await quest(["task", "status-flow", "--json"], {
-      env: { QUEST_TASK_STORE: store },
+      env: { OPUM_TASKS_TASK_STORE: store },
       cwd: store,
     });
     expect(flow.exitCode).toBe(0);

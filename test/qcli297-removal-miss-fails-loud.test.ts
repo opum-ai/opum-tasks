@@ -42,13 +42,13 @@ import { runQuest } from "../src/cli/main.ts";
 
 async function withStore<T>(run: () => Promise<T>): Promise<T> {
   const store = await mkdtemp(join(tmpdir(), "quest-removal-miss-"));
-  const previous = process.env.QUEST_TASK_STORE;
-  process.env.QUEST_TASK_STORE = store;
+  const previous = process.env.OPUM_TASKS_TASK_STORE;
+  process.env.OPUM_TASKS_TASK_STORE = store;
   try {
     return await run();
   } finally {
-    if (previous === undefined) delete process.env.QUEST_TASK_STORE;
-    else process.env.QUEST_TASK_STORE = previous;
+    if (previous === undefined) delete process.env.OPUM_TASKS_TASK_STORE;
+    else process.env.OPUM_TASKS_TASK_STORE = previous;
     await rm(store, { recursive: true, force: true });
   }
 }
@@ -326,7 +326,7 @@ test("task edit-batch inherits the rule PER ITEM: one bad removal fails its own 
     // is an argument from where the code sits and not a measurement, and the
     // batch path reports per item rather than failing the process, which is a
     // materially different surface from the one every other row here covers.
-    const store = process.env.QUEST_TASK_STORE as string;
+    const store = process.env.OPUM_TASKS_TASK_STORE as string;
     const operations = join(store, "operations.jsonl");
     await writeFile(
       operations,

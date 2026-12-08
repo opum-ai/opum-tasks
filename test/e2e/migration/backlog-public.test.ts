@@ -10,7 +10,7 @@ async function quest(store: string, argv: readonly string[]) {
     cwd: store,
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...Bun.env, QUEST_TASK_STORE: store },
+    env: { ...Bun.env, OPUM_TASKS_TASK_STORE: store },
   });
   return {
     exitCode: await child.exited,
@@ -19,13 +19,13 @@ async function quest(store: string, argv: readonly string[]) {
   };
 }
 
-// QUEST_TASK_STORE short-circuits configuredTaskIdPrefix() to "T" (see
+// OPUM_TASKS_TASK_STORE short-circuits configuredTaskIdPrefix() to "T" (see
 // runQuest), so exercising a real configured taskIdPrefix needs a genuine
 // discovered workspace instead: a real `git init` + `quest init`, no env
 // override.
 async function questNative(cwd: string, argv: readonly string[]) {
   const env = { ...Bun.env };
-  delete env.QUEST_TASK_STORE;
+  delete env.OPUM_TASKS_TASK_STORE;
   const child = Bun.spawn([process.execPath, executable, ...argv], {
     cwd,
     stdout: "pipe",

@@ -50,7 +50,7 @@ export async function qualifyMigrationLifecycle({
   const work = await mkdtemp(join(tmpdir(), "quest-migration-artifact-"));
   const workspace = join(work, "workspace");
   const source = join(work, "backlog-source");
-  const env = { ...Bun.env, QUEST_TASK_STORE: workspace };
+  const env = { ...Bun.env, OPUM_TASKS_TASK_STORE: workspace };
   try {
     await mkdir(workspace);
     requireSuccess(

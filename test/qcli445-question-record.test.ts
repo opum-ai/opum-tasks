@@ -28,13 +28,13 @@ async function withStore(
   ) => Promise<void>,
 ): Promise<void> {
   const store = await mkdtemp(join(tmpdir(), "quest-q445-"));
-  const previous = process.env.QUEST_TASK_STORE;
-  process.env.QUEST_TASK_STORE = store;
+  const previous = process.env.OPUM_TASKS_TASK_STORE;
+  process.env.OPUM_TASKS_TASK_STORE = store;
   try {
     await body((argv) => runQuest(argv, false));
   } finally {
-    if (previous === undefined) delete process.env.QUEST_TASK_STORE;
-    else process.env.QUEST_TASK_STORE = previous;
+    if (previous === undefined) delete process.env.OPUM_TASKS_TASK_STORE;
+    else process.env.OPUM_TASKS_TASK_STORE = previous;
     await rm(store, { recursive: true, force: true });
   }
 }
@@ -411,8 +411,8 @@ test("a refused answer releases the store lock, so the next write proceeds (QCLI
   // is REFUSED (record already moved). If a refusal left the lock behind, the
   // store would be stuck at conflict for every later write.
   const store = await mkdtemp(join(tmpdir(), "quest-q445-lock-"));
-  const previous = process.env.QUEST_TASK_STORE;
-  process.env.QUEST_TASK_STORE = store;
+  const previous = process.env.OPUM_TASKS_TASK_STORE;
+  process.env.OPUM_TASKS_TASK_STORE = store;
   try {
     const run = (argv: readonly string[]) => runQuest(argv, false);
     await ask(run);
@@ -450,16 +450,16 @@ test("a refused answer releases the store lock, so the next write proceeds (QCLI
     expect(next.exitCode).toBe(0);
     expect(JSON.parse(next.stdout).data.id).toBe("Q-2");
   } finally {
-    if (previous === undefined) delete process.env.QUEST_TASK_STORE;
-    else process.env.QUEST_TASK_STORE = previous;
+    if (previous === undefined) delete process.env.OPUM_TASKS_TASK_STORE;
+    else process.env.OPUM_TASKS_TASK_STORE = previous;
     await rm(store, { recursive: true, force: true });
   }
 });
 
 test("question records are newline-terminated like every other record (QCLI-445)", async () => {
   const store = await mkdtemp(join(tmpdir(), "quest-q445-newline-"));
-  const previous = process.env.QUEST_TASK_STORE;
-  process.env.QUEST_TASK_STORE = store;
+  const previous = process.env.OPUM_TASKS_TASK_STORE;
+  process.env.OPUM_TASKS_TASK_STORE = store;
   try {
     await ask((argv) => runQuest(argv, false));
     const bytes = await readFile(
@@ -467,8 +467,8 @@ test("question records are newline-terminated like every other record (QCLI-445)
     );
     expect(bytes.toString().endsWith("\n")).toBe(true);
   } finally {
-    if (previous === undefined) delete process.env.QUEST_TASK_STORE;
-    else process.env.QUEST_TASK_STORE = previous;
+    if (previous === undefined) delete process.env.OPUM_TASKS_TASK_STORE;
+    else process.env.OPUM_TASKS_TASK_STORE = previous;
     await rm(store, { recursive: true, force: true });
   }
 });
@@ -535,7 +535,7 @@ test("concurrent asks cannot mint the same id; the loser reports a conflict (QCL
         ],
         {
           cwd: store,
-          env: { ...process.env, QUEST_TASK_STORE: store },
+          env: { ...process.env, OPUM_TASKS_TASK_STORE: store },
           stdout: "pipe",
           stderr: "pipe",
         },

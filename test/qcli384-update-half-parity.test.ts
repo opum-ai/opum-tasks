@@ -73,8 +73,8 @@ async function plugin(
     PATH: `${bin}:/usr/bin:/bin`,
     ...extraEnv,
   };
-  delete env.QUEST_AGENT_PLUGINS;
-  delete env.QUEST_TASK_STORE;
+  delete env.OPUM_TASKS_AGENT_PLUGINS;
+  delete env.OPUM_TASKS_TASK_STORE;
   const child = Bun.spawn(
     [process.execPath, source, "agents", ...arguments_, "--json"],
     { cwd: root, stdout: "pipe", stderr: "pipe", env },
@@ -201,13 +201,16 @@ test("the Codex notice is lore-cli's at 46133fc0 with the plugin names swapped",
 
 // --- The update deadline has its own override -------------------------------
 
-test("QUEST_AGENT_PLUGINS_UPDATE_TIMEOUT_MS bounds each update step", async () => {
+test("OPUM_TASKS_AGENT_PLUGINS_UPDATE_TIMEOUT_MS bounds each update step", async () => {
   await fake("claude", claudeRow(true), {
     "plugin update opum-quest@opum --scope user": "sleep 5",
   });
   const started = Date.now();
+  // DEC-317 Q5: the legacy twin names a different deadline, so the "0.3s"
+  // detail below proves the OPUM_TASKS_* primary won.
   const report = await plugin(["--update-instructions", "--target", "claude"], {
-    QUEST_AGENT_PLUGINS_UPDATE_TIMEOUT_MS: "300",
+    OPUM_TASKS_AGENT_PLUGINS_UPDATE_TIMEOUT_MS: "300",
+    QUEST_AGENT_PLUGINS_UPDATE_TIMEOUT_MS: "5000",
   });
   expect(Date.now() - started).toBeLessThan(4000);
   expect(report).toMatchObject({
@@ -223,7 +226,7 @@ test("the list override does not shorten the update deadline", async () => {
     "plugin update opum-quest@opum --scope user": "sleep 1",
   });
   const report = await plugin(["--update-instructions", "--target", "claude"], {
-    QUEST_AGENT_PLUGINS_TIMEOUT_MS: "500",
+    OPUM_TASKS_AGENT_PLUGINS_TIMEOUT_MS: "500",
   });
   expect(report).toMatchObject({ update: "ran", updateOk: true });
 });

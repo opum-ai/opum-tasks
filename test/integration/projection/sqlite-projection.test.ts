@@ -10,6 +10,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { readModuleEnv } from "../../../src/adapters/env.ts";
 import {
   SqliteProjectionStore,
   SqliteProjectionTaskReader,
@@ -179,7 +180,10 @@ function fixtureReleaseDiagnostic(
   startedAt: number,
   error?: unknown,
 ): void {
-  if (process.env.QUEST_PROJECTION_RELEASE_DIAGNOSTICS !== "1") return;
+  // Read through the shared resolver so the projection-platform workflow's
+  // pre-rebrand QUEST_PROJECTION_RELEASE_DIAGNOSTICS still enables it
+  // (DEC-317 Q5; the workflow is outside this task's allow-list).
+  if (readModuleEnv("PROJECTION_RELEASE_DIAGNOSTICS") !== "1") return;
   const filesystemError = error as
     | { code?: unknown; message?: unknown }
     | undefined;

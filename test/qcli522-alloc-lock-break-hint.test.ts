@@ -65,7 +65,7 @@ interface Run {
 function run(cwd: string, argv: readonly string[]): Run {
   return runCommand([...argv], {
     cwd,
-    env: { ...process.env, QUEST_AGENT_PLUGINS: "off" },
+    env: { ...process.env, OPUM_TASKS_AGENT_PLUGINS: "off" },
   });
 }
 

@@ -118,15 +118,15 @@ test("task create from a detached HEAD behind a branch that has since moved does
 
 test("task create still allocates sequential ids in a plain, non-Git task store (QCLI-279)", async () => {
   const store = await mkdtemp(join(tmpdir(), "qcli279-plain-"));
-  const previous = process.env.QUEST_TASK_STORE;
-  process.env.QUEST_TASK_STORE = store;
+  const previous = process.env.OPUM_TASKS_TASK_STORE;
+  process.env.OPUM_TASKS_TASK_STORE = store;
   try {
     const first = createTask(store, "First plain task");
     const second = createTask(store, "Second plain task");
     expect(sequenceOf(second.id)).toBe(sequenceOf(first.id) + 1);
   } finally {
-    if (previous === undefined) delete process.env.QUEST_TASK_STORE;
-    else process.env.QUEST_TASK_STORE = previous;
+    if (previous === undefined) delete process.env.OPUM_TASKS_TASK_STORE;
+    else process.env.OPUM_TASKS_TASK_STORE = previous;
     await rm(store, { recursive: true, force: true });
   }
 }, 60_000);

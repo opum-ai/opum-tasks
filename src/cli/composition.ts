@@ -4,6 +4,7 @@ import {
   DisabledAgentPluginPort,
 } from "../adapters/agents/cli-agent-plugins.ts";
 import { LocalAgentInstructionPort } from "../adapters/agents/local-agent-instructions.ts";
+import { readModuleEnv } from "../adapters/env.ts";
 import { BacklogImporter } from "../adapters/migration/backlog/importer.ts";
 import { LocalPlanningRepository } from "../adapters/planning/local-planning-repository.ts";
 import { LocalQuestionRepository } from "../adapters/questions/local-question-repository.ts";
@@ -29,30 +30,38 @@ export function createAgentInstructionPort(root: string) {
 /** QCLI-378: overrides the plugin list deadline, in milliseconds, so a test
  * can prove the deadline bounds the process exit without waiting out the 15s
  * default. Unset, non-numeric or non-positive keeps the default. Matches
- * lore-cli's LORE_AGENT_PLUGINS_TIMEOUT_MS. */
-function pluginTimeoutMs(name: string): number | undefined {
-  const value = Number(process.env[name]);
+ * lore-cli's LORE_AGENT_PLUGINS_TIMEOUT_MS. DEC-317 Q5: read through the
+ * shared env resolver, so the OPUM_TASKS_* primary wins over its QUEST_* twin
+ * and a legacy-only run prints the deprecation notice. */
+function pluginTimeoutMs(suffix: string): number | undefined {
+  const value = Number(readModuleEnv(suffix));
   return Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
 /** QCLI-371: reads and updates the opum-quest marketplace plugin through
- * each agent runtime's own CLI, unless QUEST_AGENT_PLUGINS=off.
- * QUEST_AGENT_PLUGINS_UPDATE_TIMEOUT_MS overrides the UPDATE deadline, per
- * step, separately from the list's (QCLI-384, lore-cli's
+ * each agent runtime's own CLI, unless OPUM_TASKS_AGENT_PLUGINS=off.
+ * OPUM_TASKS_AGENT_PLUGINS_UPDATE_TIMEOUT_MS overrides the UPDATE deadline,
+ * per step, separately from the list's (QCLI-384, lore-cli's
  * LORE_AGENT_PLUGINS_UPDATE_TIMEOUT_MS): the listing budget is seconds and
  * the update budget minutes, and one knob for both would either starve the
  * Codex upgrade or let a hung listing hold init for ten minutes. */
 export function createAgentPluginPort(root: string) {
-  const listTimeoutMs = pluginTimeoutMs("QUEST_AGENT_PLUGINS_TIMEOUT_MS");
-  const updateTimeoutMs = pluginTimeoutMs(
-    "QUEST_AGENT_PLUGINS_UPDATE_TIMEOUT_MS",
-  );
-  return process.env.QUEST_AGENT_PLUGINS === "off"
+  const listTimeoutMs = pluginTimeoutMs("AGENT_PLUGINS_TIMEOUT_MS");
+  const updateTimeoutMs = pluginTimeoutMs("AGENT_PLUGINS_UPDATE_TIMEOUT_MS");
+  return readModuleEnv("AGENT_PLUGINS") === "off"
     ? new DisabledAgentPluginPort()
     : new CliAgentPluginPort(root, {
         ...(listTimeoutMs !== undefined ? { listTimeoutMs } : {}),
         ...(updateTimeoutMs !== undefined ? { updateTimeoutMs } : {}),
       });
+}
+
+/** DEC-317 Q5: the raw task store named by OPUM_TASKS_TASK_STORE (or its
+ * honoured QUEST_TASK_STORE twin). This is the CLI layer's one way to read the
+ * override: composition is the sole module permitted to import adapters, so
+ * main.ts reaches the shared env resolver through here. */
+export function taskStoreOverride(): string | undefined {
+  return readModuleEnv("TASK_STORE");
 }
 
 export function createPlanningService(root: string): PlanningService {

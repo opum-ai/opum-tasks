@@ -9,7 +9,7 @@ const MAIN = new URL("../src/cli/main.ts", import.meta.url).pathname;
 function quest(cwd: string, args: readonly string[]) {
   return runCommand([process.execPath, MAIN, ...args], {
     cwd,
-    env: { ...process.env, QUEST_AGENT_PLUGINS: "off" },
+    env: { ...process.env, OPUM_TASKS_AGENT_PLUGINS: "off" },
   });
 }
 

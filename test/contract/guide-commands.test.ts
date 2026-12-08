@@ -143,8 +143,8 @@ function argvFor(command: string): readonly string[] {
 
 test("every quest command the guides show actually runs (QCLI-148)", async () => {
   const store = await mkdtemp(join(tmpdir(), "quest-guide-commands-"));
-  const previous = process.env.QUEST_TASK_STORE;
-  process.env.QUEST_TASK_STORE = store;
+  const previous = process.env.OPUM_TASKS_TASK_STORE;
+  process.env.OPUM_TASKS_TASK_STORE = store;
   try {
     // T-1 carries two acceptance criteria because the finalization guide
     // checks positions 1 and 2.
@@ -213,8 +213,8 @@ test("every quest command the guides show actually runs (QCLI-148)", async () =>
       PLACEHOLDERS["<what changed and why>"],
     );
   } finally {
-    if (previous === undefined) delete process.env.QUEST_TASK_STORE;
-    else process.env.QUEST_TASK_STORE = previous;
+    if (previous === undefined) delete process.env.OPUM_TASKS_TASK_STORE;
+    else process.env.OPUM_TASKS_TASK_STORE = previous;
     await rm(store, { recursive: true, force: true });
   }
 });

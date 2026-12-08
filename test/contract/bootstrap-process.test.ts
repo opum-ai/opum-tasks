@@ -28,7 +28,7 @@ async function run(
   ...arguments_: readonly string[]
 ): Promise<ProcessResult> {
   const env = { ...Bun.env };
-  delete env.QUEST_TASK_STORE;
+  delete env.OPUM_TASKS_TASK_STORE;
   const child = Bun.spawn([process.execPath, source, ...arguments_], {
     cwd,
     stdout: "pipe",
@@ -51,7 +51,7 @@ async function runWithTaskStore(
     cwd,
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...Bun.env, QUEST_TASK_STORE: store },
+    env: { ...Bun.env, OPUM_TASKS_TASK_STORE: store },
   });
   return {
     exitCode: await child.exited,
@@ -1171,7 +1171,7 @@ test("record and planning commands share the initialized root from a nested dire
   }
 });
 
-test("implicit storage fails closed while QUEST_TASK_STORE remains an explicit override", async () => {
+test("implicit storage fails closed while OPUM_TASKS_TASK_STORE remains an explicit override", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "quest-uninitialized-"));
   const store = await mkdtemp(join(tmpdir(), "quest-explicit-store-"));
   const human = ["--actor", "person-1", "--actor-kind", "human", "--json"];

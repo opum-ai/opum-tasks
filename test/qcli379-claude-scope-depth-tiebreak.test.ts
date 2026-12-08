@@ -61,8 +61,8 @@ exit 0
     ...Bun.env,
     PATH: `${bin}:/usr/bin:/bin`,
   };
-  delete env.QUEST_AGENT_PLUGINS;
-  delete env.QUEST_TASK_STORE;
+  delete env.OPUM_TASKS_AGENT_PLUGINS;
+  delete env.OPUM_TASKS_TASK_STORE;
   const child = Bun.spawn(
     [
       process.execPath,

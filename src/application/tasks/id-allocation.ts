@@ -78,7 +78,7 @@ export interface IdAllocationRequest {
   readonly worktreeRoot: string;
   /** `<git-common-dir>` as `git rev-parse --git-common-dir` resolves it, or
    * null when the caller names a raw store with no workspace behind it (the
-   * `QUEST_TASK_STORE` override). A workspace with no Git repository never
+   * `OPUM_TASKS_TASK_STORE` override). A workspace with no Git repository never
    * reaches here: resolving it fails first, with `WorkspaceError`. */
   readonly commonDirectory: string | null;
   /** The family's id marker, e.g. `QCLI-`, `D-`, `M-`, `DEC-`. */

@@ -88,8 +88,8 @@ async function quest(...arguments_: readonly string[]) {
     ...Bun.env,
     PATH: `${bin}:/usr/bin:/bin`,
   };
-  delete env.QUEST_AGENT_PLUGINS;
-  delete env.QUEST_TASK_STORE;
+  delete env.OPUM_TASKS_AGENT_PLUGINS;
+  delete env.OPUM_TASKS_TASK_STORE;
   const child = Bun.spawn([process.execPath, source, ...arguments_], {
     cwd: root,
     stdout: "pipe",
@@ -553,10 +553,10 @@ test("antigravity has no marketplace plugin: no check, no runtime started", asyn
   expect(await calls()).toEqual([]);
 });
 
-test("QUEST_AGENT_PLUGINS=off (the suite default) starts no runtime at all", async () => {
+test("OPUM_TASKS_AGENT_PLUGINS=off (the suite default) starts no runtime at all", async () => {
   await fake("claude", { listing: claudeRow(true) });
   const env = { ...Bun.env, PATH: `${bin}:/usr/bin:/bin` };
-  expect(Bun.env.QUEST_AGENT_PLUGINS).toBe("off");
+  expect(Bun.env.OPUM_TASKS_AGENT_PLUGINS).toBe("off");
   const child = Bun.spawn(
     [
       process.execPath,

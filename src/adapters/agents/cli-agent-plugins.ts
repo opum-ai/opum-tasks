@@ -397,21 +397,22 @@ export class CliAgentPluginPort implements AgentPluginPort {
   }
 }
 
-/** QUEST_AGENT_PLUGINS=off: every runtime reads as not detectable and no
- * runtime CLI is ever started. For a test suite or CI job that must not
- * reach, or update, the machine's real agent install. */
+/** OPUM_TASKS_AGENT_PLUGINS=off (its pre-rebrand QUEST_AGENT_PLUGINS twin is
+ * still honoured until at least 2027-04-01): every runtime reads as not
+ * detectable and no runtime CLI is ever started. For a test suite or CI job
+ * that must not reach, or update, the machine's real agent install. */
 export class DisabledAgentPluginPort implements AgentPluginPort {
   async list(): Promise<AgentPluginListing> {
     return {
       kind: "unavailable",
-      reason: "plugin detection is off (QUEST_AGENT_PLUGINS=off).",
+      reason: "plugin detection is off (OPUM_TASKS_AGENT_PLUGINS=off).",
     };
   }
 
   async update(): Promise<AgentPluginUpdateOutcome> {
     return {
       ok: false,
-      detail: "plugin detection is off (QUEST_AGENT_PLUGINS=off).",
+      detail: "plugin detection is off (OPUM_TASKS_AGENT_PLUGINS=off).",
       completed: 0,
     };
   }

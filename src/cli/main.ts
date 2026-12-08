@@ -129,6 +129,7 @@ import {
   createTaskBindingModel,
   createTaskService,
   createWorkspacePort,
+  taskStoreOverride,
 } from "./composition.ts";
 import { initGate, nonInteractiveInitNotice } from "./init-gate.ts";
 import { migrationSmokeResult } from "./migration-smoke.ts";
@@ -1408,8 +1409,8 @@ function createTaskReader(root: string): LocalTaskRepository {
 }
 
 async function taskStoreRoot(): Promise<string> {
-  if (process.env.QUEST_TASK_STORE !== undefined)
-    return process.env.QUEST_TASK_STORE;
+  const override = taskStoreOverride();
+  if (override !== undefined) return override;
   return (
     await resolveInitializedWorkspace(createWorkspacePort(), process.cwd())
   ).worktreePath;
@@ -1419,7 +1420,7 @@ async function taskStoreRoot(): Promise<string> {
  * QCLI-495 (DEC-179 part 1): the repository's COMMON git dir, which every
  * worktree of it shares and which is therefore where the id-allocation lock
  * and reservation ledger live. Null in exactly one case, which has no such
- * dir: a `QUEST_TASK_STORE` override, which names a raw store and no
+ * dir: an `OPUM_TASKS_TASK_STORE` override, which names a raw store and no
  * workspace to inspect. A null here is what makes allocation fall back to the
  * working-tree-only behaviour DEC-179 requires it to keep. A `.quest` with no
  * Git repository behind it is NOT a second null: resolving the workspace
@@ -1427,7 +1428,7 @@ async function taskStoreRoot(): Promise<string> {
  * allocator, and that error is deliberately not caught below.
  */
 async function workspaceCommonDirectory(): Promise<string | null> {
-  if (process.env.QUEST_TASK_STORE !== undefined) return null;
+  if (taskStoreOverride() !== undefined) return null;
   // Not caught: taskStoreRoot() has already resolved this workspace for the
   // same invocation, so a failure here is a failed read, and answering null
   // would run the create with no lock, no ledger and no worktree scan -- the
@@ -2075,7 +2076,7 @@ export async function runQuest(
     let taskVocabulary: Promise<TaskVocabularyContext> | undefined;
     const configuredTaskVocabulary = () =>
       (taskVocabulary ??= (async () => {
-        if (process.env.QUEST_TASK_STORE !== undefined)
+        if (taskStoreOverride() !== undefined)
           // The override names a raw task store and no workspace
           // configuration is read from it (configuredTaskIdPrefix does the
           // same), so the vocabulary is open even when the store happens to
@@ -2106,7 +2107,7 @@ export async function runQuest(
     let taskIdPrefix: Promise<string> | undefined;
     const configuredTaskIdPrefix = () =>
       (taskIdPrefix ??= (async () => {
-        if (process.env.QUEST_TASK_STORE !== undefined) return "T";
+        if (taskStoreOverride() !== undefined) return "T";
         try {
           const configuration = await resolveWorkspaceConfiguration(
             createWorkspacePort(),
@@ -2172,7 +2173,7 @@ export async function runQuest(
               force:
                 'When this workspace\'s agents.skill_source is "plugin" or "none", a leftover skill file at the target\'s own path (.agents/skills/quest/SKILL.md for codex and antigravity, .claude/skills/quest/SKILL.md for claude) reports as drift; --force removes it only if its bytes exactly match the generated content, never a hand-edited file. For a codex or antigravity target the old .claude/skills/quest/SKILL.md is never removed in any skill-source mode, --force included: --check reports it as a leftover and names the path (ODOC-556).',
               plugin:
-                'QCLI-371: with the claude or codex target, data.plugin reports the opum-quest marketplace plugin through that runtime\'s own `plugin list --json`: "installed", "disabled" (installed with enabled:false, never reported as installed), "not-installed", or "not-detectable" (the runtime CLI is absent or unreadable). --check only reports it and prints the remedy. --update-instructions with an explicit --target runs the update for an installed plugin (`claude plugin update opum-quest@opum --scope <scope>`, or `codex plugin marketplace upgrade opum` then `codex plugin add opum-quest@opum`, which refreshes every opum plugin for Codex) and never installs or enables one; with no --target it names no runtime, so it only reports and prints the update command. Claude rows for other projects are ignored, and the most specific applicable scope decides enablement. Neither changes the exit code. QUEST_AGENT_PLUGINS=off skips detection entirely.',
+                'QCLI-371: with the claude or codex target, data.plugin reports the opum-quest marketplace plugin through that runtime\'s own `plugin list --json`: "installed", "disabled" (installed with enabled:false, never reported as installed), "not-installed", or "not-detectable" (the runtime CLI is absent or unreadable). --check only reports it and prints the remedy. --update-instructions with an explicit --target runs the update for an installed plugin (`claude plugin update opum-quest@opum --scope <scope>`, or `codex plugin marketplace upgrade opum` then `codex plugin add opum-quest@opum`, which refreshes every opum plugin for Codex) and never installs or enables one; with no --target it names no runtime, so it only reports and prints the update command. Claude rows for other projects are ignored, and the most specific applicable scope decides enablement. Neither changes the exit code. OPUM_TASKS_AGENT_PLUGINS=off skips detection entirely; the pre-rebrand QUEST_AGENT_PLUGINS name is still honoured until at least 2027-04-01.',
               skillSource:
                 'WHICH skill file follows --target (codex and antigravity: .agents/skills/quest/SKILL.md; claude: .claude/skills/quest/SKILL.md), but WHETHER one is generated is governed by agents.skill_source, not --target: "repo" (default) generates it, "plugin" declares it ships from the opum-quest Claude Code plugin, "none" declares this workspace has no quest skill file at all. Set it with `quest init --skill-source <value>`, or on an existing workspace with `quest init --reconfigure --skill-source <value>`.',
               coverage:
@@ -2691,8 +2692,9 @@ export async function runQuest(
        * on a branch no worktree has checked out is invisible to the worktree
        * scan and would otherwise be minted onto.
        *
-       * `commonDirectory` resolves null for a `QUEST_TASK_STORE` caller, which
-       * the allocator degrades correctly (no lock, ledger or worktree scan);
+       * `commonDirectory` resolves null for an `OPUM_TASKS_TASK_STORE`
+       * caller, which the allocator degrades correctly (no lock, ledger or
+       * worktree scan);
        * that is the allocation the no-Git-repository caller supplies, not an
        * absent allocator.
        */
