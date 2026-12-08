@@ -17,12 +17,15 @@ import {
  */
 
 const LAUNCHER = "@opum-ai/tasks";
+// OTSK-594: the quest alias stages at the launcher's rc, like the launcher.
+const ALIAS = "@opum-ai/quest";
+const stagedAtRc = (name: string) => name === LAUNCHER || name === ALIAS;
 
 /** Every package staged at `version` (the launcher at its rc), latest at `latest`. */
 const registry =
   (version: string, latest: string | ((name: string) => string)) =>
   async (name: string) => ({
-    "release-candidate": name === LAUNCHER ? `${version}-rc.1` : version,
+    "release-candidate": stagedAtRc(name) ? `${version}-rc.1` : version,
     latest: typeof latest === "function" ? latest(name) : latest,
   });
 

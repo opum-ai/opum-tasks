@@ -57,6 +57,10 @@ export function promote(options: {
   record: PromotionRecord;
   setTag: SetTag;
   publishLauncher?: () => Promise<string>;
+  /** OTSK-594: the alias's fresh publish of X; required when the record names it. */
+  publishAlias?: () => Promise<string>;
+  /** OTSK-594: the module at X resolves for a consumer; required with the alias. */
+  gateModule?: () => Promise<{ ok: boolean; missing?: readonly string[] }>;
   log?: (line: string) => void;
 }): Promise<
   | { ok: true; moved: string[] }
@@ -94,18 +98,21 @@ export function checkServedLauncher(options: {
   launcherVersion: string;
   qualifiedRc: string;
   finalTarball: string;
+  name?: string;
   download?: (spec: string, into: string) => Promise<string>;
   checkEquivalence?: (options: {
     rcTarball: string;
     finalTarball: string;
     rcVersion: string;
     version: string;
+    role?: "alias";
   }) => Promise<Checked>;
 }): Promise<Checked>;
 
 export function checkFinalLauncherSlot(options: {
   version: string;
   finalTarball: string;
+  name?: string;
   alreadyPublished?: (name: string, version: string) => Promise<boolean>;
   holds?: (name: string, version: string, tarball: string) => Promise<Held>;
 }): Promise<"absent" | "qualified">;
@@ -116,6 +123,7 @@ export function publishFinalLauncher(options: {
   recheck: () => Promise<Checked>;
   publish: (tarball: string) => Promise<unknown>;
   setTag: SetTag;
+  name?: string;
   alreadyPublished?: (name: string, version: string) => Promise<boolean>;
   holds?: (name: string, version: string, tarball: string) => Promise<Held>;
 }): Promise<string>;
@@ -135,6 +143,7 @@ export function readBackReadme(options?: {
 export function verifyFinalLauncher(options: {
   version: string;
   finalTarball: string;
+  name?: string;
   holds?: (name: string, version: string, tarball: string) => Promise<Held>;
   attempts?: number;
   delayMs?: number;

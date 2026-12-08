@@ -81,14 +81,21 @@ import {
   STAGE_TAG,
   tokenShape,
 } from "./publish-release.mjs";
-import { describeOverride, LAUNCHER } from "./qualification/e2e-receipt.mjs";
+import {
+  ALIAS,
+  describeOverride,
+  LAUNCHER,
+} from "./qualification/e2e-receipt.mjs";
 import { checkLauncherEquivalence } from "./qualification/launcher-equivalence.mjs";
 import { REQUIRED_PLATFORMS } from "./qualification/native-execution-receipt.mjs";
 import {
   requirePairQualification,
   resolveTagCommit,
 } from "./qualification/pair-receipt.mjs";
-import { REGISTRY_PINS } from "./qualification/registry-visibility.mjs";
+import {
+  REGISTRY_PINS,
+  waitForConsumerVisibility,
+} from "./qualification/registry-visibility.mjs";
 
 const execFile = promisify(execFileCallback);
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -96,11 +103,20 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 export const PROMOTE_TAG = "latest";
 export const RECORD_KIND = "quest.promotion-record.v1";
 
-/** Platforms first, wrapper last: the same order the publisher writes in. */
+/**
+ * Platforms first, then the wrapper, then the quest alias: the same order the
+ * publisher writes in (OTSK-594, DEC-317 (a1) clause 1). The alias pins the
+ * module exactly, so it is last: it reaches `latest` only after the module
+ * at X resolves for a consumer.
+ */
 export const RELEASE_PACKAGES = Object.freeze([
   ...REQUIRED_PLATFORMS.map((platform) => `@opum-ai/tasks-${platform}`),
   LAUNCHER,
+  ALIAS,
 ]);
+
+/** The two packages that stage at the launcher's rc and publish X by a fresh publish. */
+const publishedAtX = (name) => name === LAUNCHER || name === ALIAS;
 
 /**
  * The one `npm publish` in this pipeline that does not stage (QCLI-399): the
@@ -167,7 +183,7 @@ export async function planPromotion({
       problems.push(`${name}: dist-tags unreadable (${error.message})`);
       continue;
     }
-    const staged = name === LAUNCHER ? launcherVersion : version;
+    const staged = publishedAtX(name) ? launcherVersion : version;
     if (!staged || tags[STAGE_TAG] !== staged)
       problems.push(
         `${name}: ${STAGE_TAG} is ${JSON.stringify(tags[STAGE_TAG] ?? null)}, not ${staged ?? `${version}-rc.<N>`}; stage it with scripts/publish-release.mjs first`,
@@ -408,6 +424,11 @@ export async function promote({
   record,
   setTag,
   publishLauncher,
+  // OTSK-594: the alias's own fresh publish of X, and the consumer-side gate
+  // that the module at X resolves, which must pass first. Both are required
+  // when the record names the alias: a missing one refuses and rolls back.
+  publishAlias,
+  gateModule,
   log = () => {},
 }) {
   const moved = [];
@@ -419,6 +440,24 @@ export async function promote({
             "the launcher reaches latest by a publish of X, and no publisher was given",
           );
         const how = await publishLauncher();
+        moved.push(name);
+        log(`${name}: ${PROMOTE_TAG} -> ${record.version} (${how})`);
+        continue;
+      }
+      if (name === ALIAS) {
+        if (!publishAlias || !gateModule)
+          throw new Error(
+            "the alias reaches latest by a publish of X after the module resolves, and no publisher or module gate was given",
+          );
+        // Nothing is written for the alias until a consumer can resolve the
+        // module X it pins: an alias on latest ahead of a missing module
+        // installs and leaves no binary.
+        const gate = await gateModule();
+        if (!gate.ok)
+          throw new Error(
+            `${LAUNCHER}@${record.version} does not resolve for a consumer yet (${(gate.missing ?? []).join(", ") || "unreadable"}); the alias is not published`,
+          );
+        const how = await publishAlias();
         moved.push(name);
         log(`${name}: ${PROMOTE_TAG} -> ${record.version} (${how})`);
         continue;
@@ -513,19 +552,23 @@ export async function checkServedLauncher({
   launcherVersion,
   qualifiedRc,
   finalTarball,
+  // OTSK-594: the same check for the quest alias, which stages at the same rc
+  // and is held to the same version-string-only rule (DEC-317 (a1) clause 1).
+  name = LAUNCHER,
   download = (spec, into) => downloadServedTarball(spec, into),
   checkEquivalence = checkLauncherEquivalence,
 }) {
   const scratch = await mkdtemp(join(tmpdir(), "quest-served-launcher-"));
+  const label = name === ALIAS ? "alias" : "launcher";
   try {
     let served;
     try {
-      served = await download(`${LAUNCHER}@${launcherVersion}`, scratch);
+      served = await download(`${name}@${launcherVersion}`, scratch);
     } catch (error) {
       return {
         ok: false,
         problems: [
-          `${LAUNCHER}@${launcherVersion} could not be downloaded from the registry (${String(error?.message ?? error).split("\n")[0]})`,
+          `${name}@${launcherVersion} could not be downloaded from the registry (${String(error?.message ?? error).split("\n")[0]})`,
         ],
       };
     }
@@ -536,15 +579,20 @@ export async function checkServedLauncher({
     ];
     if (servedDigest !== qualifiedDigest)
       problems.push(
-        `npm serves ${LAUNCHER}@${launcherVersion} as sha256 ${servedDigest}; the qualified bundle's rc is ${qualifiedDigest}`,
+        `npm serves ${name}@${launcherVersion} as sha256 ${servedDigest}; the qualified bundle's rc is ${qualifiedDigest}`,
       );
     const equivalence = await checkEquivalence({
       rcTarball: served,
       finalTarball,
       rcVersion: launcherVersion,
       version,
+      ...(name === ALIAS ? { role: "alias" } : {}),
     });
-    problems.push(...equivalence.problems);
+    problems.push(
+      ...equivalence.problems.map((problem) =>
+        name === ALIAS ? `${label}: ${problem}` : problem,
+      ),
+    );
     return { ok: problems.length === 0, problems };
   } finally {
     await rm(scratch, { recursive: true, force: true });
@@ -562,20 +610,21 @@ export async function checkServedLauncher({
 export async function checkFinalLauncherSlot({
   version,
   finalTarball,
+  name = LAUNCHER,
   alreadyPublished = (name, v) => isPublished(name, v),
   holds = (name, v, tarball) => registryHoldsTarball(name, v, tarball),
 }) {
-  if (!(await alreadyPublished(LAUNCHER, version))) return "absent";
-  const held = await holds(LAUNCHER, version, finalTarball);
+  if (!(await alreadyPublished(name, version))) return "absent";
+  const held = await holds(name, version, finalTarball);
   // An unreadable integrity is lag or a failed read, not a mismatch: the
   // remedy is a rerun at the same version (Article 3 clause 5).
   if (!held.ok && held.actual == null)
     throw new Error(
-      `${LAUNCHER}@${version} is on the registry but its dist.integrity could not be read; re-run the promotion at the same version`,
+      `${name}@${version} is on the registry but its dist.integrity could not be read; re-run the promotion at the same version`,
     );
   if (!held.ok)
     throw new Error(
-      `${LAUNCHER}@${version} is already on the registry as ${held.actual}, not the qualified ${held.expected}; this needs a new version, not a rerun`,
+      `${name}@${version} is already on the registry as ${held.actual}, not the qualified ${held.expected}; this needs a new version, not a rerun`,
     );
   return "qualified";
 }
@@ -592,22 +641,24 @@ export async function publishFinalLauncher({
   recheck,
   publish,
   setTag,
+  name = LAUNCHER,
   alreadyPublished = (name, v) => isPublished(name, v),
   holds = (name, v, tarball) => registryHoldsTarball(name, v, tarball),
 }) {
   const again = await recheck();
   if (!again.ok)
     throw new Error(
-      `the launcher substitution check no longer holds against the registry: ${again.problems.join("; ")}`,
+      `the substitution check for ${name} no longer holds against the registry: ${again.problems.join("; ")}`,
     );
   const slot = await checkFinalLauncherSlot({
     version,
     finalTarball,
+    name,
     alreadyPublished,
     holds,
   });
   if (slot === "qualified") {
-    await setTag(LAUNCHER, version, PROMOTE_TAG);
+    await setTag(name, version, PROMOTE_TAG);
     return "already published as the qualified bytes; tag moved";
   }
   await publish(finalTarball);
@@ -622,6 +673,7 @@ export async function publishFinalLauncher({
 export async function verifyFinalLauncher({
   version,
   finalTarball,
+  name = LAUNCHER,
   holds = (name, v, tarball) => registryHoldsTarball(name, v, tarball),
   attempts = 10,
   delayMs = 15_000,
@@ -629,7 +681,7 @@ export async function verifyFinalLauncher({
 }) {
   let held;
   for (let attempt = 1; attempt <= attempts; attempt++) {
-    held = await holds(LAUNCHER, version, finalTarball);
+    held = await holds(name, version, finalTarball);
     if (held.ok || held.actual != null) break;
     if (attempt < attempts) await sleep(delayMs);
   }
@@ -639,8 +691,8 @@ export async function verifyFinalLauncher({
         ok: false,
         problems: [
           held.actual == null
-            ? `${LAUNCHER}@${version}: npm returned no dist.integrity`
-            : `${LAUNCHER}@${version}: npm serves ${held.actual}, the qualified final launcher is ${held.expected}`,
+            ? `${name}@${version}: npm returned no dist.integrity`
+            : `${name}@${version}: npm serves ${held.actual}, the qualified final launcher is ${held.expected}`,
         ],
       };
 }
@@ -885,18 +937,43 @@ async function main(argv) {
     console.log(
       `npm serves ${LAUNCHER}@${launcherVersion} as the qualified rc, and ${qualified.launcher.final.filename} differs from it only by the version string.`,
     );
+    // OTSK-594 / DEC-317 (a1) clause 1: the alias is held to the same check.
+    const servedAlias = await checkServedLauncher({
+      version,
+      launcherVersion,
+      name: ALIAS,
+      qualifiedRc: qualified.launcher.alias.stagedTarball,
+      finalTarball: qualified.launcher.alias.final.path,
+    });
+    if (!servedAlias.ok) {
+      console.error(
+        `Refusing to promote ${version}: the ${version} alias is not the rc npm serves with only its version substituted (Article 3 clause 5).`,
+      );
+      for (const problem of servedAlias.problems)
+        console.error(`  - ${problem}`);
+      process.exit(1);
+    }
+    console.log(
+      `npm serves ${ALIAS}@${launcherVersion} as the qualified rc, and ${qualified.launcher.alias.final.filename} differs from it only by the version string.`,
+    );
     // Before any tag moves: an X already on npm must be the qualified final
     // launcher, or the platforms' `latest` would move and then roll back.
     try {
-      const slot = await checkFinalLauncherSlot({
-        version,
-        finalTarball: qualified.launcher.final.path,
-      });
-      console.log(
-        slot === "absent"
-          ? `${LAUNCHER}@${version} is not on npm yet; promotion publishes it.`
-          : `${LAUNCHER}@${version} is already on npm as the qualified final launcher; promotion moves its tag.`,
-      );
+      for (const [name, finalTarball] of [
+        [LAUNCHER, qualified.launcher.final.path],
+        [ALIAS, qualified.launcher.alias.final.path],
+      ]) {
+        const slot = await checkFinalLauncherSlot({
+          version,
+          finalTarball,
+          name,
+        });
+        console.log(
+          slot === "absent"
+            ? `${name}@${version} is not on npm yet; promotion publishes it.`
+            : `${name}@${version} is already on npm as the qualified final; promotion moves its tag.`,
+        );
+      }
     } catch (error) {
       console.error(`Refusing to promote ${version}: ${error.message}.`);
       process.exit(1);
@@ -1025,6 +1102,13 @@ async function main(argv) {
     }
 
     const final = qualified.launcher.final;
+    // The one publish onto latest, for the launcher and the alias alike.
+    const publishToLatest = (tarball) =>
+      execFile(
+        "npm",
+        launcherPublishArgs(tarball, { otp: !token ? otp : undefined }),
+        { env, maxBuffer: 32 * 1024 * 1024 },
+      );
     const publishLauncher = () =>
       publishFinalLauncher({
         version: record.version,
@@ -1037,18 +1121,47 @@ async function main(argv) {
             qualifiedRc: qualified.launcher.stagedTarball,
             finalTarball: final.path,
           }),
-        publish: (tarball) =>
-          execFile(
-            "npm",
-            launcherPublishArgs(tarball, { otp: !token ? otp : undefined }),
-            { env, maxBuffer: 32 * 1024 * 1024 },
-          ),
+        publish: publishToLatest,
         setTag,
       });
+    const aliasFinal = qualified.launcher.alias.final;
+    const publishAlias = () =>
+      publishFinalLauncher({
+        version: record.version,
+        finalTarball: aliasFinal.path,
+        name: ALIAS,
+        recheck: () =>
+          checkServedLauncher({
+            version: record.version,
+            launcherVersion,
+            name: ALIAS,
+            qualifiedRc: qualified.launcher.alias.stagedTarball,
+            finalTarball: aliasFinal.path,
+          }),
+        publish: publishToLatest,
+        setTag,
+      });
+    // The module at X must resolve for a consumer, and be the qualified final,
+    // before the alias that pins it is published.
+    const gateModule = async () => {
+      const bytes = await verifyFinalLauncher({
+        version: record.version,
+        finalTarball: final.path,
+      });
+      if (!bytes.ok) return { ok: false, missing: bytes.problems, attempts: 0 };
+      return waitForConsumerVisibility([LAUNCHER], record.version);
+    };
     console.log(
-      `\nMoving ${PROMOTE_TAG} to ${record.version}: the platforms by dist-tag, then ${LAUNCHER}@${record.version} published onto ${PROMOTE_TAG} from ${final.filename}:`,
+      `\nMoving ${PROMOTE_TAG} to ${record.version}: the platforms by dist-tag, then ${LAUNCHER}@${record.version} published onto ${PROMOTE_TAG} from ${final.filename}, then (once it resolves for a consumer) ${ALIAS}@${record.version} from ${aliasFinal.filename}:`,
     );
-    const outcome = await promote({ record, setTag, publishLauncher, log });
+    const outcome = await promote({
+      record,
+      setTag,
+      publishLauncher,
+      publishAlias,
+      gateModule,
+      log,
+    });
     if (!outcome.ok) {
       console.error(
         `\nPROMOTION FAILED at ${outcome.failed}. The ${outcome.moved.length} tag(s) this run moved were ` +
@@ -1082,8 +1195,20 @@ async function main(argv) {
       );
       process.exit(1);
     }
+    const aliasBytes = await verifyFinalLauncher({
+      version: record.version,
+      finalTarball: aliasFinal.path,
+      name: ALIAS,
+    });
+    if (!aliasBytes.ok) {
+      for (const problem of aliasBytes.problems) console.error(`  ${problem}`);
+      console.error(
+        `${PROMOTE_TAG} reads ${record.version} everywhere, but npm does not serve the qualified ${aliasFinal.filename} as ${ALIAS}@${record.version}. Do NOT run npm unpublish.`,
+      );
+      process.exit(1);
+    }
     console.log(
-      `\nPromoted: ${PROMOTE_TAG} reads ${record.version} on all ${record.packages.length} packages (anonymous registry read, ${check.attempts} check${check.attempts === 1 ? "" : "s"}), and npm serves ${LAUNCHER}@${record.version} as the qualified ${final.filename}. Rollback: --rollback ${recordPath}`,
+      `\nPromoted: ${PROMOTE_TAG} reads ${record.version} on all ${record.packages.length} packages (anonymous registry read, ${check.attempts} check${check.attempts === 1 ? "" : "s"}), and npm serves ${LAUNCHER}@${record.version} as the qualified ${final.filename} and ${ALIAS}@${record.version} as the qualified ${aliasFinal.filename}. Rollback: --rollback ${recordPath}`,
     );
   } finally {
     if (npmrcDir) await rm(npmrcDir, { recursive: true, force: true });
