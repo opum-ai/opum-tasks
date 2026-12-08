@@ -1,0 +1,21 @@
+{
+  "name": "@opum-ai/quest-win32-arm64",
+  "version": "0.15.1",
+  "description": "Quest CLI binary for win32-arm64.",
+  "license": "MIT",
+  "author": "Opum AI",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/opum-ai/quest-cli.git"
+  },
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "bin/quest.exe"
+  ],
+  "questBinarySha256": "fadd9586f9e6bff679a45b852b1f172d59e49adf04c37528691017f606c66269"
+}

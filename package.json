@@ -1,0 +1,91 @@
+{
+  "name": "@opum-ai/quest",
+  "version": "0.15.1",
+  "description": "Deterministic, LLM-free task tracker CLI — the record layer coding agents and humans write to.",
+  "license": "MIT",
+  "author": "Opum AI",
+  "type": "module",
+  "packageManager": "bun@1.4.2",
+  "engines": {
+    "node": ">=18"
+  },
+  "homepage": "https://questgraph.dev",
+  "bugs": {
+    "url": "https://github.com/opum-ai/quest-cli/issues"
+  },
+  "keywords": [
+    "cli",
+    "task-tracker",
+    "project-management",
+    "issue-tracking",
+    "ai-agents",
+    "claude-code"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/opum-ai/quest-cli.git"
+  },
+  "bin": {
+    "quest": "./bin/quest.cjs"
+  },
+  "files": [
+    "bin/quest.cjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "biome lint src test scripts hooks types tests biome.json package.json tsconfig.json",
+    "format": "biome format --write src test scripts hooks types tests biome.json package.json tsconfig.json",
+    "format:check": "biome ci --linter-enabled=false --assist-enabled=false src test scripts hooks types tests biome.json package.json tsconfig.json",
+    "layer:check": "node scripts/check-layers.mjs",
+    "build:packages": "\"$npm_execpath\" run scripts/build-platform-packages.mjs",
+    "check:packages": "\"$npm_execpath\" run scripts/check-package-artifacts.mjs",
+    "check:lockfile": "node scripts/check-lockfile-pins.mjs",
+    "check:breaking-bump": "node scripts/check-breaking-bump.mjs",
+    "check:breaking-bump:pair": "node scripts/check-breaking-bump.mjs --pair",
+    "test:packages": "QUEST_AGENT_PLUGINS=off \"$npm_execpath\" run scripts/test-packed-packages.mjs",
+    "qualify:migration-artifact": "\"$npm_execpath\" run scripts/qualification/migration-lifecycle.mjs",
+    "deliver:packages": "\"$npm_execpath\" run scripts/deliver-package-artifacts.mjs",
+    "install:platform-candidates": "node scripts/install-platform-candidates.mjs",
+    "test:package-artifact-delivery": "\"$npm_execpath\" run scripts/test-package-artifact-delivery.mjs",
+    "test:repository-check-scope": "node scripts/test-repository-check-scope.mjs",
+    "test:mod": "node scripts/mod-test.mjs",
+    "test": "\"$npm_execpath\" run test:repository-check-scope && \"$npm_execpath\" run test:package-artifact-delivery && QUEST_AGENT_PLUGINS=off \"$npm_execpath\" test --path-ignore-patterns='tests/**'",
+    "check": "\"$npm_execpath\" run typecheck && \"$npm_execpath\" run lint && \"$npm_execpath\" run format:check && \"$npm_execpath\" run layer:check && \"$npm_execpath\" run test && \"$npm_execpath\" run test:mod",
+    "receipt:emit": "node scripts/qualification/native-execution-receipt.mjs",
+    "receipt:require": "node scripts/qualification/native-execution-receipt.mjs --require",
+    "receipt:verify-published": "node scripts/qualification/native-execution-receipt.mjs --verify-published",
+    "build:candidate": "node scripts/build-candidate-bundle.mjs",
+    "publish:release": "node scripts/publish-release.mjs"
+  },
+  "optionalDependencies": {
+    "@opum-ai/quest-darwin-arm64": "0.15.1",
+    "@opum-ai/quest-darwin-x64": "0.15.1",
+    "@opum-ai/quest-linux-arm64": "0.15.1",
+    "@opum-ai/quest-linux-x64": "0.15.1",
+    "@opum-ai/quest-win32-arm64": "0.15.1",
+    "@opum-ai/quest-win32-x64": "0.15.1"
+  },
+  "questPlatformPackages": {
+    "@opum-ai/quest-darwin-arm64": "4da982de8872fb73a1bcde3cd559811a6f8e61a6036142cfd06f04b462d4a008",
+    "@opum-ai/quest-darwin-x64": "9a019590386a992d1feee8b3c545c46e1f90549dbd3b1c670561e6e727579d5a",
+    "@opum-ai/quest-linux-arm64": "cf2016f885417ae13679b4ce3698a6de4c5b9e4102f0f6f29ab5db785e259a0b",
+    "@opum-ai/quest-linux-x64": "f66cc2d1990e50cdf7590b458234e5dcabae5c8b058a045d6e04702cb8e99495",
+    "@opum-ai/quest-win32-arm64": "fadd9586f9e6bff679a45b852b1f172d59e49adf04c37528691017f606c66269",
+    "@opum-ai/quest-win32-x64": "c2c6d8147e4b7118a8a268a14c9bc31a5ae972d9f0c5ddc955976ce55c2ea721"
+  },
+  "dependencies": {
+    "@clack/prompts": "^1.8.0",
+    "commander": "15.0.0",
+    "js-yaml": "5.3.0",
+    "string-width": "8.2.2",
+    "unicode-case-folding": "^1.1.1",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.8",
+    "@types/bun": "1.4.2",
+    "typescript": "7.0.2"
+  }
+}

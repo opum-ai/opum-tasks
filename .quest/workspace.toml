@@ -1,0 +1,10 @@
+schemaVersion = 1
+name = "quest-cli"
+taskIdPrefix = "QCLI"
+
+[agents]
+skill_source = "plugin"
+
+[tasks]
+types = ["feature", "bug", "chore", "docs", "enhancement", "spike"]
+priorities = ["low", "medium", "high", "critical"]

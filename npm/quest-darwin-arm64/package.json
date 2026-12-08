@@ -1,0 +1,21 @@
+{
+  "name": "@opum-ai/quest-darwin-arm64",
+  "version": "0.15.1",
+  "description": "Quest CLI binary for darwin-arm64.",
+  "license": "MIT",
+  "author": "Opum AI",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/opum-ai/quest-cli.git"
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "bin/quest"
+  ],
+  "questBinarySha256": "4da982de8872fb73a1bcde3cd559811a6f8e61a6036142cfd06f04b462d4a008"
+}

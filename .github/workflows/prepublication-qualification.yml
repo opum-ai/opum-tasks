@@ -1,0 +1,263 @@
+name: Prepublication qualification
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+      - dev
+  push:
+    paths:
+      - ".github/workflows/prepublication-qualification.yml"
+      - "package.json"
+      - "bun.lock"
+      - "tsconfig.json"
+      - "scripts/qualification/**"
+      - "scripts/check-package-artifacts.mjs"
+      - "scripts/deliver-package-artifacts.mjs"
+      - "scripts/test-package-artifact-delivery.mjs"
+      # QCLI-376: every other script a source-gates gate runs, and biome.json,
+      # which lint and format read, and bunfig.toml, whose preload every test
+      # run loads. A change to one of these alone used to fire no push run.
+      - "scripts/test-repository-check-scope.mjs"
+      - "scripts/check-lockfile-pins.mjs"
+      # QCLI-328: the breaking-bump gate, and the CHANGELOG it reads.
+      - "scripts/check-breaking-bump.mjs"
+      - "CHANGELOG.md"
+      - "scripts/check-layers.mjs"
+      - "biome.json"
+      - "bunfig.toml"
+      - "scripts/test-packed-packages.mjs"
+      - "scripts/build-platform-packages.mjs"
+      - "bin/**"
+      - "npm/**"
+      - "src/**"
+      - "test/**"
+      # QCLI-431: what the opum-quest plugin ships besides skills/ -- the mod
+      # the `mod` gate runs, its state contract, its tests, the manifest those
+      # tests read, and the runner itself.
+      - "hooks/**"
+      - "types/**"
+      - "tests/**"
+      - ".claude-plugin/**"
+      - "scripts/mod-test.mjs"
+      # QCLI-377: the two root files check-package-artifacts.mjs reads --
+      # README.md as the packed npm page's version-claim content gate, LICENSE
+      # as a presence gate on the root pack's exact file list. A change to
+      # either alone used to fire no push run.
+      - "README.md"
+      - "LICENSE"
+
+permissions:
+  contents: read
+
+# QCLI-326. Cancels a superseded run for the same workflow+ref -- e.g. two
+# pushes to the same task branch seconds apart -- rather than letting the
+# stale one run to completion alongside the new one. The final SHA still
+# gets a full run either way; this only kills work whose answer no longer
+# matters.
+#
+# CORRECTED (opum-agent, re-measured against this repo's own history rather
+# than accepted from the relay): source-gates is a required check on main's
+# ruleset, and it runs in THIS SAME concurrency group on both an ordinary
+# feature-branch push (safe to cancel) and a dev->main promotion (a push to
+# `main`, or a pull_request whose head is `dev`) -- unconditional
+# cancellation could kill a required check mid-run on the one path that
+# cannot afford it. Excluded explicitly rather than trusted to be rare.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' && github.ref != 'refs/heads/main' && github.head_ref != 'dev' }}
+
+jobs:
+  source-gates:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile --linker=isolated
+      - run: npm install --global @salient-ai/jira-cli@1.0.2
+      # QCLI-431: the quest-board hooks module runs only under Claude Code's own
+      # engine, so the `mod` gate below needs the CLI. Pinned to the floor
+      # scripts/mod-test.mjs enforces, which is also the version the module's
+      # typecheck is run against outside CI. Measured on a clean HOME with no
+      # credentials: `claude plugin validate --strict` and `claude plugin test`
+      # both run and need neither.
+      - run: npm install --global @anthropic-ai/claude-code@2.1.287
+      - run: bun scripts/qualification/prepublish.mjs
+        env:
+          QUEST_QUALIFICATION_SOURCE: "1"
+          QUEST_QUALIFICATION_SKIP_CANDIDATE: "1"
+          QUEST_QUALIFICATION_STRICT: "1"
+
+  # The six-platform release matrix is too slow and too expensive to run on
+  # every PR or every ordinary branch push -- source-gates alone (typecheck,
+  # lint, format, layer boundaries, and the full test suite) is the required
+  # PR check. QCLI-326: this used to additionally run on every `push` event,
+  # and push's `paths:` filter above has no `branches:` restriction, so it
+  # fired the full matrix (two macOS legs, two Windows legs) on every commit
+  # pushed to any task branch mid-review, not only on dev/main merges --
+  # measured at 130 such runs in September against a 41%-of-fleet GitHub
+  # Actions bill (OPAG-166). Scoped to match candidate-bundle and
+  # native-execution-receipt below: workflow_dispatch or a tag push only.
+  # Platform-specific build/prepublish breaks now surface at tag time (or an
+  # explicit workflow_dispatch) rather than on every dev push -- a deliberate
+  # trade of earlier signal for cost, not an oversight.
+  immutable-candidates:
+    name: ${{ matrix.target }}
+    needs: source-gates
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: darwin-x64
+            runner: macos-15-intel
+          - target: darwin-arm64
+            runner: macos-15
+          - target: win32-x64
+            runner: windows-2022
+          - target: win32-arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile --linker=isolated
+      # On a release ref the committed artifact is the thing being published,
+      # so it is executed as-is. Rebuilding it first would destroy exactly what
+      # the receipt attests: Bun's --compile output is not byte-reproducible, so
+      # a rebuild is a DIFFERENT artifact from the one shipped (QCLI-135).
+      - run: bun run build:packages
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        # QCLI-296: this is the ONLY place the release signal is set. It makes
+        # the candidate/release bytes embed the bare package.json version, so
+        # prepublish.mjs's candidate-version check (bare semver) passes. Every
+        # other build omits it and derives a -dev.<N>.g<sha> suffix instead.
+        env:
+          QUEST_BUN_TARGET: ${{ matrix.target }}
+          QUEST_RELEASE_BUILD: "1"
+      - name: Attest the committed artifact
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: node scripts/qualification/native-execution-receipt.mjs --verify-committed ${{ matrix.target }}
+      - run: bun scripts/qualification/prepublish.mjs
+        env:
+          QUEST_QUALIFICATION_TARGET: ${{ matrix.target }}
+          QUEST_QUALIFICATION_STRICT: "1"
+      # QCLI-543 / ODOC-556: the Codex skill path and the non-interactive init
+      # notice run on the real Windows runners. A step, not a job: it rides the
+      # job's own dispatch/tag `if` above, so it adds no per-PR platform matrix
+      # (OPAG-166, platform matrices on tags and releases only).
+      - name: Codex skill path and init notice (Windows legs)
+        if: startsWith(matrix.target, 'win32')
+        run: bun test test/qcli543-codex-skill-path.test.ts test/integration/workspaces/local-workspaces.test.ts
+      # Only this runner can build this target — Bun cannot cross-compile
+      # bun-windows-aarch64 at all — so the package it just built is uploaded
+      # for the bundle job to collect. Without this a six-platform candidate
+      # could not be assembled anywhere.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: >-
+          github.event_name == 'workflow_dispatch' ||
+          startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: quest-package-${{ matrix.target }}
+          path: npm/quest-${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 7
+
+  # A digest-pinned bundle of an UNPUBLISHED build, so downstream qualification
+  # can exercise changes without them reaching a registry first. See the header
+  # of scripts/build-candidate-bundle.mjs for what binding one gains and loses.
+  candidate-bundle:
+    name: candidate-bundle
+    needs: immutable-candidates
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: quest-package-*
+          path: artifacts
+      - name: Collect the six platform packages
+        run: |
+          set -euo pipefail
+          for target in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64; do
+            src="artifacts/quest-package-${target}"
+            test -d "$src" || { echo "missing artifact for ${target}"; exit 1; }
+            rm -rf "npm/quest-${target}"
+            mkdir -p "npm/quest-${target}"
+            cp -R "$src/." "npm/quest-${target}/"
+          done
+          # Artifact upload does not preserve the executable bit, and npm pack
+          # records the mode it finds. Without this the published binary would
+          # install unrunnable.
+          # ALL SIX, including the .exe files: they are committed 100755, so
+          # restoring only the four POSIX ones leaves the Windows packages
+          # differing from the committed artifact by MODE. The release
+          # provenance check refuses that, correctly — it would otherwise
+          # ship a tarball that is not the one attested.
+          chmod +x npm/quest-darwin-arm64/bin/quest npm/quest-darwin-x64/bin/quest \
+                   npm/quest-linux-arm64/bin/quest npm/quest-linux-x64/bin/quest \
+                   npm/quest-win32-arm64/bin/quest.exe npm/quest-win32-x64/bin/quest.exe
+      - run: node scripts/build-candidate-bundle.mjs --out candidate
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: quest-candidate-bundle
+          path: candidate
+          if-no-files-found: error
+          # QCLI-399: promote-release.mjs downloads this bundle again, because
+          # its final/ launcher is what publishes to latest. Past expiry the
+          # only recovery is a new run, a new rc.N and both receipts again, so
+          # keep it for GitHub's maximum. It is built on tags and dispatches
+          # only, so this is a few bundles per release, not one per PR.
+          retention-days: 90
+
+  # The receipt is generated by CI, from CI's own run metadata, and never by
+  # hand afterwards. QCLI-135 was filed because a hand-made receipt outlived
+  # the release it described and six downstream qualification rows moved from
+  # BLOCKED to FAIL — a worse evidential position than no receipt at all.
+  native-execution-receipt:
+    name: native-execution-receipt
+    needs: immutable-candidates
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Emit the receipt
+        run: node scripts/qualification/native-execution-receipt.mjs --out native-execution-receipt.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The same gate the release runbook applies, run here so a receipt that
+      # could not authorize a publish never becomes an artifact at all.
+      - name: Gate the receipt
+        run: node scripts/qualification/native-execution-receipt.mjs --require --receipt native-execution-receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-execution-receipt
+          path: native-execution-receipt.json
+          if-no-files-found: error

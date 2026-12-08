@@ -1,0 +1,21 @@
+{
+  "name": "@opum-ai/quest-linux-x64",
+  "version": "0.15.1",
+  "description": "Quest CLI binary for linux-x64.",
+  "license": "MIT",
+  "author": "Opum AI",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/opum-ai/quest-cli.git"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin/quest"
+  ],
+  "questBinarySha256": "f66cc2d1990e50cdf7590b458234e5dcabae5c8b058a045d6e04702cb8e99495"
+}
