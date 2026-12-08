@@ -96,7 +96,7 @@ test("edits in this repo call quest with the actor and the revision guard", asyn
   for (const surface of ["terminal", "desktop"] as const) {
     calls.length = 0;
     const ui = await $.ui.mount({
-      plugin: "opum-quest",
+      plugin: "opum-tasks",
       surface,
       component: "Pane",
       requestId: "quest-board",
@@ -168,7 +168,7 @@ test(
     });
 
     const ui = await $.ui.mount({
-      plugin: "opum-quest",
+      plugin: "opum-tasks",
       surface: "terminal",
       component: "Pane",
       requestId: "quest-board",
@@ -220,7 +220,7 @@ test("an unlanded record is drawn as the id-collision window it is", async ($, o
 
   for (const surface of ["terminal", "desktop"] as const) {
     const ui = await $.ui.mount({
-      plugin: "opum-quest",
+      plugin: "opum-tasks",
       surface,
       component: "Pane",
       requestId: "quest-board",

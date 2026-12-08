@@ -96,6 +96,6 @@ export type Detail = {
 
 declare module "claude-code" {
   interface PluginState {
-    "opum-quest": { board: Board; view: View; detail: Detail; edits: Edits };
+    "opum-tasks": { board: Board; view: View; detail: Detail; edits: Edits };
   }
 }

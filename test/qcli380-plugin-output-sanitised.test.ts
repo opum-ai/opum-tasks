@@ -134,7 +134,7 @@ test("a version carrying a line break and an escape sequence is printed as one c
       JSON.stringify({
         installed: [
           {
-            pluginId: "opum-quest@opum",
+            pluginId: "opum-tasks@opum",
             enabled: true,
             version: `0.1\n${ESC}[2Jforged`,
           },
@@ -172,7 +172,7 @@ test("a scope that is not a plain token never reaches a printed remedy", async (
       "claude",
       JSON.stringify([
         {
-          id: "opum-quest@opum",
+          id: "opum-tasks@opum",
           scope: "user; touch /tmp/pwned",
           enabled: false,
           version: "1",
@@ -196,7 +196,7 @@ test("a scope that is not a plain token never reaches the update's argv", async 
       "claude",
       JSON.stringify([
         {
-          id: "opum-quest@opum",
+          id: "opum-tasks@opum",
           scope: "user --dangerous",
           enabled: true,
           version: "1",
@@ -231,7 +231,7 @@ test("an installed row with an unnamable scope gets the prose remedy from --chec
       "claude",
       JSON.stringify([
         {
-          id: "opum-quest@opum",
+          id: "opum-tasks@opum",
           scope: "user --dangerous",
           enabled: true,
           version: "1",
@@ -256,7 +256,7 @@ test("the unnamable-scope remedy is lore-cli's at 46133fc0 with the names swappe
     "the Claude scope that decided this state cannot be named safely in a command, so lore prints none: run `claude plugin list --json`, find the opum-lore@opum row that applies to this project, and act on it with that row's own --scope";
   expect(unnamableScopeRemedy).toBe(
     lore
-      .replace("opum-lore@opum", "opum-quest@opum")
+      .replace("opum-lore@opum", "opum-tasks@opum")
       .replace("so lore", "so quest"),
   );
 });
@@ -266,7 +266,7 @@ test("a plain-token scope still reaches the remedy and the update", async () => 
     list: await listingFrom(
       "claude",
       JSON.stringify([
-        { id: "opum-quest@opum", scope: "user", enabled: true, version: "1" },
+        { id: "opum-tasks@opum", scope: "user", enabled: true, version: "1" },
       ]),
     ),
   });
@@ -279,7 +279,7 @@ test("a plain-token scope still reaches the remedy and the update", async () => 
   );
   expect(await calls()).toEqual([
     "claude plugin list --json",
-    "claude plugin update opum-quest@opum --scope user",
+    "claude plugin update opum-tasks@opum --scope user",
   ]);
 });
 
@@ -301,7 +301,7 @@ test("an update printing past 1 MiB is a failed update, and its detail is one cl
     list: await listingFrom(
       "claude",
       JSON.stringify([
-        { id: "opum-quest@opum", scope: "user", enabled: true, version: "1" },
+        { id: "opum-tasks@opum", scope: "user", enabled: true, version: "1" },
       ]),
     ),
     other: `head -c 2097152 /dev/zero | tr '\\000' 'x'`,
@@ -318,7 +318,7 @@ test("an update printing past 1 MiB is a failed update, and its detail is one cl
     update: "ran",
     updateOk: false,
     updateDetail:
-      "claude plugin update opum-quest@opum --scope user printed more than 1048576 bytes.",
+      "claude plugin update opum-tasks@opum --scope user printed more than 1048576 bytes.",
   });
 });
 
@@ -327,7 +327,7 @@ test("a failed update's runtime output is one clean line in updateDetail", async
     list: await listingFrom(
       "claude",
       JSON.stringify([
-        { id: "opum-quest@opum", scope: "user", enabled: true, version: "1" },
+        { id: "opum-tasks@opum", scope: "user", enabled: true, version: "1" },
       ]),
     ),
     other: `printf 'nope\\n\\033]0;title\\007\\033[1mbold\\033[0m' >&2\nexit 3`,
@@ -352,7 +352,7 @@ test("a failed update's runtime output is one clean line in updateDetail", async
     ).stdout,
   );
   expect(json.data.plugin.updateDetail).toBe(
-    "claude plugin update opum-quest@opum --scope user exited 3: nope bold",
+    "claude plugin update opum-tasks@opum --scope user exited 3: nope bold",
   );
 });
 

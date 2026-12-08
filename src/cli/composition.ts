@@ -38,7 +38,7 @@ function pluginTimeoutMs(suffix: string): number | undefined {
   return Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
-/** QCLI-371: reads and updates the opum-quest marketplace plugin through
+/** QCLI-371: reads and updates the opum-tasks marketplace plugin through
  * each agent runtime's own CLI, unless OPUM_TASKS_AGENT_PLUGINS=off.
  * OPUM_TASKS_AGENT_PLUGINS_UPDATE_TIMEOUT_MS overrides the UPDATE deadline,
  * per step, separately from the list's (QCLI-384, lore-cli's

@@ -1,15 +1,15 @@
 {
-  "name": "opum-quest",
+  "name": "opum-tasks",
   "version": "0.15.1",
-  "description": "Drive the quest CLI: create, list, view, edit, complete, and archive tasks, drafts, milestones, and decisions in a Quest-initialized workspace instead of editing tracker state directly. Cut from the same quest-cli repository and tag as the CLI itself, so this skill can never describe a version you don't have. Also ships the Quest board: a pane listing the tasks being worked on in the session's own repository, editable there.",
+  "description": "Drive the quest CLI: create, list, view, edit, complete, and archive tasks, drafts, milestones, and decisions in a Quest-initialized workspace instead of editing tracker state directly. Cut from the same opum-tasks repository and tag as the CLI itself, so this skill can never describe a version you don't have. Also ships the Quest board: a pane listing the tasks being worked on in the session's own repository, editable there.",
   "author": {
     "name": "Opum AI",
     "url": "https://github.com/opum-ai"
   },
-  "homepage": "https://github.com/opum-ai/quest-cli",
-  "repository": "https://github.com/opum-ai/quest-cli",
+  "homepage": "https://github.com/opum-ai/opum-tasks",
+  "repository": "https://github.com/opum-ai/opum-tasks",
   "license": "MIT",
-  "keywords": ["quest", "tracker", "tasks", "cli"],
+  "keywords": ["opum-tasks", "tracker", "tasks", "cli"],
   "types": "./types/index.d.ts",
   "userConfig": {
     "actor": {

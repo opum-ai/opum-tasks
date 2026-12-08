@@ -66,8 +66,8 @@ export const unicodeFormatForgery =
  */
 export type AgentRuntime = "claude" | "codex";
 
-/** The opum-quest plugin as both runtimes name it: plugin@marketplace. */
-export const questPluginId = "opum-quest@opum";
+/** The opum-tasks plugin as both runtimes name it: plugin@marketplace. */
+export const questPluginId = "opum-tasks@opum";
 export const marketplaceName = "opum";
 export const marketplaceRepository = "opum-ai/opum-marketplace";
 

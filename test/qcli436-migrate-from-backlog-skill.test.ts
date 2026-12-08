@@ -35,7 +35,7 @@ const SKILL = new URL(
   "../skills/migrate-from-backlog/SKILL.md",
   import.meta.url,
 ).pathname;
-const QUEST_SKILL = new URL("../skills/quest/SKILL.md", import.meta.url)
+const QUEST_SKILL = new URL("../skills/tasks/SKILL.md", import.meta.url)
   .pathname;
 const PERSON = ["--actor", "person-1", "--actor-kind", "human"] as const;
 /** `--source` names the project directory, not a project name; the fixture is the repo. */

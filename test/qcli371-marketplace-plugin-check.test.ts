@@ -14,7 +14,7 @@ import { join, resolve } from "node:path";
  * QCLI-371 (opum-doc ADR "Distribute lore and quest agent skills through the
  * plugin marketplace", rulings (a)-(c), Amendment 1 rulings 18-19,
  * Amendment 2 rulings 20-22). init and `agents --check` detect the
- * opum-quest plugin through each runtime's own `plugin list --json` and
+ * opum-tasks plugin through each runtime's own `plugin list --json` and
  * report one of four states without mutating anything;
  * `agents --update-instructions` runs the update for an installed plugin and
  * never installs or enables one.
@@ -28,15 +28,15 @@ const source = resolve(import.meta.dir, "../src/cli/main.ts");
 const claudeRow = (enabled: boolean) =>
   JSON.stringify([
     { id: "other@opum", version: "1.0.0", enabled: true },
-    { id: "opum-quest@opum", version: "0.9.9", enabled, scope: "user" },
+    { id: "opum-tasks@opum", version: "0.9.9", enabled, scope: "user" },
   ]);
 // Shape measured from codex-cli 0.155.1 in an isolated CODEX_HOME.
 const codexRow = (enabled: boolean) =>
   JSON.stringify({
     installed: [
       {
-        pluginId: "opum-quest@opum",
-        name: "opum-quest",
+        pluginId: "opum-tasks@opum",
+        name: "opum-tasks",
         marketplaceName: "opum",
         version: "0.9.9",
         installed: true,
@@ -120,13 +120,13 @@ async function calls(): Promise<string[]> {
 }
 
 const overrideLine = (file: string, scope: string, collaborators = "") =>
-  `plugin-claude-override ${file} (${scope} scope) sets opum-quest@opum to disabled${collaborators}, and is the effective setting in this checkout`;
+  `plugin-claude-override ${file} (${scope} scope) sets opum-tasks@opum to disabled${collaborators}, and is the effective setting in this checkout`;
 
 async function settings(file: string, enabled: boolean) {
   await mkdir(join(root, ".claude"), { recursive: true });
   await writeFile(
     join(root, ".claude", file),
-    JSON.stringify({ enabledPlugins: { "opum-quest@opum": enabled } }),
+    JSON.stringify({ enabledPlugins: { "opum-tasks@opum": enabled } }),
   );
 }
 
@@ -190,7 +190,7 @@ test("claude: a committed project override gets the local remedy and the collabo
     scope: "project",
   });
   expect(project.json.data.plugin.remedy).toBe(
-    "claude plugin enable opum-quest@opum --scope local",
+    "claude plugin enable opum-tasks@opum --scope local",
   );
   const human = await quest("agents", "--check", "--target", "claude");
   expect(human.stdout).toContain(
@@ -198,7 +198,7 @@ test("claude: a committed project override gets the local remedy and the collabo
   );
   // DEC-238 (a10): the ruled bytes, verbatim.
   expect(human.stdout).toContain(
-    "plugin-claude-override .claude/settings.json (project scope) sets opum-quest@opum to disabled for every collaborator, and is the effective setting in this checkout",
+    "plugin-claude-override .claude/settings.json (project scope) sets opum-tasks@opum to disabled for every collaborator, and is the effective setting in this checkout",
   );
   await settings("settings.local.json", false);
   const both = await quest("agents", "--check", "--target", "claude", "--json");
@@ -223,7 +223,7 @@ test("claude: an explicit local true beats a project false, so there is no overr
   );
   expect(result.json.data.plugin.override).toBeUndefined();
   expect(result.json.data.plugin.remedy).toBe(
-    "claude plugin enable opum-quest@opum --scope user",
+    "claude plugin enable opum-tasks@opum --scope user",
   );
   const human = await quest("agents", "--check", "--target", "claude");
   expect(human.stdout).not.toContain("plugin-claude-override");
@@ -255,7 +255,7 @@ test("claude: an installed row ignores a file disable, and the update runs at th
   );
   expect(update.exitCode).toBe(0);
   const ran = await calls();
-  expect(ran).toContain("claude plugin update opum-quest@opum --scope user");
+  expect(ran).toContain("claude plugin update opum-tasks@opum --scope user");
   expect(ran.filter((call) => call.includes("--scope project"))).toEqual([]);
   expect(ran.filter((call) => call.includes("plugin enable"))).toEqual([]);
 });
@@ -264,7 +264,7 @@ test("claude: a managed row with a local file disable keeps the managed remedy a
   await fake("claude", {
     listing: JSON.stringify([
       {
-        id: "opum-quest@opum",
+        id: "opum-tasks@opum",
         version: "0.9.9",
         enabled: false,
         scope: "managed",
@@ -325,7 +325,7 @@ test("codex: no project settings override is read, and the codex remedy is uncha
   await mkdir(join(root, ".claude"), { recursive: true });
   await writeFile(
     join(root, ".claude/settings.local.json"),
-    JSON.stringify({ enabledPlugins: { "opum-quest@opum": false } }),
+    JSON.stringify({ enabledPlugins: { "opum-tasks@opum": false } }),
   );
   const result = await quest(
     "agents",
@@ -366,7 +366,7 @@ for (const runtime of ["claude", "codex"] as const) {
       expect(result.exitCode).toBe(0);
       expect(result.json.data.plugin).toMatchObject({
         runtime,
-        id: "opum-quest@opum",
+        id: "opum-tasks@opum",
         state: expected,
       });
     }
@@ -384,8 +384,8 @@ for (const runtime of ["claude", "codex"] as const) {
     expect(plugin.state).toBe("disabled");
     expect(plugin.remedy).toContain(
       runtime === "claude"
-        ? "claude plugin enable opum-quest@opum"
-        : '[plugins."opum-quest@opum"]',
+        ? "claude plugin enable opum-tasks@opum"
+        : '[plugins."opum-tasks@opum"]',
     );
   });
 
@@ -438,12 +438,12 @@ for (const runtime of ["claude", "codex"] as const) {
       runtime === "claude"
         ? [
             "claude plugin list --json",
-            "claude plugin update opum-quest@opum --scope user",
+            "claude plugin update opum-tasks@opum --scope user",
           ]
         : [
             "codex plugin list --json",
             "codex plugin marketplace upgrade opum",
-            "codex plugin add opum-quest@opum",
+            "codex plugin add opum-tasks@opum",
           ],
     );
   });
@@ -614,7 +614,7 @@ test("claude scope: a local row for ANOTHER project is not this project's instal
   await fake("claude", {
     listing: JSON.stringify([
       {
-        id: "opum-quest@opum",
+        id: "opum-tasks@opum",
         scope: "local",
         enabled: true,
         projectPath: "/some/other/project",
@@ -637,9 +637,9 @@ test("claude scope: a local row for ANOTHER project is not this project's instal
 
 test("claude scope: this project's disabled local row overrides an enabled user row, in either order", async () => {
   for (const order of ["user-first", "local-first"] as const) {
-    const user = { id: "opum-quest@opum", scope: "user", enabled: true };
+    const user = { id: "opum-tasks@opum", scope: "user", enabled: true };
     const local = {
-      id: "opum-quest@opum",
+      id: "opum-tasks@opum",
       scope: "local",
       enabled: false,
       projectPath: root,
@@ -664,7 +664,7 @@ test("codex: a plugin only in available[] is not installed, and a row with no en
   await fake("codex", {
     listing: JSON.stringify({
       installed: [],
-      available: [{ pluginId: "opum-quest@opum", enabled: true }],
+      available: [{ pluginId: "opum-tasks@opum", enabled: true }],
     }),
   });
   expect(
@@ -673,7 +673,7 @@ test("codex: a plugin only in available[] is not installed, and a row with no en
   ).toBe("not-installed");
   await fake("codex", {
     listing: JSON.stringify({
-      installed: [{ pluginId: "opum-quest@opum", version: "1.0.0" }],
+      installed: [{ pluginId: "opum-tasks@opum", version: "1.0.0" }],
     }),
   });
   expect(
@@ -683,9 +683,9 @@ test("codex: a plugin only in available[] is not installed, and a row with no en
 });
 
 test("rows present but none readable (the list shape moved) is not-detectable, never not-installed", async () => {
-  await fake("claude", { listing: JSON.stringify([{ name: "opum-quest" }]) });
+  await fake("claude", { listing: JSON.stringify([{ name: "opum-tasks" }]) });
   await fake("codex", {
-    listing: JSON.stringify({ installed: [{ id: "opum-quest@opum" }] }),
+    listing: JSON.stringify({ installed: [{ id: "opum-tasks@opum" }] }),
   });
   for (const runtime of ["claude", "codex"] as const) {
     const plugin = (

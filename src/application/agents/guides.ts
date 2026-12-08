@@ -481,10 +481,10 @@ files by hand.
 ## Managed agent instructions
 
 \`quest agents --update-instructions\` writes a small versioned block into
-AGENTS.md and installs the Quest skill: at \`.agents/skills/quest/SKILL.md\` for
+AGENTS.md and installs the Quest skill: at \`.agents/skills/tasks/SKILL.md\` for
 the codex and antigravity targets (where Codex reads repository skills; the
 same one file) and at
-\`.claude/skills/quest/SKILL.md\` for claude. The
+\`.claude/skills/tasks/SKILL.md\` for claude. The
 block is delimited and merged into surrounding content; the skill file is
 Quest-owned in full, so any edit to it reads as drift.
 
@@ -504,10 +504,10 @@ alone is not drift; any other difference still exits 6.
 \`quest agents --update-instructions\` always refreshes to the exact current
 bytes regardless, so the file never falls permanently behind.
 
-## The opum-quest marketplace plugin
+## The opum-tasks marketplace plugin
 
 With the claude or codex target, \`quest init\` and \`quest agents\` also report
-whether that agent runtime has the \`opum-quest\` plugin, read through the
+whether that agent runtime has the \`opum-tasks\` plugin, read through the
 runtime's own \`claude plugin list --json\` or \`codex plugin list --json\`:
 \`installed\`, \`disabled\` (installed but switched off, so its skill does not
 reach the agent), \`not-installed\`, or \`not-detectable\` (the runtime CLI is

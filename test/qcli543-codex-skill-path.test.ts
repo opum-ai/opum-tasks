@@ -12,8 +12,10 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import {
-  checkLeftoverClaudeSkill,
+  checkLeftoverQuestSkill,
   codexQuestSkillPath,
+  legacyClaudeQuestSkillPath,
+  legacyCodexQuestSkillPath,
   questSkillPath,
   questSkillPathForTarget,
   questSkillPathsForTargets,
@@ -85,7 +87,7 @@ const exists = (path: string) =>
   );
 
 test("the path function: codex and antigravity get .agents, claude keeps .claude, and the default target is codex", () => {
-  expect(codexQuestSkillPath).toBe(".agents/skills/quest/SKILL.md");
+  expect(codexQuestSkillPath).toBe(".agents/skills/tasks/SKILL.md");
   expect(questSkillPathForTarget("codex")).toBe(codexQuestSkillPath);
   expect(questSkillPathForTarget()).toBe(codexQuestSkillPath);
   expect(questSkillPathForTarget("claude")).toBe(questSkillPath);
@@ -117,7 +119,7 @@ test("a Codex-only init writes the skill at .agents/skills and nothing under .cl
   expect(init.exitCode).toBe(0);
   const listed = await files(root);
   // Positive control: the skill the whole test is about really exists.
-  expect(listed).toContain(".agents/skills/quest/SKILL.md");
+  expect(listed).toContain(".agents/skills/tasks/SKILL.md");
   expect(listed).toContain("AGENTS.md");
   expect(listed.filter((path) => path.startsWith(".claude/"))).toEqual([]);
   expect(
@@ -127,12 +129,12 @@ test("a Codex-only init writes the skill at .agents/skills and nothing under .cl
   ).toEqual([]);
   // The exact set, so a stray file anywhere else also fails.
   expect(listed.filter((path) => !path.startsWith(".quest/"))).toEqual([
-    ".agents/skills/quest/SKILL.md",
+    ".agents/skills/tasks/SKILL.md",
     "AGENTS.md",
   ]);
   expect(
-    await readFile(join(root, ".agents/skills/quest/SKILL.md"), "utf8"),
-  ).toContain("name: quest");
+    await readFile(join(root, ".agents/skills/tasks/SKILL.md"), "utf8"),
+  ).toContain("name: tasks");
 });
 
 test("a claude-target init keeps .claude/skills and writes no .agents/", async () => {
@@ -150,7 +152,7 @@ test("a claude-target init keeps .claude/skills and writes no .agents/", async (
     ).exitCode,
   ).toBe(0);
   const listed = await files(root);
-  expect(listed).toContain(".claude/skills/quest/SKILL.md");
+  expect(listed).toContain(".claude/skills/tasks/SKILL.md");
   expect(listed.filter((path) => path.startsWith(".agents/"))).toEqual([]);
 });
 
@@ -181,8 +183,8 @@ test("a codex+claude workspace gets BOTH skill files, and --check is green under
     ).exitCode,
   ).toBe(0);
   const listed = await files(root);
-  expect(listed).toContain(".agents/skills/quest/SKILL.md");
-  expect(listed).toContain(".claude/skills/quest/SKILL.md");
+  expect(listed).toContain(".agents/skills/tasks/SKILL.md");
+  expect(listed).toContain(".claude/skills/tasks/SKILL.md");
   for (const target of ["codex", "claude"]) {
     const check = await run(
       root,
@@ -235,7 +237,7 @@ test("a leftover .claude skill in a Codex-only workspace reports as drift and is
   };
   expect(body.error_type).toBe("drift");
   expect(body.message).toBe(
-    `${questSkillPath} is a leftover: quest now writes its Codex skill to ${codexQuestSkillPath}. Move or delete it by hand; quest never deletes it.`,
+    `${legacyClaudeQuestSkillPath} is a leftover: quest now writes its Codex skill to ${codexQuestSkillPath}. Move or delete it by hand; quest never deletes it.`,
   );
   for (const args of [
     [
@@ -269,7 +271,7 @@ test("an Antigravity-only init writes .agents/skills and GEMINI.md, and nothing 
     ).exitCode,
   ).toBe(0);
   expect(await files(root)).toEqual([
-    ".agents/skills/quest/SKILL.md",
+    ".agents/skills/tasks/SKILL.md",
     ".quest/workspace.toml",
     "GEMINI.md",
   ]);
@@ -284,20 +286,48 @@ test("an Antigravity-only init writes .agents/skills and GEMINI.md, and nothing 
   expect(check.exitCode).toBe(0);
 });
 
-test("the leftover check is pure: a codex or antigravity target without a Claude target can leave one", () => {
+test("the leftover check is pure: an old skills/quest file is reported for every target, never silently ignored", () => {
   const present = "x";
-  expect(checkLeftoverClaudeSkill(present, "codex", false)?.state).toBe(
-    "drift",
-  );
-  expect(checkLeftoverClaudeSkill(present, "antigravity", false)?.state).toBe(
-    "drift",
-  );
-  expect(checkLeftoverClaudeSkill(present, "codex", true)).toBeUndefined();
+  // A legacy file is reported whatever the target, including claude.
+  for (const target of ["codex", "antigravity", "claude"] as const) {
+    expect(
+      checkLeftoverQuestSkill(target, undefined, present, undefined, false)
+        ?.state,
+    ).toBe("drift");
+    expect(
+      checkLeftoverQuestSkill(target, undefined, undefined, present, false)
+        ?.state,
+    ).toBe("drift");
+  }
+  // The current Claude path is a leftover for codex/antigravity unless a
+  // claude target is in use in repo mode.
   expect(
-    checkLeftoverClaudeSkill(present, "antigravity", true),
+    checkLeftoverQuestSkill("codex", present, undefined, undefined, false)
+      ?.message,
+  ).toContain(questSkillPath);
+  expect(
+    checkLeftoverQuestSkill("codex", present, undefined, undefined, true),
   ).toBeUndefined();
-  expect(checkLeftoverClaudeSkill(present, "claude", false)).toBeUndefined();
-  expect(checkLeftoverClaudeSkill(undefined, "codex", false)).toBeUndefined();
+  expect(
+    checkLeftoverQuestSkill("codex", present, undefined, undefined, true, false)
+      ?.state,
+  ).toBe("drift");
+  expect(
+    checkLeftoverQuestSkill("claude", present, undefined, undefined, false),
+  ).toBeUndefined();
+  expect(
+    checkLeftoverQuestSkill("codex", undefined, undefined, undefined, false),
+  ).toBeUndefined();
+  // The two old paths are checked in a fixed order, so both present still
+  // names the Claude one.
+  expect(
+    checkLeftoverQuestSkill("claude", undefined, present, present, false)
+      ?.message,
+  ).toContain(legacyClaudeQuestSkillPath);
+  expect(
+    checkLeftoverQuestSkill("codex", undefined, undefined, present, false)
+      ?.message,
+  ).toContain(legacyCodexQuestSkillPath);
 });
 
 test("writeInitInstructions: codex+claude writes both files under the additive skillsByPath; one file keeps the single-object shape", async () => {
@@ -427,13 +457,13 @@ for (const mode of ["plugin", "none"] as const) {
       ).exitCode,
     ).toBe(0);
     const generated = await readFile(
-      join(root, ".agents/skills/quest/SKILL.md"),
+      join(root, ".agents/skills/tasks/SKILL.md"),
       "utf8",
     );
     const leftover = join(root, ".claude/skills/quest/SKILL.md");
     await mkdir(join(root, ".claude/skills/quest"), { recursive: true });
     await writeFile(leftover, generated);
-    await rm(join(root, ".agents/skills/quest/SKILL.md"));
+    await rm(join(root, ".agents/skills/tasks/SKILL.md"));
     expect(
       (
         await run(
@@ -474,7 +504,7 @@ for (const mode of ["plugin", "none"] as const) {
     };
     expect(body.error_type).toBe("drift");
     expect(body.message).toBe(
-      `${questSkillPath} is a leftover: a codex target reads its skill from ${codexQuestSkillPath} and this workspace generates none. Move or delete it by hand; quest never deletes it, --force included.`,
+      `${legacyClaudeQuestSkillPath} is a leftover: a codex target reads its skill from ${codexQuestSkillPath} and this workspace generates none. Move or delete it by hand; quest never deletes it, --force included.`,
     );
     expect(await readFile(leftover, "utf8")).toBe(generated);
   });
@@ -490,7 +520,7 @@ test("skill_source=none: a claude target still removes its own byte-exact orphan
     "claude",
     "--json",
   );
-  const leftover = join(root, ".claude/skills/quest/SKILL.md");
+  const leftover = join(root, questSkillPath);
   expect(await exists(leftover)).toBe(true);
   await run(root, "init", "--reconfigure", "--skill-source", "none", "--json");
   const update = await run(
@@ -510,7 +540,7 @@ test("skill_source=none: a claude target still removes its own byte-exact orphan
 // or none no target keeps a per-repository skill at the Claude path, so a
 // CLAUDE.md Quest block must not silence the leftover.
 for (const mode of ["plugin", "none"] as const) {
-  test(`skill_source=${mode} with a CLAUDE.md Quest block: --check --target codex still exits 6 naming the .claude skill`, async () => {
+  test(`skill_source=${mode} with a CLAUDE.md Quest block: --check --target codex still exits 6 naming the old skills/quest skill`, async () => {
     const root = await repository();
     await run(
       root,
@@ -530,15 +560,18 @@ for (const mode of ["plugin", "none"] as const) {
     );
     expect(await exists(join(root, "CLAUDE.md"))).toBe(true);
     const generated = await readFile(
-      join(root, ".agents/skills/quest/SKILL.md"),
+      join(root, ".agents/skills/tasks/SKILL.md"),
       "utf8",
     );
     const leftover = join(root, ".claude/skills/quest/SKILL.md");
     await mkdir(join(root, ".claude/skills/quest"), { recursive: true });
     await writeFile(leftover, generated);
-    await rm(join(root, ".agents/skills/quest/SKILL.md"));
+    await rm(join(root, ".agents/skills/tasks/SKILL.md"));
     await rm(join(root, ".claude/skills/quest/SKILL.md"));
     await writeFile(leftover, generated);
+    // The claude target's own file is a different path now; remove it so this
+    // test is about the old skills/quest leftover only.
+    await rm(join(root, questSkillPath), { force: true });
     expect(
       (
         await run(
@@ -561,7 +594,7 @@ for (const mode of ["plugin", "none"] as const) {
     );
     expect(check.exitCode).toBe(6);
     expect((JSON.parse(check.stderr) as { message: string }).message).toBe(
-      `${questSkillPath} is a leftover: a codex target reads its skill from ${codexQuestSkillPath} and this workspace generates none. Move or delete it by hand; quest never deletes it, --force included.`,
+      `${legacyClaudeQuestSkillPath} is a leftover: a codex target reads its skill from ${codexQuestSkillPath} and this workspace generates none. Move or delete it by hand; quest never deletes it, --force included.`,
     );
     expect(await readFile(leftover, "utf8")).toBe(generated);
   });
@@ -597,7 +630,7 @@ test("writeInitInstructions: codex+antigravity share ONE skill file; claude+anti
   expect(await exists(join(split, codexQuestSkillPath))).toBe(true);
 });
 
-const ANTIGRAVITY_REPO_LEFTOVER = `${questSkillPath} is a leftover: quest now writes its Antigravity skill to ${codexQuestSkillPath}. Move or delete it by hand; quest never deletes it.`;
+const ANTIGRAVITY_REPO_LEFTOVER = `${legacyClaudeQuestSkillPath} is a leftover: quest now writes its Antigravity skill to ${codexQuestSkillPath}. Move or delete it by hand; quest never deletes it.`;
 
 async function antigravityWorkspaceWithClaudeLeftover(): Promise<{
   root: string;
@@ -618,7 +651,7 @@ async function antigravityWorkspaceWithClaudeLeftover(): Promise<{
     ).exitCode,
   ).toBe(0);
   const generated = await readFile(join(root, codexQuestSkillPath), "utf8");
-  const leftover = join(root, questSkillPath);
+  const leftover = join(root, legacyClaudeQuestSkillPath);
   await mkdir(join(root, ".claude/skills/quest"), { recursive: true });
   await writeFile(leftover, generated);
   return { root, leftover, generated };
@@ -640,7 +673,7 @@ test("repo mode: a .claude skill only an Antigravity target accounts for is drif
       .exitCode,
   ).toBe(0);
   const generated = await readFile(join(root, codexQuestSkillPath), "utf8");
-  const leftover = join(root, questSkillPath);
+  const leftover = join(root, legacyClaudeQuestSkillPath);
   await mkdir(join(root, ".claude/skills/quest"), { recursive: true });
   await writeFile(leftover, generated);
 
@@ -672,27 +705,30 @@ test("repo mode: a .claude skill only an Antigravity target accounts for is drif
   expect(await readFile(leftover, "utf8")).toBe(generated);
 });
 
-test("quest help agents: the force and skillSource details name antigravity beside codex and never promise to remove the .claude skill for either (QCLI-548)", async () => {
+test("quest help agents: the force and skillSource details name antigravity beside codex and never promise to remove an old skills/quest file for any target (QCLI-548)", async () => {
   const root = await repository();
   const help = await run(root, "help", "agents", "--json");
   expect(help.exitCode).toBe(0);
   const text = help.stdout;
   expect(text).toContain(
-    "(.agents/skills/quest/SKILL.md for codex and antigravity, .claude/skills/quest/SKILL.md for claude)",
+    "(.agents/skills/tasks/SKILL.md for codex and antigravity, .claude/skills/tasks/SKILL.md for claude)",
   );
   expect(text).toContain(
-    "For a codex or antigravity target the old .claude/skills/quest/SKILL.md is never removed",
+    "A skill file the pre-rename release wrote at .claude/skills/quest/SKILL.md or .agents/skills/quest/SKILL.md is reported as a leftover",
+  );
+  expect(text).toContain(
+    "never removed in any skill-source mode or for any target, --force included",
   );
   expect(text).not.toContain(
     "for codex, .claude/skills/quest/SKILL.md otherwise",
   );
   expect(text).not.toContain("For a codex target the old .claude");
   expect(text).toContain(
-    "A codex or antigravity target's old .claude skill is never removed in any skill-source mode",
+    "An old skills/quest skill is never removed in any skill-source mode",
   );
 });
 
-test("repo mode: a CLAUDE.md Quest block (a Claude target) does exempt the .claude skill for an Antigravity target", async () => {
+test("repo mode: a CLAUDE.md Quest block no longer exempts an old skills/quest leftover for an Antigravity target", async () => {
   const w = await antigravityWorkspaceWithClaudeLeftover();
   expect(await exists(join(w.root, codexQuestSkillPath))).toBe(true);
   await run(
@@ -712,7 +748,10 @@ test("repo mode: a CLAUDE.md Quest block (a Claude target) does exempt the .clau
     "antigravity",
     "--json",
   );
-  expect(check.exitCode).toBe(0);
+  expect(check.exitCode).toBe(6);
+  expect((JSON.parse(check.stderr) as { message: string }).message).toBe(
+    ANTIGRAVITY_REPO_LEFTOVER,
+  );
 });
 
 for (const mode of ["plugin", "none"] as const) {
@@ -752,7 +791,7 @@ for (const mode of ["plugin", "none"] as const) {
     );
     expect(check.exitCode).toBe(6);
     expect((JSON.parse(check.stderr) as { message: string }).message).toBe(
-      `${questSkillPath} is a leftover: an antigravity target reads its skill from ${codexQuestSkillPath} and this workspace generates none. Move or delete it by hand; quest never deletes it, --force included.`,
+      `${legacyClaudeQuestSkillPath} is a leftover: an antigravity target reads its skill from ${codexQuestSkillPath} and this workspace generates none. Move or delete it by hand; quest never deletes it, --force included.`,
     );
     expect(await readFile(w.leftover, "utf8")).toBe(w.generated);
   });

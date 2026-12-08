@@ -241,7 +241,7 @@ test("OPUM_TASKS_AGENT_PLUGINS=off wins, and a legacy-only run has the same stdo
   expect(await git.exited).toBe(0);
   const script = `#!/bin/sh
 if [ "$1 $2 $3" = "plugin list --json" ]; then
-  echo '{"installed":[{"pluginId":"opum-quest@opum","enabled":true,"version":"1"}],"available":[]}'
+  echo '{"installed":[{"pluginId":"opum-tasks@opum","enabled":true,"version":"1"}],"available":[]}'
   exit 0
 fi
 exit 0

@@ -1,4 +1,4 @@
-// Regenerate or check the committed opum-quest plugin skill (QCLI-372).
+// Regenerate or check the committed opum-tasks plugin skill (QCLI-372).
 // `bun run scripts/plugin-skill.mjs` exits 1 when the committed copy differs
 // from what the CLI generates; `--write` rewrites it.
 import { readFile, writeFile } from "node:fs/promises";

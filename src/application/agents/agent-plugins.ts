@@ -223,7 +223,7 @@ function remedyFor(
   return undefined;
 }
 
-/** Detects the opum-quest plugin through the runtime's own list command.
+/** Detects the opum-tasks plugin through the runtime's own list command.
  * Read-only: init and --check call only this (ruling 19). */
 export async function detectQuestPlugin(
   port: AgentPluginPort,

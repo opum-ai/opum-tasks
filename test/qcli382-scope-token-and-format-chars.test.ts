@@ -51,7 +51,7 @@ async function claudeWithScope(scope: string, enabled: boolean) {
   const file = join(bin, "claude.listing");
   await writeFile(
     file,
-    JSON.stringify([{ id: "opum-quest@opum", scope, enabled, version: "1" }]),
+    JSON.stringify([{ id: "opum-tasks@opum", scope, enabled, version: "1" }]),
   );
   await writeFile(
     join(bin, "claude"),
@@ -155,8 +155,8 @@ test("F5: on printable, U+FEFF is collapsed to a space first, as lore-cli does",
 });
 
 test("F5: an RLO cannot reorder a printed remedy line", () => {
-  expect(printable("claude plugin ‮enable‬ opum-quest@opum")).toBe(
-    "claude plugin enable opum-quest@opum",
+  expect(printable("claude plugin ‮enable‬ opum-tasks@opum")).toBe(
+    "claude plugin enable opum-tasks@opum",
   );
 });
 
@@ -175,7 +175,7 @@ test("F5: a version or scope from the runtime is printed without format characte
     file,
     JSON.stringify([
       {
-        id: "opum-quest@opum",
+        id: "opum-tasks@opum",
         scope: "user",
         enabled: true,
         version: "1.2‮3​",

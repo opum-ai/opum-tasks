@@ -347,7 +347,7 @@ test("skillSource=plugin: absent skill file is current, a present one is orphane
     );
     expect(orphanedExact.state).toBe("orphaned");
     expect((orphanedExact as { message: string }).message).toContain(
-      "opum-quest",
+      "opum-tasks",
     );
     // A non-force update leaves it in place.
     expect(await updateQuestSkillFile(port, questSkillPath, "plugin")).toEqual(
@@ -388,9 +388,9 @@ test("skillSource=none: every file operation matches plugin, and only the messag
     const message = (orphaned as { message: string }).message;
     // The one thing that distinguishes "none" from "plugin": it asserts
     // nothing about a plugin, which is the false declaration QCLI-309 exists
-    // to remove. The plugin variant of this same message says "opum-quest".
+    // to remove. The plugin variant of this same message says "opum-tasks".
     expect(message).toContain('agents.skillSource is "none"');
-    expect(message).not.toContain("opum-quest");
+    expect(message).not.toContain("opum-tasks");
     expect(message).not.toContain("plugin");
 
     // Non-force update leaves it; --force removes a byte-exact leftover.

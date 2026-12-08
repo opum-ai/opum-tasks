@@ -53,7 +53,7 @@ async function listing(rows: readonly Row[]) {
   await writeFile(
     file,
     JSON.stringify(
-      rows.map((row) => ({ id: "opum-quest@opum", version: "1", ...row })),
+      rows.map((row) => ({ id: "opum-tasks@opum", version: "1", ...row })),
     ),
   );
   const script = `#!/bin/sh
@@ -101,7 +101,7 @@ test("the managed remedy is the string agreed with lore-cli, plugin id swapped",
   // LCLI-604 implementation note at lore-cli 6f6a527c (#301), opum-lore@opum
   // there. One string for both states, and no OS path.
   expect(managedScopeRemedy).toBe(
-    "managed by your Claude Code administrator: opum-quest@opum is set in the managed settings, which only an administrator can change",
+    "managed by your Claude Code administrator: opum-tasks@opum is set in the managed settings, which only an administrator can change",
   );
 });
 
