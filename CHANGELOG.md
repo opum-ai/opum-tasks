@@ -10,7 +10,22 @@ each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ## Unreleased
 
+### Added
+
+- **`@opum-ai/quest` alias package** (`npm/quest-alias/`, DEC-317 Q8). It pins
+  `@opum-ai/tasks` exactly, installs the `quest` command, and runs the module's
+  own binary. It builds nothing of its own. It is removed at the end of the
+  alias window (OTSK-592).
+
 ### Changed
+
+- **`browser` is reachable only through the `quest` alias** (DEC-317 Q8-ii).
+  Without the alias, `opum-tasks browser` is refused exactly as an unknown
+  command, and `browser` is absent from the help and the manifest. The alias
+  launcher passes a reserved token as its first argument (DEC-317 (a4)); no
+  ambient path (environment, config or tracker) sets it. A person can type it
+  by hand, so this gates a legacy compatibility command, not a security
+  boundary.
 
 - **The plugin is `opum-tasks` and its skill is `tasks`** (DEC-317 Q6). It
   installs and routes as `opum-tasks:tasks`, the board dashboard tool is

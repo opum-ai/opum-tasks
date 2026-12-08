@@ -1,0 +1,25 @@
+{
+  "name": "@opum-ai/quest",
+  "version": "0.15.1",
+  "description": "Compatibility alias for @opum-ai/tasks: the legacy quest command, for the alias window.",
+  "license": "MIT",
+  "author": "Opum AI",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/opum-ai/opum-tasks.git"
+  },
+  "bin": {
+    "quest": "./bin/quest.cjs"
+  },
+  "files": [
+    "bin/quest.cjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@opum-ai/tasks": "0.15.1"
+  }
+}

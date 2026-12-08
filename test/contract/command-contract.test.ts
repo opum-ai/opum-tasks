@@ -13,6 +13,7 @@ import {
   commandManifest,
   diagnostic,
   exitCodeFor,
+  manifestCommandsFor,
   manifestResult,
   selectOutputMode,
   success,
@@ -854,7 +855,21 @@ test("the live manifest is non-empty and matches its result golden", () => {
     kind: "manifest.registry",
     principal: null,
   });
-  expect(validateCommandManifest(commandManifest)).toBe(true);
+  // OTSK-594: the default result omits browser; the alias result lists it last.
+  const defaultNames = manifestResult().data.commands.map((e) => e.name);
+  expect(defaultNames).not.toContain("browser");
+  expect(manifestResult(undefined, true).data.commands.at(-1)?.name).toBe(
+    "browser",
+  );
+  // OTSK-594: the default manifest is the contract minus the legacy-only
+  // browser command; the full contract is what the quest alias presents.
+  expect(
+    validateCommandManifest({
+      ...commandManifest,
+      commands: manifestCommandsFor(false),
+    }),
+  ).toBe(true);
+  expect(validateCommandManifest(commandManifest, true)).toBe(true);
   expect(validateCommandManifest({ ...commandManifest, commands: [] })).toBe(
     false,
   );
@@ -904,7 +919,11 @@ test("manifest conformance rejects unknown, missing, and drifted command entries
       (entry) => entry.name !== "browser",
     ),
   };
-  expect(validateCommandManifest(withoutBrowser)).toBe(false);
+  expect(validateCommandManifest(withoutBrowser, true)).toBe(false);
+  // Without the alias marker the manifest must NOT carry browser, and a
+  // manifest that does is non-conformant.
+  expect(validateCommandManifest(withoutBrowser)).toBe(true);
+  expect(validateCommandManifest(commandManifest)).toBe(false);
   const flippedMutates = {
     ...commandManifest,
     commands: commandManifest.commands.map((entry) =>
@@ -977,7 +996,15 @@ test("migration capabilities advertise exact kinds and mutability", () => {
   for (const kind of kinds)
     expect(/^[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*$/.test(kind)).toBe(true);
   expect(new Set(kinds).size).toBe(kinds.length);
-  expect(validateCommandManifest(commandManifest)).toBe(true);
+  // OTSK-594: the default manifest is the contract minus the legacy-only
+  // browser command; the full contract is what the quest alias presents.
+  expect(
+    validateCommandManifest({
+      ...commandManifest,
+      commands: manifestCommandsFor(false),
+    }),
+  ).toBe(true);
+  expect(validateCommandManifest(commandManifest, true)).toBe(true);
 });
 
 test("the overview guide lists every lifecycle verb the manifest declares", () => {

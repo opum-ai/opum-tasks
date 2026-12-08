@@ -125,6 +125,104 @@ try {
   if (!help.data?.commands?.some((command) => command.name === "task create"))
     throw new Error("Packed launcher targeted help failed.");
 
+  // OTSK-594: prove the alias from PACKED tarballs, not the source tree.
+  // node_modules/@opum-ai/{quest,tasks} is laid out as an install would, the
+  // alias tarball is the real one, and the module's platform package carries a
+  // binary compiled from this source tree (the committed one predates the
+  // marker until a release rebuilds it). Checks: the alias resolves the module
+  // wrapper (no "exports" field blocks the subpath), `quest` reports the module
+  // version, `quest browser` starts, and the module bin without the alias
+  // refuses `browser` exactly as an unknown verb.
+  {
+    const aliasDirectory = join(root, "npm", "quest-alias");
+    const aliasPacked = await Bun.$`npm pack --json --cache ${npmCache}`
+      .cwd(aliasDirectory)
+      .json();
+    const aliasTarball = join(
+      aliasDirectory,
+      packedEntry(aliasPacked).filename,
+    );
+    tarballs.push(aliasTarball);
+    const aliasWork = join(work, "alias-install");
+    const scope = join(aliasWork, "node_modules", "@opum-ai");
+    await mkdir(scope, { recursive: true });
+    await Bun.$`tar -xzf ${aliasTarball} -C ${aliasWork}`;
+    await cp(join(aliasWork, "package"), join(scope, "quest"), {
+      recursive: true,
+    });
+    await cp(join(work, "package"), join(scope, "tasks"), { recursive: true });
+    const executable =
+      process.platform === "win32" ? "opum-tasks.exe" : "opum-tasks";
+    const compiled = Bun.spawnSync(
+      [
+        process.execPath,
+        "build",
+        "--compile",
+        `--define=__OPUM_TASKS_BUILD_VERSION__=${JSON.stringify(rootPackage.version)}`,
+        "src/cli/main.ts",
+        `--outfile=${join(scope, "tasks", "node_modules", "@opum-ai", `tasks-${process.platform}-${process.arch}`, "bin", executable)}`,
+      ],
+      { cwd: root, stdout: "inherit", stderr: "inherit" },
+    );
+    if (compiled.exitCode !== 0)
+      throw new Error("Packed alias check could not compile the host binary.");
+    const aliasBin = join(scope, "quest", "bin", "quest.cjs");
+    const moduleBin = join(scope, "tasks", "bin", "opum-tasks.cjs");
+    const aliasVersion = (
+      await Bun.$`node ${aliasBin} --version`.text()
+    ).trim();
+    if (aliasVersion !== rootPackage.version)
+      throw new Error("Packed alias did not report the module version.");
+    const aliasManifest = JSON.parse(
+      await Bun.$`node ${aliasBin} manifest --json`.text(),
+    );
+    if (!aliasManifest.data.commands.some((entry) => entry.name === "browser"))
+      throw new Error("Packed alias manifest does not list browser.");
+    const moduleManifest = JSON.parse(
+      await Bun.$`node ${moduleBin} manifest --json`.text(),
+    );
+    if (moduleManifest.data.commands.some((entry) => entry.name === "browser"))
+      throw new Error(
+        "Packed module manifest lists browser without the alias.",
+      );
+    const refusal = (verb) =>
+      Bun.spawnSync(["node", moduleBin, verb, "--json"], { stderr: "pipe" });
+    const browserRefusal = refusal("browser");
+    const unknownRefusal = refusal("no-such-verb-otsk594");
+    const decode = (bytes) => new TextDecoder().decode(bytes);
+    if (
+      browserRefusal.exitCode === 0 ||
+      browserRefusal.exitCode !== unknownRefusal.exitCode ||
+      decode(browserRefusal.stderr) !== decode(unknownRefusal.stderr)
+    )
+      throw new Error(
+        "Packed module did not refuse browser as an unknown verb.",
+      );
+    const browserWorkspace = join(work, "browser-workspace");
+    await mkdir(browserWorkspace);
+    await Bun.$`git init -q`.cwd(browserWorkspace);
+    await Bun.$`node ${aliasBin} init`.cwd(browserWorkspace).quiet();
+    const server = Bun.spawn(["node", aliasBin, "browser", "--json"], {
+      cwd: browserWorkspace,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    try {
+      const reader = server.stdout.getReader();
+      let text = "";
+      while (!text.includes("\n")) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += new TextDecoder().decode(value);
+      }
+      if (JSON.parse(text).kind !== "browser.started")
+        throw new Error("Packed alias browser did not start.");
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }
+
   const migration = await qualifyMigrationLifecycle({
     command: ["node", quest],
     executablePath: quest,

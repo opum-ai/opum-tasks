@@ -1,6 +1,7 @@
 import type { TaskVocabularyContext } from "../domain/tasks/vocabulary.ts";
 import { commandHelp } from "./command-help.ts";
 import { flagParameter, positionalParameters } from "./command-parameters.ts";
+import { LEGACY_ONLY_COMMANDS } from "./legacy-alias.ts";
 import {
   type DiagnosticEnvelope,
   type ExitCode,
@@ -965,10 +966,11 @@ function withParameters(entries: typeof commandManifest.commands) {
  */
 export function manifestResult(
   context: TaskVocabularyContext = { vocabulary: {} },
+  legacy = false,
 ) {
   return success("manifest.registry", {
     ...commandManifest,
-    commands: withParameters(commandManifest.commands),
+    commands: withParameters(manifestCommandsFor(legacy)),
     // A broken [tasks] table reads as OPEN here rather than failing the
     // manifest: lore-cli's adapter probes with manifest --json, and doctor
     // is the command that names the problem.
@@ -982,7 +984,22 @@ export function manifestResult(
   });
 }
 
-export function validateCommandManifest(manifest: unknown): boolean {
+/**
+ * OTSK-594 Q8-ii condition 2: the commands a manifest may list. Legacy-only
+ * commands (browser) appear only under the alias marker.
+ */
+export function manifestCommandsFor(legacy: boolean) {
+  return legacy
+    ? commandManifest.commands
+    : commandManifest.commands.filter(
+        (entry) => !LEGACY_ONLY_COMMANDS.includes(entry.name),
+      );
+}
+
+export function validateCommandManifest(
+  manifest: unknown,
+  legacy = false,
+): boolean {
   if (!manifest || typeof manifest !== "object") return false;
   const candidate = manifest as {
     commands?: unknown;
@@ -994,7 +1011,7 @@ export function validateCommandManifest(manifest: unknown): boolean {
     return false;
   }
   const canonical = new Map<string, CommandManifestEntry>();
-  for (const entry of commandManifest.commands)
+  for (const entry of manifestCommandsFor(legacy))
     canonical.set(entry.name, entry);
   const names = new Set<string>();
   const kinds = new Set<string>();
@@ -1045,7 +1062,7 @@ export function validateCommandManifest(manifest: unknown): boolean {
       kinds.add(entry.kind);
     }
   }
-  for (const entry of commandManifest.commands)
+  for (const entry of manifestCommandsFor(legacy))
     if (!names.has(entry.name)) return false;
   return true;
 }

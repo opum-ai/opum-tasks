@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { commandHelp } from "../../src/application/command-help.ts";
 import { BOOLEAN_FLAGS } from "../../src/application/command-parameters.ts";
 import { runQuest } from "../../src/cli/main.ts";
+import { LEGACY_ALIAS_MARKER } from "../../src/application/legacy-alias.ts";
 import { QUEST_VERSION } from "../../src/application/version.ts";
 
 test("the executable keeps successful JSON on stdout and diagnostics on stderr", async () => {
@@ -299,7 +300,7 @@ const valueFlagCases = [
   { flag: "--label", argv: ["task", "list"] },
   { flag: "--description", argv: ["task", "create", "Title"] },
   { flag: "--id", argv: ["task", "create", "Title"] },
-  { flag: "--port", argv: ["browser"] },
+  { flag: "--port", argv: [LEGACY_ALIAS_MARKER, "browser"] },
   { flag: "--task-id", argv: ["draft", "promote", "D-1"] },
   { flag: "--actor", argv: ["cleanup"] },
   { flag: "--actor-kind", argv: ["cleanup"] },
