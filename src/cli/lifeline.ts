@@ -15,7 +15,24 @@
  * a Blob URL so no second compile entrypoint, and so no release-script change,
  * is needed. `net.Socket` on fd 3 never sees the EOF under Bun;
  * `createReadStream` does.
+ *
+ * Residuals, stated rather than hidden:
+ *   - pid reuse between the descendant walk and the signal: a descendant that
+ *     exits in that window can have its pid reused by an unrelated process of
+ *     the same user, which would then be stopped or killed. The window is tiny.
+ *   - a double-forked daemon that is reparented to pid 1 is no longer our
+ *     descendant, so in shared mode it escapes (own mode reaches it only when it
+ *     stayed in the native's group).
+ *   - the invariant that no module may spawn a process at import time before
+ *     armLifeline() runs: the variable is deleted there, and it is this module
+ *     being the FIRST import of main.ts that captures the launch parent early.
  */
+
+/** The parent at the moment this module is evaluated, before the rest of the
+ * import graph runs. If the wrapper dies while the graph is still loading, this
+ * native is reparented and `process.ppid` no longer names it; the captured value
+ * still does, so the lifeline arms and reads the already-closed pipe's EOF. */
+const LAUNCH_PARENT = process.ppid;
 const WATCHER_SOURCE = String.raw`
 import { createReadStream, readdirSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -37,7 +54,8 @@ function processTable() {
     }
     return { rows, self: 0 };
   }
-  const listing = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
+  // An absolute path on darwin, so a poisoned PATH cannot name the kill set.
+  const listing = spawnSync(process.platform === "darwin" ? "/bin/ps" : "ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
   const rows = [];
   for (const line of String(listing.stdout).split("\n")) {
     const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
@@ -71,16 +89,21 @@ function reap() {
   // repeated until the walk finds nothing new), then SIGKILL it and this
   // process in one go, with no re-walk in between.
   const frozen = new Set();
-  for (let round = 0; round < 5; round++) {
-    const fresh = descendants(process.pid).filter((pid) => !frozen.has(pid));
-    if (fresh.length === 0) break;
-    for (const pid of fresh) { frozen.add(pid); try { process.kill(pid, "SIGSTOP"); } catch {} }
+  try {
+    for (let round = 0; round < 5; round++) {
+      const fresh = descendants(process.pid).filter((pid) => !frozen.has(pid));
+      if (fresh.length === 0) break;
+      for (const pid of fresh) { frozen.add(pid); try { process.kill(pid, "SIGSTOP"); } catch {} }
+    }
+  } finally {
+    // A throw while walking (an unreadable /proc, say) must never leave a
+    // descendant SIGSTOPped: the kill phase always runs.
+    for (const pid of frozen) { try { process.kill(pid, "SIGKILL"); } catch {} }
+    // Own mode: the group is ours alone. Shared mode: it is the caller's, and
+    // killing it would kill the caller.
+    if (own) { try { process.kill(-process.pid, "SIGKILL"); } catch {} }
+    try { process.kill(process.pid, "SIGKILL"); } catch {}
   }
-  for (const pid of frozen) { try { process.kill(pid, "SIGKILL"); } catch {} }
-  // Own mode: the group is ours alone. Shared mode: it is the caller's, and
-  // killing it would kill the caller.
-  if (own) { try { process.kill(-process.pid, "SIGKILL"); } catch {} }
-  try { process.kill(process.pid, "SIGKILL"); } catch {}
   process.exit(1);
 }
 const lifeline = createReadStream("", { fd: 3, autoClose: true });
@@ -91,7 +114,7 @@ lifeline.on("close", reap);
 
 export function armLifeline(
   env: NodeJS.ProcessEnv = process.env,
-  parentPid: number = process.ppid,
+  parentPid: number = LAUNCH_PARENT,
   platform: string = process.platform,
 ): boolean {
   const value = env.OPUM_TASKS_LIFELINE;
@@ -100,10 +123,17 @@ export function armLifeline(
   if (!match || Number(match[1]) !== parentPid || platform === "win32")
     return false;
   const source = WATCHER_SOURCE.replace("__OWN__", String(match[2] === "own"));
-  const worker = new Worker(
-    URL.createObjectURL(new Blob([source], { type: "text/javascript" })),
-  );
-  // Bun's Worker has unref(); the web Worker typing does not declare it.
-  (worker as unknown as { unref(): void }).unref();
+  try {
+    const worker = new Worker(
+      URL.createObjectURL(new Blob([source], { type: "text/javascript" })),
+    );
+    // A worker that fails to load must not take the run down with it; the
+    // lifeline is then inert, which is the pre-change behaviour.
+    worker.onerror = () => {};
+    // Bun's Worker has unref(); the web Worker typing does not declare it.
+    (worker as unknown as { unref(): void }).unref();
+  } catch {
+    return false;
+  }
   return true;
 }

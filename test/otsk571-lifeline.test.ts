@@ -66,7 +66,11 @@ type Rig = { dir: string; wrapper: string };
 
 /** A wrapper copy beside a fake platform package whose native is the Bun
  * fixture. `lifeline` false patches the arming flag off: the pre-change shape. */
-async function rig(lifeline: boolean, detached: boolean): Promise<Rig> {
+async function rig(
+  lifeline: boolean,
+  detached: boolean,
+  late = false,
+): Promise<Rig> {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "otsk571-")));
   await mkdir(join(dir, "bin"), { recursive: true });
   const wrapper = join(dir, "bin", "opum-tasks.cjs");
@@ -99,6 +103,12 @@ import { writeFileSync } from "node:fs";
 import { armLifeline } from ${JSON.stringify(lifelineSource)};
 const dir = ${JSON.stringify(dir)};
 writeFileSync(dir + "/mode.txt", String(process.env.OPUM_TASKS_LIFELINE ?? "").split(":")[1] ?? "unarmed");
+// B2: the wrapper can die while the rest of the import graph is still loading.
+// The delay stands in for that window; armLifeline() then runs late.
+if (${late}) {
+  writeFileSync(dir + "/native.pid", String(process.pid));
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
+}
 armLifeline();
 writeFileSync(dir + "/native.pid", String(process.pid));
 if (${detached}) {
@@ -124,15 +134,18 @@ async function scenario(
   how: How,
   lifeline: boolean,
   detached: boolean,
-): Promise<{ survivors: string[]; started: string[] }> {
-  const { dir, wrapper } = await rig(lifeline, detached);
-  const names = ["native", "sync", ...(detached ? ["detached"] : [])];
+  late = false,
+): Promise<{ survivors: string[]; started: string[]; callerAlive: boolean }> {
+  const { dir, wrapper } = await rig(lifeline, detached, late);
+  const names = late
+    ? ["native"]
+    : ["native", "sync", ...(detached ? ["detached"] : [])];
   const pids = new Map<string, number>();
   let outer: ReturnType<typeof spawn> | undefined;
   try {
     let wrapperPid: number;
     if (how === "shared") {
-      const inner = `node ${JSON.stringify(wrapper)} & echo $! > ${JSON.stringify(join(dir, "wrapper.pid"))}; wait; sleep 9`;
+      const inner = `echo $$ > ${JSON.stringify(join(dir, "caller.pid"))}; node ${JSON.stringify(wrapper)} & echo $! > ${JSON.stringify(join(dir, "wrapper.pid"))}; wait; sleep 9`;
       const argv =
         process.platform === "linux"
           ? ["script", "-qec", inner, "/dev/null"]
@@ -171,8 +184,14 @@ async function scenario(
       await sleep(50);
     }
     const survivors = [...pids].filter(([, pid]) => alive(pid)).map(([n]) => n);
-    return { survivors, started: names };
+    // C4: in shared mode the caller's own shell must outlive the reap, which
+    // guards against a future kill(-pid) reaching the caller's group.
+    const callerPid = await readPid(join(dir, "caller.pid"));
+    const callerAlive = callerPid === undefined ? true : alive(callerPid);
+    return { survivors, started: names, callerAlive };
   } finally {
+    const stray = await readPid(join(dir, "sync.pid"));
+    if (stray !== undefined) pids.set("stray-sync", stray);
     for (const pid of pids.values()) {
       try {
         process.kill(pid, "SIGKILL");
@@ -231,12 +250,34 @@ for (const detached of [false, true]) {
         const r = await scenario("shared", true, detached);
         if (r.survivors.length > 0)
           failures.push(`#${i}: ${r.survivors.join(",")}`);
+        if (!r.callerAlive)
+          failures.push(`#${i}: the caller shell did not survive`);
       }
       expect(failures).toEqual([]);
     },
     180_000,
   );
 }
+
+test.skipIf(!posix)(
+  "CONTROL (no lifeline), wrapper killed during the import window: the native survives",
+  async () => {
+    const r = await scenario("pid", false, false, true);
+    expect(r.survivors).toContain("native");
+  },
+  30_000,
+);
+
+test.skipIf(!posix)(
+  "lifeline, wrapper killed BEFORE armLifeline() runs (the import window): the native still dies",
+  async () => {
+    for (let i = 0; i < 3; i++) {
+      const r = await scenario("pid", true, false, true);
+      expect(r.survivors, `iteration ${i}`).toEqual([]);
+    }
+  },
+  60_000,
+);
 
 test("armLifeline does not arm on a wrong parent pid, a bad value, or win32, and always deletes the variable", () => {
   const cases: Array<[string | undefined, number, string]> = [
