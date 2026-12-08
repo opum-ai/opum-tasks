@@ -298,6 +298,16 @@ test("alias: any content difference beyond the version is refused, naming the fi
   expect(result.problems.join("\n")).toContain("bin/quest.cjs");
 });
 
+test("alias: a tarball with no package.json is refused by name, not skipped", async () => {
+  const bare = alias(RC);
+  delete bare["package.json"];
+  const result = await compare(bare, alias(X), undefined, "alias");
+  expect(result.ok).toBe(false);
+  expect(result.problems.join("\n")).toContain(
+    "the rc alias tarball has no package/package.json",
+  );
+});
+
 test("alias: the launcher's platform-pin rule is not applied to the alias, and still applies to the launcher", async () => {
   const withoutRole = await compare(alias(RC), alias(X));
   expect(withoutRole.ok).toBe(false);

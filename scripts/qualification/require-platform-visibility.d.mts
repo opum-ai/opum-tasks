@@ -36,7 +36,16 @@ export function requirePlatformVisibility(
   options: RequirePlatformVisibilityOptions,
 ): Promise<{ ok: boolean; visibility: VisibilityResult }>;
 
+export function requireModuleVisibility(options: {
+  version: string;
+  wait?: RequirePlatformVisibilityOptions["wait"];
+  classify?: RequirePlatformVisibilityOptions["classify"];
+  log?: (line: string) => void;
+  error?: (line: string) => void;
+  waitOptions?: Record<string, unknown>;
+}): Promise<{ ok: boolean; visibility: VisibilityResult }>;
+
 export function parseArgs(argv: readonly string[]): {
   version: string | undefined;
-  options: { maxWaitMs?: number; registry?: string };
+  options: { maxWaitMs?: number; registry?: string; module?: boolean };
 };

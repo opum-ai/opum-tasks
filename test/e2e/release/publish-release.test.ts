@@ -10,6 +10,7 @@ import {
   isPublished,
   isValidGranularTokenShape,
   publishPlatformsThenWrapper,
+  requireAliasStagedWithLauncher,
   resolveToken,
   tokenShape,
 } from "../../../scripts/publish-release.mjs";
@@ -392,4 +393,127 @@ test("the staged probe reads a 409 as staged and a success as never-landed", asy
     { publish: async () => "+ @opum-ai/tasks-darwin-x64@0.7.0" },
   );
   expect(neverLanded.state).toBe("was-absent-now-published");
+});
+
+// OTSK-594 / DEC-317 (a1) clause 1. The alias pins the module exactly, so it is
+// published only after the module RESOLVES for a consumer: the platform gate's
+// reason, one level up.
+
+const ALIAS = { name: "@opum-ai/quest", cwd: "/", version: "9.9.9-rc.1" };
+const MODULE = { ...WRAPPER, version: "9.9.9-rc.1" };
+
+test("OTSK-594: the order is platforms, platform gate, module, module gate, alias", async () => {
+  const order: string[] = [];
+  const outcome = await publishPlatformsThenWrapper({
+    platforms: PLATFORMS,
+    wrapper: MODULE,
+    alias: ALIAS,
+    publish: async (target: { name: string }) => {
+      order.push(target.name);
+    },
+    alreadyPublished: async () => false,
+    gate: async (names: readonly string[], atVersion?: string) => {
+      order.push(`gate(${names.join(",")}${atVersion ? `@${atVersion}` : ""})`);
+      return { ok: true, timedOut: false, attempts: 1, missing: [] };
+    },
+  });
+  expect(outcome.ok).toBe(true);
+  expect(outcome.aliasPublished).toBe(true);
+  expect(order).toEqual([
+    "@opum-ai/tasks-darwin-arm64",
+    "@opum-ai/tasks-darwin-x64",
+    "gate(@opum-ai/tasks-darwin-arm64,@opum-ai/tasks-darwin-x64)",
+    "@opum-ai/tasks",
+    "gate(@opum-ai/tasks@9.9.9-rc.1)",
+    "@opum-ai/quest",
+  ]);
+});
+
+test("OTSK-594: a module that does not resolve holds the alias back", async () => {
+  const published: string[] = [];
+  const outcome = await publishPlatformsThenWrapper({
+    platforms: PLATFORMS,
+    wrapper: MODULE,
+    alias: ALIAS,
+    publish: async (target: { name: string }) => {
+      published.push(target.name);
+    },
+    alreadyPublished: async () => false,
+    // The platforms resolve; the module's write returned but a consumer read
+    // does not see it yet.
+    gate: async (names: readonly string[]) =>
+      names[0] === "@opum-ai/tasks"
+        ? {
+            ok: false,
+            timedOut: true,
+            attempts: 9,
+            missing: ["@opum-ai/tasks"],
+          }
+        : { ok: true, timedOut: false, attempts: 1, missing: [] },
+  });
+  expect(outcome.ok).toBe(false);
+  expect(outcome.stage).toBe("module");
+  expect(outcome.aliasPublished).toBe(false);
+  expect(published).toContain("@opum-ai/tasks");
+  expect(published).not.toContain("@opum-ai/quest");
+});
+
+test("OTSK-594: a rerun skips an alias already on the registry, after the module gate", async () => {
+  const published: string[] = [];
+  const gates: string[] = [];
+  await publishPlatformsThenWrapper({
+    platforms: PLATFORMS,
+    wrapper: MODULE,
+    alias: ALIAS,
+    publish: async (target: { name: string }) => {
+      published.push(target.name);
+    },
+    alreadyPublished: async () => true,
+    gate: async (names: readonly string[]) => {
+      gates.push(names[0] as string);
+      return { ok: true, timedOut: false, attempts: 1, missing: [] };
+    },
+  });
+  expect(published).toEqual([]);
+  expect(gates).toEqual(["@opum-ai/tasks-darwin-arm64", "@opum-ai/tasks"]);
+});
+
+test("OTSK-594: with no alias the sequence is unchanged and runs one gate", async () => {
+  let gates = 0;
+  const outcome = await publishPlatformsThenWrapper({
+    platforms: PLATFORMS,
+    wrapper: WRAPPER,
+    publish: async () => {},
+    alreadyPublished: async () => false,
+    gate: async () => {
+      gates += 1;
+      return { ok: true, timedOut: false, attempts: 1, missing: [] };
+    },
+  });
+  expect(outcome.ok).toBe(true);
+  expect(outcome.aliasPublished).toBeUndefined();
+  expect(gates).toBe(1);
+});
+
+test("OTSK-594: the alias publishes at its own staged version, and only if it equals the launcher's", () => {
+  expect(
+    requireAliasStagedWithLauncher({
+      launcher: { stagedVersion: "9.9.9-rc.1" },
+      alias: { stagedVersion: "9.9.9-rc.1" },
+    }),
+  ).toBe("9.9.9-rc.1");
+  expect(() =>
+    requireAliasStagedWithLauncher({
+      launcher: { stagedVersion: "9.9.9-rc.1" },
+      alias: { stagedVersion: "9.9.9-rc.2" },
+    }),
+  ).toThrow("they stage together");
+  expect(() =>
+    requireAliasStagedWithLauncher({
+      launcher: { stagedVersion: "9.9.9-rc.1" },
+    }),
+  ).toThrow("records no alias.stagedVersion");
+  expect(() => requireAliasStagedWithLauncher(undefined)).toThrow(
+    "records no alias.stagedVersion",
+  );
 });

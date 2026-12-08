@@ -16,7 +16,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { isLauncherVersionOf, LAUNCHER, tarballName } from "./e2e-receipt.mjs";
+import {
+  ALIAS,
+  isLauncherVersionOf,
+  LAUNCHER,
+  tarballName,
+} from "./e2e-receipt.mjs";
 import { REQUIRED_PLATFORMS } from "./native-execution-receipt.mjs";
 import { REGISTRY_PINS } from "./registry-visibility.mjs";
 
@@ -49,10 +54,14 @@ export async function registryHoldsTarball(
   }
 }
 
-/** The seven package names, in the order expectedTarballNames lists them. */
+/**
+ * The eight package names, in the order expectedTarballNames lists them: the
+ * launcher and the alias (both staged at the launcher's rc), then the platforms.
+ */
 export function packageNames() {
   return [
     "@opum-ai/tasks",
+    "@opum-ai/quest",
     ...REQUIRED_PLATFORMS.map((platform) => `@opum-ai/tasks-${platform}`),
   ];
 }
@@ -76,11 +85,12 @@ export async function verifyRegistryHoldsBundle({
 }) {
   const names = packageNames();
   // OTSK-594: expectedTarballNames now lists the alias too, so tarballs are
-  // looked up by NAME rather than by position. The alias joins this list, with
-  // the publish step that puts it on the registry, in B2b: until then it is not
-  // read from npm, because nothing has published it.
+  // looked up by NAME rather than by position. The alias stages with the
+  // launcher, so both are read at the staged rc and the platforms at X.
   const versionOf = (index) =>
-    names[index] === LAUNCHER ? launcherVersion : version;
+    names[index] === LAUNCHER || names[index] === ALIAS
+      ? launcherVersion
+      : version;
   const files = names.map((name, index) => tarballName(name, versionOf(index)));
   const results = {};
   for (let attempt = 1; attempt <= attempts; attempt += 1) {

@@ -109,6 +109,43 @@ export async function requirePlatformVisibility({
 }
 
 /**
+ * OTSK-594 / DEC-317 (a1) clause 1: the same rule one level up. The quest alias
+ * pins @opum-ai/tasks exactly, so it must not be published until the module at
+ * that version RESOLVES for a consumer, not merely until its write returned. An
+ * alias on the registry ahead of a visible module installs and leaves no
+ * `tasks` binary. This reuses the one consumer read, with its own messages.
+ */
+export async function requireModuleVisibility({
+  version,
+  wait = waitForConsumerVisibility,
+  classify = classifyVersion,
+  log = console.log,
+  error = console.error,
+  waitOptions = {},
+} = {}) {
+  const name = "@opum-ai/tasks";
+  log(
+    `Gating the @opum-ai/quest publish on ${name}@${version} resolving for a consumer -- not on its write having returned success.`,
+  );
+  const visibility = await wait([name], version, { ...waitOptions });
+  if (visibility.ok) {
+    log(
+      `${name}@${version} resolves for a consumer. Publishing the alias is now safe.`,
+    );
+    return { ok: true, visibility };
+  }
+  error(
+    `\nTHE ALIAS WAS NOT PUBLISHED. ${name}@${version} did not resolve for a consumer after ${visibility.attempts} check(s) across the full wait window.\n` +
+      "@opum-ai/quest is NOT on the registry, so nothing is advertising a module version that does not resolve.\n" +
+      "That is this gate working, not a new failure. Do NOT run npm unpublish.\n\nPer-package state, read from the public registry just now:",
+  );
+  const classification = await classify(name, version);
+  for (const line of describeVersionState(name, version, classification))
+    error(line);
+  return { ok: false, visibility };
+}
+
+/**
  * `--max-wait-ms` and `--registry` exist so the REFUSAL can be exercised end
  * to end, exit code included, against a registry that resolves nothing. A
  * gate whose failure path has only ever been reasoned about is a gate nobody
@@ -120,7 +157,8 @@ export function parseArgs(argv) {
   const options = {};
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === "--max-wait-ms") options.maxWaitMs = Number(argv[++index]);
+    if (arg === "--module") options.module = true;
+    else if (arg === "--max-wait-ms") options.maxWaitMs = Number(argv[++index]);
     else if (arg === "--registry") options.registry = argv[++index];
     else positional.push(arg);
   }
@@ -129,12 +167,30 @@ export function parseArgs(argv) {
 
 async function main() {
   const { version: argVersion, options } = parseArgs(process.argv.slice(2));
+  const { module: moduleMode, ...waitOptions } = options;
+  if (moduleMode) {
+    // The module is staged at its rc, so the version is never defaulted from
+    // package.json here: a default would read the wrong version and could pass.
+    if (!argVersion) {
+      console.error(
+        "--module requires the staged version, e.g. --module 1.0.0-rc.1",
+      );
+      process.exitCode = 2;
+      return;
+    }
+    const { ok } = await requireModuleVisibility({
+      version: argVersion,
+      waitOptions,
+    });
+    process.exitCode = ok ? 0 : 1;
+    return;
+  }
   const version =
     argVersion ??
     JSON.parse(await readFile(join(root, "package.json"), "utf8")).version;
   const { ok } = await requirePlatformVisibility({
     version,
-    waitOptions: options,
+    waitOptions,
   });
   process.exitCode = ok ? 0 : 1;
 }

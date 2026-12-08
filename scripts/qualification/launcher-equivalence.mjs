@@ -188,7 +188,12 @@ export async function checkLauncherEquivalence({
         ["final", version],
       ]) {
         const raw = trees[role].get("package/package.json");
-        if (!raw) continue;
+        if (!raw) {
+          problems.push(
+            `the ${role} alias tarball has no package/package.json`,
+          );
+          continue;
+        }
         for (const problem of validateAliasManifest(
           JSON.parse(raw.bytes.toString("utf8")),
           expected,

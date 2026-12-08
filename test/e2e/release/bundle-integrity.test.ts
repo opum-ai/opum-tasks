@@ -9,14 +9,14 @@ import {
  * QCLI-368 AC3: a release fails when any published tarball differs from its
  * CI-bundle file. The comparison itself (npm dist.integrity against the file's
  * sha512) is covered in e2e-receipt.test.ts; these cover what the release does
- * with seven answers.
+ * with eight answers.
  */
 
 const held = { ok: true, expected: "sha512-x", actual: "sha512-x" };
 const differs = { ok: false, expected: "sha512-x", actual: "sha512-y" };
 const unread = { ok: false, expected: "sha512-x", actual: null };
 
-test("all seven held passes, and reads each package once", async () => {
+test("all eight held passes, and reads each package once", async () => {
   const asked: string[] = [];
   const result = await verifyRegistryHoldsBundle({
     bundleDir: "/unused",
@@ -47,7 +47,12 @@ test("QCLI-399: the launcher is read at its staged rc version and file, the plat
   expect(asked[0]).toBe(
     "@opum-ai/tasks@9.9.9-rc.2 /b/tarballs/opum-ai-tasks-9.9.9-rc.2.tgz",
   );
-  expect(asked.slice(1).every((line) => line.includes("@9.9.9 "))).toBe(true);
+  // OTSK-594: the alias stages with the launcher, at the same rc.
+  expect(asked[1]).toBe(
+    "@opum-ai/quest@9.9.9-rc.2 /b/tarballs/opum-ai-quest-9.9.9-rc.2.tgz",
+  );
+  expect(asked.slice(2).every((line) => line.includes("@9.9.9 "))).toBe(true);
+  expect(asked).toHaveLength(8);
 });
 
 test("QCLI-399: a failed launcher read names the rc version it read", async () => {
@@ -114,4 +119,18 @@ test("a package that becomes readable on retry passes", async () => {
   });
   expect(result.ok).toBe(true);
   expect(calls).toBe(2);
+});
+
+test("OTSK-594: an alias npm serves differently is refused by name at the rc", async () => {
+  const result = await verifyRegistryHoldsBundle({
+    bundleDir: "/unused",
+    version: "9.9.9",
+    launcherVersion: "9.9.9-rc.2",
+    check: async (name: string) => (name === "@opum-ai/quest" ? differs : held),
+    sleep: async () => {},
+  });
+  expect(result.ok).toBe(false);
+  expect(result.problems).toEqual([
+    "@opum-ai/quest@9.9.9-rc.2: npm serves sha512-y, the qualified bundle file is sha512-x",
+  ]);
 });
