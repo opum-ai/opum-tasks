@@ -1,4 +1,6 @@
 #!/usr/bin/env bun
+// OTSK-571: first, so its launch-parent capture runs before the import graph.
+import { armLifeline } from "./lifeline.ts";
 import { Database } from "bun:sqlite";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -5558,6 +5560,7 @@ async function runQuestInvocation(
 }
 
 if (import.meta.main) {
+  armLifeline();
   const result = await runQuest(
     process.argv.slice(2),
     Boolean(process.stdout.isTTY),

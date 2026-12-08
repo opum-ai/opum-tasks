@@ -51,14 +51,15 @@ if (!existsSync(binary)) {
 // is SIGPIPE, SIGXFSZ and SIGUSR1, which Node does not leave at the default
 // action: for those it exits 128+n (see NODE_HANDLED).
 //
-// Known limits, until the lifeline pipe ships (QCLI-571, DEC-282 (a2) item 2):
-// SIGKILL of the wrapper, or a caller's group-wide SIGKILL off a terminal,
-// cannot be intercepted and can orphan the child. With a terminal on any of
-// fds 0-2 the child shares the caller's group, so a SIGTERM to the wrapper
-// reaches the child only, not its grandchildren. The documented caller remedy
-// is TERM-then-KILL: SIGTERM the wrapper (or a group the caller created for
-// it), wait a few seconds, then SIGKILL. Off a terminal a plain SIGTERM is
-// fully handled here.
+// OTSK-571 / DEC-282 (a2) item 2, (a20), (a21): a lifeline pipe (the native's
+// fd 3) makes the native take its descendants down when this wrapper dies by any
+// signal, SIGKILL included, and when a caller's group-wide SIGKILL reaches only
+// the wrapper. Darwin and linux only. Residual on win32: the lifeline is not
+// armed (no process groups, no killpg), so a native process can outlive a
+// wrapper that is killed.
+// With a terminal on any of fds 0-2 the child shares the caller's group, so a
+// SIGTERM to the wrapper reaches the child only; the native reaps its own
+// descendants when the lifeline closes.
 //
 // DEC-282 (a3): own the group only when NONE of fds 0, 1 or 2 is a terminal,
 // which is every daemon and supervisor caller. With any of them on a terminal
@@ -115,11 +116,25 @@ function startFailed(error) {
   process.exitCode = 1;
 }
 
+const lifelineArmed = platform !== "win32";
+let lifeline;
 try {
   child = spawn(binary, process.argv.slice(2), {
-    stdio: "inherit",
+    stdio: lifelineArmed ? ["inherit", "inherit", "inherit", "pipe"] : "inherit",
     detached: ownGroup,
+    env: lifelineArmed
+      ? { ...process.env, OPUM_TASKS_LIFELINE: `${process.pid}:${ownGroup ? "own" : "shared"}` }
+      : process.env,
   });
+  // Held for the wrapper's lifetime and never closed by it: the native reads EOF
+  // on fd 3 only when this process dies, by any signal including SIGKILL.
+  if (lifelineArmed && child.stdio[3]) {
+    lifeline = child.stdio[3];
+    lifeline.on("error", () => {});
+    // 'close' waits for every stdio stream, and a grandchild that inherited fd 3
+    // holds the pipe open; end our side once the child itself has exited.
+    child.on("exit", () => lifeline.destroy());
+  }
 } catch (error) {
   // spawn() throws synchronously for some failures (ENOEXEC, E2BIG), where it
   // reports others (ENOENT, EACCES) through the 'error' event.
