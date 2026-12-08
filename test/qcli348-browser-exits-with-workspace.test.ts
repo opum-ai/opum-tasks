@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { startBrowserServer } from "../src/application/browser/browser.ts";
+import { LEGACY_ALIAS_MARKER } from "../src/application/legacy-alias.ts";
 
 /**
  * QCLI-348. `quest browser` outlived the workspace it was started against
@@ -38,7 +39,15 @@ test("a browser whose workspace is deleted exits (QCLI-348)", async () => {
     stdout: "ignore",
   }).exited;
   const child = Bun.spawn(
-    [process.execPath, MAIN, "browser", "--port", "0", "--json"],
+    [
+      process.execPath,
+      MAIN,
+      LEGACY_ALIAS_MARKER,
+      "browser",
+      "--port",
+      "0",
+      "--json",
+    ],
     {
       cwd: root,
       stdout: "pipe",

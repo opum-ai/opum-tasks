@@ -41,11 +41,13 @@ import {
   commandManifest,
   diagnostic,
   exitCodeFor,
+  manifestCommandsFor,
   manifestResult,
   type OutputMode,
   selectOutputMode,
 } from "../application/command-contract.ts";
 import { commandHelp } from "../application/command-help.ts";
+import { consumeLegacyMarker } from "../application/legacy-alias.ts";
 import {
   BOOLEAN_FLAGS,
   describeFlag,
@@ -732,7 +734,7 @@ const RELOCATION_LEAD: Record<string, string> = {
  * reader that `--label` is repeated per item while `--acceptance-criteria`
  * takes one JSON array, and getting that wrong is a usage error the caller
  * only learns about after the fact. */
-function withHelp(entries: typeof commandManifest.commands) {
+function withHelp(entries: ReturnType<typeof manifestCommandsFor>) {
   return entries.map((entry) => {
     const help = commandHelp[entry.name];
     return {
@@ -2047,7 +2049,11 @@ export async function runQuest(
   stdinIsTty: boolean = process.stdin.isTTY === true,
 ): Promise<InvocationResult> {
   try {
-    const resolvedModes = resolveOutputModes(input);
+    // OTSK-594: the alias launcher's marker, consumed before anything reads
+    // argv. See src/application/legacy-alias.ts for what it does and does not
+    // guarantee.
+    const { legacy, argv: unmarkedInput } = consumeLegacyMarker(input);
+    const resolvedModes = resolveOutputModes(unmarkedInput);
     const arguments_ = resolvedModes.arguments;
     if (
       arguments_.length === 1 &&
@@ -2125,7 +2131,7 @@ export async function runQuest(
         {
           schemaVersion: 1,
           kind: "help.commands",
-          data: { commands: withHelp(commandManifest.commands) },
+          data: { commands: withHelp(manifestCommandsFor(legacy)) },
         },
         modeFor(),
         HELP_PRIORITY_KEYS,
@@ -2151,12 +2157,12 @@ export async function runQuest(
       if (!parsed || !only(parsed, []))
         return failure("usage", "help accepts only --json and --plain.");
       const matched = helpTarget
-        ? commandManifest.commands.filter(
+        ? manifestCommandsFor(legacy).filter(
             (entry) =>
               entry.name === helpTarget ||
               entry.name.startsWith(`${helpTarget} `),
           )
-        : commandManifest.commands;
+        : manifestCommandsFor(legacy);
       if (helpTarget && matched.length === 0)
         return failure("not_found", `No help is available for ${helpTarget}.`);
       const commands = withHelp(matched);
@@ -2621,7 +2627,7 @@ export async function runQuest(
           kind: "completion.script",
           data: {
             shell: "bash",
-            script: `complete -W '${[...new Set(commandManifest.commands.flatMap((entry) => entry.name.split(" ")))].join(" ")}' quest`,
+            script: `complete -W '${[...new Set(manifestCommandsFor(legacy).flatMap((entry) => entry.name.split(" ")))].join(" ")}' quest`,
           },
         },
         modeFor(parsed),
@@ -2847,7 +2853,7 @@ export async function runQuest(
           "manifest accepts only --json and --plain.",
         );
       return output(
-        manifestResult(await configuredTaskVocabulary()),
+        manifestResult(await configuredTaskVocabulary(), legacy),
         modeFor(parsed),
       );
     }
@@ -3048,7 +3054,7 @@ export async function runQuest(
         modeFor(parsed),
       );
     }
-    if (arguments_[0] === "browser") {
+    if (legacy && arguments_[0] === "browser") {
       const parsed = flags(arguments_.slice(1));
       if (!parsed || !only(parsed, ["--port"]))
         return usageFailure(

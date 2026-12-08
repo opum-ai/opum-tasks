@@ -10,6 +10,7 @@ import {
   releaseProbeEnablement,
   spawnRunner,
 } from "./release-binary-probe.mjs";
+import { platformPackageDirectories } from "./npm-package-directories.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const npmCache = join(tmpdir(), "quest-npm-cache");
@@ -21,7 +22,7 @@ function packedEntry(result) {
 const rootPackage = JSON.parse(
   await readFile(join(root, "package.json"), "utf8"),
 );
-const packages = await readdir(join(root, "npm"));
+const packages = platformPackageDirectories(await readdir(join(root, "npm")));
 const names = Object.keys(rootPackage.optionalDependencies ?? {}).sort();
 if (packages.length !== 6 || names.length !== 6)
   throw new Error(
