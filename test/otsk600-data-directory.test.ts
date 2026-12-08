@@ -122,8 +122,8 @@ test("a file named .quest is not a data directory", async () => {
   expect(await resolveDataDirectory(root)).toBe("none");
 });
 
-test("every manifest command classifies as write exactly when it mutates, bar the three exemptions", () => {
-  const exempt = new Set(["init", "init --reconfigure", "agents"]);
+test("every manifest command classifies as write exactly when it mutates, bar the four exemptions", () => {
+  const exempt = new Set(["init", "init --reconfigure", "agents", "migrate"]);
   const disagreements = commandManifest.commands.filter((entry) => {
     const argv = entry.name.split(" ").filter((word) => !word.startsWith("<"));
     // cleanup is guarded only when confirmed.

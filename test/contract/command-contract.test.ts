@@ -167,6 +167,23 @@ test("the live manifest is non-empty and matches its result golden", () => {
       mutates: true,
     },
     {
+      name: "migrate",
+      schemaVersion: 1,
+      kind: "data-directory.migrated",
+      mutates: true,
+      fields: [
+        "dryRun",
+        "from",
+        "leftovers",
+        "message",
+        "moves",
+        "outcome",
+        "rewrites",
+        "staged",
+        "to",
+      ],
+    },
+    {
       name: "completion",
       schemaVersion: 1,
       kind: "completion.script",
