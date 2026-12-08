@@ -1,3 +1,4 @@
+import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
 import {
   type ClaimEvent,
   type ClaimLeaseSettings,
@@ -80,10 +81,19 @@ export class ClaimService {
   constructor(
     private readonly repository: ClaimRepository,
     private readonly policy: ClaimLeaseSettings = {},
-    private readonly ownedPathFor = (taskId: string) =>
-      `.quest/claims/${taskId}.jsonl`,
+    private readonly ownedPathOverride?: (taskId: string) => string,
+    /** OTSK-601: the active data directory (DEC-305 (11)). Must match the
+     * directory the repository's CAS writer resolves at the same revision. */
+    private readonly dataDirectory: string = LEGACY_DATA_DIRECTORY,
   ) {
     claimLeasePolicy(policy);
+  }
+
+  private ownedPathFor(taskId: string): string {
+    return (
+      this.ownedPathOverride?.(taskId) ??
+      `${this.dataDirectory}/claims/${taskId}.jsonl`
+    );
   }
 
   private async append(

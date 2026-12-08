@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
 import type { Milestone } from "../../domain/planning/planning.ts";
 import {
   type Alias,
@@ -275,8 +276,12 @@ function fingerprint(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-function receiptPath(root: string, digest: string): string {
-  return join(root, ".quest", "migrations", "backlog", `${digest}.json`);
+function receiptPath(
+  root: string,
+  dataDirectory: string,
+  digest: string,
+): string {
+  return join(root, dataDirectory, "migrations", "backlog", `${digest}.json`);
 }
 
 async function save(path: string, receipt: Receipt): Promise<void> {
@@ -974,6 +979,9 @@ export class BacklogImportService {
      * scan, exactly the allocator's own degraded contract. Optional only so
      * `status`/`rollback`, which never mint an id, can omit it. */
     private readonly allocation?: BacklogIdAllocation,
+    /** OTSK-601: the active data directory (DEC-305 (11)). Receipts and the
+     * declared owned paths live under it. */
+    private readonly dataDirectory: string = LEGACY_DATA_DIRECTORY,
   ) {}
 
   /**
@@ -1094,12 +1102,12 @@ export class BacklogImportService {
     digest: string,
     preserveSourceIds?: BacklogPreservationOptions,
   ): Promise<Receipt> {
-    const { root, source, repository, taskIdPrefix } = this;
+    const { root, source, repository, taskIdPrefix, dataDirectory } = this;
     // QCLI-520 round 1 (MINOR 5): see preview(). A caller with no Git
     // repository passes an allocation whose commonDirectory() resolves null.
     if (this.allocation === undefined)
       throw new BacklogIdAllocationMissingError();
-    const path = receiptPath(root, digest);
+    const path = receiptPath(root, dataDirectory, digest);
     const previous = await load(path);
     if (previous?.state === "applied") {
       const snapshot = await source.readSnapshot();
@@ -1355,8 +1363,10 @@ export class BacklogImportService {
           expectedPlanningRevision: planningSnapshot.revision,
           operationId: `backlog-import-${digest}`,
           ownedPaths: [
-            ".quest/migrations/backlog",
-            ...taskChanges.map(({ task }) => `.quest/tasks/${task.id}.json`),
+            `${this.dataDirectory}/migrations/backlog`,
+            ...taskChanges.map(
+              ({ task }) => `${this.dataDirectory}/tasks/${task.id}.json`,
+            ),
           ],
           taskChanges,
           milestones: [
@@ -1409,14 +1419,16 @@ export class BacklogImportService {
   }
 
   async status(digest: string): Promise<Receipt> {
-    const receipt = await load(receiptPath(this.root, digest));
+    const receipt = await load(
+      receiptPath(this.root, this.dataDirectory, digest),
+    );
     if (!receipt) throw new Error("migration_not_found");
     return receipt;
   }
 
   async rollback(digest: string): Promise<Receipt> {
-    const { root, repository } = this;
-    const path = receiptPath(root, digest);
+    const { root, repository, dataDirectory } = this;
+    const path = receiptPath(root, dataDirectory, digest);
     const receipt = await this.status(digest);
     if (receipt.state === "rolled-back") return receipt;
     const survivors: string[] = [];
@@ -1437,7 +1449,9 @@ export class BacklogImportService {
       const result = await repository.writeLifecycle({
         expectedRevision: snapshot.revision,
         operationId: `backlog-rollback-${digest}`,
-        ownedPaths: [`.quest/${located.location}/${located.task.id}.json`],
+        ownedPaths: [
+          `${dataDirectory}/${located.location}/${located.task.id}.json`,
+        ],
         taskChanges: [
           { taskId: located.task.id, location: located.location, remove: true },
         ],
@@ -1476,6 +1490,7 @@ export class BacklogImportService {
 export async function removeBacklogReceiptForTest(
   root: string,
   digest: string,
+  dataDirectory: string = LEGACY_DATA_DIRECTORY,
 ): Promise<void> {
-  await rm(receiptPath(root, digest), { force: true });
+  await rm(receiptPath(root, dataDirectory, digest), { force: true });
 }

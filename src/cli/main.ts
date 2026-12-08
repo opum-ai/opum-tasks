@@ -92,6 +92,7 @@ import {
   RecordDuplicateIdentityError,
 } from "../application/tasks/local-task-repository.ts";
 import { RemovalValueNotFoundError } from "../application/tasks/edit-patch.ts";
+import { dataDirectoryAtRevision } from "../application/tasks/data-directory-at-ref.ts";
 import {
   readTaskAtRef,
   RefNotResolvableError,
@@ -138,6 +139,8 @@ import {
   createTaskBindingModel,
   createTaskService,
   createWorkspacePort,
+  hasDataDirectory,
+  resolveActiveDataDirectory,
   resolveDataDirectory,
   taskStoreOverride,
 } from "./composition.ts";
@@ -597,9 +600,11 @@ async function taskRecordIdsOnOtherRefs(
     if (refs.length === 0) return null;
     const current = await git.currentBranch(root);
     const idsOn = async (ref: string) => {
+      // OTSK-601: each ref carries its own layout.
+      const directory = await dataDirectoryAtRevision(git, root, ref);
       const listings = await Promise.all(
         TASK_LOCATIONS.map((subdirectory) =>
-          git.listFiles(root, ref, `.quest/${subdirectory}`),
+          git.listFiles(root, ref, `${directory}/${subdirectory}`),
         ),
       );
       return new Set(
@@ -713,13 +718,16 @@ function completionWarning(
  * contract change and was explicitly out of scope for this slice. The prose
  * lives in the task-finalization guide (application/agents/guides.ts).
  */
-function relocationStagingHint(
+async function relocationStagingHint(
+  root: string,
   task: { readonly id: string },
   relocatedTo: string | undefined,
   lead: string,
-): string {
+): Promise<string> {
   if (relocatedTo === undefined) return "";
-  return `\n${lead} ${task.id}: the record moved to .quest/${relocatedTo}/${task.id}.json. Stage the move before committing with a scoped add -- git add -A .quest/ -- not a repo-wide git add -A, which would also stage unrelated deletions.\n`;
+  // OTSK-601: name the directory the record actually moved within.
+  const dataDirectory = await resolveActiveDataDirectory(root);
+  return `\n${lead} ${task.id}: the record moved to ${dataDirectory}/${relocatedTo}/${task.id}.json. Stage the move before committing with a scoped add -- git add -A ${dataDirectory}/ -- not a repo-wide git add -A, which would also stage unrelated deletions.\n`;
 }
 
 /**
@@ -1414,8 +1422,10 @@ function updatedMilestoneTaskIds(
   return result;
 }
 
-function createTaskReader(root: string): LocalTaskRepository {
-  return new LocalTaskRepository(join(root, ".quest", "tasks"));
+async function createTaskReader(root: string): Promise<LocalTaskRepository> {
+  return new LocalTaskRepository(
+    join(root, await resolveActiveDataDirectory(root), "tasks"),
+  );
 }
 
 async function taskStoreRoot(): Promise<string> {
@@ -1534,9 +1544,11 @@ async function idsOnOtherRefs(
     const refs = await git.listRefs(root);
     const filesByRef = await Promise.all(
       refs.map(async (ref) => {
+        // OTSK-601: each ref carries its own layout.
+        const directory = await dataDirectoryAtRevision(git, root, ref);
         const filesBySubdirectory = await Promise.all(
           subdirectories.map((subdirectory) =>
-            git.listFiles(root, ref, `.quest/${subdirectory}`),
+            git.listFiles(root, ref, `${directory}/${subdirectory}`),
           ),
         );
         return filesBySubdirectory.flat();
@@ -1922,7 +1934,9 @@ async function planningIdsOnOtherRefs(
     const documents = await Promise.all(
       refs.map(async (ref) => {
         try {
-          return await git.readBlob(root, ref, ".quest/planning.json");
+          // OTSK-601: each ref carries its own layout.
+          const directory = await dataDirectoryAtRevision(git, root, ref);
+          return await git.readBlob(root, ref, `${directory}/planning.json`);
         } catch {
           return null;
         }
@@ -1996,7 +2010,7 @@ async function nextPlanningId(
  * appends one detected-shape sentence to it; the prose itself is unchanged.
  */
 const DUPLICATE_IDENTITY_HINT =
-  "Every quest command fails closed while a task or draft id exists under more than one of tasks/completed/archive/tasks (or drafts/archive/drafts). Two common causes. (1) A partial `git add` that staged a move's addition but not its deletion. (2) A lifecycle move (complete/archive) made on a branch and left uncommitted -- the tasks/<id>.json deletion unstaged or staged beside an untracked completed/<id>.json -- and then an operation that discards the tracked deletion (`git switch -f`, `git reset --hard`, `git restore`/`git checkout` of .quest) while the untracked completed/ copy survives. Compare the listed paths yourself (diff, updatedAt, status): if they are the same record duplicated, keep the one reflecting the record's actual current state and remove the other(s) directly with `rm`/`git rm` -- quest cannot run any command to do this for you while the duplicate exists, so this is a sanctioned exception to editing .quest/ by hand. For cause (2) the completed/ copy is the true current state, so removing the stale tasks/<id>.json is only half the recovery: land the move as well -- commit the deletion and the addition -- because removing the stale copy alone leaves the next restoring operation free to recreate the duplicate. If the records genuinely differ (two unrelated tasks collided on the same id), this is not a stale copy -- do not delete either without reconciling which one keeps the id.";
+  "Every quest command fails closed while a task or draft id exists under more than one of tasks/completed/archive/tasks (or drafts/archive/drafts). Two common causes. (1) A partial `git add` that staged a move's addition but not its deletion. (2) A lifecycle move (complete/archive) made on a branch and left uncommitted -- the tasks/<id>.json deletion unstaged or staged beside an untracked completed/<id>.json -- and then an operation that discards the tracked deletion (`git switch -f`, `git reset --hard`, `git restore`/`git checkout` of the data directory) while the untracked completed/ copy survives. Compare the listed paths yourself (diff, updatedAt, status): if they are the same record duplicated, keep the one reflecting the record's actual current state and remove the other(s) directly with `rm`/`git rm` -- quest cannot run any command to do this for you while the duplicate exists, so this is a sanctioned exception to editing the data directory by hand. For cause (2) the completed/ copy is the true current state, so removing the stale tasks/<id>.json is only half the recovery: land the move as well -- commit the deletion and the addition -- because removing the stale copy alone leaves the next restoring operation free to recreate the duplicate. If the records genuinely differ (two unrelated tasks collided on the same id), this is not a stale copy -- do not delete either without reconciling which one keeps the id.";
 
 /**
  * QCLI-429 (DEC-92 A): ONE sentence naming the branch-switch/restore shape --
@@ -2019,6 +2033,9 @@ async function duplicateIdentityShapeSentence(
 ): Promise<string> {
   try {
     const base = (root.endsWith("/") ? root : `${root}/`).replaceAll("\\", "/");
+    // OTSK-601: the duplicate paths come from this checkout's active
+    // directory, so the prefixes below follow it.
+    const dataDirectory = await resolveActiveDataDirectory(root);
     const shaped: string[] = [];
     for (const duplicate of duplicates) {
       let preMoveAtHead = false;
@@ -2028,11 +2045,11 @@ async function duplicateIdentityShapeSentence(
         if (!normalized.startsWith(base)) continue;
         const workspaceRelative = normalized.slice(base.length);
         const isPreMove =
-          workspaceRelative.startsWith(".quest/tasks/") ||
-          workspaceRelative.startsWith(".quest/drafts/");
+          workspaceRelative.startsWith(`${dataDirectory}/tasks/`) ||
+          workspaceRelative.startsWith(`${dataDirectory}/drafts/`);
         const isMoved =
-          workspaceRelative.startsWith(".quest/completed/") ||
-          workspaceRelative.startsWith(".quest/archive/");
+          workspaceRelative.startsWith(`${dataDirectory}/completed/`) ||
+          workspaceRelative.startsWith(`${dataDirectory}/archive/`);
         if (!isPreMove && !isMoved) continue;
         const atHead =
           (await git.readBlob(root, "HEAD", workspaceRelative)) !== null;
@@ -2234,7 +2251,16 @@ async function runQuestInvocation(
     if (options.legacyWriteGuard ?? LEGACY_WRITE_GUARD_ACTIVE) {
       let guardRoot: string | undefined;
       try {
-        guardRoot = await resolvedRoot();
+        // OTSK-601: answer from the current directory when it carries a data
+        // directory. Resolving the Git worktree costs three `git` processes,
+        // and paying that for EVERY invocation -- including an invalid one
+        // that fails before the command body -- regressed the process-per
+        // command suites. A command run from a subdirectory finds nothing
+        // here and falls back to the worktree root, which is exact.
+        if (taskStoreOverride() !== undefined) guardRoot = taskStoreOverride();
+        else if (await hasDataDirectory(process.cwd()))
+          guardRoot = process.cwd();
+        else guardRoot = await resolvedRoot();
       } catch {
         // No resolvable workspace: the command's own error names it.
       }
@@ -2795,12 +2821,14 @@ async function runQuestInvocation(
           {
             schemaVersion: 1,
             kind: "migration.backlog-preview",
-            data: await createBacklogImportService(
-              root,
-              source,
-              backlogDirectory,
-              await configuredTaskIdPrefix(),
-              backlogAllocation(),
+            data: await (
+              await createBacklogImportService(
+                root,
+                source,
+                backlogDirectory,
+                await configuredTaskIdPrefix(),
+                backlogAllocation(),
+              )
             ).preview(preservation),
           },
           modeFor(parsed),
@@ -2830,16 +2858,18 @@ async function runQuestInvocation(
           brokeStaleLock: boolean;
           lockPath: string | null;
         } = { brokeStaleLock: false, lockPath: null };
-        const applied = await createBacklogImportService(
-          root,
-          source,
-          backlogDirectory,
-          await configuredTaskIdPrefix(),
-          backlogAllocation((block) => {
-            if (!block.brokeStaleLock) return;
-            allocationNotice.brokeStaleLock = true;
-            allocationNotice.lockPath = block.lockPath;
-          }),
+        const applied = await (
+          await createBacklogImportService(
+            root,
+            source,
+            backlogDirectory,
+            await configuredTaskIdPrefix(),
+            backlogAllocation((block) => {
+              if (!block.brokeStaleLock) return;
+              allocationNotice.brokeStaleLock = true;
+              allocationNotice.lockPath = block.lockPath;
+            }),
+          )
         ).apply(digest, preservation);
         return withAllocationNotice(
           output(
@@ -2860,7 +2890,9 @@ async function runQuestInvocation(
           {
             schemaVersion: 1,
             kind: "migration.backlog-status",
-            data: await createBacklogImportService(root, "").status(digest),
+            data: await (await createBacklogImportService(root, "")).status(
+              digest,
+            ),
           },
           modeFor(parsed),
         );
@@ -2883,7 +2915,9 @@ async function runQuestInvocation(
           {
             schemaVersion: 1,
             kind: "migration.backlog-rolled-back",
-            data: await createBacklogImportService(root, "").rollback(digest),
+            data: await (await createBacklogImportService(root, "")).rollback(
+              digest,
+            ),
           },
           modeFor(parsed),
         );
@@ -3060,7 +3094,7 @@ async function runQuestInvocation(
               resolved: report.resolved,
               missing: report.missing,
             },
-            hint: "A task record may live in .quest/tasks, .quest/completed or .quest/archive/tasks and resolves by id or alias. If a commit moved a record, it must land both halves of the move -- `git add -A .quest/`.",
+            hint: "A task record may live in .opum/tasks/tasks, .opum/tasks/completed or .opum/tasks/archive/tasks and resolves by id or alias. If a commit moved a record, it must land both halves of the move -- `git add -A .opum/tasks/`.",
           },
         );
       }
@@ -3907,7 +3941,7 @@ async function runQuestInvocation(
         mode !== "json" && mutation.kind === "success" && mutation.relocatedTo
           ? {
               ...result,
-              stdout: `${result.stdout}${relocationStagingHint(data, mutation.relocatedTo, RELOCATION_LEAD[command] ?? command)}`,
+              stdout: `${result.stdout}${await relocationStagingHint(await resolvedRoot(), data, mutation.relocatedTo, RELOCATION_LEAD[command] ?? command)}`,
             }
           : result;
       return unresolved
@@ -3991,7 +4025,7 @@ async function runQuestInvocation(
         mutation.relocatedTo
         ? {
             ...result,
-            stdout: `${result.stdout}${relocationStagingHint(data, mutation.relocatedTo, RELOCATION_LEAD[command] ?? command)}`,
+            stdout: `${result.stdout}${await relocationStagingHint(await resolvedRoot(), data, mutation.relocatedTo, RELOCATION_LEAD[command] ?? command)}`,
           }
         : result;
     }
@@ -4106,7 +4140,7 @@ async function runQuestInvocation(
         mutation.relocatedTo
         ? {
             ...result,
-            stdout: `${result.stdout}${relocationStagingHint(data, mutation.relocatedTo, RELOCATION_LEAD[command] ?? command)}`,
+            stdout: `${result.stdout}${await relocationStagingHint(await resolvedRoot(), data, mutation.relocatedTo, RELOCATION_LEAD[command] ?? command)}`,
           }
         : result;
     }
@@ -4327,7 +4361,7 @@ async function runQuestInvocation(
             });
           if (error instanceof RefRecordsUnreadableError)
             return failure("drift", error.message, {
-              hint: "Nothing was written. Retry the read; if it keeps failing, the ref's .quest tree is damaged and the sha in the message is the tree to inspect.",
+              hint: "Nothing was written. Retry the read; if it keeps failing, the ref's data-directory tree is damaged and the sha in the message is the tree to inspect.",
               input: { ref: error.ref, sha: error.sha },
             });
           throw error;
@@ -5173,11 +5207,11 @@ async function runQuestInvocation(
       );
     if (error instanceof WorkspaceError && error.code === "already_initialized")
       return failure("validation", error.message, {
-        hint: "To change name or task-id-prefix on an existing workspace, use `quest init --reconfigure` -- do not delete .quest/ and re-run init, which discards every task record it is not tracked in git.",
+        hint: "To change name or task-id-prefix on an existing workspace, use `quest init --reconfigure` -- do not delete .opum/tasks/ and re-run init, which discards every task record it is not tracked in git.",
       });
     if (error instanceof WorkspaceError && error.code === "stray_content")
       return failure("validation", error.message, {
-        hint: "Use `quest init --reconfigure` to adopt this directory's existing task records under a new configuration, or remove .quest/ yourself if you are certain you want to discard them.",
+        hint: "Use `quest init --reconfigure` to adopt this directory's existing task records under a new configuration, or remove .opum/tasks/ yourself if you are certain you want to discard them.",
       });
     // Carries the itemized collision/unpreservable-record report; the
     // generic `kind === "conflict"` fallback below would keep only the
@@ -5241,7 +5275,7 @@ async function runQuestInvocation(
             value: error.value,
             allowed: error.allowed,
           },
-          hint: `Use one of: ${error.allowed.join(", ")}. A value differing only in case is accepted and stored in the configured spelling. The set is the [tasks] table in .quest/workspace.toml; \`quest manifest --json\` reports it as data.taskVocabulary.`,
+          hint: `Use one of: ${error.allowed.join(", ")}. A value differing only in case is accepted and stored in the configured spelling. The set is the [tasks] table in workspace.toml; \`quest manifest --json\` reports it as data.taskVocabulary.`,
         },
       );
     if (error instanceof RemovalValueNotFoundError)

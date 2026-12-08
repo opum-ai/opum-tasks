@@ -53,9 +53,9 @@ test("initialization writes only its declared authored path in a non-bare worktr
   try {
     const port = new LocalWorkspacePort();
     await initializeWorkspace(port, root);
-    expect(await readFile(join(root, ".quest/workspace.toml"), "utf8")).toBe(
-      `schemaVersion = 1\n${DEFAULT_TASKS_TOML}`,
-    );
+    expect(
+      await readFile(join(root, ".opum/tasks/workspace.toml"), "utf8"),
+    ).toBe(`schemaVersion = 1\n${DEFAULT_TASKS_TOML}`);
     await expect(initializeWorkspace(port, root)).rejects.toMatchObject({
       code: "already_initialized",
     });
@@ -99,11 +99,11 @@ test("current-worktree identity is deterministic from a nested directory", async
     expect((await resolveInitializedWorkspace(port, nested)).worktreePath).toBe(
       (await port.inspect(root)).worktreePath,
     );
-    expect(await readFile(join(root, ".quest/workspace.toml"), "utf8")).toBe(
-      `schemaVersion = 1\n${DEFAULT_TASKS_TOML}`,
-    );
+    expect(
+      await readFile(join(root, ".opum/tasks/workspace.toml"), "utf8"),
+    ).toBe(`schemaVersion = 1\n${DEFAULT_TASKS_TOML}`);
     await expect(
-      readFile(join(nested, ".quest/workspace.toml"), "utf8"),
+      readFile(join(nested, ".opum/tasks/workspace.toml"), "utf8"),
     ).rejects.toThrow();
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -117,7 +117,7 @@ test("workspace resolution rejects an uninitialized Git worktree without writing
       resolveInitializedWorkspace(new LocalWorkspacePort(), root),
     ).rejects.toMatchObject({ code: "not_initialized" });
     await expect(
-      readFile(join(root, ".quest/workspace.toml")),
+      readFile(join(root, ".opum/tasks/workspace.toml")),
     ).rejects.toThrow();
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -159,7 +159,8 @@ test("hostile components and symlink escapes are rejected before initialization 
   const root = await repository();
   const outside = await mkdtemp(join(tmpdir(), "quest-outside-"));
   try {
-    await symlink(outside, join(root, ".quest"));
+    await mkdir(join(root, ".opum"), { recursive: true });
+    await symlink(outside, join(root, ".opum/tasks"));
     await expect(
       initializeWorkspace(new LocalWorkspacePort(), root),
     ).rejects.toMatchObject({ code: "unsafe_path" });
@@ -180,7 +181,9 @@ test("declared name and taskIdPrefix round-trip through initialization and confi
       name: 'My "Special" Project',
       taskIdPrefix: "QCLI",
     });
-    expect(await readFile(join(root, ".quest/workspace.toml"), "utf8")).toBe(
+    expect(
+      await readFile(join(root, ".opum/tasks/workspace.toml"), "utf8"),
+    ).toBe(
       `schemaVersion = 1\nname = "My \\"Special\\" Project"\ntaskIdPrefix = "QCLI"\n${DEFAULT_TASKS_TOML}`,
     );
     expect(await resolveWorkspaceConfiguration(port, root)).toEqual({
@@ -203,7 +206,9 @@ test("agentSkillSource round-trips as an [agents] table without disturbing the f
       taskIdPrefix: "QCLI",
       agentSkillSource: "plugin",
     });
-    expect(await readFile(join(root, ".quest/workspace.toml"), "utf8")).toBe(
+    expect(
+      await readFile(join(root, ".opum/tasks/workspace.toml"), "utf8"),
+    ).toBe(
       `schemaVersion = 1\nname = "Quest"\ntaskIdPrefix = "QCLI"\n\n[agents]\nskill_source = "plugin"\n${DEFAULT_TASKS_TOML}`,
     );
     expect(await resolveWorkspaceConfiguration(port, root)).toEqual({
@@ -225,7 +230,7 @@ test("an [agents] table appearing after taskIdPrefix (or absent entirely) is sti
     await initializeWorkspace(port, root);
     // A skill_source-looking key OUTSIDE any [agents] table must never match.
     await writeFile(
-      join(root, ".quest/workspace.toml"),
+      join(root, ".opum/tasks/workspace.toml"),
       'schemaVersion = 1\nskill_source = "plugin"\n',
     );
     expect(await resolveWorkspaceConfiguration(port, root)).toEqual({
@@ -245,7 +250,9 @@ test('agents.skill_source = "none" round-trips as a first-class value, not an in
       taskIdPrefix: "QCLI",
       agentSkillSource: "none",
     });
-    expect(await readFile(join(root, ".quest/workspace.toml"), "utf8")).toBe(
+    expect(
+      await readFile(join(root, ".opum/tasks/workspace.toml"), "utf8"),
+    ).toBe(
       `schemaVersion = 1\nname = "Quest"\ntaskIdPrefix = "QCLI"\n\n[agents]\nskill_source = "none"\n${DEFAULT_TASKS_TOML}`,
     );
     expect(await resolveWorkspaceConfiguration(port, root)).toEqual({
@@ -266,7 +273,7 @@ test("an invalid agents.skill_source value fails loud rather than silently defau
     const port = new LocalWorkspacePort();
     await initializeWorkspace(port, root);
     await writeFile(
-      join(root, ".quest/workspace.toml"),
+      join(root, ".opum/tasks/workspace.toml"),
       'schemaVersion = 1\n\n[agents]\nskill_source = "bogus"\n',
     );
     await expect(
@@ -309,7 +316,10 @@ test("a workspace initialized before name/taskIdPrefix existed reads back with n
     await initializeWorkspace(port, root);
     // Init now writes the [tasks] table (QCLI-330), so the pre-field file
     // this test is about is written by hand, the way an older Quest left it.
-    await writeFile(join(root, ".quest/workspace.toml"), "schemaVersion = 1\n");
+    await writeFile(
+      join(root, ".opum/tasks/workspace.toml"),
+      "schemaVersion = 1\n",
+    );
     expect(await resolveWorkspaceConfiguration(port, root)).toEqual({
       schemaVersion: 1,
     });
@@ -323,8 +333,8 @@ test("reconfigureWorkspace changes a declared field without touching an existing
   try {
     const port = new LocalWorkspacePort();
     await initializeWorkspace(port, root, { name: "Old", taskIdPrefix: "OLD" });
-    const taskPath = join(root, ".quest", "tasks", "OLD-1.json");
-    await mkdir(join(root, ".quest", "tasks"), { recursive: true });
+    const taskPath = join(root, ".opum/tasks", "tasks", "OLD-1.json");
+    await mkdir(join(root, ".opum/tasks", "tasks"), { recursive: true });
     await writeFile(taskPath, '{"id":"OLD-1"}\n');
 
     await reconfigureWorkspace(port, root, { taskIdPrefix: "NEW" });
@@ -351,7 +361,7 @@ test("reconfigureWorkspace refuses when there is nothing to reconfigure", async 
       }),
     ).rejects.toMatchObject({ code: "not_initialized" });
     await expect(
-      readFile(join(root, ".quest/workspace.toml")),
+      readFile(join(root, ".opum/tasks/workspace.toml")),
     ).rejects.toThrow();
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -363,12 +373,12 @@ test("reconfigureWorkspace adopts a workspace whose config file alone went missi
   try {
     const port = new LocalWorkspacePort();
     await initializeWorkspace(port, root, { taskIdPrefix: "OLD" });
-    const taskPath = join(root, ".quest", "tasks", "OLD-1.json");
-    await mkdir(join(root, ".quest", "tasks"), { recursive: true });
+    const taskPath = join(root, ".opum/tasks", "tasks", "OLD-1.json");
+    await mkdir(join(root, ".opum/tasks", "tasks"), { recursive: true });
     await writeFile(taskPath, '{"id":"OLD-1"}\n');
     // Simulate the config file alone being removed -- not the whole
     // directory -- leaving real content behind with no workspace.toml.
-    await rm(join(root, ".quest", "workspace.toml"));
+    await rm(join(root, ".opum/tasks", "workspace.toml"));
 
     await reconfigureWorkspace(port, root, { taskIdPrefix: "NEW" });
 
@@ -388,10 +398,10 @@ test("initializeWorkspace refuses a directory holding task records but no worksp
   try {
     const port = new LocalWorkspacePort();
     await initializeWorkspace(port, root, { taskIdPrefix: "OLD" });
-    const taskPath = join(root, ".quest", "tasks", "OLD-1.json");
-    await mkdir(join(root, ".quest", "tasks"), { recursive: true });
+    const taskPath = join(root, ".opum/tasks", "tasks", "OLD-1.json");
+    await mkdir(join(root, ".opum/tasks", "tasks"), { recursive: true });
     await writeFile(taskPath, '{"id":"OLD-1"}\n');
-    await rm(join(root, ".quest", "workspace.toml"));
+    await rm(join(root, ".opum/tasks", "workspace.toml"));
 
     await expect(
       initializeWorkspace(port, root, { taskIdPrefix: "NEW" }),
@@ -401,7 +411,7 @@ test("initializeWorkspace refuses a directory holding task records but no worksp
     // still no config exists to claim otherwise.
     expect(await readFile(taskPath, "utf8")).toBe('{"id":"OLD-1"}\n');
     await expect(
-      readFile(join(root, ".quest/workspace.toml")),
+      readFile(join(root, ".opum/tasks/workspace.toml")),
     ).rejects.toThrow();
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -413,8 +423,8 @@ test("initializeWorkspace refuses a directory holding only question records but 
   try {
     const port = new LocalWorkspacePort();
     await initializeWorkspace(port, root, { taskIdPrefix: "OLD" });
-    const questionPath = join(root, ".quest", "questions", "Q-1.json");
-    await mkdir(join(root, ".quest", "questions"), { recursive: true });
+    const questionPath = join(root, ".opum/tasks", "questions", "Q-1.json");
+    await mkdir(join(root, ".opum/tasks", "questions"), { recursive: true });
     await writeFile(
       questionPath,
       `${JSON.stringify({
@@ -428,7 +438,7 @@ test("initializeWorkspace refuses a directory holding only question records but 
         status: "open",
       })}\n`,
     );
-    await rm(join(root, ".quest", "workspace.toml"));
+    await rm(join(root, ".opum/tasks", "workspace.toml"));
 
     await expect(
       initializeWorkspace(port, root, { taskIdPrefix: "NEW" }),
@@ -436,6 +446,39 @@ test("initializeWorkspace refuses a directory holding only question records but 
     expect(await readFile(questionPath, "utf8")).toContain('"Q-1"');
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("init creates the new layout on a fresh workspace but refuses a legacy-only one without manufacturing a `both` state (OTSK-601)", async () => {
+  const fresh = await repository();
+  const legacy = await repository();
+  try {
+    const port = new LocalWorkspacePort();
+    await initializeWorkspace(port, fresh);
+    expect(
+      await readFile(join(fresh, ".opum/tasks/workspace.toml"), "utf8"),
+    ).toContain("schemaVersion = 1");
+    await expect(
+      readFile(join(fresh, ".quest/workspace.toml")),
+    ).rejects.toThrow();
+
+    // A legacy-only workspace is already initialized; init must not add a
+    // new-layout config beside it (that would be the `both` state every write
+    // then refuses).
+    await mkdir(join(legacy, ".quest"), { recursive: true });
+    await writeFile(
+      join(legacy, ".quest", "workspace.toml"),
+      "schemaVersion = 1\n",
+    );
+    await expect(initializeWorkspace(port, legacy)).rejects.toMatchObject({
+      code: "already_initialized",
+    });
+    await expect(
+      readFile(join(legacy, ".opum/tasks/workspace.toml"), "utf8"),
+    ).rejects.toThrow();
+  } finally {
+    await rm(fresh, { recursive: true, force: true });
+    await rm(legacy, { recursive: true, force: true });
   }
 });
 

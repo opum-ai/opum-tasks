@@ -22,12 +22,12 @@ const overview = `# Quest overview
 
 Quest is a deterministic, envelope-based tracker CLI: task, draft, milestone and
 decision records, an explicit actor on every write, and machine-stable exit
-codes. Reach for it rather than a raw editor on \`.quest/\` whenever you create,
+codes. Reach for it rather than a raw editor on \`.opum/tasks/\` whenever you create,
 read, edit or complete tracker state, so writes stay attributed and consistent.
 
 ## Before you act
 
-1. Confirm the workspace is initialized: look for \`.quest/workspace.toml\`. If it
+1. Confirm the workspace is initialized: look for \`.opum/tasks/workspace.toml\`. If it
    is missing, see \`quest instructions workspace\`.
 2. Search before you create, and read before you change. \`quest search "<query>"\`
    and \`quest task view <id> --json\` cost far less than a duplicate record.
@@ -176,7 +176,7 @@ unmerged record, or a detached checkout sitting behind a branch that has since
 moved, no longer produces a silent duplicate id -- allocation takes the highest
 sequence number visible across every local ref, not only the one checked out.
 This only consults refs that already exist locally; it never fetches. A
-\`.quest\` directory with no Git repository behind it keeps allocating from the
+\`.opum/tasks\` directory with no Git repository behind it keeps allocating from the
 working tree alone, exactly as before.
 
 **This covers all four id families**: tasks (QCLI-279), and drafts, milestones
@@ -189,12 +189,12 @@ under the narrower rule, so an existing collision is not repaired by upgrading.
 The mechanism differs beneath the two, and the difference is deliberately
 invisible here: tasks and drafts are stored one record per file, so their ids
 are read from file names, while milestones and decisions share a single
-\`.quest/planning.json\` and are read out of its content. Both degrade the same
+\`.opum/tasks/planning.json\` and are read out of its content. Both degrade the same
 way -- an unreadable or unparseable document on some unrelated branch is
 skipped, and the remaining refs are still consulted.
 
 **Worktrees, the ledger and the lock (QCLI-495, DEC-179 part 1).** Refs alone cannot see
-another worktree's uncommitted record, so each create also reads the \`.quest\` of every
+another worktree's uncommitted record, so each create also reads the \`.opum/tasks\` of every
 worktree of the repository (\`git worktree list\`), uncommitted records included, and a
 reservation ledger at \`<git-common-dir>/quest/reserved-ids\`. The id is the highest of the
 three sources plus one, taken under an exclusive lock at
@@ -237,7 +237,7 @@ deleting the other.
 ## Type and priority come from the workspace's vocabulary
 
 A workspace can declare the values \`--type\` and \`--priority\` accept, in the
-\`[tasks]\` table of \`.quest/workspace.toml\`. \`quest init\` writes the canonical
+\`[tasks]\` table of \`.opum/tasks/workspace.toml\`. \`quest init\` writes the canonical
 default: types \`feature\`, \`bug\`, \`chore\`, \`docs\`, \`enhancement\`, \`spike\`, and
 priorities \`low\`, \`medium\`, \`high\`, \`critical\`. \`task create\`, \`task edit\` and
 \`task edit-batch\` refuse any other value with exit 6. A value that differs only
@@ -393,23 +393,24 @@ and superseded decisions.)
 
 ## The commit that carries a completion
 
-\`quest task complete\` relocates the record -- \`.quest/tasks/\` to
-\`.quest/completed/\` -- and nothing stages that rename, so a commit delivering
-a completion must carry both the removal of the old path and the addition of
-the new one. Stage it with a scoped add -- \`git add -A .quest/\` -- or with
-the record's own two paths,
-\`git add .quest/tasks/<id>.json .quest/completed/<id>.json\` -- and never a
-repo-wide \`git add -A\`: that also stages any unrelated tracked file merely
-missing from the working tree, so an accidental deletion rides your commit and
-the tree reads clean afterwards (\`git status\` and \`git diff HEAD\` both
-empty). Read \`git diff --cached --name-status\` before committing; a
+\`quest task complete\` relocates the record -- \`.opum/tasks/tasks/\` to
+\`.opum/tasks/completed/\` -- and nothing stages that rename, so a commit
+delivering a completion must carry both the removal of the old path and the
+addition of the new one. Stage it with a scoped add --
+\`git add -A .opum/tasks/\` -- or with the record's own two paths,
+\`git add .opum/tasks/tasks/<id>.json .opum/tasks/completed/<id>.json\` -- and
+never a repo-wide \`git add -A\`: that also stages any unrelated tracked file
+merely missing from the working tree, so an accidental deletion rides your
+commit and the tree reads clean afterwards (\`git status\` and \`git diff HEAD\`
+both empty). Read \`git diff --cached --name-status\` before committing; a
 completion commit should name exactly those two paths. Staging one side alone
-is not enough either: \`git add -u .quest/\` stages the removal but leaves the
-new record untracked. \`task close\`, \`task archive\` and \`task demote\`
+is not enough either: \`git add -u .opum/tasks/\` stages the removal but leaves
+the new record untracked. \`task close\`, \`task archive\` and \`task demote\`
 relocate records too and stage by the same recipe -- but not always to
-\`.quest/completed/\`, so a commit carrying one of those names different paths:
-close joins complete in \`.quest/completed/\`, archive moves the record to
-\`.quest/archive/tasks/\`, and demote returns it to \`.quest/tasks/\` (QCLI-412).
+\`.opum/tasks/completed/\`, so a commit carrying one of those names different
+paths: close joins complete in \`.opum/tasks/completed/\`, archive moves the
+record to \`.opum/tasks/archive/tasks/\`, and demote returns it to
+\`.opum/tasks/tasks/\` (QCLI-412).
 A demotion of a record already stored at \`tasks\` is a status write with no
 rename behind it, so there is nothing to stage and no hint is printed. Each of
 the four commands prints the path it actually used. This is not hypothetical
@@ -474,7 +475,7 @@ real terminal with no flags it prompts for a project name, a task-id prefix, and
 whether to write the managed instructions block. Pass \`--json\` or any flag to
 skip the prompts and take scriptable defaults.
 
-The result is \`.quest/workspace.toml\` plus the record directories. If a command
+The result is \`.opum/tasks/workspace.toml\` plus the record directories. If a command
 reports that the workspace is missing, run \`quest init\` rather than creating the
 files by hand.
 
