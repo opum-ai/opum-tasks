@@ -19,6 +19,16 @@ each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ### Changed
 
+- **The wrapper's lifeline: the native process dies when the wrapper does, on
+  darwin and linux** (OTSK-571, DEC-282 (a2) item 2, (a20), (a21)). The wrapper
+  keeps a pipe whose other end is the native's fd 3; when the wrapper dies by
+  any signal, SIGKILL included, the native stops and kills its descendants
+  (a detached child too) and itself. This covers a SIGKILL of the wrapper and a
+  caller's group-wide SIGKILL that reaches only the wrapper. **Residual on
+  win32:** the lifeline is not armed (no process groups, no killpg), so a
+  native process can outlive a wrapper that is killed. The win32 half is
+  OTSK-603.
+
 - **`browser` is reachable only through the `quest` alias** (DEC-317 Q8-ii).
   Without the alias, `opum-tasks browser` is refused exactly as an unknown
   command, and `browser` is absent from the help and the manifest. The alias
