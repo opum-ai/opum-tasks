@@ -142,6 +142,7 @@ import {
   taskStoreOverride,
 } from "./composition.ts";
 import { initGate, nonInteractiveInitNotice } from "./init-gate.ts";
+import { armLifeline } from "./lifeline.ts";
 import { migrationSmokeResult } from "./migration-smoke.ts";
 import { renderHumanPayload, renderTabSeparatedRows } from "./render.ts";
 
@@ -5453,6 +5454,7 @@ async function runQuestInvocation(
 }
 
 if (import.meta.main) {
+  armLifeline();
   const result = await runQuest(
     process.argv.slice(2),
     Boolean(process.stdout.isTTY),
