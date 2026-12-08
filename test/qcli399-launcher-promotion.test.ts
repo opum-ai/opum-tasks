@@ -322,7 +322,9 @@ test("order: bundle gate, pair receipt, plan, step 6, then the dry-run exit, rec
     "Dry run only. Re-run with --promote",
     'flag: "wx"',
     "await promote({",
-    "await verifyFinalLauncher({",
+    // OTSK-594: the module is verified inside the alias's gate, before
+    // promote; step 7 proper is the read after it.
+    "// Step 7: latest reads X (above)",
   ].map(at);
   expect([...sequence].sort((a, b) => a - b)).toEqual(sequence);
 });
@@ -330,11 +332,13 @@ test("order: bundle gate, pair receipt, plan, step 6, then the dry-run exit, rec
 test("order: the launcher publish re-runs step 6 inside itself, after the platform tags move", () => {
   const publisher = mainSource.slice(
     mainSource.indexOf("const publishLauncher = () =>"),
-    mainSource.indexOf("await promote({"),
+    mainSource.indexOf("const publishAlias = () =>"),
   );
   expect(publisher).toContain("recheck: () =>");
   expect(publisher).toContain("checkServedLauncher({");
-  expect(publisher).toContain("launcherPublishArgs(tarball");
+  // Both publishers share the one publish onto latest.
+  expect(publisher).toContain("publish: publishToLatest");
+  expect(mainSource).toContain("launcherPublishArgs(tarball");
 });
 
 test("order: --rollback needs no bundle and never reaches the launcher publish", () => {

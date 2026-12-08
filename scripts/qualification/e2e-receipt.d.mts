@@ -64,6 +64,8 @@ export function evaluateReceipt(
     tarballs: Record<string, string>;
     launcherVersion: string;
     finalTarball: { filename: string; sha256: string };
+    /** OTSK-594: the bundle's final X alias, checked against aliasSubstitution. */
+    aliasFinalTarball: { filename: string; sha256: string };
   },
 ): ReceiptVerdict;
 

@@ -230,7 +230,15 @@ export function bundleLauncher(bundle, version) {
  */
 export function evaluateReceipt(
   doc,
-  { version, commit, releaseRunId, tarballs, launcherVersion, finalTarball },
+  {
+    version,
+    commit,
+    releaseRunId,
+    tarballs,
+    launcherVersion,
+    finalTarball,
+    aliasFinalTarball,
+  },
 ) {
   if (!doc || typeof doc !== "object" || Array.isArray(doc))
     return {
@@ -298,6 +306,11 @@ export function evaluateReceipt(
 
   problems.push(
     ...evaluateLauncher(doc, { version, launcherVersion, finalTarball }),
+    ...evaluateSubstitution(doc, {
+      key: "aliasSubstitution",
+      finalTarball: aliasFinalTarball,
+      what: `the ${version} alias`,
+    }),
   );
 
   const verdict = evaluateVerdict(doc);
@@ -329,14 +342,34 @@ function evaluateLauncher(doc, { version, launcherVersion, finalTarball }) {
     problems.push(
       `receipt qualified launcher ${doc.launcherVersion}, the bundle stages ${launcherVersion}`,
     );
-  const substitution = doc.launcherSubstitution;
+  problems.push(
+    ...evaluateSubstitution(doc, {
+      key: "launcherSubstitution",
+      finalTarball,
+      what: `the ${version} launcher`,
+    }),
+  );
+  return problems;
+}
+
+/**
+ * The substitution block one package role carries (OTSK-594, DEC-317 (a1)
+ * clause 1: the alias is held to clause 5's version-string-only check exactly
+ * as the launcher is). `launcherSubstitution` and `aliasSubstitution` have the
+ * same shape -- verdict, finalTarball {filename, sha256}, method, mismatches --
+ * and one set of rules. The override waives the verdict field only; it does
+ * not waive these.
+ */
+function evaluateSubstitution(doc, { key, finalTarball, what }) {
+  const problems = [];
+  const substitution = doc[key];
   if (
     !substitution ||
     typeof substitution !== "object" ||
     Array.isArray(substitution)
   ) {
     problems.push(
-      `receipt has no launcherSubstitution, so nothing re-derived that the ${version} launcher is the qualified rc with only its version changed`,
+      `receipt has no ${key}, so nothing re-derived that ${what} is the qualified rc with only its version changed`,
     );
     return problems;
   }
@@ -346,23 +379,23 @@ function evaluateLauncher(doc, { version, launcherVersion, finalTarball }) {
     substitution.mismatches.length
   )
     problems.push(
-      `launcherSubstitution.verdict is "MATCH" but lists ${substitution.mismatches.length} mismatch(es); a MATCH has none`,
+      `${key}.verdict is "MATCH" but lists ${substitution.mismatches.length} mismatch(es); a MATCH has none`,
     );
   if (substitution.verdict !== "MATCH")
     problems.push(
-      `launcherSubstitution.verdict is ${JSON.stringify(substitution.verdict)}, not "MATCH"${Array.isArray(substitution.mismatches) && substitution.mismatches.length ? `: ${substitution.mismatches.map((entry) => JSON.stringify(entry)).join("; ")}` : ""}`,
+      `${key}.verdict is ${JSON.stringify(substitution.verdict)}, not "MATCH"${Array.isArray(substitution.mismatches) && substitution.mismatches.length ? `: ${substitution.mismatches.map((entry) => JSON.stringify(entry)).join("; ")}` : ""}`,
     );
   const recordedFinal = substitution.finalTarball;
   if (recordedFinal?.filename !== finalTarball?.filename)
     problems.push(
-      `launcherSubstitution.finalTarball.filename is ${JSON.stringify(recordedFinal?.filename)}, the bundle's is ${JSON.stringify(finalTarball?.filename)}`,
+      `${key}.finalTarball.filename is ${JSON.stringify(recordedFinal?.filename)}, the bundle's is ${JSON.stringify(finalTarball?.filename)}`,
     );
   if (
     !SHA256_HEX.test(String(recordedFinal?.sha256 ?? "")) ||
     recordedFinal.sha256 !== finalTarball?.sha256
   )
     problems.push(
-      `launcherSubstitution.finalTarball.sha256 is ${JSON.stringify(recordedFinal?.sha256)}, the bundle's ${finalTarball?.filename} is ${finalTarball?.sha256}`,
+      `${key}.finalTarball.sha256 is ${JSON.stringify(recordedFinal?.sha256)}, the bundle's ${finalTarball?.filename} is ${finalTarball?.sha256}`,
     );
   return problems;
 }
@@ -526,6 +559,7 @@ export async function requireQualification({
     tarballs: bundle.tarballs,
     launcherVersion: launcher.stagedVersion,
     finalTarball: launcher.final,
+    aliasFinalTarball: launcher.alias.final,
   });
   problems.push(...verdict.problems);
   return {

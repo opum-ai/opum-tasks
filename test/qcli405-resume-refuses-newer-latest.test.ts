@@ -29,6 +29,9 @@ import {
  */
 
 const LAUNCHER = "@opum-ai/tasks";
+// OTSK-594: the quest alias stages at the launcher's rc, like the launcher.
+const ALIAS = "@opum-ai/quest";
+const stagedAtRc = (name: string) => name === LAUNCHER || name === ALIAS;
 
 const VERSION = "9.9.9";
 const NEWER = "9.9.10";
@@ -40,7 +43,7 @@ const NON_PLAIN = "9.9.9-rc.1";
 const registry =
   (version: string, latest: string | ((name: string) => string)) =>
   async (name: string) => ({
-    "release-candidate": name === LAUNCHER ? `${version}-rc.1` : version,
+    "release-candidate": stagedAtRc(name) ? `${version}-rc.1` : version,
     latest: typeof latest === "function" ? latest(name) : latest,
   });
 
@@ -193,7 +196,7 @@ test("a fresh run whose current latest is not a plain release names the registry
  * F1 finding): deterministic rows both sides run through their own
  * planPromotion, so the two verdict columns diff row for row at both final
  * heads (QCLI-405 AC4). Ordinals index this side's own RELEASE_PACKAGES; the
- * LAST ordinal is the launcher.
+ * launcher is its own ordinal (the alias follows it).
  */
 const GRID = {
   version: "5.6.7",
@@ -211,7 +214,8 @@ const GRID = {
     uniform: () => true,
     platform0: (ordinal: number) => ordinal === 0,
     platform2: (ordinal: number) => ordinal === 2,
-    launcher: (ordinal: number) => ordinal === RELEASE_PACKAGES.length - 1,
+    launcher: (ordinal: number) =>
+      ordinal === RELEASE_PACKAGES.indexOf(LAUNCHER),
     first4: (ordinal: number) => ordinal < 4,
   },
 } as const;
@@ -227,8 +231,9 @@ const gridPlan = (
     readTags: async (name: string) => {
       const ordinal = RELEASE_PACKAGES.indexOf(name);
       return {
-        "release-candidate":
-          name === LAUNCHER ? GRID.launcherVersion : GRID.version,
+        "release-candidate": stagedAtRc(name)
+          ? GRID.launcherVersion
+          : GRID.version,
         latest: GRID.shapes[shape](ordinal)
           ? GRID.relations[relation]
           : GRID.relations.older,

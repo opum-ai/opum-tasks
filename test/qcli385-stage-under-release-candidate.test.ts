@@ -94,11 +94,14 @@ test("every npm publish in release.yml stages under release-candidate", async ()
 
 // QCLI-399: the launcher is staged at its rc, the platforms at X.
 const staged = (latest: string) => async (name: string) => ({
-  "release-candidate": name === "@opum-ai/tasks" ? LAUNCHER_VERSION : VERSION,
+  "release-candidate":
+    name === "@opum-ai/tasks" || name === "@opum-ai/quest"
+      ? LAUNCHER_VERSION
+      : VERSION,
   latest,
 });
 
-test("planPromotion records every prior latest when all seven are staged", async () => {
+test("planPromotion records every prior latest when all eight are staged", async () => {
   const plan = await planPromotion({
     version: VERSION,
     launcherVersion: LAUNCHER_VERSION,
@@ -113,7 +116,11 @@ test("planPromotion records every prior latest when all seven are staged", async
   expect(
     plan.record.packages.every((entry) => entry.priorLatest === PRIOR),
   ).toBe(true);
-  expect(RELEASE_PACKAGES.at(-1)).toBe("@opum-ai/tasks");
+  // OTSK-594: the alias is last, after the module it pins.
+  expect(RELEASE_PACKAGES.slice(-2)).toEqual([
+    "@opum-ai/tasks",
+    "@opum-ai/quest",
+  ]);
   expect(validateRecord(plan.record, { version: VERSION }).ok).toBe(true);
 });
 
@@ -187,19 +194,32 @@ function fakeRegistry(failOn?: string) {
     tags.set("@opum-ai/tasks", VERSION);
     return "published";
   };
-  return { tags, writes, setTag, publishLauncher };
+  // OTSK-594: the alias likewise, after a module gate that passes here.
+  const publishAlias = async () => {
+    if (failOn === "@opum-ai/quest") throw new Error("E403 on alias publish");
+    writes.push(`publish @opum-ai/quest@${VERSION} --tag latest`);
+    tags.set("@opum-ai/quest", VERSION);
+    return "published";
+  };
+  const gateModule = async () => ({ ok: true });
+  return { tags, writes, setTag, publishLauncher, publishAlias, gateModule };
 }
 
-test("promote moves latest on all seven: platforms by dist-tag, then the launcher by a publish of X", async () => {
+test("promote moves latest on all eight: platforms by dist-tag, then the launcher and the alias by a publish of X", async () => {
   const registry = fakeRegistry();
   const outcome = await promote({
     record,
     setTag: registry.setTag,
     publishLauncher: registry.publishLauncher,
+    publishAlias: registry.publishAlias,
+    gateModule: registry.gateModule,
   });
   expect(outcome.ok).toBe(true);
-  expect(registry.writes.at(-1)).toBe(
+  expect(registry.writes.at(-2)).toBe(
     `publish @opum-ai/tasks@${VERSION} --tag latest`,
+  );
+  expect(registry.writes.at(-1)).toBe(
+    `publish @opum-ai/quest@${VERSION} --tag latest`,
   );
   expect(registry.writes).not.toContain(`@opum-ai/tasks=${VERSION}`);
   expect(registry.writes).toHaveLength(RELEASE_PACKAGES.length);
@@ -235,7 +255,11 @@ test("QCLI-399: a failed launcher publish restores every latest, the launcher's 
   expect(outcome.ok).toBe(false);
   if (outcome.ok) return;
   expect(outcome.failed).toBe("@opum-ai/tasks");
-  expect(outcome.moved).toHaveLength(RELEASE_PACKAGES.length - 1);
+  // The platforms moved; the launcher failed; the alias was never reached.
+  expect(outcome.moved).toHaveLength(RELEASE_PACKAGES.length - 2);
+  expect(
+    registry.writes.some((write) => write.includes("@opum-ai/quest")),
+  ).toBe(false);
   expect(outcome.restored.ok).toBe(true);
   expect([...registry.tags.values()].every((value) => value === PRIOR)).toBe(
     true,

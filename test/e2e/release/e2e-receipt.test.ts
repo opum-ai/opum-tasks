@@ -114,6 +114,13 @@ function receipt(overrides: Record<string, unknown> = {}) {
       method: "entry-by-entry after substituting 9.9.9-rc.2 with 9.9.9",
       mismatches: [],
     },
+    // OTSK-594: same shape, same rules, for the alias.
+    aliasSubstitution: {
+      verdict: "MATCH",
+      finalTarball: { filename: ALIAS_FINAL, sha256: aliasFinalDigest },
+      method: "entry-by-entry after substituting 9.9.9-rc.2 with 9.9.9",
+      mismatches: [],
+    },
     verdict: "QUALIFIED",
     counts: { pass: 463, fail: 0, blocked: 1 },
     ...overrides,
@@ -238,6 +245,7 @@ test("a malformed document is refused, not thrown", () => {
         tarballs: digests,
         launcherVersion: LAUNCHER_VERSION,
         finalTarball: { filename: FINAL, sha256: finalDigest },
+        aliasFinalTarball: { filename: ALIAS_FINAL, sha256: aliasFinalDigest },
       }).ok,
     ).toBe(false);
 });
@@ -504,6 +512,88 @@ test("QCLI-399: each launcher binding refuses on its own", async () => {
     });
     expect(result.problems[0]).toContain(expected);
   }
+});
+
+test("OTSK-594: each alias binding refuses on its own", async () => {
+  const substitution = receipt().aliasSubstitution;
+  const cases: Array<[string, Record<string, unknown>, string]> = [
+    [
+      "no substitution",
+      { aliasSubstitution: undefined },
+      "no aliasSubstitution",
+    ],
+    ["not an object", { aliasSubstitution: [] }, "no aliasSubstitution"],
+    [
+      "MISMATCH",
+      {
+        aliasSubstitution: {
+          ...substitution,
+          verdict: "MISMATCH",
+          mismatches: ["package/README.md"],
+        },
+      },
+      'aliasSubstitution.verdict is "MISMATCH", not "MATCH": "package/README.md"',
+    ],
+    [
+      "MATCH that lists a mismatch",
+      { aliasSubstitution: { ...substitution, mismatches: ["x"] } },
+      'aliasSubstitution.verdict is "MATCH" but lists 1 mismatch(es)',
+    ],
+    [
+      "final filename",
+      {
+        aliasSubstitution: {
+          ...substitution,
+          finalTarball: { ...substitution.finalTarball, filename: "x.tgz" },
+        },
+      },
+      "aliasSubstitution.finalTarball.filename",
+    ],
+    [
+      "final digest",
+      {
+        aliasSubstitution: {
+          ...substitution,
+          finalTarball: {
+            ...substitution.finalTarball,
+            sha256: "0".repeat(64),
+          },
+        },
+      },
+      "aliasSubstitution.finalTarball.sha256",
+    ],
+    [
+      "the launcher's block offered for the alias",
+      { aliasSubstitution: receipt().launcherSubstitution },
+      "aliasSubstitution.finalTarball.filename",
+    ],
+  ];
+  for (const [label, overrides, expected] of cases) {
+    const result = await gate(receipt(overrides));
+    expect({ label, ok: result.ok }).toEqual({ label, ok: false });
+    expect(result.problems.some((p) => p.includes(expected))).toBe(true);
+    // Only the alias block is wrong: no launcher problem may be reported.
+    expect(
+      result.problems.some((p) => p.includes("launcherSubstitution")),
+    ).toBe(false);
+  }
+});
+
+test("OTSK-594: an override waives the verdict, never the alias substitution", async () => {
+  const override = { by: "a", reason: "b", task: "c", adr: "d" };
+  const result = await gate(
+    receipt({
+      verdict: "NOT QUALIFIED",
+      override,
+      aliasSubstitution: {
+        ...receipt().aliasSubstitution,
+        verdict: "MISMATCH",
+      },
+    }),
+  );
+  expect(result.ok).toBe(false);
+  expect(result.problems).toHaveLength(1);
+  expect(result.problems[0]).toContain("aliasSubstitution.verdict");
 });
 
 test("QCLI-399: an override waives the verdict, never the launcher substitution", async () => {
