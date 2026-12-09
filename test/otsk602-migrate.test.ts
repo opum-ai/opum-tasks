@@ -17,6 +17,8 @@ import { join, posix } from "node:path";
 import {
   applyQuestAgentInstructions,
   checkQuestAgentInstructions,
+  questSkillContent,
+  questSkillDoc,
   questSkillMarker,
 } from "../src/application/agents/agent-instructions.ts";
 import {
@@ -420,6 +422,17 @@ test("DEC-329 (a1): a marker-less file at a pre-rename skill path is the user's 
   );
   expect(plain.exitCode).toBe(0);
   expect(plain.stdout).not.toContain("Leftover:");
+});
+
+test("DEC-329 (a1): the marker is pinned to the provenance line both generator variants write", () => {
+  // Pinned as a literal, not through the constant the fixtures use: rewording
+  // the provenance sentence in agent-instructions.ts must redden here rather
+  // than leave every test green while migrate silently stops reporting every
+  // historical leftover (OTSK-612).
+  const HISTORICAL = "This skill is a pointer, not a manual";
+  expect(questSkillMarker).toBe(HISTORICAL);
+  expect(questSkillContent).toContain(HISTORICAL);
+  expect(questSkillDoc("plugin")).toContain(HISTORICAL);
 });
 
 test("with no legacy skill path, migrate reports no leftover and prints no line, in either mode", async () => {
