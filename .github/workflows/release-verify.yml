@@ -149,12 +149,14 @@ jobs:
           fi
 
       - name: Assert the dispatch names the staged launcher
+        env:
+          LAUNCHER_RC: ${{ inputs.launcher_rc }}
         run: |
           set -euo pipefail
           version=$(node -p "require('./package.json').version")
           launcher=$(node -p "require('./staging-context.json').launcherVersion")
-          [ "$launcher" = "${version}-rc.${{ inputs.launcher_rc }}" ] || {
-            echo "::error::launcher_rc ${{ inputs.launcher_rc }} does not name the staged launcher ${launcher}; refusing"
+          [ "$launcher" = "${version}-rc.${LAUNCHER_RC}" ] || {
+            echo "::error::launcher_rc ${LAUNCHER_RC} does not name the staged launcher ${launcher}; refusing"
             exit 2
           }
 
