@@ -30,6 +30,10 @@ each is dated by its own tag. No date here is inferred (QCLI-398).
   prints, and never deletes, a leftover pre-rename skill file (DEC-317 (a3)):
   the line names the file and the one manual remedy — regenerate the skill,
   then delete `.claude/skills/quest/` or `.agents/skills/quest/` by hand.
+  A file at one of those paths is reported only when it carries the marker
+  every generated Quest skill has always written, so a hand-written skill at
+  the same path is the user's own and is not reported (DEC-329 (a1), the same
+  predicate lore's migrate applies).
   Every command that writes tracker state still refuses a legacy-only
   workspace with exit 6 `drift`; `migrate` is the one command that runs on
   one.
