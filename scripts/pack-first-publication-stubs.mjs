@@ -28,7 +28,7 @@
 
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import {
   copyFile,
   mkdir,
@@ -80,8 +80,12 @@ function shellWord(value) {
     : `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-function commandLine(executable, args) {
-  return [executable, ...args.map(shellWord)].join(" ");
+/**
+ * Renders one npm command for the operator to read. This is a PRINTER, not a
+ * spawn: the only npm process this script starts is the `npm pack` in pack().
+ */
+function npmCommand(args) {
+  return ["npm", ...args.map(shellWord)].join(" ");
 }
 
 export function publishArgs(tarball) {
@@ -147,17 +151,13 @@ export async function readStub(directory, { stubRoot = stubsRoot } = {}) {
  * the file list it was checked against.
  */
 export async function pack(stub, destination) {
+  // `npm pack` of the working directory, with no positional: every word after
+  // the subcommand is a flag, so this can never name a package spec that
+  // fetches from the registry (QCLI-400's audit).
   const { stdout } = await execFile(
     "npm",
-    [
-      "pack",
-      stub.path,
-      "--pack-destination",
-      destination,
-      "--ignore-scripts",
-      "--json",
-    ],
-    { cwd: root, maxBuffer: 8 * 1024 * 1024 },
+    ["pack", "--pack-destination", destination, "--ignore-scripts", "--json"],
+    { cwd: stub.path, maxBuffer: 8 * 1024 * 1024 },
   );
   const parsed = JSON.parse(stdout);
   if (parsed?.error)
@@ -267,13 +267,15 @@ async function main() {
     // Copy each verified tarball to its destination before printing it.
     for (const entry of packed) await copyFile(entry.source, entry.tarball);
 
-    const npmVersion = (
-      await execFile("npm", ["--version"], { cwd: root })
-    ).stdout.trim();
+    // No npm spawn for the version: `npm run` already exports it, and a bare
+    // `npm --version` would be the one npm call in scripts/ that is neither
+    // pinned nor provably local.
+    const npmVersion =
+      process.env.npm_config_user_agent?.match(/npm\/(\S+)/)?.[1];
     process.stdout.write(
       [
         `Packed ${packed.length} reservation stubs; two runs agree on every sha512.`,
-        `Measured with node ${process.version} and npm ${npmVersion}.`,
+        `Measured with node ${process.version}${npmVersion ? ` and npm ${npmVersion}` : ""}.`,
         "",
         ...packed.map(
           (entry) =>
@@ -283,15 +285,13 @@ async function main() {
         "# Operator commands. Every publish is tier 3: run them first-party.",
         "# The six platform lines are pending opum-doc confirmation of DEC-325 scope.",
         "",
-        ...packed.map((entry) =>
-          commandLine("npm", publishArgs(entry.tarball)),
-        ),
+        ...packed.map((entry) => npmCommand(publishArgs(entry.tarball))),
         "",
         "# After each publish, compare the integrity npm prints with the hash above",
         "# before running the next one. Then deprecate every reserved version.",
         "",
         ...packed.map((entry) =>
-          commandLine("npm", deprecateArgs(entry.name, entry.notice)),
+          npmCommand(deprecateArgs(entry.name, entry.notice)),
         ),
         "",
         "# Verify anonymously: every name must read latest 0.0.0, and the",
@@ -301,7 +301,7 @@ async function main() {
             `curl -fsS 'https://registry.npmjs.org/-/package/${entry.name.replace("/", "%2f")}/dist-tags'`,
         ),
         ...packed.map((entry) =>
-          commandLine("npm", [
+          npmCommand([
             "view",
             `${entry.name}@${entry.version}`,
             "dist.integrity",
@@ -321,5 +321,11 @@ async function main() {
   }
 }
 
-const entry = process.argv[1] ? resolve(process.argv[1]) : null;
-if (entry === fileURLToPath(import.meta.url)) process.exitCode = await main();
+// The guard compares REAL paths: invoked through a symlink, `resolve` would
+// keep the link in argv[1] while import.meta.url is the realpath, and the
+// script would exit 0 having done nothing (QCLI-404).
+if (
+  process.argv[1] &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+)
+  process.exitCode = await main();
