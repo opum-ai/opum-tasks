@@ -39,14 +39,14 @@ and no credential leaves the operator's own session.
 - Node and npm. The hashes below were measured with **node v24.22.2 and npm
   12.2.1**; the pack script checks reproducibility itself.
 
-## Scope: one confirmed name, six pending
+## Scope: all seven names confirmed
 
-DEC-325 names the root launcher. The six platform names are mechanically
-required by the same refusal — `RELEASE_PACKAGES` in `scripts/promote-release.mjs`
-covers all seven new names and requires a plain prior on each — but DEC-325 does
-not name them. Their publish and deprecate lines are marked **pending opum-doc
-confirmation (DEC-325 scope)**. Do not run those six until that confirmation is
-relayed.
+DEC-325 names the root launcher, and its amendment **(a2)** extends the
+reservation to every name in the module's release set that has no plain
+`latest`: the launcher and its six platform packages, 7 names for Tasks and 7
+for Context, 14 in all. That is exactly the set `RELEASE_PACKAGES` in
+`scripts/promote-release.mjs` requires a plain prior for, so all seven publish
+and deprecate lines below are confirmed by DEC-325 (a2).
 
 ## Steps
 
@@ -69,15 +69,15 @@ tarball's path, its `sha512` integrity and the exact commands below.
 
 Each tarball must match the recorded hash before anything is published:
 
-| package | sha512 integrity | state |
-| --- | --- | --- |
-| `@opum-ai/tasks-darwin-arm64` | `sha512-7bkENC5ZNehRGySIrzDlDM+VvPkWygz+jvtaMBGUGguK4M+uMb+HAALiy6AZuBovg7AswUMmpKNrzzISnJ7bPw==` | pending opum-doc confirmation (DEC-325 scope) |
-| `@opum-ai/tasks-darwin-x64` | `sha512-0j5C3E31bYsgoDA+Z4s5+VCtiBGGbrGJwOswd6aZbDVfxPY1w64Cw+FS5ojUU7t8WHfau2gDsl3OD0PgYAlYUA==` | pending opum-doc confirmation (DEC-325 scope) |
-| `@opum-ai/tasks-linux-arm64` | `sha512-2wX6scVaRMrFsJSuysWhKVSK4tFl7cdM6pNTVwEe2/OJAwpMr4ejwO6T7dX7nraBP8xZV/Zzy4SbcUm/R+4JgA==` | pending opum-doc confirmation (DEC-325 scope) |
-| `@opum-ai/tasks-linux-x64` | `sha512-Ja2bgYeJQQx7zImg7VKWMwL9J3q58apk/wZOj4Pr8yy5dySyS2D8BEeDJluJi4VtgidydXm50CA/clmGJzJDlw==` | pending opum-doc confirmation (DEC-325 scope) |
-| `@opum-ai/tasks-win32-arm64` | `sha512-tMxpH6ah1iv56RliS9VDMTLl0bxQudbiSFjJCwl7st5NuJoxcBt0ejdDKbF5BAdelQSjhokmnjfIuz49T8wEOQ==` | pending opum-doc confirmation (DEC-325 scope) |
-| `@opum-ai/tasks-win32-x64` | `sha512-IPk5YGUqm1tn/R5TAjEOBJnPeA3Pzq7MYq4HEebCzfklV0QxHWg1TO4xgAB8HXg+2REqITBSibJUMZPKoZmNXw==` | pending opum-doc confirmation (DEC-325 scope) |
-| `@opum-ai/tasks` | `sha512-3di+IiUb1r0im9Va+ozKmTl4CB09muNTpOy/0V2nJKRjQhVnt46Dfo6Z6tWrYtdz60AK2fq777ToTr2EbudKmQ==` | confirmed by DEC-325 |
+| package | sha512 integrity |
+| --- | --- |
+| `@opum-ai/tasks-darwin-arm64` | `sha512-7bkENC5ZNehRGySIrzDlDM+VvPkWygz+jvtaMBGUGguK4M+uMb+HAALiy6AZuBovg7AswUMmpKNrzzISnJ7bPw==` |
+| `@opum-ai/tasks-darwin-x64` | `sha512-0j5C3E31bYsgoDA+Z4s5+VCtiBGGbrGJwOswd6aZbDVfxPY1w64Cw+FS5ojUU7t8WHfau2gDsl3OD0PgYAlYUA==` |
+| `@opum-ai/tasks-linux-arm64` | `sha512-2wX6scVaRMrFsJSuysWhKVSK4tFl7cdM6pNTVwEe2/OJAwpMr4ejwO6T7dX7nraBP8xZV/Zzy4SbcUm/R+4JgA==` |
+| `@opum-ai/tasks-linux-x64` | `sha512-Ja2bgYeJQQx7zImg7VKWMwL9J3q58apk/wZOj4Pr8yy5dySyS2D8BEeDJluJi4VtgidydXm50CA/clmGJzJDlw==` |
+| `@opum-ai/tasks-win32-arm64` | `sha512-tMxpH6ah1iv56RliS9VDMTLl0bxQudbiSFjJCwl7st5NuJoxcBt0ejdDKbF5BAdelQSjhokmnjfIuz49T8wEOQ==` |
+| `@opum-ai/tasks-win32-x64` | `sha512-IPk5YGUqm1tn/R5TAjEOBJnPeA3Pzq7MYq4HEebCzfklV0QxHWg1TO4xgAB8HXg+2REqITBSibJUMZPKoZmNXw==` |
+| `@opum-ai/tasks` | `sha512-3di+IiUb1r0im9Va+ozKmTl4CB09muNTpOy/0V2nJKRjQhVnt46Dfo6Z6tWrYtdz60AK2fq777ToTr2EbudKmQ==` |
 
 A hash that differs from this table means the tarball is not the artefact this
 runbook describes: **stop and report, do not publish.**
@@ -107,8 +107,7 @@ linux-x64, win32-arm64, win32-x64 — then for the launcher:
 npm publish <tarball-dir>/opum-ai-tasks-0.0.0.tgz --access public --tag latest --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
 ```
 
-The six platform lines are **pending opum-doc confirmation (DEC-325 scope)**.
-The launcher line is confirmed by DEC-325.
+All seven lines are confirmed by DEC-325 (a2).
 
 **After each publish, before running the next one**, compare the `integrity:`
 line npm prints with the hash for that tarball in the table above. A mismatch
@@ -123,7 +122,7 @@ The deprecation text is the notice the launcher prints:
 npm deprecate @opum-ai/tasks@0.0.0 'not released yet; install @opum-ai/quest' --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
 ```
 
-and, for each platform name (pending opum-doc confirmation (DEC-325 scope)):
+and, for each platform name:
 
 ```
 npm deprecate @opum-ai/tasks-<platform>@0.0.0 'not released yet; not installable on its own - install @opum-ai/quest' --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
