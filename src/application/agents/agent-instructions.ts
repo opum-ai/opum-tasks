@@ -382,6 +382,20 @@ Coming from Backlog.md? The \`migrate-from-backlog\` skill drives
  * either an exact match or drifted, never merged into surrounding content. */
 export const questSkillContent = questSkillDoc("repo");
 
+/** The line every generated Quest skill carries, and a hand-written file at a
+ * legacy skill path is not assumed to: the provenance sentence below the title,
+ * written in both the repo and plugin variants, and written by the pre-rename
+ * release too. `migrate` reports a leftover only when the file contains it, so
+ * a user's own file at `.claude/skills/quest/SKILL.md` is never called ours
+ * (DEC-329 (a1), matching opum-context's `leftoverSkillPaths`).
+ *
+ * Deliberately text the generator has ALWAYS written rather than a sentinel
+ * added alongside this check: a sentinel added now cannot appear in a leftover
+ * written by the pre-rename release, so requiring one would silently stop
+ * reporting every historical leftover. The constant lives here, beside the
+ * generator, so the migration module imports it instead of copying its bytes. */
+export const questSkillMarker = "This skill is a pointer, not a manual";
+
 /** True when this workspace generates no per-repo skill file, so absence is
  * the healthy state and a present file is orphaned rather than current.
  * "plugin" and "none" agree here and differ only in what they assert about

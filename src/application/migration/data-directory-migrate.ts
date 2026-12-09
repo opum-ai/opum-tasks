@@ -19,6 +19,7 @@ import {
 import {
   legacyClaudeQuestSkillPath,
   legacyCodexQuestSkillPath,
+  questSkillMarker,
 } from "../agents/agent-instructions.ts";
 
 /**
@@ -43,7 +44,10 @@ const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md", "GEMINI.md"] as const;
 const BLOCK =
   /(<!-- quest:agent-instructions:begin -->)([\s\S]*?)(<!-- quest:agent-instructions:end -->)/gu;
 /** Skill directories the pre-rename release wrote; migrate only reports them.
- * The two paths are the exporter's own constants, not a second copy of them. */
+ * The two paths are the exporter's own constants, not a second copy of them.
+ * Presence alone is not enough: a file at one of these paths is ours only when
+ * it carries the generated marker (DEC-329 (a1)), so a user's own skill is
+ * never reported as a leftover. */
 const LEGACY_SKILL_PATHS = [
   legacyClaudeQuestSkillPath,
   legacyCodexQuestSkillPath,
@@ -261,6 +265,27 @@ async function readUtf8(path: string): Promise<string | null> {
   }
 }
 
+/** The pre-rename skill files still on disk that are Quest's own: present AND
+ * carrying the generated marker (DEC-329 (a1), the predicate opum-context's
+ * `leftoverSkillPaths` applies). A file at a legacy path without the marker is
+ * the user's own and is never reported as ours; an unreadable one cannot be
+ * proven ours, so it is not reported either. */
+async function leftoverSkillPaths(root: string): Promise<string[]> {
+  const found: string[] = [];
+  for (const path of LEGACY_SKILL_PATHS) {
+    const file = join(root, path);
+    if (!existsSync(file)) continue;
+    let text: string | null;
+    try {
+      text = await readUtf8(file);
+    } catch {
+      continue;
+    }
+    if (text !== null && text.includes(questSkillMarker)) found.push(path);
+  }
+  return found;
+}
+
 async function walk(directory: string): Promise<string[]> {
   const out: string[] = [];
   for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -281,9 +306,7 @@ export async function migrateDataDirectory(
     isDirectory(legacyPath),
     isDirectory(newPath),
   ]);
-  const leftovers = LEGACY_SKILL_PATHS.filter((path) =>
-    existsSync(join(root, path)),
-  );
+  const leftovers = await leftoverSkillPaths(root);
   const base = {
     dryRun: options.dryRun,
     from: `${LEGACY_DATA_DIRECTORY}/`,

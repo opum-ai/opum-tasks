@@ -17,6 +17,7 @@ import { join, posix } from "node:path";
 import {
   applyQuestAgentInstructions,
   checkQuestAgentInstructions,
+  questSkillMarker,
 } from "../src/application/agents/agent-instructions.ts";
 import {
   migrateDataDirectory,
@@ -55,6 +56,9 @@ const NOT_UTF8 = Buffer.from(
 );
 const TASK =
   '{"$schema":"../../.quest/schemas/task.json","id":"T-1","title":"mentions .quest/ in a title"}\n';
+/** The body a pre-rename skill fixture carries: the generated marker makes it
+ * Quest's own file, which is what migrate reports (DEC-329 (a1)). */
+const GENERATED_SKILL = `${questSkillMarker}\n`;
 /** The file that TASK's `$schema` points at moves with the directory, so after
  * the move the value is the MINIMAL relative path to the same file: from
  * `.opum/tasks/tasks/` the sibling `schemas/` is one level up. (The leader's
@@ -82,6 +86,9 @@ async function legacyRepo(
     skill?: boolean;
     /** The codex/antigravity pre-rename skill path, beside {@link skill}. */
     codexSkill?: boolean;
+    /** The skill body to write instead of {@link GENERATED_SKILL}; a body
+     * without the marker is a hand-written file migrate must not report. */
+    skillBody?: string;
     /** Extra instruction files, each carrying the same managed block. */
     instructions?: boolean;
     /** The managed block to install in CLAUDE.md instead of {@link BLOCK_TEXT}. */
@@ -114,14 +121,14 @@ async function legacyRepo(
     await mkdir(join(root, ".claude", "skills", "quest"), { recursive: true });
     await writeFile(
       join(root, ".claude", "skills", "quest", "SKILL.md"),
-      "s\n",
+      options.skillBody ?? GENERATED_SKILL,
     );
   }
   if (options.codexSkill) {
     await mkdir(join(root, ".agents", "skills", "quest"), { recursive: true });
     await writeFile(
       join(root, ".agents", "skills", "quest", "SKILL.md"),
-      "s\n",
+      options.skillBody ?? GENERATED_SKILL,
     );
   }
   git(root, ["add", "-A"]);
@@ -363,10 +370,10 @@ test("both legacy skill paths are reported with the manual remedy on a real run,
   // Removed? No: both are still on disk, byte for byte.
   expect(
     await readFile(join(root, ".claude/skills/quest/SKILL.md"), "utf8"),
-  ).toBe("s\n");
+  ).toBe(GENERATED_SKILL);
   expect(
     await readFile(join(root, ".agents/skills/quest/SKILL.md"), "utf8"),
-  ).toBe("s\n");
+  ).toBe(GENERATED_SKILL);
 
   // A REAL run in the human form prints the line and its manual remedy.
   const plainRoot = await legacyRepo({ skill: true, codexSkill: true });
@@ -384,7 +391,35 @@ test("both legacy skill paths are reported with the manual remedy on a real run,
   );
   expect(
     await readFile(join(plainRoot, ".claude/skills/quest/SKILL.md"), "utf8"),
-  ).toBe("s\n");
+  ).toBe(GENERATED_SKILL);
+});
+
+test("DEC-329 (a1): a marker-less file at a pre-rename skill path is the user's own and is not reported", async () => {
+  const root = await legacyRepo({
+    skill: true,
+    codexSkill: true,
+    skillBody: "my own skill\n",
+  });
+  const result = await migrate(root);
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(result.stdout).data.leftovers).toEqual([]);
+  // Not ours means not named, not rewritten and not removed.
+  expect(
+    await readFile(join(root, ".claude/skills/quest/SKILL.md"), "utf8"),
+  ).toBe("my own skill\n");
+  expect(
+    await readFile(join(root, ".agents/skills/quest/SKILL.md"), "utf8"),
+  ).toBe("my own skill\n");
+
+  // The same absence in the human form, on a dry run so the fixture stays put.
+  process.env.OPUM_TASKS_TASK_STORE = root;
+  const plain = await runQuest(
+    ["migrate", "--dry-run", "--plain"],
+    false,
+    false,
+  );
+  expect(plain.exitCode).toBe(0);
+  expect(plain.stdout).not.toContain("Leftover:");
 });
 
 test("with no legacy skill path, migrate reports no leftover and prints no line, in either mode", async () => {
