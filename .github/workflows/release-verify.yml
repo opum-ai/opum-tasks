@@ -1,0 +1,319 @@
+name: Release verify
+
+# DEC-331 (a1)(1): a staged version is not live until the operator approves it
+# on npmjs.com after the staging run ends, so every consumer-side registry read
+# lives here. release.yml prints this workflow's exact dispatch line.
+#
+# The verify job holds NO environment, NO id-token and NO token, so it cannot
+# stage or publish by construction. The stage-alias sibling is the one job that
+# stages: DEC-331 (a1)(2) forbids staging the alias until a consumer-side read
+# confirms the module it pins resolves.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "The release.yml run that staged this release (its database id)."
+        type: string
+        required: true
+      launcher_rc:
+        description: "N in the launcher's staged version X-rc.N."
+        type: number
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    name: verify (post-approval, no credential)
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.staging.outputs.sha }}
+    steps:
+      # The npm-release environment is restricted to tags v*, and the
+      # stage-alias sibling needs it. Refuse another ref HERE, so a wrong-ref
+      # dispatch fails with the cause, not an environment-protection error.
+      - name: Refuse any ref but the release tag
+        run: |
+          set -euo pipefail
+          case "${GITHUB_REF}" in
+            refs/tags/v*) ;;
+            *)
+              echo "::error::release-verify.yml must be dispatched at the release tag (refs/tags/v<version>); the npm-release environment is restricted to tags v* and the stage-alias job needs it. Got ${GITHUB_REF}."
+              exit 2
+              ;;
+          esac
+
+      # A run id alone does not prove WHICH run this is: a fork PR's run, or a
+      # run of a modified release.yml from a branch, can carry the same job
+      # name. Verify then checks out that head SHA, downloads its artifact and
+      # executes its scripts, and the credential-bearing stage-alias job is
+      # gated on the verdict -- so every clause below is a security check, and
+      # any API error fails closed.
+      #
+      # Measured 2026-12-09 on quest-cli's tag-dispatched release runs
+      # (v0.15.1, v0.13.0, v0.12.0): head_branch reads the TAG name, head_sha
+      # the tagged commit, path is .github/workflows/release.yml.
+      - name: Prove which run this verifies
+        id: staging
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}") || {
+            echo "::error::could not read run ${RUN_ID} from the API; refusing (an unreadable run is not a verified run)"
+            exit 2
+          }
+          path=$(printf '%s' "$run" | jq -r '.path // ""')
+          [ "$path" = ".github/workflows/release.yml" ] || {
+            echo "::error::run ${RUN_ID} was created by '${path}', not .github/workflows/release.yml; refusing"
+            exit 2
+          }
+          event=$(printf '%s' "$run" | jq -r '.event // ""')
+          [ "$event" = "workflow_dispatch" ] || {
+            echo "::error::run ${RUN_ID} was triggered by '${event}', not workflow_dispatch; refusing"
+            exit 2
+          }
+          repo=$(printf '%s' "$run" | jq -r '.head_repository.full_name // ""')
+          [ "$repo" = "${GITHUB_REPOSITORY}" ] || {
+            echo "::error::run ${RUN_ID} came from head repository '${repo}', not ${GITHUB_REPOSITORY}; a fork run cannot be the staging run"
+            exit 2
+          }
+          branch=$(printf '%s' "$run" | jq -r '.head_branch // ""')
+          [ "$branch" = "${GITHUB_REF_NAME}" ] || {
+            echo "::error::run ${RUN_ID} was dispatched at '${branch}', not the release tag '${GITHUB_REF_NAME}'; refusing"
+            exit 2
+          }
+          sha=$(printf '%s' "$run" | jq -r '.head_sha // ""')
+          ref=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${GITHUB_REF_NAME}") || {
+            echo "::error::could not resolve refs/tags/${GITHUB_REF_NAME}; refusing"
+            exit 2
+          }
+          tag_sha=$(printf '%s' "$ref" | jq -r '.object.sha // ""')
+          if [ "$(printf '%s' "$ref" | jq -r '.object.type // ""')" = "tag" ]; then
+            tag_sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_sha}" --jq '.object.sha') || {
+              echo "::error::could not dereference annotated tag ${GITHUB_REF_NAME}; refusing"
+              exit 2
+            }
+          fi
+          [ "$sha" = "$tag_sha" ] || {
+            echo "::error::run ${RUN_ID} ran at ${sha}, but refs/tags/${GITHUB_REF_NAME} points at ${tag_sha}; refusing"
+            exit 2
+          }
+          jobs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs") || {
+            echo "::error::could not read the jobs of run ${RUN_ID}; refusing"
+            exit 2
+          }
+          matched=$(printf '%s' "$jobs" | jq -c '[.jobs[] | select(.name=="publish (npm stage, DEC-331)")]')
+          count=$(printf '%s' "$matched" | jq 'length')
+          [ "$count" = "1" ] || {
+            echo "::error::no single job named 'publish (npm stage, DEC-331)' in run ${RUN_ID} (found ${count}); refusing to pass an empty publish result"
+            exit 2
+          }
+          publish_conclusion=$(printf '%s' "$matched" | jq -r '.[0].conclusion')
+          [ "$publish_conclusion" = "success" ] || {
+            echo "::error::the publish job in run ${RUN_ID} concluded '${publish_conclusion}', not success; refusing"
+            exit 2
+          }
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ steps.staging.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Assert the tag names this version
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          [ "refs/tags/v${version}" = "${GITHUB_REF}" ] || {
+            echo "::error::dispatched at ${GITHUB_REF} but the staged commit declares ${version}; refusing"
+            exit 2
+          }
+
+      - name: Download the staged tarball artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          if ! gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-candidate-bundle --dir .; then
+            echo "::error::could not download release-candidate-bundle from run ${RUN_ID}. Its retention is 30 days; a run older than that has expired, and nothing can reconstruct the staged bytes. Re-run the release from the tag at the next rc.N."
+            exit 1
+          fi
+
+      - name: Assert the dispatch names the staged launcher
+        env:
+          LAUNCHER_RC: ${{ inputs.launcher_rc }}
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          launcher=$(node -p "require('./staging-context.json').launcherVersion")
+          [ "$launcher" = "${version}-rc.${LAUNCHER_RC}" ] || {
+            echo "::error::launcher_rc ${LAUNCHER_RC} does not name the staged launcher ${launcher}; refusing"
+            exit 2
+          }
+
+      - name: Gate -- all six platform packages resolve for a consumer
+        run: node scripts/qualification/require-platform-visibility.mjs
+
+      - name: Gate -- the module resolves for a consumer
+        run: |
+          set -euo pipefail
+          launcher=$(node -p "require('./staging-context.json').launcherVersion")
+          node scripts/qualification/require-platform-visibility.mjs --module "$launcher"
+
+      - name: Verify the registry serves what was staged
+        run: |
+          set -uo pipefail
+          version=$(node -p "require('./package.json').version")
+          launcher=$(node -p "require('./staging-context.json').launcherVersion")
+          specs="tasks@${launcher} tasks-darwin-arm64@${version} tasks-darwin-x64@${version} tasks-linux-arm64@${version} tasks-linux-x64@${version} tasks-win32-arm64@${version} tasks-win32-x64@${version}"
+          max_attempts=12
+          delay=15
+          elapsed=0
+          for attempt in $(seq 1 "$max_attempts"); do
+            missing=""
+            for spec in $specs; do
+              npm view "@opum-ai/${spec}" version --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ >/dev/null 2>&1 || missing="${missing} ${spec}"
+            done
+            if [ -z "$missing" ]; then
+              echo "all seven staged packages visible on the registry (after ${attempt} checks, ~${elapsed}s elapsed)"
+              break
+            fi
+            if [ "$attempt" -eq "$max_attempts" ]; then
+              echo "::error::registry verification failed:${missing} still not visible after ${attempt} checks over ~${elapsed}s. The visibility gate above already confirmed a consumer-side read of the six platforms, so propagation lag for those is ruled out; treat the release as incomplete until proven otherwise."
+              exit 1
+            fi
+            echo "still waiting for CDN propagation (attempt ${attempt}/${max_attempts}, next check in ${delay}s):${missing}"
+            sleep "$delay"
+            elapsed=$((elapsed + delay))
+            if [ "$delay" -lt 90 ]; then
+              delay=$((delay * 2))
+              [ "$delay" -gt 90 ] && delay=90
+            fi
+          done
+          set -e
+          if ! node scripts/qualification/native-execution-receipt.mjs \
+            --verify-published "$version" --receipt receipt/native-execution-receipt.json; then
+            echo "::error::registry content mismatch: all seven staged packages are visible as ${version}, but the published bytes do not match the native-execution receipt (mismatch detail above). This is a real defect, not propagation lag."
+            exit 1
+          fi
+
+      - name: Verify npm serves the qualified bundle, tarball for tarball (alias not staged yet)
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          node scripts/qualification/bundle-integrity.mjs --bundle candidate --version "$version" --without-alias
+
+      - name: Verify the registry's provenance matches what was released
+        env:
+          GH_TOKEN: ${{ secrets.E2E_RECEIPT_READ_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          launcher=$(node -p "require('./staging-context.json').launcherVersion")
+          run_id=$(node -p "require('./staging-context.json').qualificationRunId")
+          node scripts/qualification/release-provenance.mjs --post \
+            --version "$launcher" --bundle candidate --run-id "$run_id"
+
+      - name: Verify attestations are present, with the 0.6.0 positive control (G3)
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          launcher=$(node -p "require('./staging-context.json').launcherVersion")
+          node scripts/qualification/require-attestations.mjs \
+            --control "@opum-ai/lore@0.6.0" \
+            --require "@opum-ai/tasks@${launcher}" \
+            --require "@opum-ai/tasks-darwin-arm64@${version}" \
+            --require "@opum-ai/tasks-darwin-x64@${version}" \
+            --require "@opum-ai/tasks-linux-arm64@${version}" \
+            --require "@opum-ai/tasks-linux-x64@${version}" \
+            --require "@opum-ai/tasks-win32-arm64@${version}" \
+            --require "@opum-ai/tasks-win32-x64@${version}"
+
+  stage-alias:
+    name: stage-alias (post-approval, npm-release)
+    needs: verify
+    runs-on: ubuntu-24.04
+    environment: npm-release
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - name: Refuse any ref but the release tag
+        run: |
+          set -euo pipefail
+          case "${GITHUB_REF}" in
+            refs/tags/v*) ;;
+            *)
+              echo "::error::stage-alias must run at the release tag (refs/tags/v<version>); the npm-release environment is restricted to tags v*. Got ${GITHUB_REF}."
+              exit 2
+              ;;
+          esac
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Pin npm and prove npm stage is present (G2)
+        run: |
+          set -euo pipefail
+          npm install --global npm@12.2.3 --ignore-scripts
+          echo "npm $(npm --version), node $(node --version)"
+          if ! npm stage publish --help >/dev/null 2>&1; then
+            echo "::error::npm $(npm --version) does not carry 'npm stage publish'. DEC-331 pins npm 12.2.3 and proves it by PRESENCE."
+            exit 1
+          fi
+      - name: Require the npm-release stage token
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
+        run: |
+          set -euo pipefail
+          case "${NODE_AUTH_TOKEN:-}" in
+            ""|undefined|"XXXXX-XXXXX-XXXXX-XXXXX")
+              echo "::error::NPM_STAGE_TOKEN is not set on the npm-release environment."
+              exit 1
+              ;;
+          esac
+      - name: Download the staged tarball artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          if ! gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-candidate-bundle --dir .; then
+            echo "::error::could not download release-candidate-bundle from run ${RUN_ID}; its 30-day retention may have expired."
+            exit 1
+          fi
+      - name: Stage the alias, after the module resolves
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
+        run: |
+          set -euo pipefail
+          launcher=$(node -p "require('./staging-context.json').launcherVersion")
+          alias=$(node -p "require('./staging-context.json').aliasVersion")
+          if [ "$alias" != "$launcher" ]; then
+            echo "::error::refusing to stage: alias.stagedVersion ${alias} differs from launcher.stagedVersion ${launcher}; they stage together"
+            exit 1
+          fi
+          decision=$(node scripts/qualification/stage-decision.mjs "@opum-ai/quest@${alias}") || {
+            code=$?
+            [ "$code" -eq 3 ] || exit "$code"
+            echo "::notice::@opum-ai/quest@${alias} is already live; skipping its stage"
+            exit 0
+          }
+          echo "$decision"
+          echo "::group::@opum-ai/quest@${alias}"
+          npm stage publish "candidate/tarballs/opum-ai-quest-${alias}.tgz" --provenance --access public --ignore-scripts --tag release-candidate --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
+          echo "::endgroup::"
+          echo "::notice::The alias is staged, not live. The operator approves it on npmjs.com (Staged Packages) with a second 2FA."

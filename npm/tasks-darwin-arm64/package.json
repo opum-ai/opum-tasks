@@ -1,6 +1,9 @@
 {
   "name": "@opum-ai/tasks-darwin-arm64",
   "version": "0.15.1",
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "Opum Tasks CLI binary for darwin-arm64.",
   "license": "MIT",
   "author": "Opum AI",

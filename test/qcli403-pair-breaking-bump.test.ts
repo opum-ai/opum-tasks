@@ -239,7 +239,7 @@ test("release.yml runs the pair form, after the version-parity gate and before t
   const pair = workflow.indexOf(
     "run: node scripts/check-breaking-bump.mjs --pair",
   );
-  const publish = workflow.search(/^\s+npm publish "/m);
+  const publish = workflow.search(/^\s+npm stage publish "/m);
   expect(parity).toBeGreaterThan(-1);
   expect(pair).toBeGreaterThan(parity);
   expect(publish).toBeGreaterThan(pair);

@@ -18,7 +18,7 @@ export function registryHoldsTarball(
   },
 ): Promise<HeldTarball>;
 
-export function packageNames(): string[];
+export function packageNames(options?: { includeAlias?: boolean }): string[];
 
 export function bundleLauncherVersion(
   bundleDir: string,
@@ -30,6 +30,8 @@ export function verifyRegistryHoldsBundle(options: {
   version: string;
   /** QCLI-399: the version the launcher was staged at, X-rc.N. */
   launcherVersion: string;
+  /** DEC-331: false in the post-approval verify run, before the alias is staged. */
+  includeAlias?: boolean;
   attempts?: number;
   delayMs?: number;
   check?: (

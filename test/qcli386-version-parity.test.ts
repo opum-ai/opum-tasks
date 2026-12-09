@@ -161,7 +161,7 @@ test("the local publisher checks parity before any receipt, credential or publis
   expect(source.slice(0, parity)).not.toMatch(/if \(!dryRun\)\s*$/);
 });
 
-test("release.yml runs the parity gate before its first npm publish", async () => {
+test("release.yml runs the parity gate before its first npm stage publish", async () => {
   const workflow = await readFile(
     join(repo, ".github", "workflows", "release.yml"),
     "utf8",
@@ -170,5 +170,5 @@ test("release.yml runs the parity gate before its first npm publish", async () =
     "scripts/qualification/version-parity.mjs --require",
   );
   expect(gate).toBeGreaterThan(-1);
-  expect(gate).toBeLessThan(workflow.indexOf('npm publish "'));
+  expect(gate).toBeLessThan(workflow.indexOf('npm stage publish "'));
 });

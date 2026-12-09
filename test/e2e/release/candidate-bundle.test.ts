@@ -83,6 +83,7 @@ async function fixture(
     JSON.stringify({
       name: "@opum-ai/quest",
       version: options.aliasVersion ?? version,
+      publishConfig: { access: "public" },
       bin: { quest: "./bin/quest.cjs" },
       files: ["bin/quest.cjs", "LICENSE"],
       dependencies: { "@opum-ai/tasks": options.aliasPin ?? version },

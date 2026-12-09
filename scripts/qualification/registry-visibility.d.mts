@@ -88,6 +88,8 @@ export interface StageListResult {
   readonly problem: string | null;
 }
 
+export function parseStageList(stdout: string): StageListResult;
+
 export function readStageList(
   pkgName: string,
   options?: {

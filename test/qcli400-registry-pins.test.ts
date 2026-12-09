@@ -178,23 +178,34 @@ test("every npm or npx spawn in scripts/ is pinned, provably local, or built by 
   ).toEqual([]);
 });
 
-// Every npm subcommand, and every alias, that talks to the registry.
+// Every npm subcommand, and every alias, that talks to the registry. Anchored
+// to the trimmed start, so a message that merely prints "npm stage publish"
+// is not counted as a call.
 const REGISTRY_VERB =
-  /^(?!\s*#).*\bnpm\s+(publish|unpublish|view|v|info|show|dist-tags?|pack|install|i|add|ci|access|whoami|stage|owner|deprecate|search)\b/;
+  /^(?:if ! )?npm\s+(publish|unpublish|view|v|info|show|dist-tags?|pack|install|i|add|ci|access|whoami|stage|owner|deprecate|search)\b/;
 
-test("every registry npm call in release.yml carries both pins", async () => {
-  const workflow = await readFile(
-    join(repo, ".github", "workflows", "release.yml"),
-    "utf8",
+test("every registry npm call in the release workflows carries both pins", async () => {
+  const workflows = await Promise.all(
+    ["release.yml", "release-verify.yml"].map((name) =>
+      readFile(join(repo, ".github", "workflows", name), "utf8"),
+    ),
   );
-  const calls = workflow.split("\n").filter((line) => REGISTRY_VERB.test(line));
-  // Upgrading npm itself is not an @opum-ai call; named, so a second
-  // unpinned install is a decision rather than a gap.
-  const npmSelfUpgrade = /\bnpm install --global npm@\^11\s*$/;
-  // Seven: the npm self-upgrade, and the six registry calls that carry both
-  // pins, the sixth being the quest alias publish (OTSK-594).
-  expect(calls.length).toBe(7);
-  for (const call of calls.filter((line) => !npmSelfUpgrade.test(line)))
+  const calls = workflows.flatMap((workflow) =>
+    workflow
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => REGISTRY_VERB.test(line)),
+  );
+  // Installing npm itself reaches no package scope, and `stage publish --help`
+  // is a local presence check (G2), not a registry call. Named, so a second
+  // unpinned registry call is a decision rather than a gap.
+  const local = (line: string) =>
+    /\bnpm install --global npm@[^\s]+(?:\s+--[\w-]+)*\s*$/.test(line) ||
+    /\bnpm stage publish --help\b/.test(line);
+  // Read the count: two `npm stage publish` lines in the staging run, one
+  // `npm view` and one `npm stage publish` in release-verify, each pinned.
+  expect(calls.filter((line) => !local(line))).toHaveLength(4);
+  for (const call of calls.filter((line) => !local(line)))
     for (const pin of REGISTRY_PINS) expect(call).toContain(pin);
 });
 

@@ -15,6 +15,7 @@ const good = (version: string) => ({
   version,
   bin: { quest: "./bin/quest.cjs" },
   dependencies: { "@opum-ai/tasks": version },
+  publishConfig: { access: "public" },
 });
 
 test("a well-formed alias passes at any version it declares", () => {
@@ -33,6 +34,28 @@ test("the checked-in alias is well formed at the module version", () => {
     ),
   );
   expect(validateAliasManifest(alias, root.version)).toEqual([]);
+});
+
+// DEC-331 item 5: publishConfig.access "public" goes in EVERY manifest the
+// repository ships, so a publish line cannot forget access. Read all eight so
+// a new package directory cannot slip in without it.
+test("every shipped manifest carries publishConfig.access public", () => {
+  const files = [
+    "package.json",
+    "npm/quest-alias/package.json",
+    "npm/tasks-darwin-arm64/package.json",
+    "npm/tasks-darwin-x64/package.json",
+    "npm/tasks-linux-arm64/package.json",
+    "npm/tasks-linux-x64/package.json",
+    "npm/tasks-win32-arm64/package.json",
+    "npm/tasks-win32-x64/package.json",
+  ];
+  for (const file of files) {
+    const manifest = JSON.parse(
+      readFileSync(join(import.meta.dir, "..", file), "utf8"),
+    );
+    expect(manifest.publishConfig, file).toEqual({ access: "public" });
+  }
 });
 
 test("each way an alias can fail to match the module is refused, naming the clause", () => {
@@ -68,6 +91,17 @@ test("each way an alias can fail to match the module is refused, naming the clau
       "must not declare optionalDependencies",
     ],
     ["bin", { ...good("9.9.9"), bin: { tasks: "./x.cjs" } }, "bin must be"],
+    // DEC-331 item 5: access moves into the manifest.
+    [
+      "no publishConfig",
+      { ...good("9.9.9"), publishConfig: undefined },
+      'publishConfig: {"access": "public"}',
+    ],
+    [
+      "restricted access",
+      { ...good("9.9.9"), publishConfig: { access: "restricted" } },
+      'publishConfig: {"access": "public"}',
+    ],
   ];
   for (const [label, manifest, expected] of cases) {
     const problems = validateAliasManifest(manifest, "9.9.9");

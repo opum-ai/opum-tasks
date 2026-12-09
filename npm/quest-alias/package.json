@@ -1,6 +1,9 @@
 {
   "name": "@opum-ai/quest",
   "version": "0.15.1",
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "Compatibility alias for @opum-ai/tasks: the legacy quest command, for the alias window.",
   "license": "MIT",
   "author": "Opum AI",

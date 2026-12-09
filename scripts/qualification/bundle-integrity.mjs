@@ -55,13 +55,15 @@ export async function registryHoldsTarball(
 }
 
 /**
- * The eight package names, in the order expectedTarballNames lists them: the
+ * The package names, in the order expectedTarballNames lists them: the
  * launcher and the alias (both staged at the launcher's rc), then the platforms.
+ * DEC-331: the post-approval verify run reads the launcher and platforms
+ * BEFORE the alias is staged, so it passes `includeAlias: false`.
  */
-export function packageNames() {
+export function packageNames({ includeAlias = true } = {}) {
   return [
     "@opum-ai/tasks",
-    "@opum-ai/quest",
+    ...(includeAlias ? ["@opum-ai/quest"] : []),
     ...REQUIRED_PLATFORMS.map((platform) => `@opum-ai/tasks-${platform}`),
   ];
 }
@@ -78,12 +80,13 @@ export async function verifyRegistryHoldsBundle({
   bundleDir,
   version,
   launcherVersion,
+  includeAlias = true,
   attempts = 6,
   delayMs = 15_000,
   check = registryHoldsTarball,
   sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
 }) {
-  const names = packageNames();
+  const names = packageNames({ includeAlias });
   // OTSK-594: expectedTarballNames now lists the alias too, so tarballs are
   // looked up by NAME rather than by position. The alias stages with the
   // launcher, so both are read at the staged rc and the platforms at X.
@@ -147,11 +150,13 @@ async function main(argv) {
   };
   const version = flag("--version");
   const bundleDir = flag("--bundle");
+  const includeAlias = !argv.includes("--without-alias");
   const launcherVersion = await bundleLauncherVersion(bundleDir, version);
   const verdict = await verifyRegistryHoldsBundle({
     bundleDir,
     version,
     launcherVersion,
+    includeAlias,
   });
   if (!verdict.ok) {
     console.error(
@@ -161,7 +166,7 @@ async function main(argv) {
     process.exit(1);
   }
   console.log(
-    `npm serves all ${packageNames().length} staged tarballs (platforms ${version}, launcher ${launcherVersion}) byte-identical to the qualified bundle.`,
+    `npm serves all ${packageNames({ includeAlias }).length} staged tarballs (platforms ${version}, launcher ${launcherVersion}) byte-identical to the qualified bundle.`,
   );
 }
 

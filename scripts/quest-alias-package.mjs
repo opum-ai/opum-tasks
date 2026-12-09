@@ -55,5 +55,11 @@ export function validateAliasManifest(manifest, ownVersion) {
   ])
     if (manifest[field] !== undefined)
       problems.push(`the alias must not declare ${field}`);
+  // DEC-331 item 5: access moves into the manifest so a publish line cannot
+  // forget it; the flag stays on the command line as a belt.
+  if (manifest.publishConfig?.access !== "public")
+    problems.push(
+      'the alias package.json must carry publishConfig: {"access": "public"} (DEC-331 item 5)',
+    );
   return problems;
 }

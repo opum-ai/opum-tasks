@@ -1,6 +1,9 @@
 {
   "name": "@opum-ai/tasks-linux-arm64",
   "version": "0.15.1",
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "Opum Tasks CLI binary for linux-arm64.",
   "license": "MIT",
   "author": "Opum AI",
