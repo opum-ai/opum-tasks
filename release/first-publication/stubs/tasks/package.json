@@ -1,0 +1,19 @@
+{
+  "name": "@opum-ai/tasks",
+  "version": "0.0.0",
+  "description": "Reserved name. Not released yet; install @opum-ai/quest.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/opum-ai/opum-tasks.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "bin": {
+    "opum-tasks": "./bin/opum-tasks.cjs"
+  },
+  "files": [
+    "bin/"
+  ]
+}

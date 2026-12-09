@@ -1,0 +1,13 @@
+{
+  "name": "@opum-ai/tasks-darwin-x64",
+  "version": "0.0.0",
+  "description": "Reserved name. Not released yet; not installable on its own - install @opum-ai/quest.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/opum-ai/opum-tasks.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
