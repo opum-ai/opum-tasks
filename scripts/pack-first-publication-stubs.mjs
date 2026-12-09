@@ -283,7 +283,7 @@ async function main() {
         ),
         "",
         "# Operator commands. Every publish is tier 3: run them first-party.",
-        "# The six platform lines are pending opum-doc confirmation of DEC-325 scope.",
+        "# The seven names are confirmed by DEC-325 (a2).",
         "",
         ...packed.map((entry) => npmCommand(publishArgs(entry.tarball))),
         "",
