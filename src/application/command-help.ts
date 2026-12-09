@@ -131,7 +131,7 @@ export const commandHelp: Record<
   },
   migrate: {
     summary:
-      "Move the legacy .quest/ data directory to .opum/tasks/, rewriting every $schema path and the managed instruction blocks, and nothing else (DEC-317 Q3). Idempotent: on a migrated workspace it exits 0 and writes nothing. --dry-run prints the plan and writes nothing. Git is the backup: there is no backup copy, a dirty tree under the touched paths refuses (exit 5), and both directories present refuse without merging (exit 5). Inside a git worktree it stages the move with git mv and never commits. It prints, and never deletes, a leftover pre-rename skill file.",
+      "Move the legacy .quest/ data directory to .opum/tasks/, rewriting every $schema path and the managed instruction blocks, and nothing else (DEC-317 Q3). Idempotent: on a migrated workspace it exits 0 and writes nothing. --dry-run prints the full plan and writes nothing, on a clean tree or a dirty one; on a dirty tree it lists the dirty entries and exits 5, and the JSON reports outcome planned (DEC-329 rule 1). Git is the backup: there is no backup copy, a dirty tree under the touched paths refuses a real run (exit 5), and both directories present refuse without merging (exit 5). Inside a git worktree it stages the move with git mv and never commits. It prints, and never deletes, a leftover pre-rename skill file.",
     usage: "quest migrate [--dry-run]",
     flags: ["--dry-run"],
   },

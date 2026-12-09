@@ -2320,9 +2320,17 @@ async function runQuestInvocation(
           modeFor(parsed),
         );
         const lines = leftoverSkillLines(report);
-        return lines.length === 0 || modeFor(parsed) === "json"
-          ? result
-          : { ...result, stdout: `${result.stdout}${lines.join("\n")}\n` };
+        const withLeftovers =
+          lines.length === 0 || modeFor(parsed) === "json"
+            ? result
+            : { ...result, stdout: `${result.stdout}${lines.join("\n")}\n` };
+        // DEC-329 rule 1: a dry run on a dirty tree prints the whole plan and
+        // still refuses with exit 5, so the refusal survives the preview. The
+        // envelope stays the success envelope, because that is the one carrying
+        // `outcome: "planned"`; the exit code is what says nothing was written.
+        return report.dryRun && report.dirty.length > 0
+          ? { ...withLeftovers, exitCode: 5 }
+          : withLeftovers;
       } catch (error) {
         if (error instanceof MigrationConflict)
           return failure("conflict", error.message);
