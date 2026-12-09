@@ -15,8 +15,11 @@ each is dated by its own tag. No date here is inferred (QCLI-398).
 - **`opum tasks migrate`** (`quest migrate`, OTSK-602, DEC-317 Q3, ADR section 11)
   moves the legacy `.quest/` data directory to `.opum/tasks/`, rewrites every
   `$schema` path inside it and the managed instruction blocks (and nothing else),
-  and exits 0 on an already-migrated workspace. `--dry-run` prints the plan and
-  writes nothing. There is no backup copy: a dirty tree under the touched paths
+  and exits 0 on an already-migrated workspace. `--dry-run` prints the full
+  plan and writes nothing, on a clean tree or a dirty one; on a dirty tree it
+  also lists the dirty entries and exits 5, and its JSON reports
+  `outcome: "planned"` rather than claiming a migration (DEC-329 rule 1).
+  There is no backup copy: a dirty tree under the touched paths
   refuses with exit 5, as does a workspace holding both directories, which it
   names and never merges. Inside a Git worktree it stages the move with
   `git mv` and never commits. A `.quest/` that is a symbolic link is refused

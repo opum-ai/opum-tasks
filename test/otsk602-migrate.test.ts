@@ -199,6 +199,9 @@ test("--dry-run prints the full plan and writes nothing", async () => {
   expect(result.exitCode).toBe(0);
   const data = JSON.parse(result.stdout).data;
   expect(data.dryRun).toBe(true);
+  // DEC-329 rule 1: a dry run reports `planned`, never `migrated`.
+  expect(data.outcome).toBe("planned");
+  expect(data.dirty).toEqual([]);
   expect(data.moves).toEqual([{ from: ".quest/", to: ".opum/tasks/" }]);
   expect(data.rewrites).toEqual([
     { path: ".opum/tasks/tasks/T-1.json", kind: "schema-path" },
@@ -273,6 +276,38 @@ test("a dirty file OUTSIDE the touched paths does not block migrate", async () =
   const root = await legacyRepo();
   await writeFile(join(root, "README.md"), "edited\n");
   expect((await migrate(root)).exitCode).toBe(0);
+});
+
+test("DEC-329: a dry run on a dirty tree prints the plan, names the dirty entries and exits 5", async () => {
+  const root = await legacyRepo();
+  await writeFile(join(root, ".quest/tasks/T-1.json"), "changed\n", {
+    flag: "a",
+  });
+  const before = await snapshot(root);
+  const result = await migrate(root, "--dry-run");
+  // The refusal survives the preview: the plan prints, and the exit code says
+  // a real run would write nothing.
+  expect(result.exitCode).toBe(5);
+  const data = JSON.parse(result.stdout).data;
+  expect(data.outcome).toBe("planned");
+  expect(data.dryRun).toBe(true);
+  expect(data.dirty).toEqual([".quest/tasks/T-1.json"]);
+  expect(data.moves).toEqual([{ from: ".quest/", to: ".opum/tasks/" }]);
+  expect(data.rewrites).toHaveLength(2);
+  expect(data.message).toContain("exits 5");
+  expect(await snapshot(root)).toBe(before);
+
+  // The plain form lists the dirty entry too, and carries the same exit code.
+  process.env.OPUM_TASKS_TASK_STORE = root;
+  const plain = await runQuest(
+    ["migrate", "--dry-run", "--plain"],
+    false,
+    false,
+  );
+  expect(plain.exitCode).toBe(5);
+  expect(plain.stdout).toContain(".quest/tasks/T-1.json");
+  expect(plain.stdout).toContain("planned");
+  expect(await snapshot(root)).toBe(before);
 });
 
 test("both directories present: exit 5, names both paths, nothing merged or written", async () => {

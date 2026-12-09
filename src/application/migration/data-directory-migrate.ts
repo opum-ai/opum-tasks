@@ -59,12 +59,28 @@ export interface MigrationRewrite {
 }
 
 export interface MigrationReport {
-  readonly outcome: "migrated" | "already-migrated" | "nothing-to-migrate";
+  /**
+   * DEC-329 rule 1: a dry run's report says `planned` -- it never claims
+   * `migrated`, because nothing moved. The other three outcomes keep their
+   * meaning, and a dry run with nothing to migrate still reports those.
+   */
+  readonly outcome:
+    | "planned"
+    | "migrated"
+    | "already-migrated"
+    | "nothing-to-migrate";
   readonly dryRun: boolean;
   readonly from: string;
   readonly to: string;
   readonly moves: readonly { readonly from: string; readonly to: string }[];
   readonly rewrites: readonly MigrationRewrite[];
+  /**
+   * DEC-329 rule 1: the uncommitted entries under the paths migrate would
+   * touch, as git names them. A dry run returns them and still exits 5; a real
+   * run refuses before writing anything. Empty on a clean tree, outside a git
+   * worktree, or when there is nothing to migrate.
+   */
+  readonly dirty: readonly string[];
   /** True when the move and rewrites were staged with git (a worktree). */
   readonly staged: boolean;
   readonly leftovers: readonly string[];
@@ -274,6 +290,7 @@ export async function migrateDataDirectory(
     to: `${NEW_DATA_DIRECTORY}/`,
     moves: [],
     rewrites: [],
+    dirty: [],
     staged: false,
     leftovers,
   } as const;
@@ -338,6 +355,7 @@ export async function migrateDataDirectory(
       .filter((r) => r.kind === "instruction-block")
       .map((r) => r.path),
   ];
+  let dirty: string[] = [];
   if (inWorktree) {
     const status = git(root, [
       "status",
@@ -350,12 +368,16 @@ export async function migrateDataDirectory(
       throw new MigrationConflict(
         `git status failed, so a clean tree cannot be confirmed: ${status.stderr.trim()}`,
       );
-    const dirty = status.stdout.split("\n").filter((line) => line.length > 0);
-    if (dirty.length > 0)
+    dirty = status.stdout
+      .split("\n")
+      .filter((line) => line.length > 0)
+      .map((line) => line.slice(3));
+    // DEC-329 rule 1: the refusal survives the preview. A dry run reports the
+    // plan and the dirty entries and lets the caller exit 5; only a real run
+    // refuses here, before anything is written.
+    if (dirty.length > 0 && !options.dryRun)
       throw new MigrationConflict(
-        `The tree has uncommitted changes under the paths migrate would touch (${touched.join(", ")}): ${dirty
-          .map((line) => line.slice(3))
-          .join(", ")}. Commit or stash them first; nothing was written.`,
+        `The tree has uncommitted changes under the paths migrate would touch (${touched.join(", ")}): ${dirty.join(", ")}. Commit or stash them first; nothing was written.`,
       );
   }
 
@@ -366,13 +388,17 @@ export async function migrateDataDirectory(
     ...base,
     moves,
     rewrites,
+    dirty,
     staged: inWorktree,
   };
   if (options.dryRun)
     return {
       ...planned,
-      outcome: "migrated",
-      message: `Dry run: would move ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrite ${rewrites.length} file(s)${inWorktree ? ", staging with git and never committing" : ""}. Nothing was written.`,
+      outcome: "planned",
+      message:
+        dirty.length === 0
+          ? `Dry run: would move ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrite ${rewrites.length} file(s)${inWorktree ? ", staging with git and never committing" : ""}. Nothing was written.`
+          : `Dry run: would move ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrite ${rewrites.length} file(s). Nothing was written. The tree has uncommitted changes under the paths migrate would touch (${touched.join(", ")}): ${dirty.join(", ")}; a real run refuses until they are committed or stashed, so this dry run exits 5.`,
     };
 
   // OTSK-602 review findings: every content write lands BEFORE the move, and
