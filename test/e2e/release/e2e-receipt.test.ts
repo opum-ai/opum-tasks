@@ -9,6 +9,8 @@ import {
   evaluateReceipt,
   expectedTarballNames,
   fetchReceipt,
+  RECEIPT_REF,
+  RECEIPT_REPOSITORY,
   requireQualification,
 } from "../../../scripts/qualification/e2e-receipt.mjs";
 import {
@@ -146,7 +148,7 @@ test("no receipt refuses", async () => {
   const result = await gate(null);
   expect(result.ok).toBe(false);
   expect(result.problems.join("\n")).toContain(
-    "no opum-cli-e2e qualification receipt",
+    "no opum-e2e qualification receipt",
   );
 });
 
@@ -260,8 +262,26 @@ test("an unreadable receipt reads as no receipt", async () => {
   });
   expect(result.doc).toBeNull();
   expect(result.error).toBe("gh: Not Found (HTTP 404)");
-  expect(result.source).toBe(
-    "opum-ai/opum-cli-e2e@main:receipts/quest/9.9.9.json",
+  expect(result.source).toBe("opum-ai/opum-e2e@main:receipts/quest/9.9.9.json");
+});
+
+// DEC-316 item 4 / OTSK-616: opum-cli-e2e is frozen and 1.0.0 receipts land in
+// opum-ai/opum-e2e, whose main carries no receipts/ tree at all (measured
+// 2026-12-09), so both the repository AND the ref are load-bearing. This pins
+// the URL the reader actually asks for, not only the source string it reports.
+test("the receipt read names opum-ai/opum-e2e at the ref its receipts live on", async () => {
+  expect(RECEIPT_REPOSITORY).toBe("opum-ai/opum-e2e");
+  expect(RECEIPT_REF).toBe("main");
+  const calls: string[][] = [];
+  await fetchReceipt(VERSION, {
+    execFile: async (_file: string, args: readonly string[]) => {
+      calls.push([...args]);
+      return { stdout: "{}", stderr: "" };
+    },
+  });
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toContain(
+    `repos/opum-ai/opum-e2e/contents/receipts/quest/${VERSION}.json?ref=main`,
   );
 });
 

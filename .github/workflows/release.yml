@@ -3,8 +3,8 @@ name: Release
 # Publication is never automatic. This runs only when a human dispatches it
 # against a release tag, and it refuses to STAGE anything unless a
 # native-execution receipt binds that exact commit and version (QCLI-135),
-# and an opum-cli-e2e qualification receipt binds the exact tarballs it
-# stages (QCLI-366).
+# and an opum-e2e qualification receipt binds the exact tarballs it
+# stages (QCLI-366; the receipt reader moved to opum-ai/opum-e2e, OTSK-616).
 #
 # DEC-331 (a1): the run ENDS at the stage step. A staged version is not live
 # until the operator approves it on npmjs.com, so no consumer-side registry
@@ -93,7 +93,7 @@ jobs:
           echo "Receipt comes from qualification run ${run_id}"
           gh run download "$run_id" --name native-execution-receipt --dir receipt
           # QCLI-366: the bundle from the SAME run is what gets staged, so
-          # the tarballs opum-cli-e2e qualified are the files npm receives.
+          # the tarballs opum-e2e qualified are the files npm receives.
           gh run download "$run_id" --name quest-candidate-bundle --dir candidate
           echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
 
@@ -101,13 +101,13 @@ jobs:
         run: node scripts/qualification/native-execution-receipt.mjs --require --receipt receipt/native-execution-receipt.json
 
       # QCLI-366, ADR harden-fleet-ci...-unqualified-publication ruling 3:
-      # hard-refuse without an opum-cli-e2e qualification receipt, on dry runs
-      # too, so a dry run answers "would this publish". opum-cli-e2e is
+      # hard-refuse without an opum-e2e qualification receipt, on dry runs
+      # too, so a dry run answers "would this publish". opum-e2e is
       # private, so the job's own GITHUB_TOKEN reads a 404 and this refuses
       # until a token that can read it is stored as E2E_RECEIPT_READ_TOKEN.
       # That is the intended failure direction: an unreadable receipt is no
       # receipt. The only override is one written into the receipt itself.
-      - name: Gate on the opum-cli-e2e qualification receipt
+      - name: Gate on the opum-e2e qualification receipt
         env:
           GH_TOKEN: ${{ secrets.E2E_RECEIPT_READ_TOKEN || secrets.GITHUB_TOKEN }}
           # DEC-240 (4): a step output reaches the shell through env:.

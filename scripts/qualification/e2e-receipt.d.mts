@@ -2,6 +2,8 @@
 
 export const RECEIPT_KIND: "opum.qualification-receipt.v1";
 export const RECEIPT_REPOSITORY: string;
+/** The ref receipts are read at: main, the fleet's promoted ref. */
+export const RECEIPT_REF: string;
 export const PRODUCT: "quest";
 
 export const LAUNCHER: "@opum-ai/tasks";
