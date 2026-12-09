@@ -60,7 +60,11 @@ node scripts/pack-first-publication-stubs.mjs --out <tarball-dir>
 ```
 
 The script packs every stub **twice**, refuses if the two tarballs differ, and
-compares its own hash against the integrity npm reports. It prints each
+compares its own hash against the integrity npm reports. Before packing it
+refuses a stub that declares `dependencies`, `optionalDependencies` or any
+`scripts` key, and it refuses a tarball whose file list is not exactly
+`package.json`, `README.md` and — for the launcher — `bin/opum-tasks.cjs`, so a
+lifecycle hook or a stray file cannot ride the reservation. It prints each
 tarball's path, its `sha512` integrity and the exact commands below.
 
 Each tarball must match the recorded hash before anything is published:
@@ -106,6 +110,11 @@ npm publish <tarball-dir>/opum-ai-tasks-0.0.0.tgz --access public --tag latest -
 The six platform lines are **pending opum-doc confirmation (DEC-325 scope)**.
 The launcher line is confirmed by DEC-325.
 
+**After each publish, before running the next one**, compare the `integrity:`
+line npm prints with the hash for that tarball in the table above. A mismatch
+means the registry did not receive the bytes this runbook describes: stop,
+publish nothing further, and report.
+
 ### 4. Deprecate each reserved version
 
 The deprecation text is the notice the launcher prints:
@@ -120,7 +129,7 @@ and, for each platform name (pending opum-doc confirmation (DEC-325 scope)):
 npm deprecate @opum-ai/tasks-<platform>@0.0.0 'not released yet; not installable on its own - install @opum-ai/quest' --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
 ```
 
-### 5. Verify anonymously
+### 5. Verify anonymously that the published bytes are the reviewed bytes
 
 Every name must read `latest` on `0.0.0`:
 
@@ -128,14 +137,24 @@ Every name must read `latest` on `0.0.0`:
 curl -fsS 'https://registry.npmjs.org/-/package/@opum-ai%2ftasks/dist-tags'
 ```
 
-Expected: `{"latest":"0.0.0"}`. Repeat for each platform name. Then confirm the
-deprecation text is visible:
+Expected: `{"latest":"0.0.0"}`. Repeat for each platform name.
+
+Then read back the published integrity of each reserved version and compare it
+with the recorded hash:
+
+```
+npm view @opum-ai/tasks@0.0.0 dist.integrity --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
+```
+
+Run it for all seven names. Each output must equal the `sha512` in the table
+above. Then confirm the deprecation text is visible:
 
 ```
 npm view @opum-ai/tasks@0.0.0 deprecated
 ```
 
-Record the seven responses on OTSK-605. Only then is the reservation complete.
+Record, on OTSK-605, each name's `dist-tags` read, its `dist.integrity` match
+and its `deprecated` text. Only then is the reservation complete.
 
 ## What this does not do
 

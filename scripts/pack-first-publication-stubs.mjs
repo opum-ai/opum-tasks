@@ -1,5 +1,5 @@
 // OTSK-605 (DEC-325 option A): the seven reservation stubs that give the first
-// 1.0.0 promotion a plain prior `latest` to record.
+// 1.0.0 promotion a plain prior `latest`.
 //
 // A package's FIRST publish sets `latest` whatever dist-tag is used, so staging
 // 1.0.0-rc.N onto a name with no prior release leaves an rc on `latest`;
@@ -12,18 +12,19 @@
 // the operator. It also writes nothing into the repository; tarballs are build
 // artefacts and are never committed.
 //
-// Each stub is packed TWICE and the two tarballs are compared, so the hashes
-// printed here describe a reproducible artefact rather than one run. The
-// reservation is checked before packing: name, version 0.0.0, no dependencies
-// on the launcher, and no stray package pulled into a reserved name.
+// Two assertions make the printed hash a statement about the reviewed bytes:
+// the reservation is checked before packing (name, version 0.0.0, no
+// dependencies, no `scripts` key at all, so nothing can run at install time),
+// and every pack's own file list must be exactly the stub's expected files. A
+// `postinstall` or an extra file is refused rather than hashed. Each stub is
+// then packed TWICE and the two tarballs compared.
 //
 // Usage:
 //   node scripts/pack-first-publication-stubs.mjs               # fresh temp dir
 //   node scripts/pack-first-publication-stubs.mjs --out <dir>   # keep the tarballs
 //
-// The procedure the operator follows on 18 December, with the six platform
-// lines marked pending opum-doc confirmation of DEC-325 scope, is
-// docs/runbooks/first-publication-stubs.md.
+// The procedure the operator follows on 18 December is
+// docs/runbooks/first-publication-stubs-for-the-opum-tasks-npm-names.md.
 
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -48,20 +49,29 @@ const execFile = promisify(execFileCallback);
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const stubsRoot = join(root, "release", "first-publication", "stubs");
 
-const LAUNCHER = "@opum-ai/tasks";
-const LAUNCHER_DIRECTORY = "tasks";
-const RESERVED_VERSION = "0.0.0";
-const LAUNCHER_NOTICE = "not released yet; install @opum-ai/quest";
-const PLATFORM_NOTICE =
+export const LAUNCHER = "@opum-ai/tasks";
+export const LAUNCHER_DIRECTORY = "tasks";
+export const RESERVED_VERSION = "0.0.0";
+export const LAUNCHER_NOTICE = "not released yet; install @opum-ai/quest";
+export const PLATFORM_NOTICE =
   "not released yet; not installable on its own - install @opum-ai/quest";
 
 /** Platforms, then the launcher: the order scripts/publish-release.mjs stages in. */
-const STUB_DIRECTORIES = Object.freeze([
+export const STUB_DIRECTORIES = Object.freeze([
   ...REQUIRED_PLATFORMS.map((platform) => `tasks-${platform}`),
   LAUNCHER_DIRECTORY,
 ]);
 
 const SHA512_BASE64 = /^[A-Za-z0-9+/]{86}==$/;
+
+/**
+ * The ONLY files a stub tarball may contain. Anything npm adds beyond this is
+ * refused, so a stray file cannot ride a reservation to the registry.
+ */
+const EXPECTED_FILES = Object.freeze({
+  platform: Object.freeze(["README.md", "package.json"]),
+  launcher: Object.freeze(["README.md", "bin/opum-tasks.cjs", "package.json"]),
+});
 
 /** A shell word, quoted only when it needs to be. */
 function shellWord(value) {
@@ -74,7 +84,7 @@ function commandLine(executable, args) {
   return [executable, ...args.map(shellWord)].join(" ");
 }
 
-function publishArgs(tarball) {
+export function publishArgs(tarball) {
   return [
     "publish",
     tarball,
@@ -86,20 +96,21 @@ function publishArgs(tarball) {
   ];
 }
 
-function deprecateArgs(name, notice) {
+export function deprecateArgs(name, notice) {
   return ["deprecate", `${name}@${RESERVED_VERSION}`, notice, ...REGISTRY_PINS];
 }
 
 /**
  * Reads one stub's package.json and refuses anything a reserved name must not
  * carry: a different version, dependencies that would pull other packages in,
- * or a name that is not the one its directory is meant to reserve.
+ * a `scripts` key of any kind (a lifecycle hook would run on the operator's
+ * machine), or a name that is not the one its directory is meant to reserve.
  */
-async function readStub(directory) {
-  const path = join(stubsRoot, directory, "package.json");
+export async function readStub(directory, { stubRoot = stubsRoot } = {}) {
+  const path = join(stubRoot, directory, "package.json");
   const manifest = JSON.parse(await readFile(path, "utf8"));
-  const expected =
-    directory === LAUNCHER_DIRECTORY ? LAUNCHER : `@opum-ai/${directory}`;
+  const launcher = directory === LAUNCHER_DIRECTORY;
+  const expected = launcher ? LAUNCHER : `@opum-ai/${directory}`;
   if (manifest.name !== expected)
     throw new Error(
       `${directory}: package name is ${JSON.stringify(manifest.name)}, expected ${JSON.stringify(expected)}`,
@@ -108,34 +119,39 @@ async function readStub(directory) {
     throw new Error(
       `${directory}: version is ${JSON.stringify(manifest.version)}, expected ${JSON.stringify(RESERVED_VERSION)}`,
     );
-  for (const field of ["dependencies", "optionalDependencies"])
-    if (manifest[field] && Object.keys(manifest[field]).length > 0)
+  for (const field of ["dependencies", "optionalDependencies", "scripts"])
+    if (manifest[field] !== undefined)
       throw new Error(
         `${directory}: ${field} must be absent on a reservation stub, found ${JSON.stringify(manifest[field])}`,
       );
-  if (directory === LAUNCHER_DIRECTORY) {
+  if (launcher) {
     const bin = manifest.bin?.["opum-tasks"];
     if (typeof bin !== "string")
       throw new Error(`${directory}: no opum-tasks bin is declared`);
-    if (!existsSync(join(stubsRoot, directory, bin)))
+    if (!existsSync(join(stubRoot, directory, bin)))
       throw new Error(`${directory}: declared bin ${bin} does not exist`);
   }
   return {
     directory,
+    path: join(stubRoot, directory),
     name: manifest.name,
     version: manifest.version,
-    notice:
-      directory === LAUNCHER_DIRECTORY ? LAUNCHER_NOTICE : PLATFORM_NOTICE,
+    notice: launcher ? LAUNCHER_NOTICE : PLATFORM_NOTICE,
+    expectedFiles: launcher ? EXPECTED_FILES.launcher : EXPECTED_FILES.platform,
   };
 }
 
-/** Packs one stub into `destination` and returns its tarball and npm's own digest. */
-async function pack(stub, destination) {
+/**
+ * Packs one stub into `destination`, refusing a tarball whose file list is not
+ * exactly the stub's expected files. Returns the tarball, npm's own digest and
+ * the file list it was checked against.
+ */
+export async function pack(stub, destination) {
   const { stdout } = await execFile(
     "npm",
     [
       "pack",
-      join(stubsRoot, stub.directory),
+      stub.path,
       "--pack-destination",
       destination,
       "--ignore-scripts",
@@ -155,6 +171,8 @@ async function pack(stub, destination) {
     entries.find((candidate) => candidate?.name === stub.name) ?? entries[0];
   if (!entry?.filename)
     throw new Error(`${stub.name}: npm pack reported no filename`);
+  const files = (entry.files ?? []).map((file) => file?.path);
+  assertFileList(stub, files);
   // mkdtemp can hand back a symlinked path, and a tarball written through it
   // must be read back through the same resolved root.
   const tarball = join(await realpath(destination), entry.filename);
@@ -162,7 +180,17 @@ async function pack(stub, destination) {
     throw new Error(
       `${stub.name}: npm pack reported ${entry.filename} but no tarball is at ${tarball}`,
     );
-  return { tarball, integrity: entry.integrity };
+  return { tarball, integrity: entry.integrity, files };
+}
+
+/** The packed file list must be exactly the stub's expected files. */
+export function assertFileList(stub, files) {
+  const actual = [...files].sort();
+  const expected = [...stub.expectedFiles].sort();
+  if (JSON.stringify(actual) !== JSON.stringify(expected))
+    throw new Error(
+      `${stub.name}: the tarball holds ${JSON.stringify(actual)}, expected exactly ${JSON.stringify(expected)}`,
+    );
 }
 
 async function sha512(tarball) {
@@ -259,16 +287,26 @@ async function main() {
           commandLine("npm", publishArgs(entry.tarball)),
         ),
         "",
-        "# Then deprecate each reserved version with the notice it prints.",
+        "# After each publish, compare the integrity npm prints with the hash above",
+        "# before running the next one. Then deprecate every reserved version.",
         "",
         ...packed.map((entry) =>
           commandLine("npm", deprecateArgs(entry.name, entry.notice)),
         ),
         "",
-        "# Verify anonymously: every name must read latest 0.0.0.",
+        "# Verify anonymously: every name must read latest 0.0.0, and the",
+        "# published bytes must be the reviewed bytes.",
         ...packed.map(
           (entry) =>
             `curl -fsS 'https://registry.npmjs.org/-/package/${entry.name.replace("/", "%2f")}/dist-tags'`,
+        ),
+        ...packed.map((entry) =>
+          commandLine("npm", [
+            "view",
+            `${entry.name}@${entry.version}`,
+            "dist.integrity",
+            ...REGISTRY_PINS,
+          ]),
         ),
         "",
       ].join("\n"),
@@ -283,4 +321,5 @@ async function main() {
   }
 }
 
-process.exitCode = await main();
+const entry = process.argv[1] ? resolve(process.argv[1]) : null;
+if (entry === fileURLToPath(import.meta.url)) process.exitCode = await main();
