@@ -31,6 +31,13 @@ const workflowPath = join(
   "workflows",
   "release.yml",
 );
+const verifyPath = join(
+  import.meta.dir,
+  "..",
+  ".github",
+  "workflows",
+  "release-verify.yml",
+);
 
 test("the gate refuses, reports per-package state, and does not report success", async () => {
   const logged: string[] = [];
@@ -101,38 +108,25 @@ test("the gate covers all six platforms, matching the publish loop", () => {
   expect(platformPackageNames()).toContain("@opum-ai/tasks-win32-arm64");
 });
 
-test("release.yml gates the wrapper publish on the visibility check, in that order", async () => {
+test("release.yml performs no registry read after staging: every consumer read is post-approval", async () => {
   const workflow = await readFile(workflowPath, "utf8");
 
-  const loopAt = workflow.indexOf("for target in darwin-arm64");
-  const gateAt = workflow.indexOf("require-platform-visibility.mjs");
-  const wrapperAt = workflow.indexOf("- name: Publish the wrapper");
-
-  expect(loopAt).toBeGreaterThan(-1);
-  expect(gateAt).toBeGreaterThan(-1);
-  expect(wrapperAt).toBeGreaterThan(-1);
-
-  // Order is the whole defect. A gate after the wrapper publish is the
-  // confirmation-not-gate shape QCLI-299 removed from the local script.
-  expect(gateAt).toBeGreaterThan(loopAt);
-  expect(wrapperAt).toBeGreaterThan(gateAt);
-
-  // The wrapper must no longer be published inside the platform-loop step.
-  const platformStep = workflow.slice(loopAt, gateAt);
-  expect(platformStep).not.toContain(
-    'npm publish --access public $DRY\n          echo "::endgroup::"\n\n      # QCLI-300',
-  );
+  // DEC-331 (a1)(1): the staging run ends at the stage step. A read here
+  // would inspect a version that is not live; all of them moved to
+  // release-verify.yml.
+  expect(workflow).not.toContain("require-platform-visibility.mjs");
+  expect(workflow).not.toContain("npm view ");
+  expect(workflow).not.toContain("--verify-published");
+  expect(workflow).not.toContain("bundle-integrity.mjs");
+  expect(workflow).not.toContain("release-provenance.mjs --post");
 });
 
-test("the propagation step no longer diagnoses a timeout as lag", async () => {
-  const workflow = await readFile(workflowPath, "utf8");
-  // It still exists -- AC 3 keeps it.
-  expect(workflow).toContain("Verify the registry serves what was published");
-  // But it must not assert the cause it can no longer justify.
-  expect(workflow).not.toContain(
-    "npm-side CDN/attestation-processing lag, the same class observed",
-  );
-  expect(workflow).toContain("DO NOT ASSUME THIS IS PROPAGATION LAG");
+test("release-verify.yml carries the moved registry verification", async () => {
+  const workflow = await readFile(verifyPath, "utf8");
+  // It exists there, and must not assert the cause it cannot justify.
+  expect(workflow).toContain("Verify the registry serves what was staged");
+  expect(workflow).toContain("all seven staged packages visible");
+  expect(workflow).toContain("propagation lag for those is ruled out");
 });
 
 /**
@@ -249,49 +243,28 @@ test("--module with no staged version refuses rather than defaulting to package.
   );
 });
 
-test("OTSK-594: release.yml publishes platforms, gates, the module, gates the module, then the alias, then verifies eight", async () => {
-  const workflow = await readFile(workflowPath, "utf8");
+test("OTSK-594: release-verify gates the platforms, gates the module, then stages the alias", async () => {
+  const workflow = await readFile(verifyPath, "utf8");
   const at = (needle: string) => {
     const index = workflow.indexOf(needle);
     expect(index, needle).toBeGreaterThan(-1);
     return index;
   };
-  const platformLoop = at("for target in darwin-arm64");
   const platformGate = at("- name: Gate -- all six platform packages");
-  const moduleStep = at("- name: Publish the wrapper");
-  const moduleGate = at("- name: Gate -- the module must resolve");
-  const aliasStep = at("- name: Publish the alias");
-  const verify = at("- name: Verify the registry serves what was published");
-  const integrity = at("- name: Verify npm serves the qualified bundle");
-  expect(platformLoop).toBeLessThan(platformGate);
-  expect(platformGate).toBeLessThan(moduleStep);
-  expect(moduleStep).toBeLessThan(moduleGate);
-  expect(moduleGate).toBeLessThan(aliasStep);
-  expect(aliasStep).toBeLessThan(verify);
-  expect(verify).toBeLessThan(integrity);
+  const moduleGate = at("- name: Gate -- the module resolves");
+  const aliasJob = at("\n  stage-alias:");
+  expect(platformGate).toBeLessThan(moduleGate);
+  expect(moduleGate).toBeLessThan(aliasJob);
 
-  // The alias is gated on the MODULE resolving, at the staged rc, in --module
-  // mode, and is not run on a dry run.
-  const gateStep = workflow.slice(moduleGate, aliasStep);
-  // Shell and Actions placeholders, written without a template-literal look-alike.
-  const dollar = (inner: string) => `$\u007B${inner}}`;
-  expect(gateStep).toContain(`if: ${dollar("{ inputs.publish == true }")}`);
-  expect(gateStep).toContain('--module "$launcher"');
+  // The alias stage is a sibling job gated on the verify job, so a failed
+  // module read leaves the alias unstaged (DEC-331 (a1)(2)).
+  expect(workflow).toContain("needs: verify");
 
-  // The alias publish stages under release-candidate, byte for byte from the
-  // qualified bundle, and refuses when its staged version differs from the
-  // launcher's.
-  const aliasBlock = workflow.slice(aliasStep, verify);
+  // The alias publishes byte for byte from the qualified bundle, refuses when
+  // its staged version differs from the launcher's, and carries the flags.
+  const aliasBlock = workflow.slice(aliasJob);
   expect(aliasBlock).toContain("--tag release-candidate");
-  expect(aliasBlock).toContain(
-    `candidate/tarballs/opum-ai-quest-${dollar("alias")}.tgz`,
-  );
+  expect(aliasBlock).toContain("candidate/tarballs/opum-ai-quest-${alias}.tgz");
   expect(aliasBlock).toContain('[ "$alias" != "$launcher" ]');
   expect(aliasBlock).toContain("they stage together");
-
-  // Verification waits for the alias too, at the staged rc, and says eight.
-  const verifyBlock = workflow.slice(verify, integrity);
-  expect(verifyBlock).toContain(`quest@${dollar("launcher")}`);
-  expect(verifyBlock).toContain("all eight packages visible");
-  expect(workflow).not.toContain("all seven");
 });

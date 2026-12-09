@@ -211,6 +211,48 @@ export async function waitForConsumerVisibility(
 }
 
 /**
+ * Parses `npm stage list <name> --json`. ONLY a JSON array of objects, each
+ * carrying a string `version`, is a readable answer. Anything else -- an
+ * object, null, a number, an array of strings -- is UNREADABLE, not empty:
+ * `npm stage list` answering `{}` while a version IS staged would otherwise
+ * read as "nothing staged" and let a re-stage through. The caller must
+ * refuse on `supported: false`.
+ */
+export function parseStageList(stdout) {
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout || "[]");
+  } catch (error) {
+    return {
+      supported: false,
+      entries: [],
+      problem: `npm stage list output was not JSON (${error instanceof Error ? error.message : String(error)})`,
+    };
+  }
+  if (!Array.isArray(parsed))
+    return {
+      supported: false,
+      entries: [],
+      problem: "npm stage list output was not a JSON array",
+    };
+  const valid = parsed.every(
+    (entry) =>
+      entry !== null &&
+      typeof entry === "object" &&
+      !Array.isArray(entry) &&
+      typeof entry.version === "string",
+  );
+  if (!valid)
+    return {
+      supported: false,
+      entries: [],
+      problem:
+        "npm stage list returned an entry without a string version (an unexpected shape)",
+    };
+  return { supported: true, entries: parsed, problem: null };
+}
+
+/**
  * Asks npm for the stages the CURRENT credential can see. Measured blind on
  * 2026-09-15 -- `[]` from the token whose own stage was blocking its PUT --
  * so an empty list is evidence of nothing and is reported as such.
@@ -225,9 +267,7 @@ export async function readStageList(
       ["stage", "list", pkgName, "--json", ...REGISTRY_PINS],
       { env: { ...process.env, ...env } },
     );
-    const parsed = JSON.parse(stdout || "[]");
-    const entries = Array.isArray(parsed) ? parsed : (parsed?.stages ?? []);
-    return { supported: true, entries, problem: null };
+    return parseStageList(stdout);
   } catch (error) {
     return {
       supported: false,

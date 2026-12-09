@@ -77,19 +77,35 @@ test("QCLI-399: the one publish that does not stage is the X launcher, onto late
   expect(source).toContain("finalTarball: final.path");
 });
 
-test("every npm publish in release.yml stages under release-candidate", async () => {
-  const workflow = await readFile(
+test("every publish line in the release workflows is npm stage publish with the DEC-331 flags", async () => {
+  const release = await readFile(
     join(repo, ".github", "workflows", "release.yml"),
     "utf8",
   );
-  const publishes = workflow
-    .split("\n")
-    .filter((line) => /^\s*npm publish /.test(line));
-  // Read the count, so a refactor that removes the lines cannot pass vacuously.
-  // Three: the platform loop, the module, and (OTSK-594) the quest alias.
-  expect(publishes.length).toBe(3);
-  for (const line of publishes)
+  const verify = await readFile(
+    join(repo, ".github", "workflows", "release-verify.yml"),
+    "utf8",
+  );
+  const stages = (workflow: string) =>
+    workflow.split("\n").filter((line) => /^\s*npm stage publish /.test(line));
+  // A bare `npm publish` moves latest as a side effect and is not the
+  // DEC-331 command; none may remain in either workflow.
+  for (const workflow of [release, verify]) {
+    expect(
+      workflow.split("\n").filter((line) => /^\s*npm publish /.test(line)),
+    ).toEqual([]);
+  }
+  // Read the counts, so a refactor that removes the lines cannot pass
+  // vacuously: two in the staging run (platform loop, wrapper), one in the
+  // stage-alias job.
+  expect(stages(release)).toHaveLength(2);
+  expect(stages(verify)).toHaveLength(1);
+  for (const line of [...stages(release), ...stages(verify)]) {
+    expect(line).toContain("--provenance");
+    expect(line).toContain("--access public");
+    expect(line).toContain("--ignore-scripts");
     expect(line).toContain("--tag release-candidate");
+  }
 });
 
 // QCLI-399: the launcher is staged at its rc, the platforms at X.

@@ -348,25 +348,30 @@ test("order: --rollback needs no bundle and never reaches the launcher publish",
   expect(branch).not.toContain("qualification-run");
 });
 
-test("release.yml stages the launcher at the bundle's recorded rc, and reads it back at that version", async () => {
+test("release.yml stages the launcher at the bundle's recorded rc; release-verify reads it back", async () => {
   const workflow = await readFile(
     join(import.meta.dir, "..", ".github", "workflows", "release.yml"),
+    "utf8",
+  );
+  const verifyWorkflow = await readFile(
+    join(import.meta.dir, "..", ".github", "workflows", "release-verify.yml"),
     "utf8",
   );
   const staged =
     "launcher=$(node -p \"require('./candidate/evidence/package-metadata.json').launcher.stagedVersion\")";
   const wrapper = workflow.slice(
-    workflow.indexOf("- name: Publish the wrapper"),
-    workflow.indexOf("- name: Verify the registry serves what was published"),
+    workflow.indexOf("- name: Stage the wrapper"),
+    workflow.indexOf("- name: Record the staging context"),
   );
   expect(wrapper).toContain(staged);
   expect(wrapper).toContain(
-    'npm publish "candidate/tarballs/opum-ai-tasks-${launcher}.tgz" --access public --tag release-candidate',
+    'npm stage publish "candidate/tarballs/opum-ai-tasks-${launcher}.tgz" --provenance --access public --ignore-scripts --tag release-candidate',
   );
-  // Nothing in the workflow publishes the X launcher from final/.
+  // Nothing in the staging workflow stages the X launcher from final/.
   expect(workflow).not.toContain("candidate/final/opum-ai-tasks");
-  expect(workflow).toContain("tasks@${launcher}");
-  expect(workflow).toContain(
+  // DEC-331 (a1)(1): the post-approval read lives in release-verify.yml.
+  expect(verifyWorkflow).toContain("tasks@${launcher}");
+  expect(verifyWorkflow).toContain(
     "release-provenance.mjs --post \\\n            --version",
   );
 });

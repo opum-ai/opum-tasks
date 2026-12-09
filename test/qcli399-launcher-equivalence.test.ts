@@ -249,7 +249,7 @@ test("rc numbering: explicit wins; the registry decides otherwise; an unreadable
 
 const alias = (version: string, pin: string = version): Tree => ({
   "package.json": {
-    body: `${JSON.stringify({ name: "@opum-ai/quest", version, bin: { quest: "./bin/quest.cjs" }, dependencies: { "@opum-ai/tasks": pin } }, null, 2)}\n`,
+    body: `${JSON.stringify({ name: "@opum-ai/quest", version, publishConfig: { access: "public" }, bin: { quest: "./bin/quest.cjs" }, dependencies: { "@opum-ai/tasks": pin } }, null, 2)}\n`,
   },
   "bin/quest.cjs": { body: "#!/usr/bin/env node\n", mode: 0o755 },
 });
@@ -283,7 +283,7 @@ test("alias: a final alias whose version differs from its pin is refused", async
 test("alias: a second dependency, or platform pins, are refused", async () => {
   const extra = alias(RC);
   extra["package.json"] = {
-    body: `${JSON.stringify({ name: "@opum-ai/quest", version: RC, bin: { quest: "./bin/quest.cjs" }, dependencies: { "@opum-ai/tasks": RC, left: "1.0.0" } })}\n`,
+    body: `${JSON.stringify({ name: "@opum-ai/quest", version: RC, publishConfig: { access: "public" }, bin: { quest: "./bin/quest.cjs" }, dependencies: { "@opum-ai/tasks": RC, left: "1.0.0" } })}\n`,
   };
   const result = await compare(extra, alias(X), undefined, "alias");
   expect(result.ok).toBe(false);
