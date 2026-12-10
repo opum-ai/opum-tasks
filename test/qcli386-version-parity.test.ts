@@ -170,5 +170,9 @@ test("release.yml runs the parity gate before its first npm stage publish", asyn
     "scripts/qualification/version-parity.mjs --require",
   );
   expect(gate).toBeGreaterThan(-1);
-  expect(gate).toBeLessThan(workflow.indexOf('npm stage publish "'));
+  // OTSK-630: the credential job stages through its guarded `npmc`; both
+  // spellings count, and the publish line must actually be present.
+  const publish = workflow.search(/^\s+npmc? stage publish "/m);
+  expect(publish).toBeGreaterThan(-1);
+  expect(gate).toBeLessThan(publish);
 });

@@ -81,7 +81,10 @@ test("DEC-240 (2): every actions/checkout step sets persist-credentials: false",
   // 14 since OTSK-620: release-verify's verify job checks out github.sha
   // before it runs the run proof, so scripts/qualification/prove-run.mjs is on
   // disk (also persist-credentials: false; the job holds no credential).
-  expect(checkouts).toBe(14);
+  // 16 since OTSK-630: the credential job checks nothing out, and the three
+  // secret-free jobs it replaced it with (preflight, plan, record) each check
+  // out the proven sha (14 - 1 + 3).
+  expect(checkouts).toBe(16);
 });
 
 test("DEC-240 (4): no step output is interpolated inside a run: body", async () => {

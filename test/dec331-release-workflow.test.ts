@@ -198,8 +198,16 @@ test("run proof: every API failure fails closed", async () => {
 });
 
 test("release-verify fails closed on the publish job lookup and exposes its SHA", async () => {
-  const { verify } = await workflows();
-  expect(verify).toContain('select(.name=="publish (npm stage, DEC-331)")');
+  const { release, verify } = await workflows();
+  // OTSK-630: the lookup names the credential job's EXACT display name; it and
+  // release.yml's `name:` must move together. Assert the two sides against
+  // each other, so a rename on either one reds this test rather than only
+  // failing at release time.
+  const jobName = /^    name: (.+)$/m.exec(jobBlock(release, "publish"))?.[1];
+  expect(jobName).toBe(
+    "publish (npm stage, DEC-331 -- credential job, no repository code)",
+  );
+  expect(verify).toContain(`select(.name=="${jobName}")`);
   expect(verify).toContain("refusing to pass an empty publish result");
   expect(verify).toContain("needs.verify.outputs.sha");
 });

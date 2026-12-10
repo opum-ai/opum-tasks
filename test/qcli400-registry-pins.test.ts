@@ -180,9 +180,12 @@ test("every npm or npx spawn in scripts/ is pinned, provably local, or built by 
 
 // Every npm subcommand, and every alias, that talks to the registry. Anchored
 // to the trimmed start, so a message that merely prints "npm stage publish"
-// is not counted as a call.
+// is not counted as a call. OTSK-630: the credential job reaches npm only
+// through its guarded `npmc` function, and a call inside a command
+// substitution (`listed=$(npmc stage list ...)`) is still a call, so both
+// spellings and that one wrapper are counted.
 const REGISTRY_VERB =
-  /^(?:if ! )?npm\s+(publish|unpublish|view|v|info|show|dist-tags?|pack|install|i|add|ci|access|whoami|stage|owner|deprecate|search)\b/;
+  /^(?:\w+=\$\(\s*)?(?:if ! )?npmc?\s+(publish|unpublish|view|v|info|show|dist-tags?|pack|install|i|add|ci|access|whoami|stage|owner|deprecate|search)\b/;
 
 test("every registry npm call in the release workflows carries both pins", async () => {
   const workflows = await Promise.all(
@@ -198,13 +201,18 @@ test("every registry npm call in the release workflows carries both pins", async
   );
   // Installing npm itself reaches no package scope, and `stage publish --help`
   // is a local presence check (G2), not a registry call. Named, so a second
-  // unpinned registry call is a decision rather than a gap.
+  // unpinned registry call is a decision rather than a gap. (OTSK-630's
+  // `npmc install --global "<verified tarball>"` is NOT local: it is a
+  // registry-free install from the pinned file but it is still counted, and it
+  // carries both pins.)
   const local = (line: string) =>
-    /\bnpm install --global npm@[^\s]+(?:\s+--[\w-]+)*\s*$/.test(line) ||
-    /\bnpm stage publish --help\b/.test(line);
-  // Read the count: two `npm stage publish` lines in the staging run, one
-  // `npm view` and one `npm stage publish` in release-verify, each pinned.
-  expect(calls.filter((line) => !local(line))).toHaveLength(4);
+    /\bnpmc? install --global npm@[^\s]+(?:\s+--[\w-]+)*\s*$/.test(line) ||
+    /\bnpmc? stage publish --help\b/.test(line);
+  // Read the count: four in the staging run (npmc pack, npmc install of the
+  // verified tarball, npmc stage list inside its command substitution, npmc
+  // stage publish) and two in release-verify (npm view, npm stage publish),
+  // each pinned.
+  expect(calls.filter((line) => !local(line))).toHaveLength(6);
   for (const call of calls.filter((line) => !local(line)))
     for (const pin of REGISTRY_PINS) expect(call).toContain(pin);
 });

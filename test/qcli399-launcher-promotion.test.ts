@@ -18,6 +18,7 @@ import {
   publishFinalLauncher,
   verifyFinalLauncher,
 } from "../scripts/promote-release.mjs";
+import { stageSpecs } from "../scripts/qualification/stage-plan.mjs";
 
 /**
  * QCLI-399, promotion half (constitution Article 3 clause 5 as amended by
@@ -359,14 +360,27 @@ test("release.yml stages the launcher at the bundle's recorded rc; release-verif
   );
   const staged =
     "launcher=$(node -p \"require('./candidate/evidence/package-metadata.json').launcher.stagedVersion\")";
-  const wrapper = workflow.slice(
-    workflow.indexOf("- name: Stage the wrapper"),
-    workflow.indexOf("- name: Record the staging context"),
+  // OTSK-630: the bundle's rc is read in the secret-free `plan` job (the
+  // credential job has no checkout to read it from), and the plan feeds the
+  // credential job one ordered list whose last entry is the launcher.
+  const plan = workflow.slice(
+    workflow.indexOf("  plan:\n"),
+    workflow.indexOf("  publish:\n"),
   );
-  expect(wrapper).toContain(staged);
-  expect(wrapper).toContain(
-    'npm stage publish "candidate/tarballs/opum-ai-tasks-${launcher}.tgz" --provenance --access public --ignore-scripts --tag release-candidate',
+  expect(plan).toContain(staged);
+  expect(plan).toContain('--launcher "$launcher"');
+  const publish = workflow.slice(
+    workflow.indexOf("  publish:\n"),
+    workflow.indexOf("  record:\n"),
   );
+  expect(publish).toContain("STAGE_PLAN: ${{ needs.plan.outputs.stage_plan }}");
+  expect(publish).toContain('npmc stage publish "${file}"');
+  // The plan's order, tested as a function: six platforms, then the launcher
+  // at the bundle's recorded rc.
+  expect(stageSpecs("9.9.9", "9.9.9-rc.1").at(-1)).toEqual({
+    name: "@opum-ai/tasks",
+    version: "9.9.9-rc.1",
+  });
   // Nothing in the staging workflow stages the X launcher from final/.
   expect(workflow).not.toContain("candidate/final/opum-ai-tasks");
   // DEC-331 (a1)(1): the post-approval read lives in release-verify.yml, and
