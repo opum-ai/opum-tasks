@@ -1,5 +1,6 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { execFile as execFileCallback } from "node:child_process";
+import { mkdtempSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -21,6 +22,24 @@ import { REGISTRY_PINS } from "../scripts/qualification/registry-visibility.mjs"
 const execFile = promisify(execFileCallback);
 const repo = join(import.meta.dir, "..");
 const PUBLIC = "https://registry.npmjs.org/";
+
+/**
+ * Fleet finding 9: `npm config get` below is a host npm run, and its default
+ * cache is ~/.npm. Give it one under tmpdir and restore the environment.
+ */
+const npmCache = mkdtempSync(join(tmpdir(), "qcli400-npm-cache-"));
+const priorNpmCache = process.env.npm_config_cache;
+const priorNotifier = process.env.npm_config_update_notifier;
+process.env.npm_config_cache = npmCache;
+process.env.npm_config_update_notifier = "false";
+afterAll(async () => {
+  if (priorNpmCache === undefined) delete process.env.npm_config_cache;
+  else process.env.npm_config_cache = priorNpmCache;
+  if (priorNotifier === undefined)
+    delete process.env.npm_config_update_notifier;
+  else process.env.npm_config_update_notifier = priorNotifier;
+  await rm(npmCache, { recursive: true, force: true });
+});
 
 test("the pins name the public registry for both the default and the @opum-ai scope", () => {
   expect([...REGISTRY_PINS]).toEqual([
@@ -46,6 +65,11 @@ test("a project .npmrc pointing @opum-ai elsewhere is overridden by both pins, a
           ["config", "get", "@opum-ai:registry", ...flags],
           {
             cwd: dir,
+            env: {
+              ...process.env,
+              npm_config_cache: npmCache,
+              npm_config_update_notifier: "false",
+            },
           },
         )
       ).stdout.trim();
@@ -180,9 +204,12 @@ test("every npm or npx spawn in scripts/ is pinned, provably local, or built by 
 
 // Every npm subcommand, and every alias, that talks to the registry. Anchored
 // to the trimmed start, so a message that merely prints "npm stage publish"
-// is not counted as a call.
+// is not counted as a call. OTSK-630: the credential job reaches npm only
+// through its guarded `npmc` function, and a call inside a command
+// substitution (`listed=$(npmc stage list ...)`) is still a call, so both
+// spellings and that one wrapper are counted.
 const REGISTRY_VERB =
-  /^(?:if ! )?npm\s+(publish|unpublish|view|v|info|show|dist-tags?|pack|install|i|add|ci|access|whoami|stage|owner|deprecate|search)\b/;
+  /^(?:\w+=\$\(\s*)?(?:if ! )?npmc?\s+(publish|unpublish|view|v|info|show|dist-tags?|pack|install|i|add|ci|access|whoami|stage|owner|deprecate|search)\b/;
 
 test("every registry npm call in the release workflows carries both pins", async () => {
   const workflows = await Promise.all(
@@ -198,13 +225,18 @@ test("every registry npm call in the release workflows carries both pins", async
   );
   // Installing npm itself reaches no package scope, and `stage publish --help`
   // is a local presence check (G2), not a registry call. Named, so a second
-  // unpinned registry call is a decision rather than a gap.
+  // unpinned registry call is a decision rather than a gap. (OTSK-630's
+  // `npmc install --global "<verified tarball>"` is NOT local: it is a
+  // registry-free install from the pinned file but it is still counted, and it
+  // carries both pins.)
   const local = (line: string) =>
-    /\bnpm install --global npm@[^\s]+(?:\s+--[\w-]+)*\s*$/.test(line) ||
-    /\bnpm stage publish --help\b/.test(line);
-  // Read the count: two `npm stage publish` lines in the staging run, one
-  // `npm view` and one `npm stage publish` in release-verify, each pinned.
-  expect(calls.filter((line) => !local(line))).toHaveLength(4);
+    /\bnpmc? install --global npm@[^\s]+(?:\s+--[\w-]+)*\s*$/.test(line) ||
+    /\bnpmc? stage publish --help\b/.test(line);
+  // Read the count: four in the staging run (npmc pack, npmc install of the
+  // verified tarball, npmc stage list inside its command substitution, npmc
+  // stage publish) and two in release-verify (npm view, npm stage publish),
+  // each pinned.
+  expect(calls.filter((line) => !local(line))).toHaveLength(6);
   for (const call of calls.filter((line) => !local(line)))
     for (const pin of REGISTRY_PINS) expect(call).toContain(pin);
 });

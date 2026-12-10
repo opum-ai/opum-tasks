@@ -103,7 +103,9 @@ test("every job checks out the repository before running node scripts/", async (
   expect(scan.jobs).toBeGreaterThanOrEqual(14);
   expect(scan.scriptSteps).toBeGreaterThanOrEqual(20);
   // Sentinel: a known script step in a known job is visible to the scan.
-  expect(scan.scriptStepsByJob["release.yml::publish"]).toBeGreaterThan(0);
+  expect(scan.scriptStepsByJob["release.yml::plan"]).toBeGreaterThan(0);
+  // OTSK-630: the credential job runs no repository script at all.
+  expect(scan.scriptStepsByJob["release.yml::publish"]).toBeUndefined();
 
   expect(
     scan.violations,

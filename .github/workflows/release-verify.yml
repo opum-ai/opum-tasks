@@ -116,10 +116,13 @@ jobs:
             echo "::error::could not read the jobs of run ${RUN_ID}; refusing"
             exit 2
           }
-          matched=$(printf '%s' "$jobs" | jq -c '[.jobs[] | select(.name=="publish (npm stage, DEC-331)")]')
+          # OTSK-630: this is the credential job's EXACT display name in
+          # release.yml (the job key is `publish`; the API returns `name`, so a
+          # rename in release.yml must be mirrored here).
+          matched=$(printf '%s' "$jobs" | jq -c '[.jobs[] | select(.name=="publish (npm stage, DEC-331 -- credential job, no repository code)")]')
           count=$(printf '%s' "$matched" | jq 'length')
           [ "$count" = "1" ] || {
-            echo "::error::no single job named 'publish (npm stage, DEC-331)' in run ${RUN_ID} (found ${count}); refusing to pass an empty publish result"
+            echo "::error::no single job named 'publish (npm stage, DEC-331 -- credential job, no repository code)' in run ${RUN_ID} (found ${count}); refusing to pass an empty publish result"
             exit 2
           }
           publish_conclusion=$(printf '%s' "$matched" | jq -r '.[0].conclusion')

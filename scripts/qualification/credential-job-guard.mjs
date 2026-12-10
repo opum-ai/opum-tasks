@@ -1,0 +1,718 @@
+#!/usr/bin/env node
+// DEC-331 (a7), OTSK-630: a structural scanner for release.yml's credential
+// job.
+//
+// The job that reads NPM_STAGE_TOKEN and holds `id-token: write` must run NO
+// repository code and check nothing out: a reviewed change landed on main could
+// otherwise reach the token by editing a script it runs, a committed .npmrc, or
+// BASH_ENV / GITHUB_PATH written through the job's own files. So the job is
+// pinned to an exact shape and this file is what says what that shape is.
+//
+// It reads the PARSED workflow (js-yaml, CORE_SCHEMA so `<<` is a plain key and
+// is refused as one; duplicate keys make the parser throw and that is a refusal
+// too), never substrings of the file for a structural question. Three things
+// are still checked as text, because they are about text: anchors, aliases and
+// tags, the words the ruling refuses, and the byte content of each `run:`.
+//
+// What is pinned, and where each pin is stated:
+//   job and step key sets, runs-on, needs, permissions, the `uses` SHAs and
+//   their exact `with` JSON, the exact env keys and values  -> CREDENTIAL_JOB
+//   the runtime guard every run step begins with            -> GUARD_SHA256
+//   every run step's full text                              -> runSha256
+//   what reaches the job without editing it: scalar permissions, workflow
+//   defaults/env, the dispatch input's default, and the preflight's
+//   environment name are checked structurally here.
+// Changing the credential job therefore changes this file, and the change is
+// reviewed as a change to this file. `--print-pins` prints the digests for the
+// current workflow; it never writes them.
+//
+// Exit codes: 0 clean, 1 problems, 2 usage.
+
+import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import * as yaml from "js-yaml";
+
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+
+export const CREDENTIAL_JOB_KEY = "publish";
+
+const SETUP_NODE =
+  "actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903";
+const CHECKOUT = "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803";
+const DOWNLOAD_ARTIFACT =
+  "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333";
+
+/**
+ * The one allowed node call: `"${node_bin}" -e '<script>'`. Both spellings of
+ * the resolved path are matched; the script is the second capture group.
+ */
+const NODE_CALL = /"(\$\{node_bin\}|\$node_bin)" -e '([^']*)'/g;
+
+/** Text with every quote removed: shell quoting must not hide a word. */
+const unquoted = (text) => text.replace(/['"]/g, "");
+
+/** npmc subcommands the credential job may use; anything else is refused. */
+const NPMC_ALLOWED = ["install", "pack", "prefix", "stage"];
+/** npmc subcommands that reach the registry and therefore need both pins. */
+const NPMC_REGISTRY_VERBS = ["install", "pack", "stage"];
+
+/** sha256 of the pinned node script that reads a tarball with npm's own libraries. */
+export const NODE_SCRIPT_SHA256 =
+  "5f46e40c3d44d0f48237cf401c51fb740afd7e7644bfcc2820f9439972109752";
+
+/** sha256 of the runtime guard that begins every run step of the job. */
+export const GUARD_SHA256 =
+  "21822bc7ab32b978792661dcafdaf492e708df49fea560985b761c03f3c091b2";
+
+export const REGISTRY_PINS = [
+  "--registry=https://registry.npmjs.org/",
+  "--@opum-ai:registry=https://registry.npmjs.org/",
+];
+
+/** The exact credential job. `runSha256` pins each run step's whole text. */
+export const CREDENTIAL_JOB = Object.freeze({
+  keys: [
+    "environment",
+    "if",
+    "name",
+    "needs",
+    "permissions",
+    "runs-on",
+    "steps",
+  ],
+  runsOn: "ubuntu-latest",
+  environment: "npm-release",
+  needs: ["gate", "preflight", "plan"],
+  if: "startsWith(github.ref, 'refs/tags/v')",
+  permissions: { contents: "read", actions: "read", "id-token": "write" },
+  steps: [
+    {
+      uses: SETUP_NODE,
+      with: {
+        "node-version": "24.24.0",
+        "registry-url": "https://registry.npmjs.org",
+        "package-manager-cache": false,
+      },
+    },
+    {
+      name: "Pin npm and prove npm stage is present (G2)",
+      runSha256:
+        "0fb10510a87f0fa9560cd2cd77cd88cd530e31c590e746145d4796c794f31c4f",
+    },
+    {
+      uses: DOWNLOAD_ARTIFACT,
+      with: {
+        "artifact-ids": "${{ needs.gate.outputs.bundle_artifact_id }}",
+        "github-token": "${{ secrets.GITHUB_TOKEN }}",
+        repository: "${{ github.repository }}",
+        "run-id": "${{ needs.gate.outputs.run_id }}",
+        path: "bundle-zip",
+        "skip-decompress": true,
+        "digest-mismatch": "error",
+      },
+    },
+    {
+      name: "Bind the downloaded bundle to the gate's digest and unpack",
+      env: { BUNDLE_DIGEST: "${{ needs.gate.outputs.bundle_digest }}" },
+      runSha256:
+        "85df8946bf9aa5172c3882ff4c405ae0d8e29839b42f9db5340cbd1b0d5b66c5",
+    },
+    {
+      name: "Require the npm-release stage token",
+      if: "${{ inputs.publish == true }}",
+      env: { NODE_AUTH_TOKEN: "${{ secrets.NPM_STAGE_TOKEN }}" },
+      runSha256:
+        "bf02b7dc07959b4ab3176af30c88d5edf315670654bcb347dc8c9f226d13c0dd",
+    },
+    {
+      name: "Stage the planned packages",
+      env: {
+        NODE_AUTH_TOKEN: "${{ secrets.NPM_STAGE_TOKEN }}",
+        DRY: "${{ inputs.publish == true && ' ' || '--dry-run' }}",
+        STAGE_PLAN: "${{ needs.plan.outputs.stage_plan }}",
+      },
+      runSha256:
+        "dc5e8bc1e673a314a774c554926ba76ed7f3112b50a805ea15bce58da8a0d15b",
+    },
+  ],
+});
+
+/**
+ * The exact preflight job (B3). It runs before the credential job and decides
+ * whether the npm-release environment may be deployed to, so a mutated
+ * preflight is as load-bearing as a mutated credential job. Substring checks
+ * could not see `|| true`, `continue-on-error` or `if: false`; this pins the
+ * job structurally instead.
+ */
+export const PREFLIGHT_JOB = Object.freeze({
+  keys: ["if", "name", "needs", "permissions", "runs-on", "steps"],
+  runsOn: "ubuntu-24.04",
+  needs: "gate",
+  if: "startsWith(github.ref, 'refs/tags/v')",
+  permissions: { contents: "read" },
+  steps: [
+    {
+      uses: CHECKOUT,
+      with: {
+        ref: "${{ needs.gate.outputs.sha }}",
+        "persist-credentials": false,
+      },
+    },
+    { uses: SETUP_NODE, with: { "node-version": 24 } },
+    {
+      name: "Preflight -- npm-release has exactly the pinned deployment policy (OTSK-615, DEC-331 a7)",
+      env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" },
+      runSha256:
+        "e14041c6d12542eb57e80477c0b9b41238599c36683b4f00a58d8a87f575db39",
+    },
+  ],
+});
+
+/** Words the ruling refuses in the job's text, outside the runtime guard. */
+const REFUSED_WORDS = [
+  /\bBASH_ENV\b/,
+  /\bENV\b/,
+  /\bNODE_OPTIONS\b/,
+  /\bGITHUB_ENV\b/,
+  /\bGITHUB_PATH\b/,
+];
+/** Refused everywhere, the guard included: it has no business naming them. */
+const REFUSED_EVERYWHERE = [/\bGITHUB_ENV\b/, /\bGITHUB_PATH\b/];
+
+/** What a run step of the credential job may never invoke. */
+const REPOSITORY_CODE = [
+  /(^|[\s;&|(`'"])(node|bun|bunx|npx|deno|python3?|ruby|perl)(\s|$)/m,
+  /\.(mjs|cjs|js|ts|mts|cts|sh|py)\b/,
+  /(^|[\s;&|(`'"])\.{1,2}\//m,
+  /\bscripts\//,
+  /(^|[\s;&|(`'"])(source|\.)\s+\S/m,
+];
+
+/** Every `${{ }}` expression the job may contain, exactly. */
+const ALLOWED_EXPRESSIONS = new Set([
+  "needs.gate.outputs.bundle_artifact_id",
+  "secrets.GITHUB_TOKEN",
+  "github.repository",
+  "needs.gate.outputs.run_id",
+  "needs.gate.outputs.bundle_digest",
+  "inputs.publish == true",
+  "secrets.NPM_STAGE_TOKEN",
+  "inputs.publish == true && ' ' || '--dry-run'",
+  "needs.plan.outputs.stage_plan",
+]);
+
+const isObject = (value) =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const sortedKeys = (value) => Object.keys(value).sort();
+
+/** Parse; a duplicate key, merge key, anchor, alias or tag is a problem. */
+export function parseWorkflow(text) {
+  const problems = [];
+  if (/^[^#\n]*(^|[\s:,\[{-])[&*][A-Za-z0-9_-]+/m.test(text))
+    problems.push("the workflow uses a YAML anchor or alias");
+  // A tag's shorthand ends at whitespace or a YAML delimiter, and its name has
+  // no dot. The terminus is load-bearing: B4's inline node script contains
+  // `!path.isAbsolute(...)`, which is JavaScript inside a literal block, and
+  // the original `!!?[A-Za-z]` matched it as a tag and failed every run red.
+  if (
+    /(^|\s)!!?[A-Za-z][A-Za-z0-9_-]*(?=$|[\s,\]}:])/m.test(
+      text.replace(/#.*$/gm, ""),
+    )
+  )
+    problems.push("the workflow uses a YAML tag");
+  let document;
+  try {
+    document = yaml.load(text, { schema: yaml.CORE_SCHEMA });
+  } catch (thrown) {
+    problems.push(
+      `the workflow does not parse strictly (duplicate keys are refused): ${thrown instanceof Error ? thrown.message.split("\n")[0] : String(thrown)}`,
+    );
+    return { document: null, problems };
+  }
+  const walk = (node, path) => {
+    if (Array.isArray(node))
+      for (const [i, item] of node.entries()) walk(item, `${path}[${i}]`);
+    else if (isObject(node))
+      for (const [key, value] of Object.entries(node)) {
+        if (key === "<<") problems.push(`${path} has a merge key`);
+        walk(value, `${path}.${key}`);
+      }
+  };
+  walk(document, "$");
+  return { document, problems };
+}
+
+/**
+ * The preflight job must be the pinned one, element by element (B3). A step
+ * may carry no `if`, `continue-on-error` or `timeout-minutes`: each of those
+ * can turn the policy refusal into a pass without changing the run text, which
+ * is exactly what a substring check could not see.
+ */
+export function preflightProblems(job, pins = PREFLIGHT_JOB) {
+  const problems = [];
+  if (!isObject(job)) return ["the workflow has no preflight job"];
+  if (!same(sortedKeys(job), pins.keys))
+    problems.push(
+      `the preflight job's key set is ${JSON.stringify(sortedKeys(job))}, not exactly ${JSON.stringify(pins.keys)}`,
+    );
+  if (job["runs-on"] !== pins.runsOn)
+    problems.push(
+      `preflight runs-on is ${JSON.stringify(job["runs-on"])}, not exactly ${pins.runsOn}`,
+    );
+  if (job.needs !== pins.needs)
+    problems.push(
+      `preflight needs is ${JSON.stringify(job.needs)}, not exactly ${JSON.stringify(pins.needs)}`,
+    );
+  if (job.if !== pins.if)
+    problems.push(
+      `preflight's job condition is ${JSON.stringify(job.if)}, not ${JSON.stringify(pins.if)}`,
+    );
+  if (!same(job.permissions, pins.permissions))
+    problems.push(
+      `preflight permissions are ${JSON.stringify(job.permissions)}, not exactly ${JSON.stringify(pins.permissions)}`,
+    );
+  const steps = Array.isArray(job.steps) ? job.steps : [];
+  if (steps.length !== pins.steps.length)
+    problems.push(
+      `preflight has ${steps.length} steps, not exactly ${pins.steps.length}`,
+    );
+  steps.forEach((step, index) => {
+    const label = `preflight step ${index + 1} (${step?.name ?? step?.uses ?? "unnamed"})`;
+    if (!isObject(step)) {
+      problems.push(`${label} is not a mapping`);
+      return;
+    }
+    for (const banned of [
+      "continue-on-error",
+      "timeout-minutes",
+      "if",
+      "working-directory",
+      "shell",
+      "id",
+    ])
+      if (step[banned] !== undefined) problems.push(`${label} sets ${banned}`);
+    const pin = pins.steps[index];
+    if (step.uses !== undefined) {
+      if (!same(sortedKeys(step), ["uses", "with"]))
+        problems.push(
+          `${label} has keys ${JSON.stringify(sortedKeys(step))}; a uses step is exactly [uses, with]`,
+        );
+      if (!/^[^@\s]+@[0-9a-f]{40}$/.test(String(step.uses)))
+        problems.push(`${label} is not pinned to a 40-hex SHA`);
+      if (pin?.uses !== step.uses)
+        problems.push(`${label} uses ${step.uses}, not exactly ${pin?.uses}`);
+      if (!same(step.with, pin?.with))
+        problems.push(
+          `${label} has with ${JSON.stringify(step.with)}, not exactly ${JSON.stringify(pin?.with)}`,
+        );
+      return;
+    }
+    if (typeof step.run !== "string") {
+      problems.push(`${label} has neither uses nor run`);
+      return;
+    }
+    if (!same(sortedKeys(step), ["env", "name", "run"]))
+      problems.push(
+        `${label} has keys ${JSON.stringify(sortedKeys(step))}; a run step is exactly [env, name, run]`,
+      );
+    if (step.name !== pin?.name)
+      problems.push(
+        `${label} is named ${JSON.stringify(step.name)}, not ${JSON.stringify(pin?.name)}`,
+      );
+    if (!same(step.env ?? null, pin?.env ?? null))
+      problems.push(
+        `${label} has env ${JSON.stringify(step.env)}, not exactly ${JSON.stringify(pin?.env)}`,
+      );
+    if (sha256(step.run) !== pin?.runSha256)
+      problems.push(
+        `${label}: the run text is not byte-identical to the pinned text (sha256 ${sha256(step.run)})`,
+      );
+  });
+  return problems;
+}
+
+/** The runtime guard: everything up to and including its end marker, or "". */
+export const GUARD_END = "\n# end runtime guard\n";
+export const guardOf = (run) => {
+  const at = run.indexOf(GUARD_END);
+  return at === -1 ? "" : run.slice(0, at + GUARD_END.length);
+};
+
+/** `${{ expr }}` bodies in one string. */
+const expressionsOf = (value) =>
+  [...String(value).matchAll(/\$\{\{\s*([\s\S]*?)\s*\}\}/g)].map((m) => m[1]);
+
+/** Problems with one workflow's credential job; empty means it is the pinned job. */
+export function credentialJobProblems(
+  text,
+  {
+    pins = CREDENTIAL_JOB,
+    guardSha256 = GUARD_SHA256,
+    preflightPins = PREFLIGHT_JOB,
+  } = {},
+) {
+  const { document, problems } = parseWorkflow(text);
+  if (document === null) return problems;
+  if (!isObject(document?.jobs))
+    return [...problems, "the workflow has no jobs"];
+  const jobs = document.jobs;
+  const job = jobs[CREDENTIAL_JOB_KEY];
+  if (!isObject(job))
+    return [...problems, `the workflow has no ${CREDENTIAL_JOB_KEY} job`];
+
+  // --- the job's own shape ------------------------------------------------
+  if (!same(sortedKeys(job), pins.keys))
+    problems.push(
+      `the credential job's key set is ${JSON.stringify(sortedKeys(job))}, not exactly ${JSON.stringify(pins.keys)} (no container, services, outputs, defaults, env or timeout)`,
+    );
+  if (job["runs-on"] !== pins.runsOn)
+    problems.push(
+      `runs-on is ${JSON.stringify(job["runs-on"])}, not exactly ${pins.runsOn}`,
+    );
+  if (job.environment !== pins.environment)
+    problems.push(
+      `environment is ${JSON.stringify(job.environment)}, not ${pins.environment}`,
+    );
+  if (!same(job.needs, pins.needs))
+    problems.push(
+      `needs is ${JSON.stringify(job.needs)}, not exactly ${JSON.stringify(pins.needs)}`,
+    );
+  if (job.if !== pins.if)
+    problems.push(
+      `the job condition is ${JSON.stringify(job.if)}, not ${JSON.stringify(pins.if)}`,
+    );
+  if (!same(job.permissions, pins.permissions))
+    problems.push(
+      `permissions are ${JSON.stringify(job.permissions)}, not exactly ${JSON.stringify(pins.permissions)}`,
+    );
+
+  // --- id-token and the credential live nowhere else ----------------------
+  // `permissions` has a scalar spelling (`read-all` / `write-all`) that grants
+  // every scope, id-token included. Refuse it wherever it appears: a scalar at
+  // the workflow level or on another job is the same grant.
+  if (document.permissions !== undefined && !isObject(document.permissions))
+    problems.push(
+      `workflow-level permissions is ${JSON.stringify(document.permissions)}, not a mapping; the scalar forms grant every scope, id-token included`,
+    );
+  if (
+    isObject(document.permissions) &&
+    document.permissions["id-token"] !== undefined
+  )
+    problems.push(
+      "id-token is set at workflow level; it may sit only on the credential job",
+    );
+  // Workflow-level `defaults` and `env` apply to the credential job's steps
+  // without changing a byte of the pinned job, so they are refused outright.
+  if (document.defaults !== undefined)
+    problems.push(
+      "the workflow sets workflow-level defaults; they change how the credential job's pinned run steps execute, unseen by the pin",
+    );
+  if (document.env !== undefined)
+    problems.push(
+      "the workflow sets workflow-level env; it reaches the credential job's steps without appearing in the pinned job",
+    );
+  for (const [key, other] of Object.entries(jobs)) {
+    if (key === CREDENTIAL_JOB_KEY) continue;
+    const perms = other?.permissions;
+    if (perms !== undefined && !isObject(perms))
+      problems.push(
+        `job ${key} sets permissions as ${JSON.stringify(perms)}, not a mapping; the scalar forms grant every scope, id-token included`,
+      );
+    if (isObject(perms) && perms["id-token"] !== undefined)
+      problems.push(
+        `job ${key} sets id-token; it may sit only on the credential job`,
+      );
+    if (other?.environment !== undefined)
+      problems.push(
+        `job ${key} names an environment; only the credential job may`,
+      );
+    if (JSON.stringify(other).includes("NPM_STAGE_TOKEN"))
+      problems.push(
+        `job ${key} reads NPM_STAGE_TOKEN; only the credential job may`,
+      );
+  }
+
+  // --- feeding jobs exist, hold no credential, and declare what is read ----
+  for (const needed of pins.needs) {
+    if (!isObject(jobs[needed]))
+      problems.push(`needs names ${needed}, which is not a job`);
+  }
+  for (const feeder of ["preflight", "plan"]) {
+    const body = JSON.stringify(jobs[feeder] ?? {});
+    if (jobs[feeder] === undefined) continue;
+    if (/\bcontainer\b/.test(Object.keys(jobs[feeder]).join(" ")))
+      problems.push(`${feeder} runs in a container`);
+    if (feeder === "preflight") {
+      // The NAME is part of the check: a preflight that validates a different
+      // environment leaves the credential job's own environment unverified.
+      const read = [...body.matchAll(/environments\/([A-Za-z0-9_.-]+)/g)].map(
+        (match) => match[1],
+      );
+      if (read.length < 2 || read.some((name) => name !== pins.environment))
+        problems.push(
+          `preflight reads the environments ${JSON.stringify(read)}, not exactly ${JSON.stringify(pins.environment)} twice (the credential job deploys to ${pins.environment})`,
+        );
+      problems.push(...preflightProblems(jobs.preflight, preflightPins));
+    }
+    if (feeder === "plan" && !isObject(jobs.plan?.outputs))
+      problems.push("plan declares no outputs");
+  }
+
+  // The dispatch input decides dry run vs real stage. A default of true would
+  // run the token-bearing path on any plain dispatch, and the pinned `if:` and
+  // DRY expression would still look correct.
+  // `on` is a string under the CORE_SCHEMA used here; the `true` lookup keeps
+  // the check working if a caller ever parses with a YAML 1.1-style schema.
+  const triggers = document.on ?? document[true];
+  // N3: the trigger itself is pinned. Another event (a `push`, a `schedule`)
+  // would run this job outside the tag check the `if:` performs for the
+  // dispatch path, and a second input is a second way to reach the stage.
+  if (!same(sortedKeys(triggers ?? {}), ["workflow_dispatch"]))
+    problems.push(
+      `the workflow triggers on ${JSON.stringify(sortedKeys(triggers ?? {}))}, not exactly ["workflow_dispatch"]`,
+    );
+  if (!same(sortedKeys(triggers?.workflow_dispatch ?? {}), ["inputs"]))
+    problems.push(
+      `workflow_dispatch carries ${JSON.stringify(sortedKeys(triggers?.workflow_dispatch ?? {}))}, not exactly ["inputs"]`,
+    );
+  const inputNames = sortedKeys(triggers?.workflow_dispatch?.inputs ?? {});
+  if (!same(inputNames, ["publish"]))
+    problems.push(
+      `workflow_dispatch carries the inputs ${JSON.stringify(inputNames)}, not exactly ["publish"]`,
+    );
+  const publishInput = triggers?.workflow_dispatch?.inputs?.publish;
+  if (
+    !isObject(publishInput) ||
+    publishInput.type !== "boolean" ||
+    publishInput.default !== false ||
+    publishInput.required !== true
+  )
+    problems.push(
+      `the workflow_dispatch 'publish' input is ${JSON.stringify(publishInput)}, not a required boolean defaulting to false`,
+    );
+
+  // --- the steps ----------------------------------------------------------
+  const steps = Array.isArray(job.steps) ? job.steps : [];
+  if (steps.length !== pins.steps.length)
+    problems.push(
+      `the credential job has ${steps.length} steps, not exactly ${pins.steps.length}`,
+    );
+  const jobText = JSON.stringify(job);
+  steps.forEach((step, index) => {
+    const label = `step ${index + 1} (${step?.name ?? step?.uses ?? "unnamed"})`;
+    const pin = pins.steps[index];
+    if (!isObject(step)) {
+      problems.push(`${label} is not a mapping`);
+      return;
+    }
+    const keys = sortedKeys(step);
+    for (const banned of [
+      "working-directory",
+      "shell",
+      "continue-on-error",
+      "timeout-minutes",
+      "id",
+    ])
+      if (step[banned] !== undefined) problems.push(`${label} sets ${banned}`);
+    if (step.uses !== undefined) {
+      // A `uses:` step: exactly {uses, with}; no env, no name, no if.
+      if (!same(keys, ["uses", "with"]))
+        problems.push(
+          `${label} has keys ${JSON.stringify(keys)}; a uses step is exactly [uses, with] (no env, no name)`,
+        );
+      if (/^actions\/checkout@/.test(step.uses))
+        problems.push(`${label} is a checkout`);
+      if (!/^[^@\s]+@[0-9a-f]{40}$/.test(String(step.uses)))
+        problems.push(`${label} is not pinned to a 40-hex SHA`);
+      if (pin && pin.uses !== step.uses)
+        problems.push(`${label} uses ${step.uses}, not exactly ${pin.uses}`);
+      if (pin && !same(step.with, pin.with))
+        problems.push(
+          `${label} has with ${JSON.stringify(step.with)}, not exactly ${JSON.stringify(pin.with)}`,
+        );
+      if (
+        /download-artifact@/.test(step.uses) &&
+        step.with?.["artifact-ids"] === undefined
+      )
+        problems.push(`${label} does not take the artifact by id`);
+      if (/download-artifact@/.test(step.uses) && step.with?.name !== undefined)
+        problems.push(`${label} takes the artifact by name`);
+      return;
+    }
+    // A run step.
+    if (typeof step.run !== "string") {
+      problems.push(`${label} has neither uses nor run`);
+      return;
+    }
+    const allowedKeys = ["env", "if", "name", "run"].filter((k) => k in step);
+    if (!same(keys, allowedKeys))
+      problems.push(
+        `${label} has keys ${JSON.stringify(keys)}; a run step has only name, if, env, run`,
+      );
+    if (!pin || pin.runSha256 === undefined) {
+      problems.push(`${label} is a run step where the pinned job has none`);
+      return;
+    }
+    if (step.name !== pin.name)
+      problems.push(
+        `${label} is named ${JSON.stringify(step.name)}, not ${JSON.stringify(pin.name)}`,
+      );
+    if (step.if !== pin.if)
+      problems.push(
+        `${label} has if ${JSON.stringify(step.if)}, not ${JSON.stringify(pin.if)}`,
+      );
+    if (!same(step.env ?? null, pin.env ?? null))
+      problems.push(
+        `${label} has env ${JSON.stringify(step.env)}, not exactly ${JSON.stringify(pin.env)}`,
+      );
+    if (sha256(step.run) !== pin.runSha256)
+      problems.push(
+        `${label}: the run text is not byte-identical to the pinned text (sha256 ${sha256(step.run)})`,
+      );
+    // The runtime guard heads every run step, byte for byte.
+    const guard = guardOf(step.run);
+    if (sha256(guard) !== guardSha256)
+      problems.push(`${label} does not begin with the pinned runtime guard`);
+    let body = guard === "" ? step.run : step.run.slice(guard.length);
+    // The one node call the job may make reads a tarball with npm's own
+    // pacote and tar; its script is pinned byte for byte, and any other
+    // mention of the resolved node binary is refused below. Both the `${x}`
+    // and the bare `$x` spelling are matched, so quoting cannot hide a call.
+    for (const match of body.matchAll(NODE_CALL)) {
+      if (sha256(match[2]) !== NODE_SCRIPT_SHA256)
+        problems.push(
+          `${label} runs a node script that is not the pinned one (sha256 ${sha256(match[2])})`,
+        );
+    }
+    body = body.replace(NODE_CALL, "<pinned-eval>");
+    // One argument of that call computes a PATH from the resolved node binary;
+    // it names a directory and runs nothing. The npm ROOT is not whitelisted:
+    // it must arrive as "${npmroot}", which carries no resolved binary, so the
+    // forbidden lexical `$bin/../lib/node_modules/npm` spelling (finding 7)
+    // falls through to the npm_bin check below.
+    body = body.replaceAll(
+      '"PATH=${node_bin%/*}:/usr/bin:/bin"',
+      "<node-path>",
+    );
+    // The root is derived once, inside the runtime guard, and never reassigned
+    // in a step body: a second assignment is the finding-7 gap wearing a
+    // different name.
+    if (/\bnpmroot=/.test(body))
+      problems.push(`${label} assigns npmroot outside the runtime guard`);
+    // Any remaining use of a resolved binary, in ANY spelling and with or
+    // without quotes, is outside the guarded call. A quoted-only check let an
+    // unquoted `$node_bin -e '...'` through (N2).
+    for (const name of ["node_bin", "npm_bin"]) {
+      if (new RegExp(`\\$\\{?${name}\\b`).test(body))
+        problems.push(
+          `${label} uses ${name} outside the guarded call; only the pinned node -e and npmc may run them`,
+        );
+    }
+    // Quoting must not hide a refused word or an interpreter call: check the
+    // raw body and the same text with every quote removed.
+    const texts = body === unquoted(body) ? [body] : [body, unquoted(body)];
+    for (const text of texts) {
+      for (const re of REFUSED_WORDS)
+        if (re.test(text)) problems.push(`${label} contains ${re.source}`);
+      for (const re of REPOSITORY_CODE)
+        if (re.test(text))
+          problems.push(
+            `${label} invokes repository or interpreter code (${re.source})`,
+          );
+      for (const match of text.matchAll(
+        /(^|[;&|(!]|\b(?:then|do|else))[ \t]*npm\s/gm,
+      ))
+        problems.push(
+          `${label} calls bare npm at offset ${match.index}; only the guarded npmc may`,
+        );
+      for (const line of text.split("\n")) {
+        const verbs = [...line.matchAll(/\bnpmc\s+([a-z][a-z-]*)\b/g)].map(
+          (match) => match[1],
+        );
+        for (const verb of verbs)
+          if (!NPMC_ALLOWED.includes(verb))
+            problems.push(
+              `${label} runs 'npmc ${verb}', not in the closed allowlist ${JSON.stringify(NPMC_ALLOWED)}`,
+            );
+        if (
+          verbs.some((verb) => NPMC_REGISTRY_VERBS.includes(verb)) &&
+          !REGISTRY_PINS.every((pin2) => line.includes(pin2))
+        )
+          problems.push(
+            `${label} runs an npm line without both registry pins: ${line.trim()}`,
+          );
+      }
+    }
+  });
+
+  // --- text-level refusals over the whole job -----------------------------
+  for (const re of REFUSED_EVERYWHERE)
+    if (re.test(jobText))
+      problems.push(`the credential job mentions ${re.source}`);
+  if (/\bworking-directory\b/.test(jobText))
+    problems.push("the credential job sets working-directory");
+
+  // --- inputs arrive only through the allowed expressions -----------------
+  for (const expr of expressionsOf(jobText.replace(/\\"/g, '"'))) {
+    if (!ALLOWED_EXPRESSIONS.has(expr))
+      problems.push(
+        `the credential job reads \${{ ${expr} }}, which is not an allowed input`,
+      );
+    const needsRef = /^needs\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_]+)$/.exec(
+      expr,
+    );
+    if (needsRef && jobs[needsRef[1]]?.outputs?.[needsRef[2]] === undefined)
+      problems.push(`${expr} reads an output ${needsRef[1]} does not declare`);
+  }
+  return problems;
+}
+
+/** The digests the current workflow would need pinned; for a human to review. */
+export function printPins(text) {
+  const { document } = parseWorkflow(text);
+  const job = document.jobs[CREDENTIAL_JOB_KEY];
+  const runs = job.steps.filter((s) => typeof s.run === "string");
+  const preflightRuns = (document.jobs.preflight?.steps ?? []).filter(
+    (s) => typeof s.run === "string",
+  );
+  return {
+    guardSha256: sha256(guardOf(runs[0].run)),
+    nodeScriptSha256: runs
+      .flatMap((step) => [...step.run.matchAll(NODE_CALL)])
+      .map((match) => sha256(match[2])),
+    runs: runs.map((s) => ({ name: s.name, runSha256: sha256(s.run) })),
+    preflightRuns: preflightRuns.map((s) => ({
+      name: s.name,
+      runSha256: sha256(s.run),
+    })),
+  };
+}
+
+async function main(argv) {
+  const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const file =
+    argv.find((a) => !a.startsWith("--")) ??
+    join(root, ".github", "workflows", "release.yml");
+  const text = await readFile(file, "utf8");
+  if (argv.includes("--print-pins")) {
+    console.log(JSON.stringify(printPins(text), null, 2));
+    return 0;
+  }
+  const problems = credentialJobProblems(text);
+  for (const problem of problems) console.error(`::error::${problem}`);
+  if (problems.length === 0)
+    console.log("the credential job is exactly the pinned job");
+  return problems.length === 0 ? 0 : 1;
+}
+
+if (
+  process.argv[1] &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+) {
+  process.exit(await main(process.argv.slice(2)));
+}

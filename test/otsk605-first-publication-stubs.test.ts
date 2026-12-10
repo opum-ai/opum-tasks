@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,26 @@ import {
   STUB_DIRECTORIES,
   type Stub,
 } from "../scripts/pack-first-publication-stubs.mjs";
+
+/**
+ * Fleet finding 9: pack() runs a real host `npm pack`, which inherits the
+ * environment, and nothing in this file names npm, so a string sweep misses
+ * it. Point the child npm at a cache under tmpdir rather than ~/.npm, and put
+ * the environment back afterwards.
+ */
+const npmCache = mkdtempSync(join(tmpdir(), "otsk605-npm-cache-"));
+const priorNpmCache = process.env.npm_config_cache;
+const priorNotifier = process.env.npm_config_update_notifier;
+process.env.npm_config_cache = npmCache;
+process.env.npm_config_update_notifier = "false";
+afterAll(async () => {
+  if (priorNpmCache === undefined) delete process.env.npm_config_cache;
+  else process.env.npm_config_cache = priorNpmCache;
+  if (priorNotifier === undefined)
+    delete process.env.npm_config_update_notifier;
+  else process.env.npm_config_update_notifier = priorNotifier;
+  await rm(npmCache, { recursive: true, force: true });
+});
 
 /**
  * OTSK-605, from the Opus security review of opum-ai/opum-tasks#28 (F2): the
