@@ -764,7 +764,9 @@ export async function checkAttestations({
     );
     return 1;
   }
-  if (!/dist\.integrity|subject/i.test(negativeSubject.problem ?? "")) {
+  if (
+    !/is not the served dist\.integrity/.test(negativeSubject.problem ?? "")
+  ) {
     error(
       `the mismatched-subject negative control was refused for the wrong reason (problem: ${negativeSubject.problem}); it must name the subject digest. Refusing the run.`,
     );

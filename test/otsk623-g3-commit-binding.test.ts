@@ -169,10 +169,16 @@ async function runPackage(
   return { code, errors, logs };
 }
 
-/** Run a whole required set against an expected set (the CLI release guard). */
-async function runSet(required: string[], expectedSpecs: string[]) {
+/** Run a whole required set against an expected set (the CLI release guard).
+ * `documentsOverride` lets a case corrupt one package's document. */
+async function runSet(
+  required: string[],
+  expectedSpecs: string[],
+  documentsOverride: Record<string, unknown> = {},
+) {
   const documents: Record<string, unknown> = { [LORE_URL]: loreDoc };
   for (const spec of PACKAGES) documents[urlFor(spec)] = slsaDoc({ spec });
+  Object.assign(documents, documentsOverride);
   const errors: string[] = [];
   const code = await checkAttestations({
     required,
@@ -256,6 +262,17 @@ test("the exact release package set passes", async () => {
   expect(code).toBe(0);
 });
 
+test("one bad package among all seven refuses the whole run", async () => {
+  // The LAST spec is corrupted: a loop that only checks requiredList[0] would
+  // still pass, so this port from #52 keeps the whole-list loop honest.
+  const bad = PACKAGES[PACKAGES.length - 1] as string;
+  const { code, errors } = await runSet(PACKAGES, expectedFor(), {
+    [urlFor(bad)]: slsaDoc({ spec: bad, commits: ["b".repeat(40)] }),
+  });
+  expect(code).toBe(1);
+  expect(errors.join("\n")).toContain(bad);
+});
+
 test("a duplicate required spec refuses", async () => {
   const required = [...PACKAGES.slice(0, 6), PACKAGES[0] as string];
   const { code, errors } = await runSet(required, expectedFor());
@@ -298,6 +315,7 @@ test("a version or launcher outside the release shapes refuses", () => {
 });
 
 test("checkAttestations fails closed without the release set", async () => {
+  const errors: string[] = [];
   const code = await checkAttestations({
     required: [PACKAGES[0] as string],
     control: CONTROL_SPEC,
@@ -306,10 +324,30 @@ test("checkAttestations fails closed without the release set", async () => {
     view: serveView(),
     fetchJson: fetchFor({ [LORE_URL]: loreDoc }),
     log: () => {},
-    error: () => {},
+    error: (line: string) => errors.push(line),
     // Deliberately omit the release set to prove the runtime fail-closed path.
   } as unknown as Parameters<typeof checkAttestations>[0]);
   expect(code).toBe(2);
+  expect(errors.join("\n")).toContain(
+    "expectedSpecs is required unless skipReleaseSetCheck is true",
+  );
+});
+
+test("skipReleaseSetCheck must be exactly true", async () => {
+  for (const value of ["true", 1]) {
+    const code = await checkAttestations({
+      required: [PACKAGES[0] as string],
+      control: CONTROL_SPEC,
+      sourceRepo: SOURCE_REPO,
+      sourceCommit: SOURCE_COMMIT,
+      skipReleaseSetCheck: value,
+      view: serveView(),
+      fetchJson: fetchFor({ [LORE_URL]: loreDoc }),
+      log: () => {},
+      error: () => {},
+    } as unknown as Parameters<typeof checkAttestations>[0]);
+    expect(code).toBe(2);
+  }
 });
 
 test("no CLI flag maps to skipReleaseSetCheck", async () => {
@@ -317,19 +355,45 @@ test("no CLI flag maps to skipReleaseSetCheck", async () => {
     join(repoRoot, "scripts", "qualification", "require-attestations.mjs"),
     "utf8",
   );
-  expect(script).not.toContain("--skip-release-set");
+  // main() is the CLI path: it must never set the focused-test opt-out.
+  const mainSource = script.slice(script.indexOf("async function main("));
+  expect(mainSource).not.toContain("skipReleaseSet");
 });
 
 // --- N2: the attestation URL is parsed, not prefix-matched -----------------
 
-for (const [name, badUrl] of [
+for (const [name, badUrl, message] of [
   [
     "a lookalike host",
     "https://registry.npmjs.org.evil/-/npm/v1/attestations/x",
+    'host "registry.npmjs.org.evil" is not registry.npmjs.org',
   ],
-  ["userinfo", "https://registry.npmjs.org@evil/-/npm/v1/attestations/x"],
-  ["http", "http://registry.npmjs.org/-/npm/v1/attestations/x"],
-  ["a different path", "https://registry.npmjs.org/some/other/path"],
+  [
+    "userinfo with a user",
+    "https://u@registry.npmjs.org/-/npm/v1/attestations/x",
+    "carries userinfo",
+  ],
+  [
+    "userinfo with a password",
+    "https://u:p@registry.npmjs.org/-/npm/v1/attestations/x",
+    "carries userinfo",
+  ],
+  [
+    "http",
+    "http://registry.npmjs.org/-/npm/v1/attestations/x",
+    "protocol http: is not https",
+  ],
+  [
+    "a different path",
+    "https://registry.npmjs.org/some/other/path",
+    'path "/some/other/path" is not under /-/npm/v1/attestations/',
+  ],
+  [
+    "a non-default port",
+    "https://registry.npmjs.org:8443/-/npm/v1/attestations/x",
+    'host "registry.npmjs.org:8443" is not registry.npmjs.org',
+  ],
+  ["not a URL", "not a url", "is not a URL"],
 ] as const) {
   test(`an attestation url with ${name} refuses`, async () => {
     const { code, errors } = await runPackage(
@@ -349,7 +413,7 @@ for (const [name, badUrl] of [
       },
     );
     expect(code).toBe(1);
-    expect(errors.join("\n")).toContain("attestation url that");
+    expect(errors.join("\n")).toContain(message);
   });
 }
 
@@ -424,6 +488,55 @@ test("more than one sha512 SRI refuses", () => {
   }
 });
 
+test("a single short sha512 SRI refuses", () => {
+  const shortSri = `sha512-${Buffer.from("ab".repeat(32), "hex").toString("base64")}`;
+  const verdict = bind(slsaDoc(), { expectedIntegrity: shortSri });
+  expect(verdict.ok).toBe(false);
+  expect(verdict.problem).toContain("served dist.integrity is unreadable");
+});
+
+test("a control-only run with an unreadable integrity fails", async () => {
+  const errors: string[] = [];
+  const code = await checkAttestations({
+    required: [],
+    control: CONTROL_SPEC,
+    skipReleaseSetCheck: true,
+    view: async (args: readonly string[]) => {
+      if (args[2] === "dist.integrity") return "";
+      return JSON.stringify([
+        { url: LORE_URL, provenance: { predicateType: SLSA } },
+      ]);
+    },
+    fetchJson: fetchFor({ [LORE_URL]: loreDoc }),
+    log: () => {},
+    error: (line: string) => errors.push(line),
+  });
+  expect(code).toBe(1);
+  expect(errors.join("\n")).toContain("dist.integrity is unreadable");
+});
+
+test("fetchRegistryJson throws on a non-ok response", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => ({
+    ok: false,
+    status: 500,
+    statusText: "boom",
+  })) as unknown as typeof fetch;
+  try {
+    let rejected = "";
+    try {
+      await fetchRegistryJson(
+        "https://registry.npmjs.org/-/npm/v1/attestations/x",
+      );
+    } catch (thrown) {
+      rejected = thrown instanceof Error ? thrown.message : String(thrown);
+    }
+    expect(rejected).toContain("500 boom");
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 // --- the statement subject binds the served tarball -------------------------
 
 test("the purl matches the measured lore@0.6.0 subject", () => {
@@ -448,6 +561,31 @@ test("extra subjects refuse", () => {
   const verdict = bind(slsaDoc({ subjectCount: 2 }));
   expect(verdict.ok).toBe(false);
   expect(verdict.problem).toContain("expected exactly one");
+});
+
+test("a subject that is not an object refuses", () => {
+  const verdict = bind(docOf(slsaEntry({ ...statement(), subject: [null] })));
+  expect(verdict.ok).toBe(false);
+  expect(verdict.problem).toContain("subject is not an object");
+});
+
+test("a subject with no name refuses", () => {
+  const verdict = bind(
+    docOf(
+      slsaEntry({
+        ...statement(),
+        subject: [{ digest: { sha512: INTEGRITY_HEX } }],
+      }),
+    ),
+  );
+  expect(verdict.ok).toBe(false);
+  expect(verdict.problem).toContain("subject names no package");
+});
+
+test("an unparsable expected spec refuses", () => {
+  const verdict = bind(slsaDoc(), { spec: "not-a-spec" });
+  expect(verdict.ok).toBe(false);
+  expect(verdict.problem).toContain("is not <name>@<version>");
 });
 
 test("a missing subject digest refuses", () => {
@@ -777,6 +915,24 @@ test("the subject negative control trips when a digest mismatch is accepted", as
   );
 });
 
+test("the subject negative control refused for the wrong reason trips", async () => {
+  let call = 0;
+  const checker = () => {
+    call += 1;
+    if (call <= 2) return { ok: true };
+    if (call === 3) return { ok: false, problem: "commit mismatch" };
+    if (call === 4) return { ok: false, problem: "repository mismatch" };
+    // The subject arm is refused, but not for the digest the tightened regex
+    // requires, so the control proves nothing.
+    return { ok: false, problem: "refused for another reason" };
+  };
+  const { code, errors } = await runPackage(PACKAGES[0] as string, slsaDoc(), {
+    bindingCheck: checker,
+  });
+  expect(code).toBe(1);
+  expect(errors.join("\n")).toContain("wrong reason");
+});
+
 // --- the workflow wiring and the AC 3 refusals that must survive -----------
 
 test("the G3 step requires exactly the seven released packages", async () => {
@@ -824,7 +980,10 @@ test("the CLI refuses fewer than seven --require packages", () => {
       "--require",
       PACKAGES[0] as string,
     ],
-    { encoding: "utf8" },
+    {
+      encoding: "utf8",
+      env: { ...process.env, npm_config_registry: "http://127.0.0.1:9/" },
+    },
   );
   expect(result.status).toBe(2);
   expect(result.stderr).toContain(
@@ -858,7 +1017,10 @@ test("the CLI refuses a duplicate --require package", () => {
       "--control",
       CONTROL_SPEC,
     ],
-    { encoding: "utf8" },
+    {
+      encoding: "utf8",
+      env: { ...process.env, npm_config_registry: "http://127.0.0.1:9/" },
+    },
   );
   expect(result.status).toBe(2);
   expect(result.stderr).toContain("repeats a package");
@@ -896,10 +1058,44 @@ test("the CLI refuses a repeated --release-version or --launcher-version", () =>
         LAUNCHER,
         ...repeated,
       ],
-      { encoding: "utf8" },
+      {
+        encoding: "utf8",
+        env: { ...process.env, npm_config_registry: "http://127.0.0.1:9/" },
+      },
     );
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("at most once");
+  }
+});
+
+test("the CLI refuses a missing --release-version or --launcher-version", () => {
+  const script = join(
+    repoRoot,
+    "scripts",
+    "qualification",
+    "require-attestations.mjs",
+  );
+  const base = [
+    script,
+    "--source-repo",
+    SOURCE_REPO,
+    "--source-commit",
+    SOURCE_COMMIT,
+    "--control",
+    CONTROL_SPEC,
+    ...PACKAGES.flatMap((spec) => ["--require", spec]),
+  ];
+  const cases = [
+    ["--release-version", VERSION],
+    ["--launcher-version", LAUNCHER],
+  ];
+  for (const present of cases) {
+    const result = spawnSync(process.execPath, [...base, ...present], {
+      encoding: "utf8",
+      env: { ...process.env, npm_config_registry: "http://127.0.0.1:9/" },
+    });
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("are required with --require");
   }
 });
 
