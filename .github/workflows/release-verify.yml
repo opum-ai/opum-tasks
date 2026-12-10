@@ -45,6 +45,25 @@ jobs:
               ;;
           esac
 
+      # OTSK-620 review: the proof step below EXECUTES
+      # scripts/qualification/prove-run.mjs, so that script must be on disk
+      # first. The inline jq clauses it replaced needed no checkout, and moving
+      # them into a script left this job reading a path that did not exist.
+      # Check out the dispatched tag commit -- which the proof below requires
+      # the run's head_sha to equal -- with no persisted credential: this job
+      # holds no environment, no OIDC permission and no npm token, so the
+      # checkout stays within DEC-331 (a4)(i).
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # OTSK-615 AC3: this job publishes nothing, and registry-url only writes
+      # an npmrc for a job that publishes. The stage-alias sibling keeps it.
+      # It sits here so the proof below runs prove-run.mjs on this pinned Node.
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 24
+
       # A run id alone does not prove WHICH run this is: a fork PR's run, or a
       # run of a modified release.yml from a branch, can carry the same job
       # name. Verify then checks out that head SHA, downloads its artifact and
@@ -110,15 +129,24 @@ jobs:
           }
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
+      # The early checkout above is github.sha; the checkout below re-checks
+      # out the sha the proof returned. Both are kept, so assert they name the
+      # same commit and the pair can never diverge.
+      - name: Assert the proven sha is the dispatched commit
+        env:
+          PROVEN_SHA: ${{ steps.staging.outputs.sha }}
+          DISPATCHED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [ "$PROVEN_SHA" = "$DISPATCHED_SHA" ] || {
+            echo "::error::the run's head commit ${PROVEN_SHA} is not the dispatched tag commit ${DISPATCHED_SHA}; refusing"
+            exit 2
+          }
+
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ steps.staging.outputs.sha }}
           persist-credentials: false
-      # OTSK-615 AC3: this job publishes nothing, and registry-url only writes
-      # an npmrc for a job that publishes. The stage-alias sibling keeps it.
-      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
-        with:
-          node-version: 24
 
       - name: Assert the tag names this version
         run: |
