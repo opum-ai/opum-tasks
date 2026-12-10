@@ -491,7 +491,7 @@ jobs:
           # defence against a hostile runner.
           node_bin=$(command -v node) || refuse "node is not on PATH"
           case "$node_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/node) ;; *) refuse "node resolves to ${node_bin}, outside the toolcache" ;; esac
-          node_sha=$(/usr/bin/sha256sum "${node_bin}" | /usr/bin/cut -d' ' -f1)
+          node_sha=$(/usr/bin/shasum -a 256 "${node_bin}" | /usr/bin/cut -d' ' -f1)
           [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
           npm_bin=$(command -v npm) || refuse "npm is not on PATH"
           case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
@@ -526,10 +526,10 @@ jobs:
             [ "${proof_rc}" = "1" ] || refuse "the installed npm tree diff exited ${proof_rc}, not 1 with the one bounded .bin difference"
             [ "${proof_out}" = "Only in ${npmroot}/node_modules: .bin" ] || refuse "the installed npm tree differs from the verified npm 12.2.3 tarball beyond node_modules/.bin: ${proof_out}"
             [ -z "$(/usr/bin/find "${npmroot}/node_modules/.bin" -mindepth 1 ! -type l)" ] || refuse "a node_modules/.bin entry is not a symlink"
-            bin_names="$(/usr/bin/ls -1 "${npmroot}/node_modules/.bin" | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+            bin_names="$(/bin/ls -1 "${npmroot}/node_modules/.bin" | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')"
             [ "${bin_names}" = "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ] || refuse "node_modules/.bin holds ${bin_names}, not the expected nine shims"
             for link in "${npmroot}/node_modules/.bin"/*; do
-              case "$(/usr/bin/realpath "${link}")" in
+              case "$(/bin/realpath "${link}")" in
                 "${npmroot}/node_modules/"*) ;;
                 *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
               esac
@@ -620,7 +620,7 @@ jobs:
           # defence against a hostile runner.
           node_bin=$(command -v node) || refuse "node is not on PATH"
           case "$node_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/node) ;; *) refuse "node resolves to ${node_bin}, outside the toolcache" ;; esac
-          node_sha=$(/usr/bin/sha256sum "${node_bin}" | /usr/bin/cut -d' ' -f1)
+          node_sha=$(/usr/bin/shasum -a 256 "${node_bin}" | /usr/bin/cut -d' ' -f1)
           [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
           npm_bin=$(command -v npm) || refuse "npm is not on PATH"
           case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
@@ -655,10 +655,10 @@ jobs:
             [ "${proof_rc}" = "1" ] || refuse "the installed npm tree diff exited ${proof_rc}, not 1 with the one bounded .bin difference"
             [ "${proof_out}" = "Only in ${npmroot}/node_modules: .bin" ] || refuse "the installed npm tree differs from the verified npm 12.2.3 tarball beyond node_modules/.bin: ${proof_out}"
             [ -z "$(/usr/bin/find "${npmroot}/node_modules/.bin" -mindepth 1 ! -type l)" ] || refuse "a node_modules/.bin entry is not a symlink"
-            bin_names="$(/usr/bin/ls -1 "${npmroot}/node_modules/.bin" | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+            bin_names="$(/bin/ls -1 "${npmroot}/node_modules/.bin" | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')"
             [ "${bin_names}" = "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ] || refuse "node_modules/.bin holds ${bin_names}, not the expected nine shims"
             for link in "${npmroot}/node_modules/.bin"/*; do
-              case "$(/usr/bin/realpath "${link}")" in
+              case "$(/bin/realpath "${link}")" in
                 "${npmroot}/node_modules/"*) ;;
                 *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
               esac
@@ -696,11 +696,11 @@ jobs:
           # tree has been re-derived from the pinned tarball.
           prove_npm_tree
           [ "$(npmc prefix)" = "$(pwd -P)" ] || refuse "npm's prefix is not the working directory, so an ancestor package.json, node_modules or .npmrc would be read"
-          [ "$(/usr/bin/ls -A)" = "bundle-zip" ] || refuse "the working directory holds more than the downloaded bundle directory"
+          [ "$(/bin/ls -A)" = "bundle-zip" ] || refuse "the working directory holds more than the downloaded bundle directory"
           [ "$(/usr/bin/find bundle-zip -mindepth 1 | /usr/bin/wc -l | /usr/bin/tr -d ' ')" = 1 ] || refuse "expected exactly one entry in the downloaded bundle directory"
           zip=$(/usr/bin/find bundle-zip -mindepth 1 -type f)
           [ -n "${zip}" ] || refuse "the downloaded bundle is not a single regular file"
-          got="sha256:$(/usr/bin/sha256sum "${zip}" | /usr/bin/cut -d' ' -f1)"
+          got="sha256:$(/usr/bin/shasum -a 256 "${zip}" | /usr/bin/cut -d' ' -f1)"
           [ "${got}" = "${BUNDLE_DIGEST}" ] || refuse "the downloaded bundle hashes to ${got}, not the gate's ${BUNDLE_DIGEST}"
           mkdir candidate
           unzip -q "${zip}" -d candidate
@@ -730,7 +730,7 @@ jobs:
           # defence against a hostile runner.
           node_bin=$(command -v node) || refuse "node is not on PATH"
           case "$node_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/node) ;; *) refuse "node resolves to ${node_bin}, outside the toolcache" ;; esac
-          node_sha=$(/usr/bin/sha256sum "${node_bin}" | /usr/bin/cut -d' ' -f1)
+          node_sha=$(/usr/bin/shasum -a 256 "${node_bin}" | /usr/bin/cut -d' ' -f1)
           [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
           npm_bin=$(command -v npm) || refuse "npm is not on PATH"
           case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
@@ -765,10 +765,10 @@ jobs:
             [ "${proof_rc}" = "1" ] || refuse "the installed npm tree diff exited ${proof_rc}, not 1 with the one bounded .bin difference"
             [ "${proof_out}" = "Only in ${npmroot}/node_modules: .bin" ] || refuse "the installed npm tree differs from the verified npm 12.2.3 tarball beyond node_modules/.bin: ${proof_out}"
             [ -z "$(/usr/bin/find "${npmroot}/node_modules/.bin" -mindepth 1 ! -type l)" ] || refuse "a node_modules/.bin entry is not a symlink"
-            bin_names="$(/usr/bin/ls -1 "${npmroot}/node_modules/.bin" | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+            bin_names="$(/bin/ls -1 "${npmroot}/node_modules/.bin" | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')"
             [ "${bin_names}" = "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ] || refuse "node_modules/.bin holds ${bin_names}, not the expected nine shims"
             for link in "${npmroot}/node_modules/.bin"/*; do
-              case "$(/usr/bin/realpath "${link}")" in
+              case "$(/bin/realpath "${link}")" in
                 "${npmroot}/node_modules/"*) ;;
                 *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
               esac
@@ -848,7 +848,7 @@ jobs:
           # defence against a hostile runner.
           node_bin=$(command -v node) || refuse "node is not on PATH"
           case "$node_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/node) ;; *) refuse "node resolves to ${node_bin}, outside the toolcache" ;; esac
-          node_sha=$(/usr/bin/sha256sum "${node_bin}" | /usr/bin/cut -d' ' -f1)
+          node_sha=$(/usr/bin/shasum -a 256 "${node_bin}" | /usr/bin/cut -d' ' -f1)
           [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
           npm_bin=$(command -v npm) || refuse "npm is not on PATH"
           case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
@@ -883,10 +883,10 @@ jobs:
             [ "${proof_rc}" = "1" ] || refuse "the installed npm tree diff exited ${proof_rc}, not 1 with the one bounded .bin difference"
             [ "${proof_out}" = "Only in ${npmroot}/node_modules: .bin" ] || refuse "the installed npm tree differs from the verified npm 12.2.3 tarball beyond node_modules/.bin: ${proof_out}"
             [ -z "$(/usr/bin/find "${npmroot}/node_modules/.bin" -mindepth 1 ! -type l)" ] || refuse "a node_modules/.bin entry is not a symlink"
-            bin_names="$(/usr/bin/ls -1 "${npmroot}/node_modules/.bin" | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+            bin_names="$(/bin/ls -1 "${npmroot}/node_modules/.bin" | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')"
             [ "${bin_names}" = "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ] || refuse "node_modules/.bin holds ${bin_names}, not the expected nine shims"
             for link in "${npmroot}/node_modules/.bin"/*; do
-              case "$(/usr/bin/realpath "${link}")" in
+              case "$(/bin/realpath "${link}")" in
                 "${npmroot}/node_modules/"*) ;;
                 *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
               esac
@@ -924,7 +924,7 @@ jobs:
           # tree has been re-derived from the pinned tarball.
           prove_npm_tree
           [ "$(npmc prefix)" = "$(pwd -P)" ] || refuse "npm's prefix is not the working directory, so an ancestor package.json, node_modules or .npmrc would be read"
-          [ "$(/usr/bin/ls -A | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')" = "bundle-zip candidate " ] || refuse "the working directory holds more than the downloaded bundle and its unpacked tree"
+          [ "$(/bin/ls -A | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')" = "bundle-zip candidate " ] || refuse "the working directory holds more than the downloaded bundle and its unpacked tree"
           platforms='darwin-arm64|darwin-x64|linux-arm64|linux-x64|win32-arm64|win32-x64'
           spec_re="^@opum-ai/tasks(-(${platforms}))?@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?\$"
           printf '%s' "${STAGE_PLAN}" | /usr/bin/jq -e --arg re "${spec_re}" '
@@ -1004,8 +1004,8 @@ jobs:
             [ "$(printf '%s' "${read_json}" | /usr/bin/jq -r '.members[]' | LC_ALL=C /usr/bin/sort)" = "${expected_members}" ] || refuse "${base}: the members npm's tar reads are not the producer's expected member list"
             [ "$(printf '%s\n' "${members}" | LC_ALL=C /usr/bin/sort)" = "${expected_members}" ] || refuse "${base}: the members the system tar lists are not the producer's expected member list"
             printf '%s' "${read_json}" | /usr/bin/jq -e --arg n "${name}" --arg v "${version}" '.manifest | .name == $n and .version == $v and ((has("publishConfig") | not) or .publishConfig == {"access": "public"}) and (has("tag") | not)' >/dev/null || refuse "${base}: package.json is not ${spec} with no publishConfig beyond access and no tag"
-            got256=$(/usr/bin/sha256sum "${file}" | /usr/bin/cut -d' ' -f1)
-            got512=$(/usr/bin/sha512sum "${file}" | /usr/bin/cut -d' ' -f1)
+            got256=$(/usr/bin/shasum -a 256 "${file}" | /usr/bin/cut -d' ' -f1)
+            got512=$(/usr/bin/shasum -a 512 "${file}" | /usr/bin/cut -d' ' -f1)
             [ "${got256}" = "${want256}" ] || refuse "${base}: sha256 ${got256} is not the plan's ${want256}"
             [ "${got512}" = "${want512}" ] || refuse "${base}: sha512 ${got512} is not the plan's ${want512}"
             /usr/bin/grep -Fxq "${got256}  ${base}" candidate/tarballs/sha256.txt || refuse "${base}: the bundle's own sha256.txt does not list ${got256}"
@@ -1017,7 +1017,7 @@ jobs:
               fi
             fi
             # The same npm, the same file, the same bytes: re-checked immediately before.
-            [ "$(/usr/bin/sha512sum "${file}" | /usr/bin/cut -d' ' -f1)" = "${want512}" ] || refuse "${base} changed after it was verified"
+            [ "$(/usr/bin/shasum -a 512 "${file}" | /usr/bin/cut -d' ' -f1)" = "${want512}" ] || refuse "${base} changed after it was verified"
             echo "::group::${spec}"
             npmc stage publish "${file}" --provenance --access public --ignore-scripts --tag release-candidate --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ ${DRY}
             echo "::endgroup::"

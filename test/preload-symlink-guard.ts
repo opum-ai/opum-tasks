@@ -225,17 +225,29 @@ if (stubs.length > 0)
   );
 
 // Per test: re-hash only when the file moved. Hashing 185 MB between every one
-// of this suite's tests would dominate the run, and the incident's stub always
-// changes the size (27 bytes) or the mtime.
+// of this suite's tests would dominate the run, and a write of the incident's
+// kind moves at least one of these: size, mtime, ctime (which a restore of
+// mtime cannot put back) or the inode.
 const baseline = HOST_BINARIES.map((entry) => {
   const stat = statSync(entry.file);
-  return { ...entry, size: stat.size, mtimeMs: stat.mtimeMs };
+  return {
+    ...entry,
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+    ino: stat.ino,
+  };
 });
 
 afterEach(() => {
   const moved = baseline.filter((entry) => {
     const stat = statSync(entry.file);
-    return stat.size !== entry.size || stat.mtimeMs !== entry.mtimeMs;
+    return (
+      stat.size !== entry.size ||
+      stat.mtimeMs !== entry.mtimeMs ||
+      stat.ctimeMs !== entry.ctimeMs ||
+      stat.ino !== entry.ino
+    );
   });
   const problems = hostBinaryProblems(moved);
   if (problems.length > 0) throw new Error(problems.join("; "));

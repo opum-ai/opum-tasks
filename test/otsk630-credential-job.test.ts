@@ -974,41 +974,13 @@ const NPM_INTEGRITY_PIN =
 /**
  * B1: the job's text pointed at the stub runner. The toolcache path, the stub
  * node's hash, the fixture tarball's NAME and its sha512 are the fixture-bound
- * values, and the proof's tree is now RE-DERIVED from that tarball, so the
- * tarball is substituted exactly as the node hash is. With the real pin the
- * stub runtime could not carry bytes that hash to it.
+ * values, and the proof's tree is RE-DERIVED from that tarball, so the tarball
+ * is substituted exactly as the node hash is.
  *
- * The proof text itself is not rewritten for the platform: only the host
- * locations of the tools N8 names absolutely, and only where the host does not
- * keep them at /usr/bin (macOS keeps sha256sum, sha512sum, realpath and ls
- * elsewhere; on the Linux runner every substitution is a no-op, so CI runs the
- * literal text).
+ * Nothing else is rewritten: every absolute tool path in the workflow exists on
+ * both darwin and ubuntu (/usr/bin/shasum, /bin/realpath, /bin/ls, and the rest
+ * at /usr/bin), so the proof text runs VERBATIM on either platform.
  */
-const ABSOLUTE_TOOLS = [
-  "openssl",
-  "sha256sum",
-  "sha512sum",
-  "realpath",
-  "readlink",
-  "ls",
-  "grep",
-  "cut",
-  "tr",
-  "sort",
-  "find",
-  "wc",
-];
-
-function hostPaths(text: string): string {
-  let adapted = text;
-  for (const tool of ABSOLUTE_TOOLS) {
-    if (existsSync(`/usr/bin/${tool}`)) continue;
-    const host = Bun.which(tool);
-    if (host !== null) adapted = adapted.replaceAll(`/usr/bin/${tool}`, host);
-  }
-  return adapted;
-}
-
 function adapt(rt: Runtime, text: string): string {
   const nodeSha = createHash("sha256")
     .update(
@@ -1021,16 +993,14 @@ function adapt(rt: Runtime, text: string): string {
   const fixtureIntegrity = `sha512-${createHash("sha512")
     .update(readFileSync(join(rt.dir, FIXTURE_TARBALL)))
     .digest("base64")}`;
-  return hostPaths(
-    text
-      .replaceAll(
-        "/opt/hostedtoolcache/node/",
-        `${join(rt.dir, "tc", "node")}/`,
-      )
-      .replaceAll(NODE_BINARY_PIN, nodeSha)
-      .replaceAll("npm-12.2.3.tgz", FIXTURE_TARBALL)
-      .replaceAll(NPM_INTEGRITY_PIN, fixtureIntegrity),
-  );
+  return text
+    .replaceAll(
+      "/opt/hostedtoolcache/node/",
+      `${join(rt.dir, "tc", "node")}/`,
+    )
+    .replaceAll(NODE_BINARY_PIN, nodeSha)
+    .replaceAll("npm-12.2.3.tgz", FIXTURE_TARBALL)
+    .replaceAll(NPM_INTEGRITY_PIN, fixtureIntegrity);
 }
 
 /** The guard text of the pinned job, with the toolcache pointed at the stub. */
@@ -2079,7 +2049,7 @@ function runProof(
   proof: string,
   npmroot: string,
   npmBin: string,
-  proofBody: string = hostPaths(proveText()),
+  proofBody: string = proveText(),
 ) {
   const script = [
     'refuse() { echo "::error::$1; refusing"; exit 1; }',
@@ -2220,8 +2190,8 @@ test("OTSK-630: the tree proof passes on a REAL global install and refuses each 
     );
     // N7: the same swap PASSES without the flag and is refused with it, which
     // is what makes --no-dereference load-bearing rather than decorative.
-    const withoutFlag = hostPaths(proveText()).replace(" --no-dereference", "");
-    expect(withoutFlag).not.toBe(hostPaths(proveText()));
+    const withoutFlag = proveText().replace(" --no-dereference", "");
+    expect(withoutFlag).not.toBe(proveText());
     const followed = runProof(proof, npmroot, npmBin, withoutFlag);
     expect(followed.out).toContain("PROOF_OK");
     expect(followed.status).toBe(0);
