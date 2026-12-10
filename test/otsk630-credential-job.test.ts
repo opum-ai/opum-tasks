@@ -786,6 +786,9 @@ function runtime(): Runtime {
     recursive: true,
     force: true,
   });
+  // The marker is an EXTRA fail-closed presence check; the guard re-runs the
+  // real proof (hashes, diff, .bin bounds, entry point) in every later step.
+  writeFileSync(join(proof, "ready"), "verified\n", { flag: "wx" });
   return {
     dir,
     cwd,
@@ -824,15 +827,17 @@ function adapt(rt: Runtime, text: string): string {
   expect(text.includes(NODE_BINARY_PIN) || !text.includes("node_sha")).toBe(
     true,
   );
-  // The workflow keeps GNU `diff --no-dereference`; BSD diff on the local
-  // macOS host has no such flag, so only the local execution drops it. CI runs
-  // the workflow text verbatim.
+  // The workflow keeps GNU `diff --no-dereference` and `readlink -f`; BSD
+  // diff/readlink on the local macOS host have neither flag, so only the local
+  // execution substitutes them. CI runs the workflow text verbatim.
   const portable =
     process.platform === "darwin"
-      ? text.replaceAll(
-          "/usr/bin/diff -r --no-dereference",
-          "/usr/bin/diff -r",
-        )
+      ? text
+          .replaceAll(
+            "/usr/bin/diff -r --no-dereference",
+            "/usr/bin/diff -r",
+          )
+          .replaceAll("readlink -f", "realpath")
       : text;
   return portable
     .replaceAll("/opt/hostedtoolcache/node/", `${join(rt.dir, "tc", "node")}/`)
@@ -1883,9 +1888,21 @@ test("OTSK-630: the tree proof passes on a REAL global install and refuses each 
   const tarball = join(dirname(npmTwelveTree()), "npm-12.2.3.tgz");
   const prefix = mkdtempSync(join(tmpdir(), "otsk630-real-"));
   const home = mkdtempSync(join(tmpdir(), "otsk630-realhome-"));
+  const cache = join(home, "npm-cache");
+  mkdirSync(cache, { recursive: true });
+  const userconfig = join(home, ".npmrc");
+  writeFileSync(userconfig, "audit=false\nfund=false\n", { flag: "wx" });
+  // A COPY of the real node, never a link: the install runs a toolchain no
+  // other fixture can mutate.
+  const nodeCopy = join(
+    mkdtempSync(join(tmpdir(), "otsk630-realnode-")),
+    "node",
+  );
+  cpSync(realNode, nodeCopy);
+  chmodSync(nodeCopy, 0o755);
   try {
     const installed = spawnSync(
-      realNode,
+      nodeCopy,
       [
         join(npmTwelveTree(), "bin", "npm-cli.js"),
         "install",
@@ -1894,12 +1911,19 @@ test("OTSK-630: the tree proof passes on a REAL global install and refuses each 
         "--ignore-scripts",
         "--prefix",
         prefix,
+        "--offline",
         "--no-audit",
         "--no-fund",
       ],
       {
         encoding: "utf8",
-        env: { PATH: "/usr/bin:/bin", HOME: home },
+        // env -i equivalent: only the temp HOME, its userconfig and its cache.
+        env: {
+          PATH: "/usr/bin:/bin",
+          HOME: home,
+          NPM_CONFIG_USERCONFIG: userconfig,
+          NPM_CONFIG_CACHE: cache,
+        },
         cwd: prefix,
         timeout: 120_000,
       },
@@ -1917,6 +1941,7 @@ test("OTSK-630: the tree proof passes on a REAL global install and refuses each 
       { encoding: "utf8" },
     );
     expect(untarred.status, untarred.stderr).toBe(0);
+    writeFileSync(join(proof, "ready"), "verified\n", { flag: "wx" });
     // Green: the real install plus its real node_modules/.bin.
     const green = runProof(proof, npmroot, npmBin);
     expect(green.out, "the real install must satisfy the proof").toContain(
@@ -1931,6 +1956,13 @@ test("OTSK-630: the tree proof passes on a REAL global install and refuses each 
       "beyond node_modules/.bin",
     );
     writeFileSync(altered, original);
+    // Red: one extra file.
+    const extraFile = join(npmroot, "extra.txt");
+    writeFileSync(extraFile, "x", { flag: "wx" });
+    expect(runProof(proof, npmroot, npmBin).out).toContain(
+      "beyond node_modules/.bin",
+    );
+    rmSync(extraFile);
     // Red: an extra .bin elsewhere in the tree.
     const extra = join(npmroot, "node_modules", "extra", ".bin");
     mkdirSync(extra, { recursive: true });
@@ -1957,6 +1989,7 @@ test("OTSK-630: the tree proof passes on a REAL global install and refuses each 
   } finally {
     rmSync(prefix, { recursive: true, force: true });
     rmSync(home, { recursive: true, force: true });
+    rmSync(dirname(nodeCopy), { recursive: true, force: true });
   }
 });
 

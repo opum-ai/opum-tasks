@@ -512,6 +512,7 @@ jobs:
           proof="${RUNNER_TEMP}/npm-proof"
           npmroot="${npm_bin%/bin/npm}/lib/node_modules/npm"
           prove_npm_tree() {
+            [ -f "${proof}/ready" ] || refuse "the npm tree proof presence marker is missing"
             [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof tarball is missing"
             [ "$(openssl dgst -sha512 -binary "${proof}/npm-12.2.3.tgz" | openssl base64 -A)" = "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ] || refuse "the npm tree proof tarball is not the pinned npm 12.2.3 tarball"
             [ -z "$(/usr/bin/tar -tzf "${proof}/npm-12.2.3.tgz" | grep -F '/.bin' || true)" ] || refuse "the verified npm 12.2.3 tarball carries a .bin entry"
@@ -528,7 +529,7 @@ jobs:
                 *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
               esac
             done
-            [ "$(realpath "${npm_bin}")" = "$(realpath "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
+            [ "$(readlink -f "${npm_bin}")" = "$(readlink -f "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
           }
           if [ -d "${proof}/package" ]; then
             prove_npm_tree
@@ -566,6 +567,7 @@ jobs:
           mkdir -p "${proof}"
           cp "${npm_tgz}" "${proof}/npm-12.2.3.tgz"
           /usr/bin/tar -xzf "${proof}/npm-12.2.3.tgz" -C "${proof}"
+          printf 'verified\n' > "${proof}/ready"
           prove_npm_tree
           echo "pinned npm $(npmc --version)"
           if ! npmc stage publish --help --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
@@ -627,6 +629,7 @@ jobs:
           proof="${RUNNER_TEMP}/npm-proof"
           npmroot="${npm_bin%/bin/npm}/lib/node_modules/npm"
           prove_npm_tree() {
+            [ -f "${proof}/ready" ] || refuse "the npm tree proof presence marker is missing"
             [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof tarball is missing"
             [ "$(openssl dgst -sha512 -binary "${proof}/npm-12.2.3.tgz" | openssl base64 -A)" = "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ] || refuse "the npm tree proof tarball is not the pinned npm 12.2.3 tarball"
             [ -z "$(/usr/bin/tar -tzf "${proof}/npm-12.2.3.tgz" | grep -F '/.bin' || true)" ] || refuse "the verified npm 12.2.3 tarball carries a .bin entry"
@@ -643,7 +646,7 @@ jobs:
                 *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
               esac
             done
-            [ "$(realpath "${npm_bin}")" = "$(realpath "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
+            [ "$(readlink -f "${npm_bin}")" = "$(readlink -f "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
           }
           if [ -d "${proof}/package" ]; then
             prove_npm_tree
@@ -723,6 +726,7 @@ jobs:
           proof="${RUNNER_TEMP}/npm-proof"
           npmroot="${npm_bin%/bin/npm}/lib/node_modules/npm"
           prove_npm_tree() {
+            [ -f "${proof}/ready" ] || refuse "the npm tree proof presence marker is missing"
             [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof tarball is missing"
             [ "$(openssl dgst -sha512 -binary "${proof}/npm-12.2.3.tgz" | openssl base64 -A)" = "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ] || refuse "the npm tree proof tarball is not the pinned npm 12.2.3 tarball"
             [ -z "$(/usr/bin/tar -tzf "${proof}/npm-12.2.3.tgz" | grep -F '/.bin' || true)" ] || refuse "the verified npm 12.2.3 tarball carries a .bin entry"
@@ -739,7 +743,7 @@ jobs:
                 *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
               esac
             done
-            [ "$(realpath "${npm_bin}")" = "$(realpath "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
+            [ "$(readlink -f "${npm_bin}")" = "$(readlink -f "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
           }
           if [ -d "${proof}/package" ]; then
             prove_npm_tree
@@ -827,6 +831,7 @@ jobs:
           proof="${RUNNER_TEMP}/npm-proof"
           npmroot="${npm_bin%/bin/npm}/lib/node_modules/npm"
           prove_npm_tree() {
+            [ -f "${proof}/ready" ] || refuse "the npm tree proof presence marker is missing"
             [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof tarball is missing"
             [ "$(openssl dgst -sha512 -binary "${proof}/npm-12.2.3.tgz" | openssl base64 -A)" = "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ] || refuse "the npm tree proof tarball is not the pinned npm 12.2.3 tarball"
             [ -z "$(/usr/bin/tar -tzf "${proof}/npm-12.2.3.tgz" | grep -F '/.bin' || true)" ] || refuse "the verified npm 12.2.3 tarball carries a .bin entry"
@@ -843,7 +848,7 @@ jobs:
                 *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
               esac
             done
-            [ "$(realpath "${npm_bin}")" = "$(realpath "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
+            [ "$(readlink -f "${npm_bin}")" = "$(readlink -f "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
           }
           if [ -d "${proof}/package" ]; then
             prove_npm_tree

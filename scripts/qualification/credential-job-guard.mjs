@@ -65,7 +65,7 @@ export const NODE_SCRIPT_SHA256 =
 
 /** sha256 of the runtime guard that begins every run step of the job. */
 export const GUARD_SHA256 =
-  "7c6ba67e97e35cdbc425b075a72ec57e17078006a07faf99f4a1fae8eac2f6e7";
+  "fddbbe586a2f6dbb9f09b86787e7aa40d32e2fa6288adf89fa298744d673eb0a";
 
 export const REGISTRY_PINS = [
   "--registry=https://registry.npmjs.org/",
@@ -100,7 +100,7 @@ export const CREDENTIAL_JOB = Object.freeze({
     {
       name: "Pin npm and prove npm stage is present (G2)",
       runSha256:
-        "911218b91e9489fc2c099c5a8d13220407da653649a4a9addeb6d0c3664fba03",
+        "33774f50aa9c165ab5f69818187da538795759207d2cab0168a61d0b600df51a",
     },
     {
       uses: DOWNLOAD_ARTIFACT,
@@ -118,14 +118,14 @@ export const CREDENTIAL_JOB = Object.freeze({
       name: "Bind the downloaded bundle to the gate's digest and unpack",
       env: { BUNDLE_DIGEST: "${{ needs.gate.outputs.bundle_digest }}" },
       runSha256:
-        "8c31787f5ad583fd033c2cb009953edc69fbc8dcb7b4e241717fb8778889653a",
+        "22a35c2be29614e6fa802f463463480611a5ad68423b01a9da7712d1c9ab31ce",
     },
     {
       name: "Require the npm-release stage token",
       if: "${{ inputs.publish == true }}",
       env: { NODE_AUTH_TOKEN: "${{ secrets.NPM_STAGE_TOKEN }}" },
       runSha256:
-        "e9f6a35db55377f2c310198f5975d69aef61e0dbb05006e7a1492ce76b6ee17f",
+        "98bff9628863c583c48b333b48bfb91563710d2b1d03748132e6668dc39c76e9",
     },
     {
       name: "Stage the planned packages",
@@ -135,7 +135,7 @@ export const CREDENTIAL_JOB = Object.freeze({
         STAGE_PLAN: "${{ needs.plan.outputs.stage_plan }}",
       },
       runSha256:
-        "2b4a8894c066e749b2c10fc9b47b2f6ad8afff30f44a282e0c496311def46ec1",
+        "3e559a48ed67c7db5b17d6d0163b92eb1f00b2b0009e36e5d6f74be5d989fc8e",
     },
   ],
 });
