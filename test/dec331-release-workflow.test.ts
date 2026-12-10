@@ -588,32 +588,56 @@ test("OTSK-615 AC4: every npm-release job begins with the environment preflight"
   }
 });
 
-test("OTSK-615 AC4: the preflight refuses an environment with no policy", () => {
+test("OTSK-619 (a): the preflight refuses anything but a custom deployment branch/tag policy", () => {
   for (const empty of [
     null,
     [],
     {},
     { protection_rules: [] },
     { protection_rules: [], deployment_branch_policy: null },
+    // opum-doc's #42 approval follow-up (a): a wait timer alone does not
+    // restrict the deploying ref, so it is not a policy.
+    { protection_rules: [{ type: "wait_timer", wait_timer: 30 }] },
+    // Reviewers alone do not restrict it either.
+    { protection_rules: [{ type: "required_reviewers" }] },
+    // Protected branches only is still not the tag restriction (a1)(3).
+    {
+      protection_rules: [{ type: "required_reviewers" }],
+      deployment_branch_policy: {
+        protected_branches: true,
+        custom_branch_policies: false,
+      },
+    },
   ])
     expect(
       environmentPolicyProblems(empty),
       JSON.stringify(empty),
     ).toHaveLength(1);
-  // Positive controls: each guard counts on its own.
+  // Positive control: the configured tag restriction, custom policies on.
   expect(
     environmentPolicyProblems({
       protection_rules: [{ type: "required_reviewers" }],
-    }),
-  ).toEqual([]);
-  expect(
-    environmentPolicyProblems({
       deployment_branch_policy: {
-        protected_branches: true,
-        custom_branch_policies: false,
+        protected_branches: false,
+        custom_branch_policies: true,
       },
     }),
   ).toEqual([]);
+  // Custom policies alone are the gate; reviewers are not what makes it pass.
+  expect(
+    environmentPolicyProblems({
+      deployment_branch_policy: {
+        protected_branches: false,
+        custom_branch_policies: true,
+      },
+    }),
+  ).toEqual([]);
+  // The refusal names the missing policy rather than a generic absence.
+  expect(
+    environmentPolicyProblems({
+      protection_rules: [{ type: "wait_timer", wait_timer: 30 }],
+    })[0],
+  ).toContain("custom_branch_policies: true");
 });
 
 test("OTSK-615 AC4: the preflight CLI refuses a policy-less environment file", async () => {
@@ -627,16 +651,46 @@ test("OTSK-615 AC4: the preflight CLI refuses a policy-less environment file", a
       { encoding: "utf8" },
     );
     expect(run.status).toBe(1);
-    expect(String(run.stderr)).toContain("has no deployment policy");
+    expect(String(run.stderr)).toContain("custom_branch_policies: true");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
 test("OTSK-615 AC4: the preflight accepts and names a configured policy", () => {
-  const environment = { protection_rules: [{ type: "required_reviewers" }] };
+  const environment = {
+    protection_rules: [{ type: "required_reviewers" }],
+    deployment_branch_policy: {
+      protected_branches: false,
+      custom_branch_policies: true,
+    },
+  };
   expect(environmentPolicyProblems(environment)).toEqual([]);
+  expect(describePolicy(environment)).toContain(
+    "custom deployment branch/tag policy",
+  );
   expect(describePolicy(environment)).toContain("1 protection rule(s)");
+});
+
+// opum-doc's #42 approval follow-up (b): after (a4)(ii) the receipt token is a
+// REPOSITORY secret, so no refusal or comment may still call it an environment
+// secret. Swept over every release workflow the branch carries.
+test("OTSK-619 (b): every release workflow names E2E_RECEIPT_READ_TOKEN as a REPOSITORY secret", async () => {
+  const { release, verify } = await workflows();
+  for (const [name, text] of [
+    ["release.yml", release],
+    ["release-verify.yml", verify],
+  ] as const) {
+    expect(text, `${name}: token read moved off the receipt step`).toContain(
+      "secrets.E2E_RECEIPT_READ_TOKEN",
+    );
+    expect(text, `${name}: stale environment-secret wording`).not.toMatch(
+      /ENVIRONMENT secret|environment secret/i,
+    );
+    expect(text, `${name}: absent REPOSITORY wording`).toContain(
+      "REPOSITORY secret",
+    );
+  }
 });
 
 // AC5: the receipt token is named directly and refused by name before the read.
