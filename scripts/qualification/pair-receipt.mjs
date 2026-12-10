@@ -28,10 +28,13 @@
 // network error and a malformed document all read as NO RECEIPT.
 
 import { execFile as execFileCallback } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import {
   ALIAS,
+  describeOverride,
   evaluateVerdict,
   expectedTarballNames,
   fetchReceipt,
@@ -39,6 +42,7 @@ import {
   LAUNCHER,
   tarballName,
 } from "./e2e-receipt.mjs";
+import { REQUIRED_PLATFORMS } from "./native-execution-receipt.mjs";
 import { REGISTRY_PINS } from "./registry-visibility.mjs";
 
 const execFile = promisify(execFileCallback);
@@ -321,6 +325,18 @@ export async function observeRegistry(
   };
 }
 
+/**
+ * The eight names the pair receipt has to cover: the launcher and the alias at
+ * the launcher's rc, then the six platforms at X (OTSK-594). Same set as
+ * promote-release.mjs's RELEASE_PACKAGES, kept here so this module does not
+ * import the operator script it is imported by.
+ */
+export const PAIR_PACKAGES = Object.freeze([
+  LAUNCHER,
+  ALIAS,
+  ...REQUIRED_PLATFORMS.map((platform) => `@opum-ai/tasks-${platform}`),
+]);
+
 /** The whole gate: fetch the pair receipt, read the registry, compare. */
 export async function requirePairQualification({
   version,
@@ -345,4 +361,80 @@ export async function requirePairQualification({
     observed: await observe(version, launcherVersion),
   });
   return { ...verdict, launcherVersion, source: fetched.source };
+}
+
+/**
+ * The same verdict promote-release.mjs reads, reachable from a workflow
+ * (DEC-331 item 4, OTSK-614):
+ *
+ *   node scripts/qualification/pair-receipt.mjs --require --version X --launcher-rc N
+ *
+ * `--launcher-rc` is not decoration. The receipt names the rc that was
+ * qualified, and a promotion must name the rc whose bytes it promotes: a
+ * receipt for X-rc.3 does not vouch for a bundle built at X-rc.2, and the two
+ * differ only by a version string everywhere the bytes are otherwise equal.
+ * So the requested rc is checked against the receipt's, and a missing or
+ * malformed one is a usage error rather than a default.
+ *
+ * Exit codes: 0 the pair is qualified, 1 refuse, 2 usage.
+ */
+export function requestedLauncherProblems(pairLauncherVersion, requested) {
+  return pairLauncherVersion === requested
+    ? []
+    : [
+        `the pair receipt qualified launcher ${pairLauncherVersion}, this promotion names ${requested}`,
+      ];
+}
+
+async function main(argv) {
+  const usage =
+    "usage: pair-receipt.mjs --require --version <x.y.z> --launcher-rc <n>";
+  if (!argv.includes("--require")) {
+    console.error(usage);
+    return 2;
+  }
+  const flag = (name) => {
+    const index = argv.indexOf(name);
+    const value = index === -1 ? undefined : argv[index + 1];
+    return value === undefined || value.startsWith("--") ? undefined : value;
+  };
+  const version = flag("--version");
+  const rc = flag("--launcher-rc");
+  if (!version || !rc || !/^[1-9]\d*$/.test(rc)) {
+    console.error(usage);
+    return 2;
+  }
+  const launcherVersion = `${version}-rc.${rc}`;
+  const pair = await requirePairQualification({
+    version,
+    packages: PAIR_PACKAGES,
+  });
+  if (pair.ok)
+    pair.problems.push(
+      ...requestedLauncherProblems(pair.launcherVersion, launcherVersion),
+    );
+  if (!pair.ok || pair.problems.length) {
+    console.error(
+      `Refusing to promote ${version}: no opum-cli-e2e pair receipt qualifies the staged pair as npm serves it now.`,
+    );
+    for (const problem of pair.problems) console.error(`  - ${problem}`);
+    return 1;
+  }
+  if (pair.override) console.log(describeOverride(pair.override, pair.source));
+  console.log(
+    `Pair receipt ${pair.source} qualifies quest ${version} with lore ${version}, and all ${PAIR_PACKAGES.length} staged tarballs npm serves match it (launcher at ${launcherVersion}).`,
+  );
+  return 0;
+}
+
+if (
+  process.argv[1] &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+) {
+  try {
+    process.exitCode = await main(process.argv.slice(2));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 2;
+  }
 }
