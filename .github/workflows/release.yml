@@ -11,7 +11,16 @@ name: Release
 # read can happen here; every one of them lives in release-verify.yml, whose
 # exact dispatch this run's last step prints. Authentication is the
 # npm-release environment's one stage-only token; provenance is signed from
-# this job's own OIDC identity.
+# the publish job's own OIDC identity.
+#
+# DEC-331 (a4)(ii), OTSK-619: the receipt token never reaches a job holding
+# NPM_STAGE_TOKEN or id-token -- the clause is JOB-scoped, because
+# `id-token: write` exposes the OIDC request token to every step in the job.
+# So the receipt is verified in a credential-free `gate` job with no
+# environment, no id-token and no npm token, and `publish` stages only what
+# that gate bound: it re-fetches the artifacts by the gate's id and refuses
+# unless both GitHub's recorded digest and the hash of the bytes it downloaded
+# equal the gate's digest. "Same run" is not "same bytes the gate verified".
 on:
   workflow_dispatch:
     inputs:
@@ -33,8 +42,230 @@ permissions:
 # concurrency group to solve. Leave this workflow's triggers as the only
 # guard against overlapping runs.
 jobs:
+  gate:
+    name: gate (ref proof, receipts, bundle binding -- no credential)
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.tag.outputs.sha }}
+      version: ${{ steps.version.outputs.version }}
+      run_id: ${{ steps.qualification.outputs.run_id }}
+      bundle_artifact_id: ${{ steps.artifacts.outputs.bundle_id }}
+      bundle_digest: ${{ steps.artifacts.outputs.bundle_digest }}
+      receipt_artifact_id: ${{ steps.artifacts.outputs.receipt_id }}
+      receipt_digest: ${{ steps.artifacts.outputs.receipt_digest }}
+    # DEC-331 (a4)(ii): no environment, no id-token and no npm token, so the
+    # receipt token cannot reach one. E2E_RECEIPT_READ_TOKEN is read here on
+    # the single receipt step; per (a3)(4) a job with no environment stores it
+    # as a REPOSITORY secret. contents/actions read are all this job needs.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      # QCLI-267's precondition, proved before anything is checked out: the tag
+      # resolves to a commit, and that commit is the one this run was
+      # dispatched at. Everything downstream checks out and stages from this
+      # sha, so it must be derived, never assumed.
+      - name: Prove the tag and commit
+        id: tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ref=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${GITHUB_REF_NAME}") || {
+            echo "::error::could not resolve refs/tags/${GITHUB_REF_NAME}; refusing"
+            exit 2
+          }
+          sha=$(printf '%s' "$ref" | jq -r '.object.sha // ""')
+          if [ "$(printf '%s' "$ref" | jq -r '.object.type // ""')" = "tag" ]; then
+            sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${sha}" --jq '.object.sha') || {
+              echo "::error::could not dereference annotated tag ${GITHUB_REF_NAME}; refusing"
+              exit 2
+            }
+          fi
+          if [ -z "$sha" ] || [ "$sha" != "${GITHUB_SHA}" ]; then
+            echo "::error::refs/tags/${GITHUB_REF_NAME} points at ${sha:-nothing}, not the dispatched commit ${GITHUB_SHA}; refusing"
+            exit 2
+          fi
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ steps.tag.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 24
+
+      - name: Assert the tag names this version
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          [ "refs/tags/v${version}" = "${GITHUB_REF}" ] || {
+            echo "::error::dispatched at ${GITHUB_REF} but the commit declares ${version}; refusing"
+            exit 2
+          }
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      # The receipt is fetched from the qualification run for this exact
+      # commit, not passed in. A receipt supplied by the person publishing is
+      # not evidence.
+      - name: Find the qualification run for this commit
+        id: qualification
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          run_id=$(gh run list \
+            --workflow prepublication-qualification.yml \
+            --commit "${GITHUB_SHA}" \
+            --status success \
+            --limit 20 \
+            --json databaseId,conclusion \
+            --jq '[.[] | select(.conclusion=="success")][0].databaseId')
+          test -n "$run_id" || { echo "::error::no successful qualification run for ${GITHUB_SHA}; refusing"; exit 1; }
+          echo "Receipt comes from qualification run ${run_id}"
+          echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
+
+      # OTSK-619: record WHICH artifacts the gate verified, by id and digest.
+      # GitHub's artifact API exposes both; the digest is the sha256 of the
+      # artifact zip, which is what the download step re-fetches and hashes.
+      # A name alone is not a binding: the publish job must be able to say
+      # "the bytes I stage are the bytes this gate read".
+      - name: Record the artifact ids and digests to be verified
+        id: artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          QUALIFICATION_RUN_ID: ${{ steps.qualification.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          artifacts=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${QUALIFICATION_RUN_ID}/artifacts")
+          pick() {
+            name="$1"
+            key="$2"
+            count=$(printf '%s' "$artifacts" | jq --arg n "$name" '[.artifacts[] | select(.name == $n)] | length')
+            if [ "$count" != "1" ]; then
+              echo "::error::expected exactly one ${name} artifact in run ${QUALIFICATION_RUN_ID}, found ${count}; refusing"
+              exit 1
+            fi
+            entry=$(printf '%s' "$artifacts" | jq -c --arg n "$name" '[.artifacts[] | select(.name == $n)][0]')
+            id=$(printf '%s' "$entry" | jq -r '.id')
+            digest=$(printf '%s' "$entry" | jq -r '.digest // ""')
+            if [ -z "$digest" ]; then
+              echo "::error::the ${name} artifact records no digest; refusing, because an unbound artifact cannot be shown to be the bytes that were verified"
+              exit 1
+            fi
+            echo "${key}_id=${id}" >> "$GITHUB_OUTPUT"
+            echo "${key}_digest=${digest}" >> "$GITHUB_OUTPUT"
+          }
+          pick native-execution-receipt receipt
+          pick quest-candidate-bundle bundle
+
+      # Fetched BY ID, never by name: the id is what the listing above named,
+      # and the hash of the downloaded zip must equal the recorded digest, so
+      # the files the gates below read are the files the digest names. The
+      # publish job repeats this against these same outputs.
+      - name: Download the artifacts by id, bind them to the digests, and unpack
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUNDLE_ID: ${{ steps.artifacts.outputs.bundle_id }}
+          BUNDLE_DIGEST: ${{ steps.artifacts.outputs.bundle_digest }}
+          RECEIPT_ID: ${{ steps.artifacts.outputs.receipt_id }}
+          RECEIPT_DIGEST: ${{ steps.artifacts.outputs.receipt_digest }}
+        run: |
+          set -euo pipefail
+          fetch_artifact() {
+            id="$1"
+            digest="$2"
+            dir="$3"
+            name="$4"
+            zip="$RUNNER_TEMP/${name}.zip"
+            meta="$RUNNER_TEMP/${name}.json"
+            gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}" > "$meta"
+            gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" > "$zip"
+            downloaded="sha256:$(sha256sum "$zip" | cut -d' ' -f1)"
+            node scripts/qualification/require-artifact-binding.mjs \
+              --expected-id "$id" --expected-digest "$digest" \
+              --artifact-id "$(jq -r '.id // ""' "$meta")" \
+              --artifact-digest "$(jq -r '.digest // ""' "$meta")" \
+              --downloaded-digest "$downloaded"
+            rm -rf "$dir"
+            unzip -q "$zip" -d "$dir"
+          }
+          fetch_artifact "$RECEIPT_ID" "$RECEIPT_DIGEST" receipt native-execution-receipt
+          fetch_artifact "$BUNDLE_ID" "$BUNDLE_DIGEST" candidate quest-candidate-bundle
+
+      - name: Gate on the receipt
+        run: node scripts/qualification/native-execution-receipt.mjs --require --receipt receipt/native-execution-receipt.json
+
+      # QCLI-366, ADR harden-fleet-ci...-unqualified-publication ruling 3:
+      # hard-refuse without an opum-e2e qualification receipt, on dry runs
+      # too, so a dry run answers "would this publish". opum-e2e is
+      # private, so the job's own GITHUB_TOKEN reads a 404 and this refuses
+      # until a token that can read it is stored as E2E_RECEIPT_READ_TOKEN.
+      # That is the intended failure direction: an unreadable receipt is no
+      # receipt. The only override is one written into the receipt itself.
+      #
+      # OTSK-615 AC5, moved here by OTSK-619: the token is named directly,
+      # with NO GITHUB_TOKEN fallback, and a missing one is refused BY NAME
+      # before the receipt read -- the shape the OTSK-614 promote gate uses.
+      # A fallback turns a MISSING secret into a misleading "receipt not found
+      # or unreadable", because the job's own token can never read another
+      # private repository. This job holds no environment, so per DEC-331
+      # (a3)(4) the token is a REPOSITORY secret.
+      - name: Gate on the opum-e2e qualification receipt
+        env:
+          GH_TOKEN: ${{ secrets.E2E_RECEIPT_READ_TOKEN }}
+          # DEC-240 (4): a step output reaches the shell through env:.
+          QUALIFICATION_RUN_ID: ${{ steps.qualification.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          case "${GH_TOKEN:-}" in
+            ""|undefined|"XXXXX-XXXXX-XXXXX-XXXXX")
+              echo "::error::E2E_RECEIPT_READ_TOKEN is not set. It is the fine-grained token with Contents: read on opum-ai/opum-e2e only, stored as a REPOSITORY secret because this job holds no environment (DEC-331 (a3)(4); ODOC-664 step (3b)). Refusing by name rather than falling back to GITHUB_TOKEN, which can never read another private repository: an unreadable receipt is no receipt."
+              exit 1
+              ;;
+          esac
+          version="$(node -p "require('./package.json').version")"
+          node scripts/qualification/e2e-receipt.mjs --require \
+            --bundle candidate \
+            --run-id "$QUALIFICATION_RUN_ID" \
+            --commit "${GITHUB_SHA}" \
+            --version "$version"
+
+      # QCLI-267. The tag, the commit and package.json must agree, and the
+      # commit must be reachable from main. A tag outside the mainline is the
+      # shape that outlives the history it pointed into: @opum-ai/quest 0.6.0
+      # records gitHead=ce551cf4, which no longer exists anywhere, while the
+      # v0.6.0 tag peels to the post-recreation initial commit. Nothing on
+      # either side noticed; a downstream site found it as a 404 in production.
+      - name: Gate on release provenance
+        run: node scripts/qualification/release-provenance.mjs --pre
+
+      # QCLI-386, constitution Article 3.6: refuse unless lore-cli's
+      # package.json on its main names this same version. lore-cli runs the
+      # mirror check. Public repository, so the job's own token reads it; any
+      # read failure refuses.
+      - name: Gate on lore/quest version parity
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/qualification/version-parity.mjs --require
+
+      # QCLI-403: one version means one bump level. A `### ... (breaking)`
+      # heading in EITHER CHANGELOG's notes for this version refuses a
+      # patch-level bump of the pair. lore-cli's CHANGELOG is read by ref on
+      # its main, the ref the parity gate above reads; an unreadable or
+      # sectionless CHANGELOG refuses. Here rather than in source-gates,
+      # because a network read would make that required context flaky.
+      - name: Gate the pair's bump level on both CHANGELOGs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/check-breaking-bump.mjs --pair
+
   publish:
     name: publish (npm stage, DEC-331)
+    needs: gate
     # Dispatch this against the tag, not a branch: the artifacts staged are
     # the ones committed at the release ref, and nothing here rebuilds them.
     # Bun's --compile output is not byte-reproducible, so a rebuild would
@@ -42,18 +273,23 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     # DEC-331: the one stage-only granular token lives on this protected
-    # environment and is the only credential this workflow reads. Provenance
-    # is signed from this job's own OIDC identity, so id-token: write is
-    # scoped to this job alone. `actions: read` is read-only and is what
-    # `gh run list/download` needs for the receipt and bundle below.
+    # environment and is the only credential this job reads. Provenance is
+    # signed from this job's own OIDC identity, so id-token: write is scoped
+    # to this job alone. `actions: read` is read-only and is what the artifact
+    # fetch below needs.
     environment: npm-release
     permissions:
       contents: read
       actions: read
       id-token: write
     steps:
+      # OTSK-619, DEC-331 (a4)(i): a credential job checks out ONLY the sha
+      # the gate proved, with no persisted credential, and runs only
+      # repository files that import node: built-ins. No dependency install;
+      # the npm pin below is installed with --ignore-scripts.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          ref: ${{ needs.gate.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
         with:
@@ -102,96 +338,40 @@ jobs:
             exit 1
           fi
 
-      # The receipt is fetched from the qualification run for this exact
-      # commit, not passed in. A receipt supplied by the person publishing is
-      # not evidence.
-      - name: Fetch the native-execution receipt for this commit
-        id: qualification
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          run_id=$(gh run list \
-            --workflow prepublication-qualification.yml \
-            --commit "${GITHUB_SHA}" \
-            --status success \
-            --limit 20 \
-            --json databaseId,conclusion \
-            --jq '[.[] | select(.conclusion=="success")][0].databaseId')
-          test -n "$run_id" || { echo "No successful qualification run for ${GITHUB_SHA}"; exit 1; }
-          echo "Receipt comes from qualification run ${run_id}"
-          gh run download "$run_id" --name native-execution-receipt --dir receipt
-          # QCLI-366: the bundle from the SAME run is what gets staged, so
-          # the tarballs opum-e2e qualified are the files npm receives.
-          gh run download "$run_id" --name quest-candidate-bundle --dir candidate
-          echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
-
-      - name: Gate on the receipt
-        run: node scripts/qualification/native-execution-receipt.mjs --require --receipt receipt/native-execution-receipt.json
-
-      # QCLI-366, ADR harden-fleet-ci...-unqualified-publication ruling 3:
-      # hard-refuse without an opum-e2e qualification receipt, on dry runs
-      # too, so a dry run answers "would this publish". opum-e2e is
-      # private, so the job's own GITHUB_TOKEN reads a 404 and this refuses
-      # until a token that can read it is stored as E2E_RECEIPT_READ_TOKEN.
-      # That is the intended failure direction: an unreadable receipt is no
-      # receipt. The only override is one written into the receipt itself.
-      #
-      # OTSK-615 AC5: the token is named directly, with NO GITHUB_TOKEN
-      # fallback, and a missing one is refused BY NAME before the receipt read
-      # -- the shape the OTSK-614 promote gate uses. A fallback turns a MISSING
-      # secret into a misleading "receipt not found or unreadable", because the
-      # job's own token can never read another private repository. This job
-      # holds the npm-release environment, so per DEC-331 (a3) the token is an
-      # ENVIRONMENT secret on it, not a repository secret.
-      - name: Gate on the opum-e2e qualification receipt
-        env:
-          GH_TOKEN: ${{ secrets.E2E_RECEIPT_READ_TOKEN }}
-          # DEC-240 (4): a step output reaches the shell through env:.
-          QUALIFICATION_RUN_ID: ${{ steps.qualification.outputs.run_id }}
-        run: |
-          set -euo pipefail
-          case "${GH_TOKEN:-}" in
-            ""|undefined|"XXXXX-XXXXX-XXXXX-XXXXX")
-              echo "::error::E2E_RECEIPT_READ_TOKEN is not set. It is the fine-grained token with Contents: read on opum-ai/opum-e2e only, stored as an ENVIRONMENT secret on npm-release (DEC-331 (a3); ODOC-664 step (3b)). Refusing by name rather than falling back to GITHUB_TOKEN, which can never read another private repository: an unreadable receipt is no receipt."
-              exit 1
-              ;;
-          esac
-          version="$(node -p "require('./package.json').version")"
-          node scripts/qualification/e2e-receipt.mjs --require \
-            --bundle candidate \
-            --run-id "$QUALIFICATION_RUN_ID" \
-            --commit "${GITHUB_SHA}" \
-            --version "$version"
-
-      # QCLI-267. The tag, the commit and package.json must agree, and the
-      # commit must be reachable from main. A tag outside the mainline is the
-      # shape that outlives the history it pointed into: @opum-ai/quest 0.6.0
-      # records gitHead=ce551cf4, which no longer exists anywhere, while the
-      # v0.6.0 tag peels to the post-recreation initial commit. Nothing on
-      # either side noticed; a downstream site found it as a 404 in production.
-      - name: Gate on release provenance
-        run: node scripts/qualification/release-provenance.mjs --pre
-
-      # QCLI-386, constitution Article 3.6: refuse unless lore-cli's
-      # package.json on its main names this same version. lore-cli runs the
-      # mirror check. Public repository, so the job's own token reads it; any
-      # read failure refuses.
-      - name: Gate on lore/quest version parity
+      # OTSK-619: re-fetched by the GATE's artifact id and bound to the GATE's
+      # digest. The id is what the gate recorded; GitHub's digest for that id
+      # and the hash of the bytes downloaded here must both equal it. This is
+      # the one place the staged tarballs enter this job, and it refuses
+      # before anything is staged.
+      - name: Download the gate's artifacts by id, bind them, and unpack
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/qualification/version-parity.mjs --require
-
-      # QCLI-403: one version means one bump level. A `### ... (breaking)`
-      # heading in EITHER CHANGELOG's notes for this version refuses a
-      # patch-level bump of the pair. lore-cli's CHANGELOG is read by ref on
-      # its main, the ref the parity gate above reads; an unreadable or
-      # sectionless CHANGELOG refuses. Here rather than in source-gates,
-      # because a network read would make that required context flaky.
-      - name: Gate the pair's bump level on both CHANGELOGs
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/check-breaking-bump.mjs --pair
+          BUNDLE_ID: ${{ needs.gate.outputs.bundle_artifact_id }}
+          BUNDLE_DIGEST: ${{ needs.gate.outputs.bundle_digest }}
+          RECEIPT_ID: ${{ needs.gate.outputs.receipt_artifact_id }}
+          RECEIPT_DIGEST: ${{ needs.gate.outputs.receipt_digest }}
+        run: |
+          set -euo pipefail
+          fetch_artifact() {
+            id="$1"
+            digest="$2"
+            dir="$3"
+            name="$4"
+            zip="$RUNNER_TEMP/${name}.zip"
+            meta="$RUNNER_TEMP/${name}.json"
+            gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}" > "$meta"
+            gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" > "$zip"
+            downloaded="sha256:$(sha256sum "$zip" | cut -d' ' -f1)"
+            node scripts/qualification/require-artifact-binding.mjs \
+              --expected-id "$id" --expected-digest "$digest" \
+              --artifact-id "$(jq -r '.id // ""' "$meta")" \
+              --artifact-digest "$(jq -r '.digest // ""' "$meta")" \
+              --downloaded-digest "$downloaded"
+            rm -rf "$dir"
+            unzip -q "$zip" -d "$dir"
+          }
+          fetch_artifact "$RECEIPT_ID" "$RECEIPT_DIGEST" receipt native-execution-receipt
+          fetch_artifact "$BUNDLE_ID" "$BUNDLE_DIGEST" candidate quest-candidate-bundle
 
       # DEC-331 item 2: authentication is the npm-release environment's one
       # stage-only granular token, with Bypass 2FA OFF. It cannot put a
@@ -269,7 +449,7 @@ jobs:
       - name: Record the staging context
         if: ${{ inputs.publish == true }}
         env:
-          QUALIFICATION_RUN_ID: ${{ steps.qualification.outputs.run_id }}
+          QUALIFICATION_RUN_ID: ${{ needs.gate.outputs.run_id }}
         run: |
           set -euo pipefail
           node -e '

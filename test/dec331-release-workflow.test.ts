@@ -10,6 +10,7 @@ import {
   environmentPolicyProblems,
 } from "../scripts/qualification/environment-policy.mjs";
 import { parseStageList } from "../scripts/qualification/registry-visibility.mjs";
+import { artifactBindingProblems } from "../scripts/qualification/require-artifact-binding.mjs";
 import { checkAttestations } from "../scripts/qualification/require-attestations.mjs";
 import { requireLiveTarball } from "../scripts/qualification/require-live-tarball.mjs";
 import {
@@ -36,19 +37,31 @@ async function workflows() {
   return { release, verify };
 }
 
+/** One job's text, from its two-space header to the next job header. */
+const jobBlock = (workflow: string, name: string): string => {
+  const start = workflow.indexOf(`\n  ${name}:`);
+  if (start === -1) throw new Error(`no job named ${name}`);
+  const rest = workflow.slice(start + 1);
+  const afterHeaderLine = rest.indexOf("\n") + 1;
+  const match = /^ {2}[a-z][a-z-]*:$/m.exec(rest.slice(afterHeaderLine));
+  return rest.slice(
+    0,
+    afterHeaderLine + (match?.index ?? rest.length - afterHeaderLine),
+  );
+};
+
 test("the staging job is named for the new route and runs in npm-release", async () => {
   const { release } = await workflows();
   expect(release).toContain("name: publish (npm stage, DEC-331)");
   expect(release).toContain("environment: npm-release");
-  // id-token is for provenance; actions: read is what gh run download needs.
-  const job = release.slice(
-    release.indexOf("jobs:"),
-    release.indexOf("steps:"),
-  );
+  // The job, not the file: a jobs:->steps: slice would now stop inside the
+  // credential-free gate, which is deliberately id-token-free (OTSK-619).
+  const job = jobBlock(release, "publish");
   expect(job).toContain("contents: read");
   expect(job).toContain("actions: read");
   expect(job).toContain("id-token: write");
   expect(job).not.toContain("contents: write");
+  expect(job).toContain("needs: gate");
 });
 
 test("the verify job is credential-free and stage-alias is the ONLY job with a credential", async () => {
@@ -388,19 +401,6 @@ test("bundle-integrity with --without-alias excludes the alias", () => {
 
 // --- OTSK-615: release hardening, one clause and one test at a time. --------
 
-/** One job's text, from its two-space header to the next job header. */
-const jobBlock = (workflow: string, name: string): string => {
-  const start = workflow.indexOf(`\n  ${name}:`);
-  if (start === -1) throw new Error(`no job named ${name}`);
-  const rest = workflow.slice(start + 1);
-  const afterHeaderLine = rest.indexOf("\n") + 1;
-  const match = /^ {2}[a-z][a-z-]*:$/m.exec(rest.slice(afterHeaderLine));
-  return rest.slice(
-    0,
-    afterHeaderLine + (match?.index ?? rest.length - afterHeaderLine),
-  );
-};
-
 const PACKUMENT = "@opum-ai/tasks";
 const versionReadFailure =
   (failure: unknown) => async (args: readonly string[]) => {
@@ -649,5 +649,182 @@ test("OTSK-615 AC5: release.yml reads the receipt token by name with no fallback
   expect(refusalAt).toBeGreaterThan(-1);
   expect(readAt).toBeGreaterThan(-1);
   expect(refusalAt).toBeLessThan(readAt);
-  expect(release).toContain("ENVIRONMENT secret on npm-release");
+  // OTSK-619 moved this step into the credential-free gate, which holds no
+  // environment, so (a3)(4) makes the token a REPOSITORY secret.
+  expect(release).toContain(
+    "REPOSITORY secret because this job holds no environment",
+  );
+});
+
+// --- OTSK-619: the receipt read is JOB-scoped off the credential job. ------
+
+test("OTSK-619: the receipt token lives only in the credential-free gate, never in publish", async () => {
+  const { release } = await workflows();
+  const gate = jobBlock(release, "gate");
+  const publish = jobBlock(release, "publish");
+  // Exactly one read in the workflow, and it is the gate's.
+  expect(release.split("secrets.E2E_RECEIPT_READ_TOKEN").length - 1).toBe(1);
+  expect(gate).toContain("GH_TOKEN: ${{ secrets.E2E_RECEIPT_READ_TOKEN }}");
+  expect(publish).not.toContain("E2E_RECEIPT_READ_TOKEN");
+  // The gate holds no environment, no OIDC identity and no npm token. (The
+  // comments name all three; the job-level KEYS are what must be absent.)
+  expect(gate).not.toMatch(/^\s+environment:/m);
+  expect(gate).not.toMatch(/^\s+id-token:/m);
+  expect(gate).not.toContain("NPM_STAGE_TOKEN");
+  expect(gate).toContain("contents: read");
+  expect(gate).toContain("actions: read");
+  // publish needs the gate and checks out only the sha it proved.
+  expect(publish).toContain("needs: gate");
+  expect(publish).toContain("ref: ${{ needs.gate.outputs.sha }}");
+  expect(publish).toContain("persist-credentials: false");
+});
+
+test("OTSK-619: the gate records artifact ids and digests, and refuses a digestless artifact", async () => {
+  const { release } = await workflows();
+  const gate = jobBlock(release, "gate");
+  for (const output of [
+    "sha: ${{ steps.tag.outputs.sha }}",
+    "version: ${{ steps.version.outputs.version }}",
+    "run_id: ${{ steps.qualification.outputs.run_id }}",
+    "bundle_artifact_id: ${{ steps.artifacts.outputs.bundle_id }}",
+    "bundle_digest: ${{ steps.artifacts.outputs.bundle_digest }}",
+    "receipt_artifact_id: ${{ steps.artifacts.outputs.receipt_id }}",
+    "receipt_digest: ${{ steps.artifacts.outputs.receipt_digest }}",
+  ])
+    expect(gate, output).toContain(output);
+  // The digest is required, not defaulted: a missing one refuses.
+  expect(gate).toContain('digest // ""');
+  expect(gate).toContain("records no digest; refusing");
+  // Fetched by id through the artifact API, never by name.
+  expect(gate).toContain("actions/artifacts/${id}/zip");
+  expect(gate).not.toContain("gh run download");
+});
+
+test("OTSK-619: publish binds the downloaded artifacts to the gate's digest before staging", async () => {
+  const { release } = await workflows();
+  const publish = jobBlock(release, "publish");
+  const bindAt = publish.indexOf("require-artifact-binding.mjs");
+  // The first STAGING step; "npm stage publish" also appears in the G2
+  // presence check, which is not a stage.
+  const stageAt = publish.indexOf("Stage the platform packages");
+  expect(bindAt).toBeGreaterThan(-1);
+  expect(stageAt).toBeGreaterThan(-1);
+  expect(bindAt).toBeLessThan(stageAt);
+  expect(publish).toContain('--expected-id "$id" --expected-digest "$digest"');
+  expect(publish).toContain('--downloaded-digest "$downloaded"');
+  expect(publish).toContain("sha256sum");
+  // The name-based fetch is gone; re-fetching by id is what makes the digest
+  // check mean anything.
+  expect(publish).not.toContain("gh run download");
+  expect(publish).toContain("needs.gate.outputs.bundle_artifact_id");
+  expect(publish).toContain("needs.gate.outputs.receipt_artifact_id");
+});
+
+test("OTSK-619: the gate runs no npm", async () => {
+  const { release } = await workflows();
+  const npmLines = (block: string) =>
+    block
+      .split("\n")
+      .filter(
+        (line) => /^\s*(if ! )?npm\s/.test(line) && !line.includes("::error::"),
+      );
+  const gate = jobBlock(release, "gate");
+  expect(npmLines(gate)).toEqual([]);
+  // Positive control: the scanner sees the publish job's npm pin, so the
+  // empty result above is a reading of the gate, not a blind spot.
+  const publish = jobBlock(release, "publish");
+  expect(npmLines(publish)).toContain(
+    "          npm install --global npm@12.2.3 --ignore-scripts",
+  );
+});
+
+test("OTSK-619: every npm-release job checks out a proven sha with no project install", async () => {
+  const { release, verify } = await workflows();
+  const cases: Array<[string, string, RegExp]> = [
+    [release, "publish", /ref: \$\{\{ needs\.gate\.outputs\.sha \}\}/],
+    [verify, "stage-alias", /ref: \$\{\{ needs\.verify\.outputs\.sha \}\}/],
+  ];
+  for (const [workflow, name, ref] of cases) {
+    const block = jobBlock(workflow, name);
+    expect(block, name).toContain("environment: npm-release");
+    expect(block, name).toMatch(ref);
+    expect(block, name).toContain("persist-credentials: false");
+    const installs = block
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => /^npm (ci|install)\b/.test(line));
+    // (a4)(i): the only install is the pinned npm, with scripts off. No
+    // project dependency install, no lifecycle script.
+    expect(installs, name).toEqual([
+      "npm install --global npm@12.2.3 --ignore-scripts",
+    ]);
+  }
+});
+
+// --- OTSK-619: the artifact binding predicate and its CLI. ------------------
+
+const DIGEST =
+  "sha256:21aac2f9eb3b452051ea8605fe89da9735c9093df4959cf5c7dd4d605dc94c6a";
+const bound = {
+  expectedId: "16174783139",
+  expectedDigest: DIGEST,
+  artifactId: "16174783139",
+  artifactDigest: DIGEST,
+  // The hash the shell computes is bare hex; the API's digest carries the
+  // algorithm prefix, and both name the same bytes.
+  downloadedDigest: DIGEST.replace("sha256:", ""),
+};
+
+test("OTSK-619: a matching id and digest bind, with or without the sha256 prefix", () => {
+  expect(artifactBindingProblems(bound)).toEqual([]);
+});
+
+test("OTSK-619: bytes that hash to another digest refuse, naming both", () => {
+  const problems = artifactBindingProblems({
+    ...bound,
+    downloadedDigest: `sha256:${"0".repeat(64)}`,
+  });
+  expect(problems).toHaveLength(1);
+  expect(problems[0]).toContain("0".repeat(64));
+  expect(problems[0]).toContain(DIGEST.replace("sha256:", ""));
+});
+
+test("OTSK-619: a different artifact id refuses", () => {
+  const problems = artifactBindingProblems({ ...bound, artifactId: "42" });
+  expect(problems).toHaveLength(1);
+  expect(problems[0]).toContain("is not the gate's");
+});
+
+test("OTSK-619: a missing gate digest, API digest or hash each refuse", () => {
+  expect(artifactBindingProblems({ ...bound, expectedDigest: "" })).not.toEqual(
+    [],
+  );
+  expect(artifactBindingProblems({ ...bound, artifactDigest: "" })).not.toEqual(
+    [],
+  );
+  expect(
+    artifactBindingProblems({ ...bound, downloadedDigest: "" }),
+  ).not.toEqual([]);
+});
+
+test("OTSK-619: the binding CLI refuses a digest mismatch", () => {
+  const run = spawnSync(
+    Bun.which("node") ?? "node",
+    [
+      join(repo, "scripts", "qualification", "require-artifact-binding.mjs"),
+      "--expected-id",
+      "1",
+      "--expected-digest",
+      DIGEST,
+      "--artifact-id",
+      "1",
+      "--artifact-digest",
+      DIGEST,
+      "--downloaded-digest",
+      `sha256:${"0".repeat(64)}`,
+    ],
+    { encoding: "utf8" },
+  );
+  expect(run.status).toBe(1);
+  expect(String(run.stderr)).toContain("hash to");
 });
