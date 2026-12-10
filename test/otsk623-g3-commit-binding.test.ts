@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { packageNames } from "../scripts/qualification/bundle-integrity.mjs";
 import {
   CONTROL_SOURCE_COMMIT,
   CONTROL_SOURCE_REPO,
+  REQUIRED_PACKAGE_COUNT,
   checkAttestations,
   checkSlsaCommitBinding,
 } from "../scripts/qualification/require-attestations.mjs";
@@ -57,6 +60,7 @@ function statement({
   commits = [SOURCE_COMMIT],
 }: StatementOptions = {}) {
   return {
+    _type: "https://in-toto.io/Statement/v1",
     predicateType: SLSA,
     predicate: {
       buildDefinition: {
@@ -198,6 +202,67 @@ test("one bad package among all seven refuses the whole run", async () => {
   expect(errors.join("\n")).toContain(bad);
 });
 
+// --- the decoded statement, the npm shape, and the fetch host --------------
+
+test("a SLSA label over a non-SLSA statement refuses", async () => {
+  const { code, errors } = await runPackage(
+    PACKAGES[0] as string,
+    docOf(
+      slsaEntry({ ...statement(), predicateType: "https://example/other" }),
+    ),
+  );
+  expect(code).toBe(1);
+  expect(errors.join("\n")).toContain("decoded statement predicateType");
+});
+
+test("a decoded statement with the wrong _type refuses", async () => {
+  const { code, errors } = await runPackage(
+    PACKAGES[0] as string,
+    docOf(slsaEntry({ ...statement(), _type: "https://example/other" })),
+  );
+  expect(code).toBe(1);
+  expect(errors.join("\n")).toContain("decoded statement _type");
+});
+
+const bareView = async (args: readonly string[]) => {
+  const read = args[1] ?? "";
+  const url = read === CONTROL_SPEC ? LORE_URL : urlFor(read);
+  return JSON.stringify({ url, provenance: { predicateType: SLSA } });
+};
+
+test("a bare {url, provenance} dist.attestations object passes", async () => {
+  const { code } = await runPackage(PACKAGES[0] as string, slsaDoc(), {
+    view: bareView,
+  });
+  expect(code).toBe(0);
+});
+
+test("a dist.attestations object with no url refuses", async () => {
+  const { code, errors } = await runPackage(PACKAGES[0] as string, slsaDoc(), {
+    view: async () => JSON.stringify({ provenance: { predicateType: SLSA } }),
+  });
+  expect(code).toBe(1);
+  expect(errors.join("\n")).toContain("names no attestation url");
+});
+
+test("an attestation url outside the npm registry prefix refuses", async () => {
+  const evil =
+    "https://evil.example/-/npm/v1/attestations/@opum-ai%2ftasks@1.0.0";
+  const { code, errors } = await runPackage(PACKAGES[0] as string, slsaDoc(), {
+    view: async (args: readonly string[]) => {
+      const read = args[1] ?? "";
+      const url = read === CONTROL_SPEC ? LORE_URL : evil;
+      return JSON.stringify([{ url, provenance: { predicateType: SLSA } }]);
+    },
+    // The evil url must never be fetched.
+    fetchJson: fetchFor({ [LORE_URL]: loreDoc }),
+  });
+  expect(code).toBe(1);
+  expect(errors.join("\n")).toContain(
+    "outside https://registry.npmjs.org/-/npm/v1/attestations/",
+  );
+});
+
 // --- structural refusals and the validated comparand -----------------------
 
 test("a missing gitCommit is refused, not treated as an empty match", async () => {
@@ -205,6 +270,8 @@ test("a missing gitCommit is refused, not treated as an empty match", async () =
     `@opum-ai/tasks-darwin-arm64@${VERSION}`,
     docOf(
       slsaEntry({
+        _type: "https://in-toto.io/Statement/v1",
+        predicateType: SLSA,
         predicate: {
           buildDefinition: {
             externalParameters: {
@@ -243,12 +310,117 @@ test("empty or malformed expected repository/commit values refuse", () => {
     { expectedRepository: "not-a-slug", expectedCommit: SOURCE_COMMIT },
     { expectedRepository: SOURCE_REPO, expectedCommit: "" },
     { expectedRepository: SOURCE_REPO, expectedCommit: "A".repeat(40) },
+    { expectedRepository: SOURCE_REPO, expectedCommit: "abc123" },
   ];
   for (const c of cases) {
     expect(checkSlsaCommitBinding({ document: slsaDoc(), ...c }).ok).toBe(
       false,
     );
   }
+});
+
+test("repository case and a .git suffix are refused (strict URL equality)", () => {
+  for (const repository of [
+    "https://github.com/opum-ai/OPUM-TASKS",
+    "https://github.com/opum-ai/opum-tasks.git",
+  ]) {
+    expect(
+      checkSlsaCommitBinding({
+        document: slsaDoc({ repository }),
+        expectedRepository: SOURCE_REPO,
+        expectedCommit: SOURCE_COMMIT,
+      }).ok,
+    ).toBe(false);
+  }
+});
+
+test("a short actual commit is refused", () => {
+  expect(
+    checkSlsaCommitBinding({
+      document: slsaDoc({ commits: ["abc123"] }),
+      expectedRepository: SOURCE_REPO,
+      expectedCommit: SOURCE_COMMIT,
+    }).ok,
+  ).toBe(false);
+});
+
+test("a malformed or missing DSSE payload refuses", () => {
+  const missing = docOf({ predicateType: SLSA, bundle: {} });
+  const malformed = docOf({
+    predicateType: SLSA,
+    bundle: {
+      dsseEnvelope: { payload: Buffer.from("not json").toString("base64") },
+    },
+  });
+  for (const [document, message] of [
+    [missing, "no bundle.dsseEnvelope.payload"],
+    [malformed, "not base64-encoded JSON"],
+  ] as const) {
+    const verdict = checkSlsaCommitBinding({
+      document,
+      expectedRepository: SOURCE_REPO,
+      expectedCommit: SOURCE_COMMIT,
+    });
+    expect(verdict.ok).toBe(false);
+    expect(verdict.problem).toContain(message);
+  }
+});
+
+test("a statement missing workflow or repository refuses", () => {
+  const base = {
+    _type: "https://in-toto.io/Statement/v1",
+    predicateType: SLSA,
+  };
+  const noWorkflow = docOf(
+    slsaEntry({
+      ...base,
+      predicate: {
+        buildDefinition: {
+          resolvedDependencies: [{ digest: { gitCommit: SOURCE_COMMIT } }],
+        },
+      },
+    }),
+  );
+  const noRepository = docOf(
+    slsaEntry({
+      ...base,
+      predicate: {
+        buildDefinition: {
+          externalParameters: { workflow: {} },
+          resolvedDependencies: [{ digest: { gitCommit: SOURCE_COMMIT } }],
+        },
+      },
+    }),
+  );
+  for (const [document, message] of [
+    [noWorkflow, "no predicate.buildDefinition.externalParameters.workflow"],
+    [noRepository, "names no workflow.repository"],
+  ] as const) {
+    const verdict = checkSlsaCommitBinding({
+      document,
+      expectedRepository: SOURCE_REPO,
+      expectedCommit: SOURCE_COMMIT,
+    });
+    expect(verdict.ok).toBe(false);
+    expect(verdict.problem).toContain(message);
+  }
+});
+
+test("an empty attestation document refuses", () => {
+  const empty = checkSlsaCommitBinding({
+    document: { attestations: [] },
+    expectedRepository: SOURCE_REPO,
+    expectedCommit: SOURCE_COMMIT,
+  });
+  expect(empty.ok).toBe(false);
+  expect(empty.problem).toContain("found 0");
+  const noArray = checkSlsaCommitBinding({
+    document: {},
+    expectedRepository: SOURCE_REPO,
+    expectedCommit: SOURCE_COMMIT,
+  });
+  expect(noArray.ok).toBe(false);
+  expect(noArray.problem).toContain("no attestations array");
 });
 
 // --- the control, judged against its own pin --------------------------------
@@ -283,6 +455,53 @@ test("the positive control trips when the checker always refuses", async () => {
 });
 
 // --- the workflow wiring and the AC 3 refusals that must survive -----------
+
+test("the G3 step requires exactly the seven released packages", async () => {
+  const verify = await readFile(
+    join(repoRoot, ".github", "workflows", "release-verify.yml"),
+    "utf8",
+  );
+  // Pin the step's own --require names to the source of truth. Deleting one
+  // line must go red here, not merely shrink the run.
+  const step = verify.slice(
+    verify.indexOf("Verify attestations bind"),
+    verify.indexOf("\n  stage-alias:"),
+  );
+  const names = [...step.matchAll(/--require "(@opum-ai\/[^"@]+)@[^"]+"/g)].map(
+    (match) => match[1] as string,
+  );
+  expect(names).toEqual(packageNames({ includeAlias: false }));
+  expect(names).toHaveLength(REQUIRED_PACKAGE_COUNT);
+});
+
+test("the CLI refuses fewer than seven --require packages", () => {
+  const script = join(
+    repoRoot,
+    "scripts",
+    "qualification",
+    "require-attestations.mjs",
+  );
+  // Fails before any registry read, so this needs no network.
+  const result = spawnSync(
+    process.execPath,
+    [
+      script,
+      "--source-repo",
+      SOURCE_REPO,
+      "--source-commit",
+      SOURCE_COMMIT,
+      "--control",
+      CONTROL_SPEC,
+      "--require",
+      PACKAGES[0] as string,
+    ],
+    { encoding: "utf8" },
+  );
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain(
+    `the release makes ${REQUIRED_PACKAGE_COUNT} live`,
+  );
+});
 
 test("the G3 step binds to the proven SHA, never github.sha or HEAD", async () => {
   const verify = await readFile(

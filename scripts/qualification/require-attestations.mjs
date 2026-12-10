@@ -57,6 +57,15 @@ import { REGISTRY_PINS } from "./registry-visibility.mjs";
 const execFile = promisify(execFileCallback);
 
 const SLSA_PREDICATE_TYPE = "https://slsa.dev/provenance/v1";
+const IN_TOTO_STATEMENT_TYPE = "https://in-toto.io/Statement/v1";
+// The registry attestation document is read only from this host and path. A
+// `dist.attestations[].url` anywhere else is refused before it is fetched.
+const ATTESTATION_URL_PREFIX =
+  "https://registry.npmjs.org/-/npm/v1/attestations/";
+// The release makes exactly seven packages live: one launcher plus six
+// platforms. A G3 step that names fewer has dropped a package, so the CLI
+// refuses a shorter list rather than checking a smaller release silently.
+export const REQUIRED_PACKAGE_COUNT = 7;
 
 // The positive control is a known-good artifact pinned to ITS OWN source.
 // opum-ai/lore-cli published @opum-ai/lore@0.6.0 from commit 59ba30e; measured
@@ -92,7 +101,12 @@ const defaultFetchJson = async (url) => {
 
 function entriesOf(parsed) {
   if (Array.isArray(parsed)) return parsed;
-  if (parsed && typeof parsed === "object") return Object.values(parsed);
+  if (parsed && typeof parsed === "object") {
+    // A single entry is served as a bare {url, provenance} object by some npm
+    // shapes; treat that as one entry, not as Object.values() of its fields.
+    if (typeof parsed.url === "string") return [parsed];
+    return Object.values(parsed);
+  }
   return null;
 }
 
@@ -206,6 +220,22 @@ export function checkSlsaCommitBinding({
     };
   }
 
+  // The label on the registry entry is not proof of what the statement says:
+  // an entry tagged SLSA can wrap a statement of another type. Check the
+  // decoded in-toto statement too, so a mislabelled entry cannot pass.
+  if (statement?._type !== IN_TOTO_STATEMENT_TYPE) {
+    return {
+      ok: false,
+      problem: `the decoded statement _type is ${JSON.stringify(statement?._type)}, not ${IN_TOTO_STATEMENT_TYPE}`,
+    };
+  }
+  if (statement?.predicateType !== SLSA_PREDICATE_TYPE) {
+    return {
+      ok: false,
+      problem: `the decoded statement predicateType is ${JSON.stringify(statement?.predicateType)}, not ${SLSA_PREDICATE_TYPE}`,
+    };
+  }
+
   const workflow =
     statement?.predicate?.buildDefinition?.externalParameters?.workflow;
   if (!workflow || typeof workflow !== "object") {
@@ -274,6 +304,12 @@ async function fetchAttestationDocument(spec, entries, fetchJson) {
   }
   const merged = [];
   for (const url of urls) {
+    if (!url.startsWith(ATTESTATION_URL_PREFIX)) {
+      return {
+        ok: false,
+        problem: `${spec} names an attestation url outside ${ATTESTATION_URL_PREFIX}: ${url}`,
+      };
+    }
     let document;
     try {
       document = await fetchJson(url);
@@ -442,6 +478,13 @@ async function main(argv) {
   if (!sourceRepo || !sourceCommit) {
     console.error(
       "::error::--source-repo and --source-commit are required with --require; refusing rather than skipping the G3 commit binding.",
+    );
+    usage();
+    return 2;
+  }
+  if (required.length !== REQUIRED_PACKAGE_COUNT) {
+    console.error(
+      `::error::--require names ${required.length} packages; the release makes ${REQUIRED_PACKAGE_COUNT} live (1 launcher + 6 platforms). A shorter list has dropped a package, so this refuses rather than checking a smaller release.`,
     );
     usage();
     return 2;

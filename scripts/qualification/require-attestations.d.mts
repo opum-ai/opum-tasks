@@ -3,6 +3,8 @@
 export const CONTROL_SPEC: string;
 export const CONTROL_SOURCE_REPO: string;
 export const CONTROL_SOURCE_COMMIT: string;
+/** One launcher plus six platforms: the packages a release makes live. */
+export const REQUIRED_PACKAGE_COUNT: number;
 
 export interface BindingCheckInput {
   /** The fetched registry attestation document. */

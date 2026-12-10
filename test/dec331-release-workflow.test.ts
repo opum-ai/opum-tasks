@@ -364,6 +364,8 @@ const loreUrl =
 function registryDoc(repository: string, commit: string) {
   const payload = Buffer.from(
     JSON.stringify({
+      _type: "https://in-toto.io/Statement/v1",
+      predicateType: SLSA,
       predicate: {
         buildDefinition: {
           externalParameters: { workflow: { repository } },
