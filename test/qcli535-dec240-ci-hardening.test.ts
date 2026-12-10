@@ -76,7 +76,9 @@ test("DEC-240 (2): every actions/checkout step sets persist-credentials: false",
   }
   // A positive control: the scan read the checkouts it claims to cover.
   // Exactly the checkout steps there are: a new one is a deliberate edit here.
-  expect(checkouts).toBe(12);
+  // 12 before OTSK-614, whose release-promote.yml adds four (gate, promote,
+  // alias and finalize each check out at a SHA this run proved, never a branch).
+  expect(checkouts).toBe(16);
 });
 
 test("DEC-240 (4): no step output is interpolated inside a run: body", async () => {
