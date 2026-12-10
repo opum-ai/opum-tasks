@@ -1,12 +1,15 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
-  realpathSync,
+  cpSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -51,6 +54,51 @@ const releaseText = readFileSync(
 
 const bash = Bun.which("bash") ?? "bash";
 const realNode = realpathSync(Bun.which("node") ?? "node");
+
+/**
+ * The 2026-12-10 incident: another repository's test fixture overwrote the host
+ * node and bun with a 27-byte `#!/usr/bin/env bash` / `exit 0` stub through a
+ * symlinked fixture directory. A suite that runs against a stub passes
+ * everything it runs and proves nothing. So this one REFUSES to start when
+ * either binary is under MIN_HOST_BINARY_BYTES, and re-hashes both after every
+ * test to catch a replacement that happens while it runs. Nothing in this file
+ * symlinks a host binary or a host module directory into a fixture; module trees
+ * are copied (see npmTwelveTree below).
+ */
+const MIN_HOST_BINARY_BYTES = 4096;
+
+function sha256OfFile(file: string): string {
+  return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+
+function hostBinary(label: string, file: string) {
+  const size = statSync(file).size;
+  if (size < MIN_HOST_BINARY_BYTES)
+    throw new Error(
+      `${label} at ${file} is ${size} bytes, under ${MIN_HOST_BINARY_BYTES}: it looks like the exit-0 stub from the 2026-12-10 host overwrite, so this suite refuses to run rather than certify a stub`,
+    );
+  return { file, sha256: sha256OfFile(file) };
+}
+
+const hostNode = hostBinary("the host node binary", realNode);
+// The bun that is actually running this suite: if that one is a stub, nothing
+// below it can be trusted. (A stubbed bun elsewhere on PATH does not decide the
+// run, so it is not the file to certify.)
+const hostBun = hostBinary(
+  "the host bun binary",
+  realpathSync(process.execPath),
+);
+
+afterEach(() => {
+  expect(
+    sha256OfFile(hostNode.file),
+    `${hostNode.file} changed during this test: a fixture wrote through to the host toolchain`,
+  ).toBe(hostNode.sha256);
+  expect(
+    sha256OfFile(hostBun.file),
+    `${hostBun.file} changed during this test: a fixture wrote through to the host toolchain`,
+  ).toBe(hostBun.sha256);
+});
 
 /** The credential job's text, from `  publish:` to the next two-space key. */
 const publishBlock = (text: string): string => {
@@ -522,6 +570,71 @@ const USERCONFIG = [
   "always-auth=false",
 ].join("\n");
 
+/**
+ * npm 12.2.3's own package tree: fetched once per process with `npm pack`, checked
+ * against the SAME sha512 pin release.yml verifies before it installs it, and
+ * extracted with the system tar. Fleet finding 3: the host npm is 10.x/11.x, so
+ * running the pinned pacote/node-tar script against the HOST tree would make the
+ * parser divergences a property of the machine rather than of the pinned bytes.
+ * Each runtime gets a COPY of this tree; nothing is symlinked.
+ */
+let npmTree: string | null = null;
+
+function filesUnder(dir: string): string[] {
+  const found: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) found.push(...filesUnder(path));
+    else if (entry.isFile()) found.push(path);
+  }
+  return found;
+}
+
+function npmTwelveTree(): string {
+  if (npmTree !== null) return npmTree;
+  const root = mkdtempSync(join(tmpdir(), "otsk630-npm-"));
+  const packed = spawnSync(
+    "npm",
+    [
+      "pack",
+      "npm@12.2.3",
+      "--pack-destination",
+      root,
+      "--registry=https://registry.npmjs.org/",
+      "--@opum-ai:registry=https://registry.npmjs.org/",
+    ],
+    { encoding: "utf8" },
+  );
+  if (packed.status !== 0)
+    throw new Error(
+      `could not fetch npm-12.2.3.tgz (${String(packed.stderr || packed.stdout).trim()}); the credential job pins that exact tarball, so this test refuses to fall back to the host npm`,
+    );
+  const tarball = join(root, "npm-12.2.3.tgz");
+  const integrity = `sha512-${createHash("sha512")
+    .update(readFileSync(tarball))
+    .digest("base64")}`;
+  if (integrity !== NPM_INTEGRITY_PIN)
+    throw new Error(
+      `${tarball} has integrity ${integrity}, not the workflow's pinned ${NPM_INTEGRITY_PIN}; refusing`,
+    );
+  const untarred = spawnSync("/usr/bin/tar", ["-xzf", tarball, "-C", root], {
+    encoding: "utf8",
+  });
+  if (untarred.status !== 0)
+    throw new Error(
+      `could not extract ${tarball} with /usr/bin/tar (${String(untarred.stderr).trim()})`,
+    );
+  const tree = join(root, "package");
+  // Shared and read-only: every runtime copies it and no test may write it.
+  for (const file of filesUnder(tree)) chmodSync(file, 0o444);
+  npmTree = tree;
+  return tree;
+}
+
+afterAll(() => {
+  if (npmTree !== null) rmSync(dirname(npmTree), { recursive: true, force: true });
+});
+
 /** A stand-in for the runner: a toolcache, stub npm/node, setup-node's file. */
 function runtime(): Runtime {
   const dir = mkdtempSync(join(tmpdir(), "otsk630-"));
@@ -534,18 +647,27 @@ function runtime(): Runtime {
     `#!/bin/sh\nprintf 'ARGV %s\\n' "$*" >> '${npmLog}'\nenv | sort | sed 's/^/ENV /' >> '${npmLog}'\nif [ "$1" = "stage" ] && [ "$2" = "list" ]; then cat '${join(dir, "stage-list.json")}'; fi\nif [ "$1" = "--version" ]; then echo 12.2.3; fi\nif [ "$1" = "pack" ]; then while [ $# -gt 0 ]; do if [ "$1" = "--pack-destination" ]; then printf 'stub npm tarball' > "$2/npm-12.2.3.tgz"; fi; shift; done; exit 0; fi\nif [ "$1" = "prefix" ]; then if [ -f '${join(dir, "prefix-override")}' ]; then cat '${join(dir, "prefix-override")}'; else pwd -P; fi; fi\nexit 0\n`,
   );
   // The stub node answers --version and otherwise runs the machine's real node,
-  // so the pinned pacote/tar script runs for real against the real npm libraries.
+  // so the pinned pacote/tar script runs for real against the pinned npm 12.2.3
+  // library copy this runtime owns.
   writeFileSync(
     join(bin, "node"),
     `#!/bin/sh\nif [ "$1" = "--version" ]; then echo v24.0.0; exit 0; fi\nexec '${realNode}' "$@"\n`,
   );
-  mkdirSync(join(dir, "tc", "node", "24.24.0", "x64", "lib", "node_modules"), {
-    recursive: true,
-  });
-  symlinkSync(
-    join(dirname(realNode), "..", "lib", "node_modules", "npm"),
-    join(dir, "tc", "node", "24.24.0", "x64", "lib", "node_modules", "npm"),
+  // COPY, never link: the 2026-12-10 overwrite came from a fixture that
+  // symlinked a host module directory into a writable temp tree. This is a real
+  // copy of the integrity-pinned npm 12.2.3 package, so a bug that writes into
+  // it cannot reach a host installation.
+  const npmModules = join(
+    dir,
+    "tc",
+    "node",
+    "24.24.0",
+    "x64",
+    "lib",
+    "node_modules",
   );
+  mkdirSync(npmModules, { recursive: true });
+  cpSync(npmTwelveTree(), join(npmModules, "npm"), { recursive: true });
   chmodSync(join(bin, "npm"), 0o755);
   chmodSync(join(bin, "node"), 0o755);
   writeFileSync(join(dir, "stage-list.json"), "[]");
@@ -1389,8 +1511,9 @@ test("OTSK-630: tarballs where the system tar and npm's own tar disagree are ref
       expect(result.npm, name).not.toContain("ARGV stage publish");
     }
     // What pacote reads from the lone-zero-block archive is the attacker's
-    // manifest: the second package.json wins under strip 1.
-    const npmRoot = join(dirname(realNode), "..", "lib", "node_modules", "npm");
+    // manifest: the second package.json wins under strip 1. Run the pinned
+    // script against the PINNED npm 12.2.3 tree, never the host's npm.
+    const npmRoot = npmTwelveTree();
     const script = (
       load(releaseText) as {
         jobs: { publish: { steps: { run?: string }[] } };
