@@ -359,13 +359,22 @@ const tasksUrl =
   "https://registry.npmjs.org/-/npm/v1/attestations/@opum-ai%2ftasks@1.0.0";
 const loreUrl =
   "https://registry.npmjs.org/-/npm/v1/attestations/@opum-ai%2flore@0.6.0";
+const INTEGRITY_SRI = `sha512-${Buffer.from("ab".repeat(64), "hex").toString("base64")}`;
+const INTEGRITY_HEX = "ab".repeat(64);
 
-/** A fetched registry document with one SLSA v1 statement. */
-function registryDoc(repository: string, commit: string) {
+const purlFor = (spec: string) => {
+  const at = spec.lastIndexOf("@");
+  const name = spec.slice(0, at);
+  return `pkg:npm/${name.startsWith("@") ? `%40${name.slice(1)}` : name}@${spec.slice(at + 1)}`;
+};
+
+/** A fetched registry document with one SLSA v1 statement and its subject. */
+function registryDoc(spec: string, repository: string, commit: string) {
   const payload = Buffer.from(
     JSON.stringify({
       _type: "https://in-toto.io/Statement/v1",
       predicateType: SLSA,
+      subject: [{ name: purlFor(spec), digest: { sha512: INTEGRITY_HEX } }],
       predicate: {
         buildDefinition: {
           externalParameters: { workflow: { repository } },
@@ -381,12 +390,28 @@ function registryDoc(repository: string, commit: string) {
   };
 }
 
-const tasksDoc = registryDoc("https://github.com/opum-ai/opum-tasks", tasksSha);
+const tasksDoc = registryDoc(
+  "@opum-ai/tasks@1.0.0",
+  "https://github.com/opum-ai/opum-tasks",
+  tasksSha,
+);
 const loreDoc = registryDoc(
+  "@opum-ai/lore@0.6.0",
   `https://github.com/${CONTROL_SOURCE_REPO}`,
   CONTROL_SOURCE_COMMIT,
 );
 const fetchJson = async (url: string) => (url === loreUrl ? loreDoc : tasksDoc);
+
+/** `dist.integrity` for any spec, else a `dist.attestations` entry. */
+const serve = async (args: readonly string[]) =>
+  args[2] === "dist.integrity"
+    ? INTEGRITY_SRI
+    : JSON.stringify([
+        {
+          url: args[1] === "@opum-ai/lore@0.6.0" ? loreUrl : tasksUrl,
+          provenance: { predicateType: SLSA },
+        },
+      ]);
 
 test("every required version and the control carrying attestations passes", async () => {
   const code = await checkAttestations({
@@ -394,13 +419,9 @@ test("every required version and the control carrying attestations passes", asyn
     control: "@opum-ai/lore@0.6.0",
     sourceRepo: "opum-ai/opum-tasks",
     sourceCommit: tasksSha,
-    view: async (args: readonly string[]) =>
-      JSON.stringify([
-        {
-          url: args[1] === "@opum-ai/lore@0.6.0" ? loreUrl : tasksUrl,
-          provenance: { predicateType: SLSA },
-        },
-      ]),
+    // Focused test path: this call deliberately omits the release set.
+    skipReleaseSetCheck: true,
+    view: serve,
     fetchJson,
     log: () => {},
   });
@@ -414,12 +435,16 @@ test("a required version with no attestations fails the run", async () => {
     control: "@opum-ai/lore@0.6.0",
     sourceRepo: "opum-ai/opum-tasks",
     sourceCommit: tasksSha,
-    view: async (args: readonly string[]) =>
-      args[1] === "@opum-ai/tasks@1.0.0"
+    // Focused test path: this call deliberately omits the release set.
+    skipReleaseSetCheck: true,
+    view: async (args: readonly string[]) => {
+      if (args[2] === "dist.integrity") return INTEGRITY_SRI;
+      return args[1] === "@opum-ai/tasks@1.0.0"
         ? ""
         : JSON.stringify([
             { url: loreUrl, provenance: { predicateType: SLSA } },
-          ]),
+          ]);
+    },
     fetchJson,
     log: () => {},
     error: (line: string) => errors.push(line),
@@ -435,12 +460,16 @@ test("an absent control fails even when every required read passed", async () =>
     control: "@opum-ai/lore@0.6.0",
     sourceRepo: "opum-ai/opum-tasks",
     sourceCommit: tasksSha,
-    view: async (args: readonly string[]) =>
-      args[1] === "@opum-ai/lore@0.6.0"
+    // Focused test path: this call deliberately omits the release set.
+    skipReleaseSetCheck: true,
+    view: async (args: readonly string[]) => {
+      if (args[2] === "dist.integrity") return INTEGRITY_SRI;
+      return args[1] === "@opum-ai/lore@0.6.0"
         ? ""
         : JSON.stringify([
             { url: tasksUrl, provenance: { predicateType: SLSA } },
-          ]),
+          ]);
+    },
     fetchJson,
     log: () => {},
     error: (line: string) => errors.push(line),

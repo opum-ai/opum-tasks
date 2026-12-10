@@ -6,6 +6,24 @@ export const CONTROL_SOURCE_COMMIT: string;
 /** One launcher plus six platforms: the packages a release makes live. */
 export const REQUIRED_PACKAGE_COUNT: number;
 
+/** The in-toto subject purl for a spec, e.g. `pkg:npm/%40scope/name@1.0.0`. */
+export function purlForSpec(spec: string): string | null;
+
+/** Fetch a registry attestation document, refusing redirects. */
+export function fetchRegistryJson(url: string): Promise<unknown>;
+
+/** The seven specs a release makes live, or null if a version is missing. */
+export function expectedRequiredSpecs(options: {
+  version: string;
+  launcherVersion: string;
+}): string[] | null;
+
+/** Problems with a required list against the release's expected set. */
+export function releaseSpecProblems(
+  required: readonly string[],
+  expectedSpecs: readonly string[],
+): string[];
+
 export interface BindingCheckInput {
   /** The fetched registry attestation document. */
   document: unknown;
@@ -13,6 +31,10 @@ export interface BindingCheckInput {
   expectedRepository: string;
   /** Expected source commit as a 40-character lowercase hex sha. */
   expectedCommit: string;
+  /** The required spec whose purl and digest the subject must name. */
+  spec: string;
+  /** The served `dist.integrity` SRI string. */
+  expectedIntegrity: string;
 }
 
 export interface BindingVerdict {
@@ -20,12 +42,15 @@ export interface BindingVerdict {
   problem?: string;
 }
 
-/** The AC 2 binding: SLSA v1 provenance naming the expected repo and commit. */
+/**
+ * The AC 2 binding: SLSA v1 provenance naming the expected repo and commit,
+ * and an in-toto subject naming the spec with the served dist.integrity.
+ */
 export function checkSlsaCommitBinding(
   input: BindingCheckInput,
 ): BindingVerdict;
 
-export interface CheckAttestationsOptions {
+export interface CheckAttestationsBaseOptions {
   required: readonly string[];
   control: string;
   /** The releasing repository as `<owner>/<name>`. Required with `required`. */
@@ -46,8 +71,20 @@ export interface CheckAttestationsOptions {
 }
 
 /**
+ * The release's own package set is REQUIRED by default. Only a focused test
+ * call may opt out, explicitly, with `skipReleaseSetCheck: true`; the CLI
+ * never sets it and no CLI flag maps to it.
+ */
+export type CheckAttestationsOptions = CheckAttestationsBaseOptions &
+  (
+    | { expectedSpecs: readonly string[]; skipReleaseSetCheck?: false }
+    | { skipReleaseSetCheck: true; expectedSpecs?: readonly string[] }
+  );
+
+/**
  * 0 when every required version and the control carry attestations binding to
- * their expected source; 1 on any check failure; 2 on a usage error.
+ * their expected source and served tarball; 1 on any check failure; 2 on a
+ * usage error.
  */
 export function checkAttestations(
   options: CheckAttestationsOptions,
