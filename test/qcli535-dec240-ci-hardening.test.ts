@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import {
   access,
-  mkdtemp,
   mkdir,
+  mkdtemp,
   readdir,
   readFile,
   rm,
@@ -76,7 +76,9 @@ test("DEC-240 (2): every actions/checkout step sets persist-credentials: false",
   }
   // A positive control: the scan read the checkouts it claims to cover.
   // Exactly the checkout steps there are: a new one is a deliberate edit here.
-  expect(checkouts).toBe(12);
+  // 13 since OTSK-619 split release.yml into gate + publish (the gate checks
+  // out the sha it proved; both set persist-credentials: false).
+  expect(checkouts).toBe(13);
 });
 
 test("DEC-240 (4): no step output is interpolated inside a run: body", async () => {

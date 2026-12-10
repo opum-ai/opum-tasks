@@ -1,18 +1,24 @@
 #!/usr/bin/env node
-// OTSK-615 AC4, from opum-doc's review of opum-ai/opum-tasks#38. Every job
-// that holds the npm-release environment relies on that environment being
-// GATED: a required reviewer, a wait timer, or a deployment branch/tag
-// restriction. An environment with none of those is what GitHub creates
-// implicitly the first time a job names it, and a workflow dispatch against
-// it silently turns a "protected" publish into an unguarded one.
+// OTSK-615 AC4, from opum-doc's review of opum-ai/opum-tasks#38, tightened by
+// the follow-up opum-doc attached to its #42 approval (OTSK-619 (a)). Every
+// job that holds the npm-release environment relies on that environment being
+// GATED, and the gate that matters is the deployment branch/tag policy: DEC-331
+// (a1)(3) configures a TAG restriction, which GitHub stores as a custom
+// deployment branch policy. A wait timer or a required reviewer does NOT
+// restrict which ref may deploy -- a dispatch from any branch or tag still
+// reaches the stage token -- so either one alone is NOT a policy here, and it
+// REFUSES. An environment with none of them is what GitHub creates implicitly
+// the first time a job names it, and a workflow dispatch against it silently
+// turns a "protected" publish into an unguarded one.
 //
 // The workflow step reads the policy through the API
 //   GET /repos/{owner}/{repo}/environments/{environment_name}
 // and hands the response to this script; the judgement lives here so it is
 // testable without a token. `protection_rules` is the set GitHub shows as the
-// environment's deployment protection rules; `deployment_branch_policy` is
-// set for a branch/tag restriction. An empty `protection_rules` with no
-// branch policy is NO policy, and it REFUSES -- never warns.
+// environment's deployment protection rules; `deployment_branch_policy` is set
+// for a branch/tag restriction. A missing `deployment_branch_policy`, or one
+// that is not `custom_branch_policies: true`, is NO policy, and it REFUSES --
+// never warns.
 //
 // The endpoint is readable for a public repository with the job's contents:
 // read token. If this repository ever becomes private and the API read starts
@@ -43,13 +49,15 @@ export function environmentPolicyProblems(
     return [
       `the ${name} environment response is not an object; an unreadable policy is not a configured policy, so refusing`,
     ];
-  const rules = Array.isArray(environment.protection_rules)
-    ? environment.protection_rules
-    : [];
   const branchPolicy = environment.deployment_branch_policy;
-  if (rules.length === 0 && branchPolicy == null)
+  const customPolicy =
+    branchPolicy !== null &&
+    typeof branchPolicy === "object" &&
+    !Array.isArray(branchPolicy) &&
+    branchPolicy.custom_branch_policies === true;
+  if (!customPolicy)
     return [
-      `the ${name} environment has no deployment policy: no protection rules (required reviewers, wait timer, deployment branches) and no deployment_branch_policy. A job dispatched against it publishes unguarded; configure the policy before releasing.`,
+      `the ${name} environment has no deployment branch/tag policy with custom_branch_policies: true. DEC-331 (a1)(3) configures a tag restriction, which GitHub stores as a custom deployment branch policy; a wait timer or required reviewers alone leave every branch and tag deployable, so a job dispatched from any ref publishes unguarded. Configure a custom deployment branch/tag policy before releasing.`,
     ];
   return [];
 }
@@ -62,8 +70,8 @@ export function describePolicy(
   const rules = Array.isArray(environment?.protection_rules)
     ? environment.protection_rules.length
     : 0;
-  if (rules !== 0) return `${name} has ${rules} protection rule(s)`;
-  return `${name} has a deployment branch policy`;
+  const suffix = rules === 0 ? "" : ` and ${rules} protection rule(s)`;
+  return `${name} has a custom deployment branch/tag policy${suffix}`;
 }
 
 async function main(argv) {
