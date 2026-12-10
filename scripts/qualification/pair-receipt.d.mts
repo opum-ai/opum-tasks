@@ -10,7 +10,6 @@ export function receiptLauncherVersion(doc: unknown, version: string): string | 
 
 export interface RegistryObservation {
   readonly integrities: Record<string, string>;
-  readonly gitHead: string | null;
   readonly commit: string | null;
   readonly commitSource?: string;
   readonly commitError?: string;

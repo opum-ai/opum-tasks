@@ -369,14 +369,15 @@ test("release.yml stages the launcher at the bundle's recorded rc; release-verif
   );
   // Nothing in the staging workflow stages the X launcher from final/.
   expect(workflow).not.toContain("candidate/final/opum-ai-tasks");
-  // DEC-331 (a1)(1): the post-approval read lives in release-verify.yml.
+  // DEC-331 (a1)(1): the post-approval read lives in release-verify.yml, and
+  // OTSK-623 AC1 replaced --post with the G3 attestation binding there.
   expect(verifyWorkflow).toContain("tasks@${launcher}");
-  expect(verifyWorkflow).toContain(
-    "release-provenance.mjs --post \\\n            --version",
-  );
+  expect(verifyWorkflow).toContain("require-attestations.mjs");
+  expect(verifyWorkflow).toContain('--source-repo "${GITHUB_REPOSITORY}"');
+  expect(verifyWorkflow).toContain('--source-commit "${PROVEN_SHA}"');
 });
 
-test("the provenance post-check reads only X or an rc of X", async () => {
+test("release-provenance.mjs --post is retired and refuses with a usage error", async () => {
   const script = join(
     import.meta.dir,
     "..",
@@ -384,28 +385,16 @@ test("the provenance post-check reads only X or an rc of X", async () => {
     "qualification",
     "release-provenance.mjs",
   );
-  const version = JSON.parse(
-    await readFile(join(import.meta.dir, "..", "package.json"), "utf8"),
-  ).version;
-  for (const bad of [
-    "0.0.1",
-    `${version}-rc.0`,
-    `${version}-beta.1`,
-    `${version}-rc.1x`,
-  ]) {
-    const refused = await execFile(
-      "node",
-      [script, "--post", "--version", bad],
-      {
-        cwd: join(import.meta.dir, ".."),
-      },
-    ).then(
-      () => ({ code: 0, stderr: "" }),
-      (error: { code: number; stderr: string }) => error,
-    );
-    expect({ bad, code: refused.code }).toEqual({ bad, code: 2 });
-    expect(refused.stderr).toContain(
-      `--version must be ${version} or ${version}-rc.<N>`,
-    );
-  }
+  const refused = await execFile(
+    "node",
+    [script, "--post", "--version", "0.0.1"],
+    {
+      cwd: join(import.meta.dir, ".."),
+    },
+  ).then(
+    () => ({ code: 0, stderr: "" }),
+    (error: { code: number; stderr: string }) => error,
+  );
+  expect(refused.code).toBe(2);
+  expect(refused.stderr).toContain("--post was retired");
 });
