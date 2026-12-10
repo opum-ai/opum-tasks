@@ -153,7 +153,7 @@ test("release-verify refuses any ref but the release tag", async () => {
 test("run proof: the run's path must be release.yml", async () => {
   const { verify } = await workflows();
   expect(verify).toContain("scripts/qualification/prove-run.mjs");
-  expect(verify).toContain("--runs-json \"$RUNNER_TEMP/staging-run.json\"");
+  expect(verify).toContain('--runs-json "$RUNNER_TEMP/staging-run.json"');
   expect(verify).toContain("--path .github/workflows/release.yml");
 });
 
