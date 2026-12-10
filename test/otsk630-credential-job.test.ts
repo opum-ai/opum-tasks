@@ -827,18 +827,25 @@ function adapt(rt: Runtime, text: string): string {
   expect(text.includes(NODE_BINARY_PIN) || !text.includes("node_sha")).toBe(
     true,
   );
-  // The workflow keeps GNU `diff --no-dereference` and `readlink -f`; BSD
-  // diff/readlink on the local macOS host have neither flag, so only the local
-  // execution substitutes them. CI runs the workflow text verbatim.
+  // On darwin, BSD diff has no --no-dereference. adapt() removes EXACTLY that
+  // one token from the pinned text and changes nothing else; the assertions
+  // below compare byte for byte, so a future adapt() cannot quietly rewrite the
+  // proof under test. CI runs the workflow text verbatim. (`realpath` is the
+  // portable spelling of `readlink -f`, so the entry-point check needs no
+  // adaptation on either platform.)
+  const deref = " --no-dereference";
   const portable =
-    process.platform === "darwin"
-      ? text
-          .replaceAll(
-            "/usr/bin/diff -r --no-dereference",
-            "/usr/bin/diff -r",
-          )
-          .replaceAll("readlink -f", "realpath")
-      : text;
+    process.platform === "darwin" ? text.replace(deref, "") : text;
+  if (process.platform === "darwin") {
+    expect(
+      text.split(deref).length - 1,
+      "the proof text must carry exactly one --no-dereference token",
+    ).toBe(1);
+    expect(portable).toBe(text.replace(deref, ""));
+    expect(text.length - portable.length).toBe(deref.length);
+  } else {
+    expect(portable).toBe(text);
+  }
   return portable
     .replaceAll("/opt/hostedtoolcache/node/", `${join(rt.dir, "tc", "node")}/`)
     .replaceAll(NODE_BINARY_PIN, nodeSha);
@@ -1986,6 +1993,21 @@ test("OTSK-630: the tree proof passes on a REAL global install and refuses each 
     expect(runProof(proof, npmroot, npmBin).out).toContain(
       "resolves outside",
     );
+    // Red (LINUX ONLY): --no-dereference is load-bearing. GNU diff compares the
+    // symlink itself; without the flag it would follow the link, see identical
+    // bytes and report no difference, letting this tree pass. BSD diff has no
+    // such flag and the darwin adaptation removes it, so this case runs on
+    // linux (CI) only and is skipped elsewhere with this stated reason.
+    if (process.platform === "linux") {
+      const replaced = join(npmroot, "package.json");
+      const copy = join(home, "package.json.copy");
+      cpSync(replaced, copy);
+      rmSync(replaced);
+      symlinkSync(copy, replaced);
+      expect(runProof(proof, npmroot, npmBin).out).toContain(
+        "beyond node_modules/.bin",
+      );
+    }
   } finally {
     rmSync(prefix, { recursive: true, force: true });
     rmSync(home, { recursive: true, force: true });

@@ -529,7 +529,7 @@ jobs:
                 *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
               esac
             done
-            [ "$(readlink -f "${npm_bin}")" = "$(readlink -f "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
+            [ "$(realpath "${npm_bin}")" = "$(realpath "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
           }
           if [ -d "${proof}/package" ]; then
             prove_npm_tree
@@ -646,7 +646,7 @@ jobs:
                 *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
               esac
             done
-            [ "$(readlink -f "${npm_bin}")" = "$(readlink -f "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
+            [ "$(realpath "${npm_bin}")" = "$(realpath "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
           }
           if [ -d "${proof}/package" ]; then
             prove_npm_tree
@@ -743,7 +743,7 @@ jobs:
                 *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
               esac
             done
-            [ "$(readlink -f "${npm_bin}")" = "$(readlink -f "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
+            [ "$(realpath "${npm_bin}")" = "$(realpath "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
           }
           if [ -d "${proof}/package" ]; then
             prove_npm_tree
@@ -848,7 +848,7 @@ jobs:
                 *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
               esac
             done
-            [ "$(readlink -f "${npm_bin}")" = "$(readlink -f "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
+            [ "$(realpath "${npm_bin}")" = "$(realpath "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
           }
           if [ -d "${proof}/package" ]; then
             prove_npm_tree
