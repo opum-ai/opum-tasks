@@ -2,11 +2,15 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   existsSync,
-  linkSync,
   lstatSync,
+  linkSync,
+  mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
+  statSync,
+  symlink as symlinkCallback,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -16,10 +20,15 @@ import * as fsPromisesNamespace from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import {
-  HOST_BINARIES,
+  collectHostBinaries,
+  hostBinaryBaseline,
   hostBinaryProblems,
+  LINK_GUARD_MARKER,
+  linkRefusal,
   MIN_HOST_BINARY_BYTES,
-} from "./preload-symlink-guard";
+  movedFrom,
+  sha256OfFile,
+} from "./host-binary-guard";
 
 /**
  * test/preload-symlink-guard.ts (bunfig.toml) is the mechanical half of the
@@ -27,6 +36,12 @@ import {
  * in-temp targets (absolute, relative and dangling) and a repository target.
  * Every red also asserts the link was not created, so a preload that failed to
  * install fails the test instead of passing it.
+ *
+ * This file NEVER imports the preload. It cannot: a direct import would run
+ * the preload's own patch, so the "the preload is installed" assertion below
+ * would pass with bunfig's entry missing. The data it checks lives in
+ * test/host-binary-guard.ts, which installs nothing, and the proof that the
+ * preload ran is the marker it sets plus a probe run with no preload at all.
  */
 const repository = join(import.meta.dir, "..");
 const hostNode = realpathSync(Bun.which("node") ?? process.execPath);
@@ -45,6 +60,64 @@ afterEach(() => {
   created.length = 0;
 });
 
+test("green: bunfig installs the guard preload, and this run loaded it", () => {
+  // The marker is set by the preload itself. This file does not import it, so
+  // it is evidence the preload ran rather than evidence this file can run.
+  expect(
+    (globalThis as unknown as Record<symbol, unknown>)[LINK_GUARD_MARKER],
+  ).toBe(true);
+  const config = readFileSync(join(repository, "bunfig.toml"), "utf8");
+  expect(config).toContain('"./test/preload-symlink-guard.ts"');
+});
+
+test.skipIf(process.platform === "win32")(
+  "red: without the preload the probe fails, so the guard is load-bearing",
+  () => {
+    const directory = realpathSync(
+      mkdtempSync(join(tmpdir(), "link-guard-probe-")),
+    );
+    try {
+      // Its own config, with no preload: bun loads the nearest bunfig.toml to
+      // the cwd, so nothing here installs the guard.
+      writeFileSync(join(directory, "bunfig.toml"), "[test]\n", {
+        flag: "wx",
+      });
+      writeFileSync(
+        join(directory, "probe.test.ts"),
+        [
+          'import { expect, test } from "bun:test";',
+          'import { mkdtempSync, symlinkSync } from "node:fs";',
+          'import { tmpdir } from "node:os";',
+          'import { join } from "node:path";',
+          'test("guard", () => {',
+          '  const dir = mkdtempSync(join(tmpdir(), "probe-"));',
+          "  expect(() =>",
+          '    symlinkSync(process.env.PROBE_HOST_NODE as string, join(dir, "node")),',
+          "  ).toThrow(/outside/);",
+          "});",
+          "",
+        ].join("\n"),
+        { flag: "wx" },
+      );
+      const result = Bun.spawnSync(
+        [process.execPath, "test", "./probe.test.ts"],
+        {
+          cwd: directory,
+          env: { ...process.env, PROBE_HOST_NODE: hostNode },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      expect(
+        result.exitCode,
+        String(result.stderr ?? result.stdout ?? ""),
+      ).not.toBe(0);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);
+
 test("red: a link to the host node is refused and never created", () => {
   // Precondition, independent of the guard: the node binary is outside both
   // allowed roots, so the guard has a reason to refuse it.
@@ -61,6 +134,17 @@ test("red: the promise API refuses the same target", async () => {
   expect(existsSync(link)).toBe(false);
 });
 
+test("red: the callback symlink refuses through its callback", async () => {
+  const directory = temporary();
+  const link = join(directory, "node-callback");
+  const error = await new Promise<Error | null>((settle) => {
+    symlinkCallback(hostNode, link, (caught) => settle(caught));
+  });
+  expect(error).toBeInstanceOf(Error);
+  expect(error?.message).toMatch(/outside/);
+  expect(existsSync(link)).toBe(false);
+});
+
 test("green: in-temp targets still link, absolute and relative", () => {
   const directory = temporary();
   const target = join(directory, "target.txt");
@@ -71,6 +155,19 @@ test("green: in-temp targets still link, absolute and relative", () => {
   const relative = join(directory, "relative");
   symlinkSync("target.txt", relative);
   expect(lstatSync(relative).isSymbolicLink()).toBe(true);
+});
+
+test("green: the callback symlink takes the optional type argument", async () => {
+  const directory = temporary();
+  const target = join(directory, "target.txt");
+  writeFileSync(target, "x");
+  const link = join(directory, "callback-ok");
+  const error = await new Promise<Error | null | undefined>((settle) => {
+    symlinkCallback(target, link, "file", (caught) => settle(caught));
+  });
+  // Node reports success with no argument at all.
+  expect(error ?? null).toBeNull();
+  expect(lstatSync(link).isSymbolicLink()).toBe(true);
 });
 
 test("green: a dangling target inside the temp tree still links", () => {
@@ -87,17 +184,14 @@ test("green: a target inside this repository still links", () => {
   expect(lstatSync(link).isSymbolicLink()).toBe(true);
 });
 
-test(
-  "red: a hard link to the host node is refused and never created",
-  async () => {
-    const hard = join(temporary(), "node-hard");
-    expect(() => linkSync(hostNode, hard)).toThrow(/outside/);
-    expect(existsSync(hard)).toBe(false);
-    const asyncHard = join(temporary(), "node-hard-async");
-    await expect(link(hostNode, asyncHard)).rejects.toThrow(/outside/);
-    expect(existsSync(asyncHard)).toBe(false);
-  },
-);
+test("red: a hard link to the host node is refused and never created", async () => {
+  const hard = join(temporary(), "node-hard");
+  expect(() => linkSync(hostNode, hard)).toThrow(/outside/);
+  expect(existsSync(hard)).toBe(false);
+  const asyncHard = join(temporary(), "node-hard-async");
+  await expect(link(hostNode, asyncHard)).rejects.toThrow(/outside/);
+  expect(existsSync(asyncHard)).toBe(false);
+});
 
 test("green: an in-temp hard link still links", () => {
   const directory = temporary();
@@ -108,6 +202,24 @@ test("green: an in-temp hard link still links", () => {
   expect(lstatSync(hard).ino).toBe(lstatSync(target).ino);
 });
 
+test("red: a relative SYMLINK target is relative to the link, a HARD link's to the cwd", () => {
+  // Same text, same link path, two styles: the symlink resolves inside the
+  // temp tree and is allowed; the hard link resolves against process.cwd()
+  // (this repository) and lands outside both roots, so it is refused. Sharing
+  // one resolution between the styles would pass either one by accident.
+  const directory = temporary();
+  const nested = join(directory, "a", "b");
+  mkdirSync(nested, { recursive: true });
+  const link = join(nested, "host");
+  const temporaryRoot = realpathSync(tmpdir());
+  expect(
+    linkRefusal("../../../host", link, "symlink", temporaryRoot, repository),
+  ).toBeNull();
+  expect(
+    linkRefusal("../../../host", link, "hardlink", temporaryRoot, repository),
+  ).toContain("outside");
+});
+
 test("red: a host binary under 4 KiB is refused by name", () => {
   const stub = join(temporary(), "node");
   writeFileSync(stub, "#!/bin/sh\nexit 0\n");
@@ -115,7 +227,7 @@ test("red: a host binary under 4 KiB is refused by name", () => {
     .update("#!/bin/sh\nexit 0\n")
     .digest("hex");
   const problems = hostBinaryProblems([
-    { label: "the host node binary", file: stub, digest },
+    { label: "the bun running this suite", file: stub, link: stub, digest },
   ]);
   expect(problems).toHaveLength(1);
   expect(problems[0]).toContain(stub);
@@ -123,45 +235,75 @@ test("red: a host binary under 4 KiB is refused by name", () => {
 });
 
 test("red: a host binary rewritten during a test is refused by name", () => {
-  const copy = join(temporary(), "bun");
-  writeFileSync(copy, "original bytes");
-  const digest = createHash("sha256").update("original bytes").digest("hex");
-  writeFileSync(copy, "replacement bytes");
+  const copy = join(temporary(), "bun-copy");
+  const originalBytes = "x".repeat(MIN_HOST_BINARY_BYTES + 1);
+  writeFileSync(copy, originalBytes);
+  const digest = createHash("sha256").update(originalBytes).digest("hex");
+  writeFileSync(copy, "y".repeat(originalBytes.length));
   const problems = hostBinaryProblems([
-    { label: "the bun running this suite", file: copy, digest },
+    { label: "the bun running this suite", file: copy, link: copy, digest },
   ]);
   expect(problems).toHaveLength(1);
   expect(problems[0]).toContain(copy);
   expect(problems[0]).toContain("host toolchain");
 });
 
-test(
-  "red: the patch is visible through every import style the fixtures use",
-  async () => {
-    const directory = temporary();
-    // Named imports of node:fs and node:fs/promises cover every other case in
-    // this file. These are the namespace styles, which Bun could bind without
-    // seeing the patched exports -- if it does, this test fails loudly rather
-    // than leaving the guard silently uninstalled.
-    expect(() =>
-      fsNamespace.symlinkSync(hostNode, join(directory, "ns-symlink")),
-    ).toThrow(/outside/);
-    expect(() =>
-      fsNamespace.linkSync(hostNode, join(directory, "ns-link")),
-    ).toThrow(/outside/);
-    await expect(
-      fsPromisesNamespace.symlink(hostNode, join(directory, "ns-asymlink")),
-    ).rejects.toThrow(/outside/);
-    await expect(
-      fsPromisesNamespace.link(hostNode, join(directory, "ns-alink")),
-    ).rejects.toThrow(/outside/);
-    expect(existsSync(join(directory, "ns-symlink"))).toBe(false);
-    expect(existsSync(join(directory, "ns-link"))).toBe(false);
-  },
-);
+test("red: the moved filter notices an mtime-only and an inode-only change", () => {
+  const copy = join(temporary(), "moved-copy");
+  writeFileSync(copy, "x".repeat(MIN_HOST_BINARY_BYTES + 1));
+  const entry = hostBinaryBaseline({
+    label: "a copy",
+    file: copy,
+    link: copy,
+    digest: sha256OfFile(copy),
+  });
+  const stat = statSync(copy);
+  expect(movedFrom(entry, { ...stat }, { ...stat })).toBe(false);
+  // mtime alone, with every other field identical.
+  expect(movedFrom(entry, { ...stat, mtimeMs: stat.mtimeMs + 1 }, stat)).toBe(
+    true,
+  );
+  // inode alone (a replace whose bytes and times were restored).
+  expect(movedFrom(entry, { ...stat, ino: stat.ino + 1 }, stat)).toBe(true);
+  // the unresolved PATH link moved, while the resolved file did not.
+  expect(movedFrom(entry, stat, { ...stat, ino: stat.ino + 1 })).toBe(true);
+});
 
-test("green: the preload recorded the node and bun this run depends on", () => {
-  expect(HOST_BINARIES).toHaveLength(2);
-  expect(HOST_BINARIES.map((entry) => entry.file)).toContain(hostNode);
-  expect(hostBinaryProblems(HOST_BINARIES)).toEqual([]);
+test("green: the guard hashes the node and bun this run depends on", () => {
+  const entries = collectHostBinaries();
+  expect(entries.map((entry) => entry.file)).toContain(hostNode);
+  expect(hostBinaryProblems(entries)).toEqual([]);
+});
+
+test("green: a host path that does not exist is skipped with a notice", () => {
+  const notices: string[] = [];
+  const entries = collectHostBinaries({
+    which: () => null,
+    execPath: "/nonexistent/bun",
+    notice: (message) => notices.push(message),
+  });
+  expect(entries).toEqual([]);
+  expect(notices.length).toBeGreaterThanOrEqual(2);
+});
+
+test("red: the patch is visible through every import style the fixtures use", async () => {
+  const directory = temporary();
+  // Named imports of node:fs and node:fs/promises cover every other case in
+  // this file. These are the namespace styles, which Bun could bind without
+  // seeing the patched exports -- if it does, this test fails loudly rather
+  // than leaving the guard silently uninstalled.
+  expect(() =>
+    fsNamespace.symlinkSync(hostNode, join(directory, "ns-symlink")),
+  ).toThrow(/outside/);
+  expect(() =>
+    fsNamespace.linkSync(hostNode, join(directory, "ns-link")),
+  ).toThrow(/outside/);
+  await expect(
+    fsPromisesNamespace.symlink(hostNode, join(directory, "ns-asymlink")),
+  ).rejects.toThrow(/outside/);
+  await expect(
+    fsPromisesNamespace.link(hostNode, join(directory, "ns-alink")),
+  ).rejects.toThrow(/outside/);
+  expect(existsSync(join(directory, "ns-symlink"))).toBe(false);
+  expect(existsSync(join(directory, "ns-link"))).toBe(false);
 });

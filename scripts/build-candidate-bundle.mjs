@@ -104,7 +104,9 @@ async function pack(directory, into, expectedMember) {
   if (expected.length === 0)
     throw new Error(`npm pack reported no files for ${filename}`);
   const listed = members.split("\n").filter((line) => line !== "");
-  if (JSON.stringify([...expected].sort()) !== JSON.stringify([...listed].sort()))
+  if (
+    JSON.stringify([...expected].sort()) !== JSON.stringify([...listed].sort())
+  )
     throw new Error(
       `${filename}: npm pack's file list and the archive's members differ`,
     );

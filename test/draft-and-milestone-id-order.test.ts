@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +7,13 @@ import { join } from "node:path";
  * Draft ids and the milestone ids `cleanup` reports order by number, like task
  * ids do: with eleven of them, `D-10` and `M-10` used to land between `-1` and
  * `-2`.
+ *
+ * The milestone case spawns the real CLI 22 times (a create and a close for
+ * each of eleven milestones). That fits in bun's 5 s default on CI, but a cold
+ * external volume takes ~8 s (measured 2026-12-10), so the file's own budget
+ * is raised rather than the check weakened.
  */
+setDefaultTimeout(20_000);
 
 const MAIN = new URL("../src/cli/main.ts", import.meta.url).pathname;
 const ACTOR = ["--actor", "person-1", "--actor-kind", "human"] as const;

@@ -42,8 +42,7 @@ export const CREDENTIAL_JOB_KEY = "publish";
 
 const SETUP_NODE =
   "actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903";
-const CHECKOUT =
-  "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803";
+const CHECKOUT = "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803";
 const DOWNLOAD_ARTIFACT =
   "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333";
 
@@ -63,11 +62,11 @@ const NPMC_REGISTRY_VERBS = ["install", "pack", "stage"];
 
 /** sha256 of the pinned node script that reads a tarball with npm's own libraries. */
 export const NODE_SCRIPT_SHA256 =
-  "9094cacad409f00834635b0b7f4c17dcefe54bb0a8bbed81d2ca76386e8005a1";
+  "5f46e40c3d44d0f48237cf401c51fb740afd7e7644bfcc2820f9439972109752";
 
 /** sha256 of the runtime guard that begins every run step of the job. */
 export const GUARD_SHA256 =
-  "34207f3d88a2e0dbe8816431ba0efe8fdbd774ba25411ec71c4ccab1fba578eb";
+  "36e5410077e7c2eb1d76b54df4ecc51d5ecc3956fc8e9cd5f79b7d4437536bbc";
 
 export const REGISTRY_PINS = [
   "--registry=https://registry.npmjs.org/",
@@ -102,7 +101,7 @@ export const CREDENTIAL_JOB = Object.freeze({
     {
       name: "Pin npm and prove npm stage is present (G2)",
       runSha256:
-        "e4673bdcc988fe5cf2a0fe071fcfd8cdb5aaff39cc7ebb1004259a9d7268ec41",
+        "09eb38da64b2fb45353d0f19809a4df17948628685b29d2c08d63db253153a0c",
     },
     {
       uses: DOWNLOAD_ARTIFACT,
@@ -120,14 +119,14 @@ export const CREDENTIAL_JOB = Object.freeze({
       name: "Bind the downloaded bundle to the gate's digest and unpack",
       env: { BUNDLE_DIGEST: "${{ needs.gate.outputs.bundle_digest }}" },
       runSha256:
-        "db45f9bc70c24bfd7108c47694a0fd10c8e1a52d874e0afc054f0443aab9dccf",
+        "32bdcf8b58b4613ba4e8ffb54ae91ea0baf7afefb5c2a47ab01cae3b93ef4624",
     },
     {
       name: "Require the npm-release stage token",
       if: "${{ inputs.publish == true }}",
       env: { NODE_AUTH_TOKEN: "${{ secrets.NPM_STAGE_TOKEN }}" },
       runSha256:
-        "f59cb4f8fa9ee6fe6736c6d0d0f73bfb5271bafe2defbb53b85f5137f589b9bc",
+        "2ca6cb3f7ecc2be8f6103d648855687923a4d3b67efdd083797429f20d118e9c",
     },
     {
       name: "Stage the planned packages",
@@ -137,7 +136,7 @@ export const CREDENTIAL_JOB = Object.freeze({
         STAGE_PLAN: "${{ needs.plan.outputs.stage_plan }}",
       },
       runSha256:
-        "8d300795e5d1dff05e493ab838dae7fe61888ad900aaa920f25e18040dbbedca",
+        "b3544be7c7f008fa0a7393ec508c4cb6855d64b809127e1fe2e598f3b983ff5c",
     },
   ],
 });
@@ -165,8 +164,7 @@ export const PREFLIGHT_JOB = Object.freeze({
     },
     { uses: SETUP_NODE, with: { "node-version": 24 } },
     {
-      name:
-        "Preflight -- npm-release has exactly the pinned deployment policy (OTSK-615, DEC-331 a7)",
+      name: "Preflight -- npm-release has exactly the pinned deployment policy (OTSK-615, DEC-331 a7)",
       env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" },
       runSha256:
         "e14041c6d12542eb57e80477c0b9b41238599c36683b4f00a58d8a87f575db39",
@@ -215,9 +213,17 @@ const sortedKeys = (value) => Object.keys(value).sort();
 /** Parse; a duplicate key, merge key, anchor, alias or tag is a problem. */
 export function parseWorkflow(text) {
   const problems = [];
-  if (/^[^#\n]*(^|[\s:\-,\[{])[&*][A-Za-z0-9_-]+/m.test(text))
+  if (/^[^#\n]*(^|[\s:,\[{-])[&*][A-Za-z0-9_-]+/m.test(text))
     problems.push("the workflow uses a YAML anchor or alias");
-  if (/(^|\s)!!?[A-Za-z]/m.test(text.replace(/#.*$/gm, "")))
+  // A tag's shorthand ends at whitespace or a YAML delimiter, and its name has
+  // no dot. The terminus is load-bearing: B4's inline node script contains
+  // `!path.isAbsolute(...)`, which is JavaScript inside a literal block, and
+  // the original `!!?[A-Za-z]` matched it as a tag and failed every run red.
+  if (
+    /(^|\s)!!?[A-Za-z][A-Za-z0-9_-]*(?=$|[\s,\]}:])/m.test(
+      text.replace(/#.*$/gm, ""),
+    )
+  )
     problems.push("the workflow uses a YAML tag");
   let document;
   try {

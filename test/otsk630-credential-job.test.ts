@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -188,8 +189,8 @@ test("OTSK-630 red: a run step that invokes node, bun, a script path or a reposi
     refused(
       mutated((j) =>
         j.replace(
-          "          unzip -q",
-          `          ${line}\n          unzip -q`,
+          "          /usr/bin/unzip -q",
+          `          ${line}\n          /usr/bin/unzip -q`,
         ),
       ),
       /repository or interpreter code|byte-identical/,
@@ -339,8 +340,8 @@ test("OTSK-630 red: BASH_ENV, ENV, NODE_OPTIONS, GITHUB_ENV and GITHUB_PATH are 
     refused(
       mutated((j) =>
         j.replace(
-          "          unzip -q",
-          `          export ${word}=x\n          unzip -q`,
+          "          /usr/bin/unzip -q",
+          `          export ${word}=x\n          /usr/bin/unzip -q`,
         ),
       ),
       word,
@@ -351,8 +352,8 @@ test("OTSK-630 red: BASH_ENV, ENV, NODE_OPTIONS, GITHUB_ENV and GITHUB_PATH are 
   refused(
     mutated((j) =>
       j.replace(
-        "          unzip -q",
-        '          export BASH_"ENV"=x\n          unzip -q',
+        "          /usr/bin/unzip -q",
+        '          export BASH_"ENV"=x\n          /usr/bin/unzip -q',
       ),
     ),
     "BASH_ENV",
@@ -631,16 +632,29 @@ test("OTSK-630 red: the preflight job is pinned structurally", () => {
     "a `|| true` shell body",
   );
   red(
-    inserted(run, "        continue-on-error: true\n"),
+    replaced(
+      "        run: |\n",
+      "        continue-on-error: true\n        run: |\n",
+    ),
     "continue-on-error",
     "continue-on-error",
   );
   red(
-    inserted(run, "        timeout-minutes: 5\n"),
+    replaced(
+      "        run: |\n",
+      "        timeout-minutes: 5\n        run: |\n",
+    ),
     "timeout-minutes",
     "a step timeout",
   );
-  red(inserted(run, "        if: ${{ always() }}\n"), "sets if", "a step if");
+  red(
+    replaced(
+      "        run: |\n",
+      "        if: ${{ always() }}\n        run: |\n",
+    ),
+    "sets if",
+    "a step if",
+  );
 });
 
 test("OTSK-630 red: the trigger is exactly workflow_dispatch", () => {
@@ -687,7 +701,9 @@ test("OTSK-630 red: the node script pin is isolated from the run pin", () => {
       next += 1;
       return {
         ...step,
-        runSha256: createHash("sha256").update(runs[next - 1]).digest("hex"),
+        runSha256: createHash("sha256")
+          .update(runs[next - 1])
+          .digest("hex"),
       };
     });
     return { ...CREDENTIAL_JOB, steps };
@@ -846,7 +862,8 @@ function npmTwelveTree(): string {
 }
 
 afterAll(() => {
-  if (npmTree !== null) rmSync(dirname(npmTree), { recursive: true, force: true });
+  if (npmTree !== null)
+    rmSync(dirname(npmTree), { recursive: true, force: true });
 });
 
 /** A stand-in for the runner: a toolcache, stub npm/node, setup-node's file. */
@@ -994,10 +1011,7 @@ function adapt(rt: Runtime, text: string): string {
     .update(readFileSync(join(rt.dir, FIXTURE_TARBALL)))
     .digest("base64")}`;
   return text
-    .replaceAll(
-      "/opt/hostedtoolcache/node/",
-      `${join(rt.dir, "tc", "node")}/`,
-    )
+    .replaceAll("/opt/hostedtoolcache/node/", `${join(rt.dir, "tc", "node")}/`)
     .replaceAll(NODE_BINARY_PIN, nodeSha)
     .replaceAll("npm-12.2.3.tgz", FIXTURE_TARBALL)
     .replaceAll(NPM_INTEGRITY_PIN, fixtureIntegrity);
@@ -1116,13 +1130,17 @@ test("OTSK-630 red: npm or node resolving outside the toolcache is refused", () 
 
 test("OTSK-630 red: an .npmrc in the working directory, in HOME, or a global one is refused", () => {
   withRuntime((rt) => {
-    writeFileSync(join(rt.cwd, ".npmrc"), "registry=http://evil.example/\n", { flag: "wx" });
+    writeFileSync(join(rt.cwd, ".npmrc"), "registry=http://evil.example/\n", {
+      flag: "wx",
+    });
     const result = run(rt, `${guardText(rt)}\necho GUARD_OK\n`);
     expect(result.out).not.toContain("GUARD_OK");
     expect(result.out).toContain("working directory");
   });
   withRuntime((rt) => {
-    writeFileSync(join(rt.env.HOME as string, ".npmrc"), "x=y\n", { flag: "wx" });
+    writeFileSync(join(rt.env.HOME as string, ".npmrc"), "x=y\n", {
+      flag: "wx",
+    });
     const result = run(rt, `${guardText(rt)}\necho GUARD_OK\n`);
     expect(result.out).toContain("in HOME");
     expect(result.out).not.toContain("GUARD_OK");
@@ -1663,7 +1681,9 @@ test("OTSK-630 red: a tarball that could steer npm or hide its manifest never st
 
 test("OTSK-630 red: npm's prefix must be the working directory", () => {
   withRuntime((rt) => {
-    writeFileSync(join(rt.dir, "prefix-override"), "/somewhere/else\n", { flag: "wx" });
+    writeFileSync(join(rt.dir, "prefix-override"), "/somewhere/else\n", {
+      flag: "wx",
+    });
     // B2 moved the prefix check out of the shared guard into each body; the
     // pin step does its own before its first npm call.
     const result = run(rt, pinStep(rt));
@@ -1782,10 +1802,7 @@ test("OTSK-630: tarballs where the system tar and npm's own tar disagree are ref
       { encoding: "utf8" },
     );
     expect(made.status, made.stderr).toBe(0);
-    const stage = async (
-      name: string,
-      expected = ["package/package.json"],
-    ) => {
+    const stage = async (name: string, expected = ["package/package.json"]) => {
       const rt = runtime();
       try {
         const fixture = await stageFixture(
@@ -1807,12 +1824,17 @@ test("OTSK-630: tarballs where the system tar and npm's own tar disagree are ref
       expect(result.npm).toContain("ARGV stage publish");
     }
     // Red: each divergence is refused before pacote reads a manifest, and never
-    // reaches `npm stage publish`. The member gate now runs BEFORE the manifest
-    // read, so the refusal names the expected member list.
+    // reaches `npm stage publish`. The refusal is the member gate's, though
+    // WHICH gate differs by fixture: `version` and `paxnl` name a member
+    // outside package/ (darwin's tar lists `other/package.json` and the split
+    // pax path), while `zero` passes the text checks and is caught by the
+    // expected-list comparison after npm's own tar reads it.
+    const memberGate =
+      /expected member list|outside package\/|dot, dot-dot|exactly one package\/package\.json/;
     for (const name of ["version", "paxnl", "zero"]) {
       const result = await stage(name);
       expect(result.status, name).toBe(1);
-      expect(result.out, name).toContain("expected member list");
+      expect(result.out, name).toMatch(memberGate);
       expect(result.npm, name).not.toContain("ARGV stage publish");
     }
     // What pacote reads for EVERY fixture, run directly against the pinned npm
@@ -1820,16 +1842,12 @@ test("OTSK-630: tarballs where the system tar and npm's own tar disagree are ref
     // pacote the attacker's manifest, and the others read the good one.
     const npmRoot = npmTwelveTree();
     const nodeProbe = (body: string, tarball: string) => {
-      const read = spawnSync(
-        realNode,
-        ["-e", body, npmRoot, tarball],
-        {
-          encoding: "utf8",
-          env: { PATH: "/usr/bin:/bin" },
-          // pacote writes its cache under the cwd: keep it out of the repository.
-          cwd: out,
-        },
-      );
+      const read = spawnSync(realNode, ["-e", body, npmRoot, tarball], {
+        encoding: "utf8",
+        env: { PATH: "/usr/bin:/bin" },
+        // pacote writes its cache under the cwd: keep it out of the repository.
+        cwd: out,
+      });
       expect(read.status, read.stderr).toBe(0);
       return JSON.parse(read.stdout);
     };
@@ -1878,7 +1896,13 @@ test("OTSK-630: tarballs where the system tar and npm's own tar disagree are ref
     expect([...gnuView].sort()).not.toEqual([...nodeView].sort());
     const parity = await stage("version", nodeView);
     expect(parity.status).toBe(1);
-    expect(parity.out).toMatch(/different members|system tar lists/);
+    // The GNU view's extra member (`other/package.json`) is refused at the
+    // outside-package gate before the two lists are compared, so the refusal
+    // names that gate rather than the comparison. Either refusal is the point:
+    // npm's view alone does not satisfy the check.
+    expect(parity.out).toMatch(
+      /different members|system tar lists|outside package\//,
+    );
     expect(parity.npm).not.toContain("ARGV stage publish");
   } finally {
     rmSync(out, { recursive: true, force: true });
@@ -2033,9 +2057,8 @@ function proveText(): string {
   const doc = load(releaseText) as {
     jobs: { publish: { steps: { run?: string }[] } };
   };
-  const firstRun = doc.jobs.publish.steps.find(
-    (s) => typeof s.run === "string",
-  )?.run as string;
+  const firstRun = doc.jobs.publish.steps.find((s) => typeof s.run === "string")
+    ?.run as string;
   const guard = guardOf(firstRun);
   const start = guard.indexOf("prove_npm_tree() {");
   const end = guard.indexOf("\n}\n", start) + 2;
@@ -2061,12 +2084,19 @@ function runProof(
     "echo PROOF_OK",
     "",
   ].join("\n");
-  const file = join(mkdtempSync(join(tmpdir(), "otsk630-proofrun-")), "proof.sh");
+  const file = join(
+    mkdtempSync(join(tmpdir(), "otsk630-proofrun-")),
+    "proof.sh",
+  );
   writeFileSync(file, script, { flag: "wx" });
-  const result = spawnSync(bash, ["--noprofile", "--norc", "-eo", "pipefail", file], {
-    encoding: "utf8",
-    env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
-  });
+  const result = spawnSync(
+    bash,
+    ["--noprofile", "--norc", "-eo", "pipefail", file],
+    {
+      encoding: "utf8",
+      env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+    },
+  );
   return { status: result.status, out: `${result.stdout}${result.stderr}` };
 }
 
@@ -2160,6 +2190,7 @@ test("OTSK-630: the tree proof passes on a REAL global install and refuses each 
     rmSync(extra, { recursive: true, force: true });
     // Red: a non-symlink in the one bounded .bin.
     const oneShim = join(npmroot, "node_modules", ".bin", "semver");
+    const oneShimTarget = readlinkSync(oneShim);
     rmSync(oneShim);
     writeFileSync(oneShim, "x", { flag: "wx" });
     expect(runProof(proof, npmroot, npmBin).out).toContain(
@@ -2172,9 +2203,13 @@ test("OTSK-630: the tree proof passes on a REAL global install and refuses each 
     const outsideNpmroot = join(home, "outside-npmroot");
     writeFileSync(outsideNpmroot, "x", { flag: "wx" });
     symlinkSync(outsideNpmroot, oneShim);
-    expect(runProof(proof, npmroot, npmBin).out).toContain(
-      "resolves outside",
-    );
+    expect(runProof(proof, npmroot, npmBin).out).toContain("resolves outside");
+    // Restore the one real shim: every later run must start from the intact
+    // tree, or the N7 pair below would differ by a second factor (the
+    // outside-pointing shim) and fail for the wrong reason.
+    rmSync(oneShim);
+    symlinkSync(oneShimTarget, oneShim);
+    expect(runProof(proof, npmroot, npmBin).out).toContain("PROOF_OK");
     // Red: --no-dereference is load-bearing. Replace one installed file with a
     // symlink to an identical copy outside npmroot; with the flag the proof
     // compares the link itself and refuses, without it the link is followed,
@@ -2207,10 +2242,19 @@ test("OTSK-630 red: each token-holding step re-proves the node and the npm tree 
     "Require the npm-release stage token",
     "Stage the planned packages",
   ]) {
-    const env = name.startsWith("Stage") ? stageEnv([]) : {};
+    // The token step refuses before any proof when the token is absent, so
+    // the fixture supplies one; the question here is whether the PROOF runs
+    // before any npm call, not whether the token check comes first.
+    const env = name.startsWith("Stage")
+      ? stageEnv([])
+      : { NODE_AUTH_TOKEN: "npm_realtoken" };
     // A tampered npm tree is refused by prove_npm_tree, which every later
     // body runs first, before the step reaches any npm call.
     withRuntime((rt) => {
+      // Adapt (and so hash the stub node and the fixture tarball) BEFORE the
+      // tamper: adapt() substitutes the node's CURRENT digest, so a node
+      // replaced first would be pinned to its own replacement and pass.
+      const script = stepByName(rt, name);
       createFile(
         join(
           rt.dir,
@@ -2225,17 +2269,18 @@ test("OTSK-630 red: each token-holding step re-proves the node and the npm tree 
         ),
         '{"name":"tampered"}\n',
       );
-      const result = run(rt, stepByName(rt, name), env);
+      const result = run(rt, script, env);
       expect(result.status, name).toBe(1);
       expect(result.out, name).toContain("beyond node_modules/.bin");
     });
     // A node binary that is not the pinned one is refused first.
     withRuntime((rt) => {
+      const script = stepByName(rt, name);
       createFile(
         join(rt.dir, "tc", "node", "24.24.0", "x64", "bin", "node"),
         "#!/bin/sh\necho tampered\n",
       );
-      const result = run(rt, stepByName(rt, name), env);
+      const result = run(rt, script, env);
       expect(result.out, name).toContain("not the pinned v24.24.0");
     });
   }

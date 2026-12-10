@@ -363,16 +363,17 @@ test("release.yml stages the launcher at the bundle's recorded rc; release-verif
   // OTSK-630: the bundle's rc is read in the secret-free `plan` job (the
   // credential job has no checkout to read it from), and the plan feeds the
   // credential job one ordered list whose last entry is the launcher.
-  const plan = workflow.slice(
-    workflow.indexOf("  plan:\n"),
-    workflow.indexOf("  publish:\n"),
-  );
+  // Job keys are matched at the start of a line: a bare `indexOf("  publish:\n")`
+  // finds the workflow_dispatch input named `publish` (six spaces deep) first
+  // and reverses the slice, which is how this read an empty plan.
+  const jobStart = (name: string) => {
+    const at = workflow.indexOf(`\n  ${name}:\n`);
+    return at === -1 ? Number.POSITIVE_INFINITY : at + 1;
+  };
+  const plan = workflow.slice(jobStart("plan"), jobStart("publish"));
   expect(plan).toContain(staged);
   expect(plan).toContain('--launcher "$launcher"');
-  const publish = workflow.slice(
-    workflow.indexOf("  publish:\n"),
-    workflow.indexOf("  record:\n"),
-  );
+  const publish = workflow.slice(jobStart("publish"), jobStart("record"));
   expect(publish).toContain("STAGE_PLAN: ${{ needs.plan.outputs.stage_plan }}");
   expect(publish).toContain('npmc stage publish "${file}"');
   // The plan's order, tested as a function: six platforms, then the launcher
