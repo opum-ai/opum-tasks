@@ -2504,6 +2504,29 @@ test("OTSK-630 red: a toolcache bin that is a symlink cannot move the npm root o
     expect(globalNpmrc.out).toContain(
       "a global npmrc exists beside the pinned npm",
     );
+
+    // The node-side prefix check had no red: in this fixture node and npm
+    // resolve to the same bin, so the npm line always fired first and deleting
+    // the node line stayed green. The property is now an equality — a node that
+    // resolves to another prefix is refused, because npm could then read a
+    // second prefix's npmrc — and this is the shape that proves it.
+    rmSync(join(real, "etc", "npmrc"));
+    mkdirSync(join(rt.dir, "other", "bin"), { recursive: true });
+    // COPY, never link: the split node is a temp file, and the toolcache node
+    // path becomes a temp->temp symlink to it, with identical bytes (so the
+    // sha256 check still passes and ONLY the prefix equality can refuse).
+    cpSync(join(real, "bin", "node"), join(rt.dir, "other", "bin", "node"));
+    chmodSync(join(rt.dir, "other", "bin", "node"), 0o755);
+    rmSync(join(real, "bin", "node"));
+    symlinkSync(
+      join(rt.dir, "other", "bin", "node"),
+      join(real, "bin", "node"),
+    );
+    const splitPrefix = run(rt, stageStep(rt), stageEnv(fixture.plan));
+    expect(splitPrefix.status, splitPrefix.out).toBe(1);
+    expect(splitPrefix.out).toContain("node and npm do not share a prefix");
+    // The refusal precedes every npm call: the green run staged once.
+    expect((npmLogOf(rt).match(/ARGV stage publish/g) ?? []).length).toBe(1);
   } finally {
     rmSync(rt.dir, { recursive: true, force: true });
   }

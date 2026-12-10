@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import {
   collectHostBinaries,
+  containedIn,
   hostBinaryBaseline,
   hostBinaryPerTestProblems,
   hostBinaryProblems,
@@ -275,8 +276,31 @@ test("red: the moved filter notices an mtime-only and an inode-only change", () 
 test("green: the preload gives child npm an isolated cache and disables the notifier", () => {
   // Finding 9's regression control. This file never imports the preload, so a
   // missing bunfig entry fails here rather than passing on a direct import.
-  expect(process.env.npm_config_cache).toBeTruthy();
+  // NB3: the cache must be CONTAINED IN tmpdir, not merely present — an
+  // inherited ~/.npm from the developer's shell satisfies truthiness while
+  // defeating the rule, which is why the preload now sets it unconditionally.
+  const cache = process.env.npm_config_cache;
+  expect(cache).toBeTruthy();
+  expect(
+    containedIn(realpathSync(tmpdir()), realpathSync(cache as string)),
+  ).toBe(true);
   expect(process.env.npm_config_update_notifier).toBe("false");
+});
+
+test("green: the preload re-checks the host binaries after every test", () => {
+  // NB5: the afterEach hook is what turns the load-time baseline into a
+  // per-test refusal. Importing the preload here would install the patch under
+  // test, so this asserts on its source: an `afterEach` whose body calls
+  // hostBinaryPerTestProblems(baseline) and throws on any problem.
+  const source = readFileSync(
+    join(import.meta.dir, "preload-symlink-guard.ts"),
+    "utf8",
+  );
+  const start = source.indexOf("afterEach(");
+  expect(start).toBeGreaterThan(-1);
+  const hook = source.slice(start, source.indexOf("\n});", start));
+  expect(hook).toContain("hostBinaryPerTestProblems(baseline)");
+  expect(hook).toContain("throw new Error(problems.join");
 });
 
 test("red: a swapped PATH symlink cannot pass on the resolved file alone", () => {

@@ -199,12 +199,11 @@ afterEach(() => {
 (globalThis as unknown as Record<symbol, boolean>)[LINK_GUARD_MARKER] = true;
 
 // Fleet finding 9: every child npm a test spawns must cache under tmpdir, never
-// the developer's ~/.npm. A test that names its own cache wins; this default
-// covers the spawns reached through a helper or a subprocess script that no
-// individual test named. The matching assertion is in symlink-guard.test.ts.
-if (process.env.npm_config_cache === undefined) {
-  process.env.npm_config_cache = fileSystem.mkdtempSync(
-    join(tmpdir(), "opum-tasks-npm-cache-"),
-  );
-}
+// the developer's ~/.npm, so this is set UNCONDITIONALLY: an inherited
+// npm_config_cache from the developer's shell is not a safe default. A test
+// file that names its own cache still wins, because it runs after this
+// preload. The matching assertion is in symlink-guard.test.ts.
+process.env.npm_config_cache = fileSystem.mkdtempSync(
+  join(tmpdir(), "opum-tasks-npm-cache-"),
+);
 process.env.npm_config_update_notifier = "false";

@@ -499,7 +499,8 @@ jobs:
           # whose bin is a symlink has a lexical `..` that is not the physical
           # one, and node's path normalisation would take the lexical route.
           npm_prefix=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/..") || refuse "could not resolve npm's prefix"
-          node_prefix=$(/usr/bin/dirname "$(/usr/bin/dirname "$(/usr/bin/readlink -f "${node_bin}")")")
+          node_real=$(/usr/bin/readlink -f "${node_bin}") || refuse "could not resolve node"
+          node_prefix=$(/usr/bin/dirname "$(/usr/bin/dirname "${node_real}")")
           npmroot=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/../lib/node_modules/npm") || refuse "could not resolve the installed npm tree beside ${npm_bin}"
           [ "${npm_prefix}/lib/node_modules/npm" = "${npmroot}" ] || refuse "npm's prefix and the proven npm tree disagree"
           # The installed npm tree is re-proved against the integrity-verified
@@ -546,7 +547,9 @@ jobs:
           test ! -e .npmrc || refuse "a .npmrc exists in the working directory"
           test ! -e "${HOME}/.npmrc" || refuse "a .npmrc exists in HOME"
           test ! -e "${npm_prefix}/etc/npmrc" || refuse "a global npmrc exists beside the pinned npm"
-          test ! -e "${node_prefix}/etc/npmrc" || refuse "a global npmrc exists beside the pinned node"
+          # node and npm must share a prefix: npm then reads only the npmrc the
+          # line above refuses, and a swapped node cannot pin a second prefix.
+          [ "${node_prefix}" = "${npm_prefix}" ] || refuse "node and npm do not share a prefix"
           userconfig="${NPM_CONFIG_USERCONFIG:-}"
           [ "${userconfig}" = "${RUNNER_TEMP}/.npmrc" ] || refuse "the npm userconfig is ${userconfig}, not setup-node's file"
           expected_userconfig='//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
@@ -635,7 +638,8 @@ jobs:
           # whose bin is a symlink has a lexical `..` that is not the physical
           # one, and node's path normalisation would take the lexical route.
           npm_prefix=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/..") || refuse "could not resolve npm's prefix"
-          node_prefix=$(/usr/bin/dirname "$(/usr/bin/dirname "$(/usr/bin/readlink -f "${node_bin}")")")
+          node_real=$(/usr/bin/readlink -f "${node_bin}") || refuse "could not resolve node"
+          node_prefix=$(/usr/bin/dirname "$(/usr/bin/dirname "${node_real}")")
           npmroot=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/../lib/node_modules/npm") || refuse "could not resolve the installed npm tree beside ${npm_bin}"
           [ "${npm_prefix}/lib/node_modules/npm" = "${npmroot}" ] || refuse "npm's prefix and the proven npm tree disagree"
           # The installed npm tree is re-proved against the integrity-verified
@@ -682,7 +686,9 @@ jobs:
           test ! -e .npmrc || refuse "a .npmrc exists in the working directory"
           test ! -e "${HOME}/.npmrc" || refuse "a .npmrc exists in HOME"
           test ! -e "${npm_prefix}/etc/npmrc" || refuse "a global npmrc exists beside the pinned npm"
-          test ! -e "${node_prefix}/etc/npmrc" || refuse "a global npmrc exists beside the pinned node"
+          # node and npm must share a prefix: npm then reads only the npmrc the
+          # line above refuses, and a swapped node cannot pin a second prefix.
+          [ "${node_prefix}" = "${npm_prefix}" ] || refuse "node and npm do not share a prefix"
           userconfig="${NPM_CONFIG_USERCONFIG:-}"
           [ "${userconfig}" = "${RUNNER_TEMP}/.npmrc" ] || refuse "the npm userconfig is ${userconfig}, not setup-node's file"
           expected_userconfig='//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
@@ -752,7 +758,8 @@ jobs:
           # whose bin is a symlink has a lexical `..` that is not the physical
           # one, and node's path normalisation would take the lexical route.
           npm_prefix=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/..") || refuse "could not resolve npm's prefix"
-          node_prefix=$(/usr/bin/dirname "$(/usr/bin/dirname "$(/usr/bin/readlink -f "${node_bin}")")")
+          node_real=$(/usr/bin/readlink -f "${node_bin}") || refuse "could not resolve node"
+          node_prefix=$(/usr/bin/dirname "$(/usr/bin/dirname "${node_real}")")
           npmroot=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/../lib/node_modules/npm") || refuse "could not resolve the installed npm tree beside ${npm_bin}"
           [ "${npm_prefix}/lib/node_modules/npm" = "${npmroot}" ] || refuse "npm's prefix and the proven npm tree disagree"
           # The installed npm tree is re-proved against the integrity-verified
@@ -799,7 +806,9 @@ jobs:
           test ! -e .npmrc || refuse "a .npmrc exists in the working directory"
           test ! -e "${HOME}/.npmrc" || refuse "a .npmrc exists in HOME"
           test ! -e "${npm_prefix}/etc/npmrc" || refuse "a global npmrc exists beside the pinned npm"
-          test ! -e "${node_prefix}/etc/npmrc" || refuse "a global npmrc exists beside the pinned node"
+          # node and npm must share a prefix: npm then reads only the npmrc the
+          # line above refuses, and a swapped node cannot pin a second prefix.
+          [ "${node_prefix}" = "${npm_prefix}" ] || refuse "node and npm do not share a prefix"
           userconfig="${NPM_CONFIG_USERCONFIG:-}"
           [ "${userconfig}" = "${RUNNER_TEMP}/.npmrc" ] || refuse "the npm userconfig is ${userconfig}, not setup-node's file"
           expected_userconfig='//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
@@ -877,7 +886,8 @@ jobs:
           # whose bin is a symlink has a lexical `..` that is not the physical
           # one, and node's path normalisation would take the lexical route.
           npm_prefix=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/..") || refuse "could not resolve npm's prefix"
-          node_prefix=$(/usr/bin/dirname "$(/usr/bin/dirname "$(/usr/bin/readlink -f "${node_bin}")")")
+          node_real=$(/usr/bin/readlink -f "${node_bin}") || refuse "could not resolve node"
+          node_prefix=$(/usr/bin/dirname "$(/usr/bin/dirname "${node_real}")")
           npmroot=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/../lib/node_modules/npm") || refuse "could not resolve the installed npm tree beside ${npm_bin}"
           [ "${npm_prefix}/lib/node_modules/npm" = "${npmroot}" ] || refuse "npm's prefix and the proven npm tree disagree"
           # The installed npm tree is re-proved against the integrity-verified
@@ -924,7 +934,9 @@ jobs:
           test ! -e .npmrc || refuse "a .npmrc exists in the working directory"
           test ! -e "${HOME}/.npmrc" || refuse "a .npmrc exists in HOME"
           test ! -e "${npm_prefix}/etc/npmrc" || refuse "a global npmrc exists beside the pinned npm"
-          test ! -e "${node_prefix}/etc/npmrc" || refuse "a global npmrc exists beside the pinned node"
+          # node and npm must share a prefix: npm then reads only the npmrc the
+          # line above refuses, and a swapped node cannot pin a second prefix.
+          [ "${node_prefix}" = "${npm_prefix}" ] || refuse "node and npm do not share a prefix"
           userconfig="${NPM_CONFIG_USERCONFIG:-}"
           [ "${userconfig}" = "${RUNNER_TEMP}/.npmrc" ] || refuse "the npm userconfig is ${userconfig}, not setup-node's file"
           expected_userconfig='//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
