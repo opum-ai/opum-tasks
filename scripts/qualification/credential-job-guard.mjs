@@ -66,7 +66,7 @@ export const NODE_SCRIPT_SHA256 =
 
 /** sha256 of the runtime guard that begins every run step of the job. */
 export const GUARD_SHA256 =
-  "36df36ccb8495ff27e3016f7590f1955900d410c221e63b474b1d66594f6db89";
+  "a1af7405507c4c3410b323096d15be41619d51071d0476e458f690cc4c2ebf16";
 
 export const REGISTRY_PINS = [
   "--registry=https://registry.npmjs.org/",
@@ -101,7 +101,7 @@ export const CREDENTIAL_JOB = Object.freeze({
     {
       name: "Pin npm and prove npm stage is present (G2)",
       runSha256:
-        "a177648ff6b262d2680174d351b923ec79840247737a623a4e6755e9c3bd0ac4",
+        "5a4647ac660a88be2fcd5f4f1e62adda70e8d84111792bd7a7bc5498f269208b",
     },
     {
       uses: DOWNLOAD_ARTIFACT,
@@ -119,14 +119,14 @@ export const CREDENTIAL_JOB = Object.freeze({
       name: "Bind the downloaded bundle to the gate's digest and unpack",
       env: { BUNDLE_DIGEST: "${{ needs.gate.outputs.bundle_digest }}" },
       runSha256:
-        "5f07f2ca78fe28581ce57f4e221d10521ce5ff3ae0bce3430f9b60450e1516ed",
+        "9b5b550108f5f5e757f894e8c1b9e4049021114df9df325f13114cc6ef6653a0",
     },
     {
       name: "Require the npm-release stage token",
       if: "${{ inputs.publish == true }}",
       env: { NODE_AUTH_TOKEN: "${{ secrets.NPM_STAGE_TOKEN }}" },
       runSha256:
-        "37acb5c68c669b408aa827469f0cfc183c18c3e274ea1e03246ac72cb3edecb5",
+        "ef9ae1bdb98cec166ac02fa4b8adfad1c722cc6054859e8f7c0bcc2c4744c35b",
     },
     {
       name: "Stage the planned packages",
@@ -136,7 +136,7 @@ export const CREDENTIAL_JOB = Object.freeze({
         STAGE_PLAN: "${{ needs.plan.outputs.stage_plan }}",
       },
       runSha256:
-        "18fe959944d56773b5d13ac0380521b5a46051374b2366b7c0c9d65970f12884",
+        "dad694522e53e14961015c8316d6c825364e6098ab5ca6cbf704b807a3466b74",
     },
   ],
 });
@@ -590,14 +590,20 @@ export function credentialJobProblems(
         );
     }
     body = body.replace(NODE_CALL, "<pinned-eval>");
-    // Two arguments of that call compute a PATH and npm's root from the
-    // resolved binaries; they name directories and run nothing.
-    body = body
-      .replaceAll('"PATH=${node_bin%/*}:/usr/bin:/bin"', "<node-path>")
-      .replaceAll(
-        '"${npm_bin%/bin/npm}/lib/node_modules/npm"',
-        "<npm-root-argument>",
-      );
+    // One argument of that call computes a PATH from the resolved node binary;
+    // it names a directory and runs nothing. The npm ROOT is not whitelisted:
+    // it must arrive as "${npmroot}", which carries no resolved binary, so the
+    // forbidden lexical `$bin/../lib/node_modules/npm` spelling (finding 7)
+    // falls through to the npm_bin check below.
+    body = body.replaceAll(
+      '"PATH=${node_bin%/*}:/usr/bin:/bin"',
+      "<node-path>",
+    );
+    // The root is derived once, inside the runtime guard, and never reassigned
+    // in a step body: a second assignment is the finding-7 gap wearing a
+    // different name.
+    if (/\bnpmroot=/.test(body))
+      problems.push(`${label} assigns npmroot outside the runtime guard`);
     // Any remaining use of a resolved binary, in ANY spelling and with or
     // without quotes, is outside the guarded call. A quoted-only check let an
     // unquoted `$node_bin -e '...'` through (N2).

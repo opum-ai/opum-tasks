@@ -28,18 +28,19 @@
  * without calling these functions, so this guard cannot see it.
  */
 import { afterEach } from "bun:test";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   allowedRoots,
   type HostBinary,
   collectHostBinaries,
   hostBinaryBaseline,
-  hostBinaryProblems,
+  hostBinaryPerTestProblems,
   LINK_GUARD_MARKER,
   type LinkStyle,
   linkRefusal,
   MIN_HOST_BINARY_BYTES,
-  movedFrom,
   type PathLike,
 } from "./host-binary-guard";
 
@@ -71,6 +72,7 @@ const fileSystem = require("node:fs") as unknown as {
   symlinkSync: SymlinkSync;
   link: Link;
   linkSync: LinkSync;
+  mkdtempSync: (prefix: string) => string;
   statSync: (file: string) => { size: number };
   promises: { symlink: SymlinkAsync; link: LinkAsync };
 };
@@ -188,11 +190,21 @@ if (stubs.length > 0)
 const baseline = HOST_BINARIES.map(hostBinaryBaseline);
 
 afterEach(() => {
-  const moved = baseline.filter((entry) => movedFrom(entry));
-  const problems = hostBinaryProblems(moved);
+  const problems = hostBinaryPerTestProblems(baseline);
   if (problems.length > 0) throw new Error(problems.join("; "));
 });
 
 // Proof that THIS preload ran, for a test file that never imports it: a direct
 // import would install the patch and pass even with bunfig's entry missing.
 (globalThis as unknown as Record<symbol, boolean>)[LINK_GUARD_MARKER] = true;
+
+// Fleet finding 9: every child npm a test spawns must cache under tmpdir, never
+// the developer's ~/.npm. A test that names its own cache wins; this default
+// covers the spawns reached through a helper or a subprocess script that no
+// individual test named. The matching assertion is in symlink-guard.test.ts.
+if (process.env.npm_config_cache === undefined) {
+  process.env.npm_config_cache = fileSystem.mkdtempSync(
+    join(tmpdir(), "opum-tasks-npm-cache-"),
+  );
+}
+process.env.npm_config_update_notifier = "false";

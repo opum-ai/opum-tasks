@@ -144,6 +144,52 @@ export function hostBinaryProblems(entries: readonly HostBinary[]): string[] {
   return problems;
 }
 
+/**
+ * Problems for the entries that MOVED since the baseline, covering BOTH halves
+ * of the incident's shape. Re-hashing the recorded real file alone is a hole:
+ * a swapped PATH symlink leaves that file intact, so the gate passes while
+ * every later spawn runs whatever the link now names. A moved entry is
+ * therefore resolved through its unresolved spelling first; only when the link
+ * still names the recorded file are the size and digest re-checked.
+ */
+export function hostBinaryMovedProblems(
+  entries: readonly HostBinary[],
+): string[] {
+  const problems: string[] = [];
+  for (const entry of entries) {
+    let resolved: string;
+    try {
+      resolved = fileSystem.realpathSync(entry.link);
+    } catch {
+      problems.push(
+        `${entry.label}'s PATH entry ${entry.link} no longer resolves to a file: a fixture removed or broke the host toolchain`,
+      );
+      continue;
+    }
+    if (resolved !== entry.file) {
+      let size = -1;
+      try {
+        size = fileSystem.statSync(resolved).size;
+      } catch {
+        // The new target is unreadable; the mismatch is still the finding.
+      }
+      problems.push(
+        `${entry.label}'s PATH entry ${entry.link} now resolves to ${resolved} (${size} bytes), not ${entry.file}: a fixture replaced the host toolchain`,
+      );
+      continue;
+    }
+    problems.push(...hostBinaryProblems([entry]));
+  }
+  return problems;
+}
+
+/** The per-test check the preload runs: every baseline entry that moved. */
+export function hostBinaryPerTestProblems(
+  entries: readonly HostBinaryBaseline[],
+): string[] {
+  return hostBinaryMovedProblems(entries.filter((entry) => movedFrom(entry)));
+}
+
 export interface CollectHostBinariesOptions {
   which?: (name: string) => string | null;
   execPath?: string;
@@ -247,9 +293,16 @@ export function resolvedTarget(
 ): string {
   const absolute = isAbsolute(targetText)
     ? targetText
-    : style === "hardlink"
-      ? resolve(process.cwd(), targetText)
-      : resolve(dirname(linkText), targetText);
+    : resolve(
+        // A SYMLINK's relative target is relative to the directory holding
+        // the link as the KERNEL sees it, so that directory is resolved
+        // physically first: `dir/..` must be applied after a symlinked
+        // directory resolves, not cancelled lexically (finding 7's class).
+        style === "hardlink"
+          ? process.cwd()
+          : realOrResolved(dirname(linkText)),
+        targetText,
+      );
   return realOrResolved(absolute);
 }
 

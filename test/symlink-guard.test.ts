@@ -18,15 +18,18 @@ import { link, symlink } from "node:fs/promises";
 import * as fsNamespace from "node:fs";
 import * as fsPromisesNamespace from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 import {
   collectHostBinaries,
   hostBinaryBaseline,
+  hostBinaryPerTestProblems,
   hostBinaryProblems,
   LINK_GUARD_MARKER,
   linkRefusal,
   MIN_HOST_BINARY_BYTES,
   movedFrom,
+  realOrResolved,
+  resolvedTarget,
   sha256OfFile,
 } from "./host-binary-guard";
 
@@ -267,6 +270,59 @@ test("red: the moved filter notices an mtime-only and an inode-only change", () 
   expect(movedFrom(entry, { ...stat, ino: stat.ino + 1 }, stat)).toBe(true);
   // the unresolved PATH link moved, while the resolved file did not.
   expect(movedFrom(entry, stat, { ...stat, ino: stat.ino + 1 })).toBe(true);
+});
+
+test("green: the preload gives child npm an isolated cache and disables the notifier", () => {
+  // Finding 9's regression control. This file never imports the preload, so a
+  // missing bunfig entry fails here rather than passing on a direct import.
+  expect(process.env.npm_config_cache).toBeTruthy();
+  expect(process.env.npm_config_update_notifier).toBe("false");
+});
+
+test("red: a swapped PATH symlink cannot pass on the resolved file alone", () => {
+  const directory = realpathSync(temporary());
+  const real = join(directory, "host-binary");
+  const stub = join(directory, "stub");
+  writeFileSync(real, "x".repeat(MIN_HOST_BINARY_BYTES + 1));
+  // The incident's 27-byte exit-0 shape.
+  writeFileSync(stub, "#!/bin/sh\nexit 0\n");
+  const link = join(directory, "node");
+  symlinkSync(real, link);
+  const entry = hostBinaryBaseline({
+    label: "a host binary",
+    file: realpathSync(real),
+    link,
+    digest: sha256OfFile(realpathSync(real)),
+  });
+  expect(hostBinaryPerTestProblems([entry])).toEqual([]);
+  // Swap the LINK to the stub. The recorded real file is untouched, so a check
+  // that re-hashed only entry.file would pass while every later spawn ran the
+  // stub; the combined check resolves the link instead.
+  rmSync(link);
+  symlinkSync(stub, link);
+  const problems = hostBinaryPerTestProblems([entry]);
+  expect(problems).toHaveLength(1);
+  expect(problems[0]).toContain(realpathSync(stub));
+  expect(problems[0]).toContain("replaced the host toolchain");
+});
+
+test("red: a relative symlink target resolves through a symlinked directory", () => {
+  const directory = realpathSync(temporary());
+  const realDirectory = join(directory, "elsewhere", "real");
+  const sub = join(directory, "sub");
+  mkdirSync(realDirectory, { recursive: true });
+  mkdirSync(sub, { recursive: true });
+  const linkedDirectory = join(sub, "sym");
+  symlinkSync(realDirectory, linkedDirectory);
+  const link = join(linkedDirectory, "link");
+  // The kernel resolves the link's directory physically, so `../x` is
+  // <dir>/elsewhere/x. A lexical resolve cancels `sym` and names <dir>/sub/x.
+  expect(resolvedTarget("../x", link, "symlink")).toBe(
+    realOrResolved(join(directory, "elsewhere", "x")),
+  );
+  expect(resolvedTarget("../x", link, "symlink")).not.toBe(
+    resolve(linkedDirectory, "../x"),
+  );
 });
 
 test("green: the guard hashes the node and bun this run depends on", () => {

@@ -728,6 +728,38 @@ test("OTSK-630 red: the node script pin is isolated from the run pin", () => {
     bare.some((p) => p.includes("outside the guarded call")),
     JSON.stringify(bare),
   ).toBe(true);
+  // Finding 7: the lexical npm-root spelling is NOT whitelisted. A body whose
+  // node -e argv names `$bin/../lib/node_modules/npm` uses npm_bin outside the
+  // guarded call, so the scanner refuses exactly the form the fix removed.
+  const lexicalRoot = mutated((j) =>
+    j.replace(
+      '"${npmroot}" "${abs_file}"',
+      '"${npm_bin%/bin/npm}/lib/node_modules/npm" "${abs_file}"',
+    ),
+  );
+  const lexicalProblems = credentialJobProblems(lexicalRoot, {
+    pins: pinsFor(lexicalRoot),
+  });
+  expect(
+    lexicalProblems.some((p) => p.includes("outside the guarded call")),
+    JSON.stringify(lexicalProblems),
+  ).toBe(true);
+  // And the root may not be reassigned outside the runtime guard at all.
+  const reassigned = mutated((j) =>
+    j.replace(
+      '  echo "::endgroup::"',
+      '  npmroot=/tmp/elsewhere\n            echo "::endgroup::"',
+    ),
+  );
+  const reassignedProblems = credentialJobProblems(reassigned, {
+    pins: pinsFor(reassigned),
+  });
+  expect(
+    reassignedProblems.some((p) =>
+      p.includes("assigns npmroot outside the runtime guard"),
+    ),
+    JSON.stringify(reassignedProblems),
+  ).toBe(true);
 });
 
 test("OTSK-630: the deployment policy set must be exactly {tag v*}", () => {
@@ -2443,8 +2475,8 @@ test("OTSK-630 red: a toolcache bin that is a symlink cannot move the npm root o
 
     // The DERIVATION is load-bearing too. The pre-fix expression stripped
     // `/bin/npm` before readlink -f, so it never resolved through the bin
-    // symlink and named the lexical decoy; the proof then refused a tree that
-    // was never the installed one.
+    // symlink and named the lexical decoy; the prefix/npmroot assertion
+    // refuses it before the proof ever diffs a tree that was never installed.
     const oldDerivation = stageStep(rt).replace(
       '$(/usr/bin/dirname "${npm_bin}")/../lib/node_modules/npm',
       "${npm_bin%/bin/npm}/lib/node_modules/npm",
@@ -2453,7 +2485,24 @@ test("OTSK-630 red: a toolcache bin that is a symlink cannot move the npm root o
     const stripped = run(rt, oldDerivation, stageEnv(fixture.plan));
     expect(stripped.status).toBe(1);
     expect(stripped.out).toContain(
-      "differs from the verified npm 12.2.3 tarball",
+      "npm's prefix and the proven npm tree disagree",
+    );
+
+    // Finding 7's other half, AC6's no-foreign-globalconfig clause: npm reads
+    // `<physical prefix>/etc/npmrc`, so the check must resolve the prefix the
+    // same way. The pre-fix line tested `${npm_bin%/bin/npm}/etc/npmrc`, the
+    // LEXICAL `${tc}/etc/npmrc`, and this file is planted beside the resolved
+    // bin instead, where npm actually looks.
+    mkdirSync(join(real, "etc"), { recursive: true });
+    writeFileSync(
+      join(real, "etc", "npmrc"),
+      "registry=http://evil.example/\n",
+      { flag: "wx" },
+    );
+    const globalNpmrc = run(rt, stageStep(rt), stageEnv(fixture.plan));
+    expect(globalNpmrc.status, globalNpmrc.out).toBe(1);
+    expect(globalNpmrc.out).toContain(
+      "a global npmrc exists beside the pinned npm",
     );
   } finally {
     rmSync(rt.dir, { recursive: true, force: true });
