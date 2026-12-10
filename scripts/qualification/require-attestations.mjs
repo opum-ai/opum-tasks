@@ -38,6 +38,11 @@
 // binds the attested source, and signature verification is routed to
 // opum-doc (see the OTSK-623 note). Do not add it to this script.
 //
+// B1 hardening: the package SET is pinned (exactly the launcher + six
+// platforms at the release version/launcher), the attestation URL is parsed
+// and the parsed href is what is fetched, and the statement SUBJECT must name
+// the spec's purl with the served dist.integrity sha512.
+//
 // `npm view` can print an error document on stdout with a nonzero exit, so
 // the exit status is checked before the output is parsed, never the parse
 // alone.
@@ -45,6 +50,7 @@
 // Usage:
 //   node scripts/qualification/require-attestations.mjs \
 //     --source-repo <owner/name> --source-commit <40-hex sha> \
+//     --release-version <X.Y.Z> --launcher-version <X.Y.Z-rc.N> \
 //     --control "@opum-ai/lore@0.6.0" --require "<name>@<version>" [--require ...]
 
 import { execFile as execFileCallback } from "node:child_process";
@@ -52,6 +58,7 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import { packageNames } from "./bundle-integrity.mjs";
 import { REGISTRY_PINS } from "./registry-visibility.mjs";
 
 const execFile = promisify(execFileCallback);
@@ -59,9 +66,11 @@ const execFile = promisify(execFileCallback);
 const SLSA_PREDICATE_TYPE = "https://slsa.dev/provenance/v1";
 const IN_TOTO_STATEMENT_TYPE = "https://in-toto.io/Statement/v1";
 // The registry attestation document is read only from this host and path. A
-// `dist.attestations[].url` anywhere else is refused before it is fetched.
-const ATTESTATION_URL_PREFIX =
-  "https://registry.npmjs.org/-/npm/v1/attestations/";
+// `dist.attestations[].url` anywhere else is refused before it is fetched. The
+// URL is parsed rather than prefix-matched, so `registry.npmjs.org.evil` and a
+// `registry.npmjs.org@evil` userinfo form cannot slip through.
+const NPM_REGISTRY_HOST = "registry.npmjs.org";
+const ATTESTATION_PATH_PREFIX = "/-/npm/v1/attestations/";
 // The release makes exactly seven packages live: one launcher plus six
 // platforms. A G3 step that names fewer has dropped a package, so the CLI
 // refuses a shorter list rather than checking a smaller release silently.
@@ -92,12 +101,15 @@ const defaultView = async (args) => {
   return stdout;
 };
 
-const defaultFetchJson = async (url) => {
-  const response = await fetch(url);
+export async function fetchRegistryJson(url) {
+  // `redirect: "error"` is load-bearing: a registry URL that redirects must
+  // fail the read rather than follow to a host this check never validated.
+  const response = await fetch(url, { redirect: "error" });
   if (!response.ok)
     throw new Error(`${response.status} ${response.statusText}`);
   return response.json();
-};
+}
+const defaultFetchJson = fetchRegistryJson;
 
 function entriesOf(parsed) {
   if (Array.isArray(parsed)) return parsed;
@@ -156,9 +168,156 @@ function attestationUrls(entries) {
 }
 
 /**
+ * The expected purl for a spec, matching the measured lore@0.6.0 statement:
+ * `pkg:npm/%40opum-ai/lore@0.6.0` (the scope's `@` is percent-encoded).
+ */
+export function purlForSpec(spec) {
+  const at = typeof spec === "string" ? spec.lastIndexOf("@") : -1;
+  if (at <= 0) return null;
+  const name = spec.slice(0, at);
+  const version = spec.slice(at + 1);
+  if (version === "") return null;
+  return name.startsWith("@")
+    ? `pkg:npm/%40${name.slice(1)}@${version}`
+    : `pkg:npm/${name}@${version}`;
+}
+
+/** `sha512-<base64>` (npm's dist.integrity) as 128 lowercase hex characters.
+ * Exactly one sha512 token is accepted; zero, or more than one, refuses. */
+function sriToHex(sri) {
+  if (typeof sri !== "string") return null;
+  const tokens = sri.trim().split(/\s+/).filter(Boolean);
+  const sha512 = tokens.filter((token) => token.startsWith("sha512-"));
+  if (sha512.length !== 1) return null;
+  const hex = Buffer.from(sha512[0].slice("sha512-".length), "base64").toString(
+    "hex",
+  );
+  return /^[0-9a-f]{128}$/.test(hex) ? hex : null;
+}
+
+/** Validate a `dist.attestations[].url` before it is fetched. Returns the
+ * parsed `href`, so the bytes fetched are the bytes validated. */
+function checkAttestationUrl(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return { ok: false, problem: `is not a URL: ${JSON.stringify(url)}` };
+  }
+  if (parsed.protocol !== "https:") {
+    return { ok: false, problem: `protocol ${parsed.protocol} is not https` };
+  }
+  if (parsed.host !== NPM_REGISTRY_HOST) {
+    return {
+      ok: false,
+      problem: `host ${JSON.stringify(parsed.host)} is not ${NPM_REGISTRY_HOST}`,
+    };
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    return { ok: false, problem: "carries userinfo" };
+  }
+  if (!parsed.pathname.startsWith(ATTESTATION_PATH_PREFIX)) {
+    return {
+      ok: false,
+      problem: `path ${JSON.stringify(parsed.pathname)} is not under ${ATTESTATION_PATH_PREFIX}`,
+    };
+  }
+  return { ok: true, href: parsed.href };
+}
+
+/** Read the served `dist.integrity` for a spec via the injectable view.
+ * An exact spec prints ONE SRI string; a JSON array/object refuses. */
+async function readIntegrity(spec, view) {
+  let stdout;
+  try {
+    stdout = await view(["view", spec, "dist.integrity", "--silent"]);
+  } catch (thrown) {
+    return {
+      ok: false,
+      problem: thrown instanceof Error ? thrown.message : String(thrown),
+    };
+  }
+  if (!stdout || stdout.trim() === "") {
+    return { ok: false, problem: "the registry returned no dist.integrity" };
+  }
+  const value = stdout.trim();
+  if (value.startsWith("[") || value.startsWith("{")) {
+    return {
+      ok: false,
+      problem:
+        "dist.integrity was a JSON array/object; expected one SRI string",
+    };
+  }
+  const hex = sriToHex(value);
+  if (!hex) {
+    return {
+      ok: false,
+      problem: "dist.integrity is not exactly one valid sha512 SRI string",
+    };
+  }
+  return { ok: true, sri: value, hex };
+}
+
+/**
+ * The seven specs a release makes live, in bundle order: the launcher at the
+ * staging launcher version, then the six platforms at the release version.
+ * Returns null when either version is missing, so the CLI refuses rather than
+ * comparing against a half-built set.
+ */
+export function expectedRequiredSpecs({ version, launcherVersion }) {
+  // The release version is a plain X.Y.Z; the launcher is exactly
+  // <version>-rc.N with N a positive integer. Anything else refuses rather
+  // than building a set from a value the release could not have made live.
+  if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) {
+    return null;
+  }
+  const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const launcherShape = new RegExp(`^${escaped}-rc\\.[1-9][0-9]*$`);
+  if (
+    typeof launcherVersion !== "string" ||
+    !launcherShape.test(launcherVersion)
+  ) {
+    return null;
+  }
+  return packageNames({ includeAlias: false }).map(
+    (name, index) => `${name}@${index === 0 ? launcherVersion : version}`,
+  );
+}
+
+/**
+ * Problems with the CLI's required spec list against the release's own set:
+ * wrong count, a duplicate, a missing package, an extra package, or a wrong
+ * version. Only called when the CLI has supplied the expected set, so a
+ * focused library/test call is not forced to name the whole release.
+ */
+export function releaseSpecProblems(required, expectedSpecs) {
+  const problems = [];
+  const expected = [...new Set(expectedSpecs)];
+  if (required.length !== REQUIRED_PACKAGE_COUNT) {
+    problems.push(
+      `--require names ${required.length} packages; the release makes ${REQUIRED_PACKAGE_COUNT} live (1 launcher + 6 platforms)`,
+    );
+  }
+  if (new Set(required).size !== required.length) {
+    problems.push("--require repeats a package");
+  }
+  const missing = expected.filter((spec) => !required.includes(spec));
+  const extra = required.filter((spec) => !expected.includes(spec));
+  if (missing.length)
+    problems.push(`--require is missing ${missing.join(", ")}`);
+  if (extra.length) {
+    problems.push(
+      `--require names ${extra.join(", ")} which the release does not make live`,
+    );
+  }
+  return problems;
+}
+
+/**
  * The AC 2 commit binding: given a fetched registry attestation document, pass
  * only when its single SLSA v1 statement names `expectedRepository` and its
- * one distinct `resolvedDependencies[].digest.gitCommit` is `expectedCommit`.
+ * one distinct `resolvedDependencies[].digest.gitCommit` is `expectedCommit`,
+ * and its subject names `spec`'s purl with the served `dist.integrity` digest.
  *
  * Every key is tested for PRESENCE, never compared as `undefined === undefined`,
  * and both expected values are validated first so an empty comparand refuses.
@@ -167,6 +326,8 @@ export function checkSlsaCommitBinding({
   document,
   expectedRepository,
   expectedCommit,
+  spec,
+  expectedIntegrity,
 }) {
   if (
     typeof expectedRepository !== "string" ||
@@ -291,6 +452,73 @@ export function checkSlsaCommitBinding({
       problem: `the provenance source commit ${commit} is not the expected ${expectedCommit}`,
     };
   }
+
+  // The statement's SUBJECT ties the provenance to the exact tarball the
+  // registry serves, not only to the source commit. The purl must name the
+  // required spec and the sha512 must equal the served dist.integrity.
+  const expectedPurl = purlForSpec(spec);
+  if (!expectedPurl) {
+    return {
+      ok: false,
+      problem: `the expected spec ${JSON.stringify(spec)} is not <name>@<version>`,
+    };
+  }
+  const expectedDigest = sriToHex(expectedIntegrity);
+  if (!expectedDigest) {
+    return {
+      ok: false,
+      problem:
+        "the served dist.integrity is unreadable, so the subject digest cannot be compared",
+    };
+  }
+  const subjects = statement?.subject;
+  if (!Array.isArray(subjects) || subjects.length === 0) {
+    return { ok: false, problem: "the SLSA statement has no subject" };
+  }
+  if (subjects.length !== 1) {
+    return {
+      ok: false,
+      problem: `the SLSA statement names ${subjects.length} subjects, expected exactly one`,
+    };
+  }
+  const subject = subjects[0];
+  if (!subject || typeof subject !== "object") {
+    return {
+      ok: false,
+      problem: "the SLSA statement subject is not an object",
+    };
+  }
+  if (typeof subject.name !== "string" || subject.name === "") {
+    return {
+      ok: false,
+      problem: "the SLSA statement subject names no package",
+    };
+  }
+  if (subject.name !== expectedPurl) {
+    return {
+      ok: false,
+      problem: `the statement subject ${JSON.stringify(subject.name)} is not the required ${expectedPurl}`,
+    };
+  }
+  const subjectDigest = subject.digest?.sha512;
+  if (typeof subjectDigest !== "string" || subjectDigest === "") {
+    return {
+      ok: false,
+      problem: "the statement subject has no sha512 digest",
+    };
+  }
+  if (!/^[0-9a-f]{128}$/.test(subjectDigest)) {
+    return {
+      ok: false,
+      problem: `the statement subject sha512 ${subjectDigest} is not 128 lowercase hex`,
+    };
+  }
+  if (subjectDigest !== expectedDigest) {
+    return {
+      ok: false,
+      problem: `the statement subject sha512 ${subjectDigest} is not the served dist.integrity ${expectedDigest}`,
+    };
+  }
   return { ok: true };
 }
 
@@ -304,19 +532,22 @@ async function fetchAttestationDocument(spec, entries, fetchJson) {
   }
   const merged = [];
   for (const url of urls) {
-    if (!url.startsWith(ATTESTATION_URL_PREFIX)) {
+    const urlCheck = checkAttestationUrl(url);
+    if (!urlCheck.ok) {
       return {
         ok: false,
-        problem: `${spec} names an attestation url outside ${ATTESTATION_URL_PREFIX}: ${url}`,
+        problem: `${spec} names an attestation url that ${urlCheck.problem}: ${url}`,
       };
     }
     let document;
     try {
-      document = await fetchJson(url);
+      // Fetch the PARSED href, so the bytes fetched are the bytes validated
+      // (host case, default ports and encoding are normalized together).
+      document = await fetchJson(urlCheck.href);
     } catch (thrown) {
       return {
         ok: false,
-        problem: `${spec}: could not fetch ${url} (${thrown instanceof Error ? thrown.message : String(thrown)})`,
+        problem: `${spec}: could not fetch ${urlCheck.href} (${thrown instanceof Error ? thrown.message : String(thrown)})`,
       };
     }
     const list = entriesOf(document?.attestations) ?? [];
@@ -331,7 +562,14 @@ async function fetchAttestationDocument(spec, entries, fetchJson) {
  */
 async function bindSpec(
   spec,
-  { entries, expectedRepository, expectedCommit, fetchJson, bindingCheck },
+  {
+    entries,
+    expectedRepository,
+    expectedCommit,
+    expectedIntegrity,
+    fetchJson,
+    bindingCheck,
+  },
 ) {
   const fetched = await fetchAttestationDocument(spec, entries, fetchJson);
   if (!fetched.ok) return fetched;
@@ -339,6 +577,8 @@ async function bindSpec(
     document: fetched.document,
     expectedRepository,
     expectedCommit,
+    spec,
+    expectedIntegrity,
   });
   return verdict.ok
     ? { ok: true, document: fetched.document }
@@ -357,6 +597,8 @@ export async function checkAttestations({
   control,
   sourceRepo,
   sourceCommit,
+  expectedSpecs,
+  skipReleaseSetCheck = false,
   controlRepo = CONTROL_SOURCE_REPO,
   controlCommit = CONTROL_SOURCE_COMMIT,
   view = defaultView,
@@ -366,11 +608,33 @@ export async function checkAttestations({
   error = console.error,
 }) {
   const requiredList = [...required];
-  if (requiredList.length > 0 && (!sourceRepo || !sourceCommit)) {
+  const skipReleaseSet = skipReleaseSetCheck === true;
+  // Fail closed: unless the focused test path explicitly opts out, the
+  // release's own package set is REQUIRED and the source values are required.
+  if (
+    (!skipReleaseSet || requiredList.length > 0) &&
+    (!sourceRepo || !sourceCommit)
+  ) {
     error(
       "usage: --source-repo <owner/name> and --source-commit <40-hex sha> are required with --require; the G3 commit binding must not silently skip",
     );
     return 2;
+  }
+  if (!skipReleaseSet) {
+    if (!Array.isArray(expectedSpecs)) {
+      error(
+        "usage: expectedSpecs is required unless skipReleaseSetCheck is true; refusing rather than skipping the release package-set guard",
+      );
+      return 2;
+    }
+    const problems = releaseSpecProblems(requiredList, expectedSpecs);
+    if (problems.length) {
+      for (const problem of problems) error(`::error::${problem}`);
+      error(
+        "the G3 step does not name the release's own package set; refusing rather than checking a smaller or different release.",
+      );
+      return 2;
+    }
   }
 
   let failed = false;
@@ -383,10 +647,19 @@ export async function checkAttestations({
       );
       continue;
     }
+    const integrity = await readIntegrity(spec, view);
+    if (!integrity.ok) {
+      failed = true;
+      error(
+        `${spec}'s dist.integrity is unreadable (${integrity.problem}); the statement subject digest cannot be compared, so the provenance is not bound to the served tarball.`,
+      );
+      continue;
+    }
     const bound = await bindSpec(spec, {
       entries: result.entries,
       expectedRepository: sourceRepo,
       expectedCommit: sourceCommit,
+      expectedIntegrity: integrity.sri,
       fetchJson,
       bindingCheck,
     });
@@ -407,10 +680,18 @@ export async function checkAttestations({
     );
     return 1;
   }
+  const controlIntegrity = await readIntegrity(control, view);
+  if (!controlIntegrity.ok) {
+    error(
+      `the positive control ${control}'s dist.integrity is unreadable (${controlIntegrity.problem}); the control's subject digest cannot be compared.`,
+    );
+    return 1;
+  }
   const controlBound = await bindSpec(control, {
     entries: controlResult.entries,
     expectedRepository: controlRepo,
     expectedCommit: controlCommit,
+    expectedIntegrity: controlIntegrity.sri,
     fetchJson,
     bindingCheck,
   });
@@ -429,6 +710,8 @@ export async function checkAttestations({
     document: controlBound.document,
     expectedRepository: controlRepo,
     expectedCommit: NEGATIVE_CONTROL_COMMIT,
+    spec: control,
+    expectedIntegrity: controlIntegrity.sri,
   });
   if (negative.ok) {
     error(
@@ -436,10 +719,18 @@ export async function checkAttestations({
     );
     return 1;
   }
+  if (!/commit/i.test(negative.problem ?? "")) {
+    error(
+      `the mismatched-commit negative control was refused for the wrong reason (problem: ${negative.problem}); it must name the commit mismatch, otherwise the commit binding is not proven. Refusing the run.`,
+    );
+    return 1;
+  }
   const negativeRepo = bindingCheck({
     document: controlBound.document,
     expectedRepository: `${controlRepo}-fork`,
     expectedCommit: controlCommit,
+    spec: control,
+    expectedIntegrity: controlIntegrity.sri,
   });
   if (negativeRepo.ok) {
     error(
@@ -447,16 +738,50 @@ export async function checkAttestations({
     );
     return 1;
   }
+  if (!/repositor/i.test(negativeRepo.problem ?? "")) {
+    error(
+      `the mismatched-repository negative control was refused for the wrong reason (problem: ${negativeRepo.problem}); it must name the repository mismatch. Refusing the run.`,
+    );
+    return 1;
+  }
+  // The subject negative arm: the REAL control document with the right source
+  // but a deliberately wrong served integrity must be refused, and the
+  // refusal must name the digest.
+  const wrongHex = controlIntegrity.hex.startsWith("0")
+    ? `1${controlIntegrity.hex.slice(1)}`
+    : `0${controlIntegrity.hex.slice(1)}`;
+  const wrongSri = `sha512-${Buffer.from(wrongHex, "hex").toString("base64")}`;
+  const negativeSubject = bindingCheck({
+    document: controlBound.document,
+    expectedRepository: controlRepo,
+    expectedCommit: controlCommit,
+    spec: control,
+    expectedIntegrity: wrongSri,
+  });
+  if (negativeSubject.ok) {
+    error(
+      "the mismatched-subject negative control PASSED; the checker cannot refuse a subject digest mismatch, so the provenance is not bound to the served tarball. Refusing the run.",
+    );
+    return 1;
+  }
+  if (
+    !/is not the served dist\.integrity/.test(negativeSubject.problem ?? "")
+  ) {
+    error(
+      `the mismatched-subject negative control was refused for the wrong reason (problem: ${negativeSubject.problem}); it must name the subject digest. Refusing the run.`,
+    );
+    return 1;
+  }
 
   log(
-    `${control}: positive control passed and both negative controls were refused (${controlRepo}@${controlCommit})`,
+    `${control}: positive control passed and all three negative controls were refused (${controlRepo}@${controlCommit})`,
   );
   return failed ? 1 : 0;
 }
 
 function usage() {
   console.error(
-    "usage: require-attestations.mjs --source-repo <owner/name> --source-commit <40-hex sha> --control <name>@<version> --require <name>@<version> [--require ...]",
+    "usage: require-attestations.mjs --source-repo <owner/name> --source-commit <40-hex sha> --release-version <X> --launcher-version <X-rc.N> --control <name>@<version> --require <name>@<version> [--require ...]",
   );
 }
 
@@ -471,6 +796,17 @@ async function main(argv) {
   const control = values("--control")[0];
   const sourceRepo = values("--source-repo")[0];
   const sourceCommit = values("--source-commit")[0];
+  const releaseVersions = values("--release-version");
+  const launcherVersions = values("--launcher-version");
+  const releaseVersion = releaseVersions[0];
+  const launcherVersion = launcherVersions[0];
+  if (releaseVersions.length > 1 || launcherVersions.length > 1) {
+    console.error(
+      "::error::--release-version and --launcher-version may each be given at most once; refusing a repeated value rather than silently taking the first.",
+    );
+    usage();
+    return 2;
+  }
   if (required.length === 0 || !control) {
     usage();
     return 2;
@@ -482,14 +818,31 @@ async function main(argv) {
     usage();
     return 2;
   }
-  if (required.length !== REQUIRED_PACKAGE_COUNT) {
+  if (!releaseVersion || !launcherVersion) {
     console.error(
-      `::error::--require names ${required.length} packages; the release makes ${REQUIRED_PACKAGE_COUNT} live (1 launcher + 6 platforms). A shorter list has dropped a package, so this refuses rather than checking a smaller release.`,
+      "::error::--release-version and --launcher-version are required with --require; refusing rather than skipping the release package-set check.",
     );
     usage();
     return 2;
   }
-  return checkAttestations({ required, control, sourceRepo, sourceCommit });
+  const expectedSpecs = expectedRequiredSpecs({
+    version: releaseVersion,
+    launcherVersion,
+  });
+  if (!expectedSpecs) {
+    console.error(
+      "::error::could not build the release package set from --release-version/--launcher-version; refusing.",
+    );
+    usage();
+    return 2;
+  }
+  return checkAttestations({
+    required,
+    control,
+    sourceRepo,
+    sourceCommit,
+    expectedSpecs,
+  });
 }
 
 if (

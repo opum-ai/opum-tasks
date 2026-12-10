@@ -269,6 +269,8 @@ jobs:
           node scripts/qualification/require-attestations.mjs \
             --source-repo "${GITHUB_REPOSITORY}" \
             --source-commit "${PROVEN_SHA}" \
+            --release-version "${version}" \
+            --launcher-version "${launcher}" \
             --control "@opum-ai/lore@0.6.0" \
             --require "@opum-ai/tasks@${launcher}" \
             --require "@opum-ai/tasks-darwin-arm64@${version}" \
