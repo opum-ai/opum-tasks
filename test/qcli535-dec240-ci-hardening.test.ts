@@ -78,7 +78,10 @@ test("DEC-240 (2): every actions/checkout step sets persist-credentials: false",
   // Exactly the checkout steps there are: a new one is a deliberate edit here.
   // 13 since OTSK-619 split release.yml into gate + publish (the gate checks
   // out the sha it proved; both set persist-credentials: false).
-  expect(checkouts).toBe(13);
+  // 14 since OTSK-620: release-verify's verify job checks out github.sha
+  // before it runs the run proof, so scripts/qualification/prove-run.mjs is on
+  // disk (also persist-credentials: false; the job holds no credential).
+  expect(checkouts).toBe(14);
 });
 
 test("DEC-240 (4): no step output is interpolated inside a run: body", async () => {
