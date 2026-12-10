@@ -1,10 +1,17 @@
 import { expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { packageNames } from "../scripts/qualification/bundle-integrity.mjs";
+import {
+  describePolicy,
+  environmentPolicyProblems,
+} from "../scripts/qualification/environment-policy.mjs";
 import { parseStageList } from "../scripts/qualification/registry-visibility.mjs";
 import { checkAttestations } from "../scripts/qualification/require-attestations.mjs";
+import { requireLiveTarball } from "../scripts/qualification/require-live-tarball.mjs";
 import {
   decideStage,
   parseSpec,
@@ -75,11 +82,29 @@ test("the E2E receipt token is read only by the credential-free verify job", asy
     verify.indexOf("  stage-alias:"),
   );
   const aliasBlock = verify.slice(verify.indexOf("  stage-alias:"));
-  // The existing repository secret (release.yml's receipt gate today).
-  expect(verifyBlock).toContain(
-    "secrets.E2E_RECEIPT_READ_TOKEN || secrets.GITHUB_TOKEN",
-  );
+  // Read by the credential-free verify job only.
+  expect(verifyBlock).toContain("secrets.E2E_RECEIPT_READ_TOKEN");
   expect(aliasBlock).not.toContain("E2E_RECEIPT_READ_TOKEN");
+});
+
+// AC6: the second receipt-token read carried the same misleading fallback.
+test("OTSK-615 AC6: the verify job names the receipt token with no fallback and refuses a missing one first", async () => {
+  const { verify } = await workflows();
+  const verifyBlock = verify.slice(
+    verify.indexOf("  verify:"),
+    verify.indexOf("  stage-alias:"),
+  );
+  expect(verifyBlock).not.toContain("secrets.E2E_RECEIPT_READ_TOKEN ||");
+  expect(verifyBlock).toContain(
+    "GH_TOKEN: ${{ secrets.E2E_RECEIPT_READ_TOKEN }}",
+  );
+  const refusalAt = verifyBlock.indexOf("E2E_RECEIPT_READ_TOKEN is not set");
+  const readAt = verifyBlock.indexOf("release-provenance.mjs --post");
+  expect(refusalAt).toBeGreaterThan(-1);
+  expect(readAt).toBeGreaterThan(-1);
+  expect(refusalAt).toBeLessThan(readAt);
+  // This job holds no environment, so (a3)(4) makes it a repository secret.
+  expect(verifyBlock).toContain("stored as a REPOSITORY secret");
 });
 
 test("the staging run uploads its tarballs with at least 30 days retention", async () => {
@@ -359,4 +384,270 @@ test("bundle-integrity with --without-alias excludes the alias", () => {
   const seven = packageNames({ includeAlias: false });
   expect(seven).toHaveLength(7);
   expect(seven).not.toContain("@opum-ai/quest");
+});
+
+// --- OTSK-615: release hardening, one clause and one test at a time. --------
+
+/** One job's text, from its two-space header to the next job header. */
+const jobBlock = (workflow: string, name: string): string => {
+  const start = workflow.indexOf(`\n  ${name}:`);
+  if (start === -1) throw new Error(`no job named ${name}`);
+  const rest = workflow.slice(start + 1);
+  const afterHeaderLine = rest.indexOf("\n") + 1;
+  const match = /^ {2}[a-z][a-z-]*:$/m.exec(rest.slice(afterHeaderLine));
+  return rest.slice(
+    0,
+    afterHeaderLine + (match?.index ?? rest.length - afterHeaderLine),
+  );
+};
+
+const PACKUMENT = "@opum-ai/tasks";
+const versionReadFailure =
+  (failure: unknown) => async (args: readonly string[]) => {
+    if (args[1] === PACKUMENT) return "0.0.0\n";
+    throw failure;
+  };
+
+// AC1: the liveness read answers "is <spec> live"; only the MEASURED not-live
+// answer may open the stage path. E404 is that answer; a 5xx, an auth failure
+// or a malformed throw are no answer at all.
+test("OTSK-615 AC1: E404 on the version read is the not-live answer and stages", async () => {
+  const errors: string[] = [];
+  const code = await decideStage({
+    spec,
+    listStages: listed([]),
+    view: versionReadFailure(never),
+    log: () => {},
+    error: (line: string) => errors.push(line),
+  });
+  expect(code).toBe(0);
+  expect(errors).toEqual([]);
+});
+
+test("OTSK-615 AC1: a 5xx on the version read refuses, naming the registry error", async () => {
+  const errors: string[] = [];
+  const unavailable = Object.assign(new Error("Command failed: npm view"), {
+    stdout: "",
+    stderr:
+      "npm error code E500\nnpm error 500 Internal Server Error - GET https://registry.npmjs.org/@opum-ai%2ftasks",
+  });
+  const code = await decideStage({
+    spec,
+    listStages: listed([]),
+    view: versionReadFailure(unavailable),
+    log: () => {},
+    error: (line: string) => errors.push(line),
+  });
+  expect(code).toBe(1);
+  expect(errors.join("\n")).toContain("E500");
+  expect(errors.join("\n")).toContain("Refusing");
+  expect(errors.join("\n")).toContain("liveness is unknown");
+});
+
+test("OTSK-615 AC1: an auth failure on the version read refuses, naming E401", async () => {
+  const errors: string[] = [];
+  const denied = Object.assign(new Error("Command failed: npm view"), {
+    stdout: "",
+    stderr: "npm error code E401\nnpm error 401 Unauthorized",
+  });
+  const code = await decideStage({
+    spec,
+    listStages: listed([]),
+    view: versionReadFailure(denied),
+    log: () => {},
+    error: (line: string) => errors.push(line),
+  });
+  expect(code).toBe(1);
+  expect(errors.join("\n")).toContain("E401");
+});
+
+test("OTSK-615 AC1: a malformed, non-Error failure still refuses rather than reading as not-live", async () => {
+  const errors: string[] = [];
+  const code = await decideStage({
+    spec,
+    listStages: listed([]),
+    view: versionReadFailure("malformed answer"),
+    log: () => {},
+    error: (line: string) => errors.push(line),
+  });
+  expect(code).toBe(1);
+  expect(errors.join("\n")).toContain("malformed answer");
+});
+
+// AC2: exit 3 says live, not "live bytes are ours". The skip compares
+// dist.integrity with the bundle tarball and refuses on any other answer.
+test("OTSK-615 AC2: a live alias serving the bundle tarball skips", async () => {
+  const lines: string[] = [];
+  const code = await requireLiveTarball({
+    spec: "@opum-ai/quest@1.0.0-rc.2",
+    tarball: "candidate/tarballs/opum-ai-quest-1.0.0-rc.2.tgz",
+    holds: async () => ({
+      ok: true,
+      expected: "sha512-bundle",
+      actual: "sha512-bundle",
+    }),
+    log: (line: string) => lines.push(line),
+    error: (line: string) => lines.push(line),
+  });
+  expect(code).toBe(0);
+  expect(lines.join("\n")).toContain("byte for byte");
+});
+
+test("OTSK-615 AC2: a live alias serving DIFFERENT bytes refuses the skip, naming both", async () => {
+  const errors: string[] = [];
+  const code = await requireLiveTarball({
+    spec: "@opum-ai/quest@1.0.0-rc.2",
+    tarball: "candidate/tarballs/opum-ai-quest-1.0.0-rc.2.tgz",
+    holds: async () => ({
+      ok: false,
+      expected: "sha512-bundle",
+      actual: "sha512-served",
+    }),
+    error: (line: string) => errors.push(line),
+  });
+  expect(code).toBe(1);
+  expect(errors.join("\n")).toContain("sha512-served");
+  expect(errors.join("\n")).toContain("sha512-bundle");
+  expect(errors.join("\n")).toContain("Refusing");
+});
+
+test("OTSK-615 AC2: an unreadable live integrity refuses, never passes", async () => {
+  const errors: string[] = [];
+  const code = await requireLiveTarball({
+    spec: "@opum-ai/quest@1.0.0-rc.2",
+    tarball: "candidate/tarballs/opum-ai-quest-1.0.0-rc.2.tgz",
+    holds: async () => ({ ok: false, expected: "sha512-bundle", actual: null }),
+    error: (line: string) => errors.push(line),
+  });
+  expect(code).toBe(1);
+  expect(errors.join("\n")).toContain("no dist.integrity");
+});
+
+test("OTSK-615 AC2: the stage-alias skip compares before it skips", async () => {
+  const { verify } = await workflows();
+  const aliasBlock = verify.slice(verify.indexOf("  stage-alias:"));
+  const decisionAt = aliasBlock.indexOf("stage-decision.mjs");
+  const compareAt = aliasBlock.indexOf("require-live-tarball.mjs");
+  const noticeAt = aliasBlock.indexOf(
+    "is already live and serves the qualified tarball",
+  );
+  expect(decisionAt).toBeGreaterThan(-1);
+  expect(compareAt).toBeGreaterThan(decisionAt);
+  expect(noticeAt).toBeGreaterThan(compareAt);
+  expect(aliasBlock).toContain(
+    '"candidate/tarballs/opum-ai-quest-${alias}.tgz"',
+  );
+});
+
+// AC3: only a publishing job needs an npmrc.
+test("OTSK-615 AC3: the verify job carries no registry-url, and the publishing sibling keeps it", async () => {
+  const { verify } = await workflows();
+  const verifyBlock = verify.slice(
+    verify.indexOf("  verify:"),
+    verify.indexOf("  stage-alias:"),
+  );
+  expect(verifyBlock).not.toMatch(/registry-url:/);
+  const aliasBlock = verify.slice(verify.indexOf("  stage-alias:"));
+  expect(aliasBlock).toContain("registry-url: https://registry.npmjs.org");
+});
+
+// AC4: every npm-release job refuses before a credential is read when the
+// environment has no policy.
+const assertPreflightFirst = (block: string, name: string) => {
+  const stepAt = block.indexOf(
+    "- name: Preflight -- npm-release has a deployment policy",
+  );
+  expect(stepAt, `${name}: no environment-policy preflight`).toBeGreaterThan(
+    -1,
+  );
+  expect(block).toContain("node scripts/qualification/environment-policy.mjs");
+  // The preflight is the first step that can act on a credential: everything
+  // before it is checkout, setup-node or a ref guard.
+  const before = block.slice(0, stepAt);
+  expect(
+    before,
+    `${name}: a secret is read before the environment-policy preflight`,
+  ).not.toContain("secrets.");
+};
+
+test("OTSK-615 AC4: every npm-release job begins with the environment preflight", async () => {
+  const { release, verify } = await workflows();
+  const publish = jobBlock(release, "publish");
+  expect(publish).toContain("environment: npm-release");
+  assertPreflightFirst(publish, "publish");
+  const stageAlias = jobBlock(verify, "stage-alias");
+  expect(stageAlias).toContain("environment: npm-release");
+  assertPreflightFirst(stageAlias, "stage-alias");
+  // An absent environment and an unreadable one have different remedies, so
+  // the refusal names which it saw.
+  for (const block of [publish, stageAlias]) {
+    expect(block).toContain("there is no npm-release environment");
+    expect(block).toContain("(HTTP 404)");
+    expect(block).toContain("cannot read the npm-release environment");
+    expect(block).toContain("(HTTP 403)");
+  }
+});
+
+test("OTSK-615 AC4: the preflight refuses an environment with no policy", () => {
+  for (const empty of [
+    null,
+    [],
+    {},
+    { protection_rules: [] },
+    { protection_rules: [], deployment_branch_policy: null },
+  ])
+    expect(
+      environmentPolicyProblems(empty),
+      JSON.stringify(empty),
+    ).toHaveLength(1);
+  // Positive controls: each guard counts on its own.
+  expect(
+    environmentPolicyProblems({
+      protection_rules: [{ type: "required_reviewers" }],
+    }),
+  ).toEqual([]);
+  expect(
+    environmentPolicyProblems({
+      deployment_branch_policy: {
+        protected_branches: true,
+        custom_branch_policies: false,
+      },
+    }),
+  ).toEqual([]);
+});
+
+test("OTSK-615 AC4: the preflight CLI refuses a policy-less environment file", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "otsk615-policy-"));
+  try {
+    const file = join(dir, "environment.json");
+    await writeFile(file, JSON.stringify({ protection_rules: [] }));
+    const run = spawnSync(
+      Bun.which("node") ?? "node",
+      [join(repo, "scripts", "qualification", "environment-policy.mjs"), file],
+      { encoding: "utf8" },
+    );
+    expect(run.status).toBe(1);
+    expect(String(run.stderr)).toContain("has no deployment policy");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("OTSK-615 AC4: the preflight accepts and names a configured policy", () => {
+  const environment = { protection_rules: [{ type: "required_reviewers" }] };
+  expect(environmentPolicyProblems(environment)).toEqual([]);
+  expect(describePolicy(environment)).toContain("1 protection rule(s)");
+});
+
+// AC5: the receipt token is named directly and refused by name before the read.
+test("OTSK-615 AC5: release.yml reads the receipt token by name with no fallback, refusing a missing one first", async () => {
+  const { release } = await workflows();
+  expect(release).not.toContain("secrets.E2E_RECEIPT_READ_TOKEN ||");
+  expect(release).toContain("GH_TOKEN: ${{ secrets.E2E_RECEIPT_READ_TOKEN }}");
+  const refusalAt = release.indexOf("E2E_RECEIPT_READ_TOKEN is not set");
+  const readAt = release.indexOf("e2e-receipt.mjs --require");
+  expect(refusalAt).toBeGreaterThan(-1);
+  expect(readAt).toBeGreaterThan(-1);
+  expect(refusalAt).toBeLessThan(readAt);
+  expect(release).toContain("ENVIRONMENT secret on npm-release");
 });

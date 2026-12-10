@@ -123,10 +123,11 @@ jobs:
         with:
           ref: ${{ steps.staging.outputs.sha }}
           persist-credentials: false
+      # OTSK-615 AC3: this job publishes nothing, and registry-url only writes
+      # an npmrc for a job that publishes. The stage-alias sibling keeps it.
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
 
       - name: Assert the tag names this version
         run: |
@@ -214,9 +215,19 @@ jobs:
 
       - name: Verify the registry's provenance matches what was released
         env:
-          GH_TOKEN: ${{ secrets.E2E_RECEIPT_READ_TOKEN || secrets.GITHUB_TOKEN }}
+          # OTSK-615 AC6: no GITHUB_TOKEN fallback, and a missing token is
+          # refused BY NAME before the read. This job holds NO environment (it
+          # is the credential-free verify job), so per DEC-331 (a3)(4) the token
+          # is a REPOSITORY secret -- the store the promote gate reads.
+          GH_TOKEN: ${{ secrets.E2E_RECEIPT_READ_TOKEN }}
         run: |
           set -euo pipefail
+          case "${GH_TOKEN:-}" in
+            ""|undefined|"XXXXX-XXXXX-XXXXX-XXXXX")
+              echo "::error::E2E_RECEIPT_READ_TOKEN is not set. It is the fine-grained token with Contents: read on opum-ai/opum-e2e only, stored as a REPOSITORY secret because this job holds no environment (DEC-331 (a3)(4); ODOC-664 step (3b)). Refusing by name rather than falling back to GITHUB_TOKEN, which can never read another private repository: an unreadable receipt is no receipt."
+              exit 1
+              ;;
+          esac
           launcher=$(node -p "require('./staging-context.json').launcherVersion")
           run_id=$(node -p "require('./staging-context.json').qualificationRunId")
           node scripts/qualification/release-provenance.mjs --post \
@@ -265,6 +276,32 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
+      # OTSK-615 AC4: this job holds npm-release, so it begins (after the ref
+      # guard and setup) with the environment-policy preflight, before any
+      # credential is read.
+      - name: Preflight -- npm-release has a deployment policy (OTSK-615)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          policy="$RUNNER_TEMP/npm-release-environment.json"
+          error_log="$RUNNER_TEMP/npm-release-environment.err"
+          if ! gh api "repos/${GITHUB_REPOSITORY}/environments/npm-release" > "$policy" 2> "$error_log"; then
+            status=$(grep -oE 'HTTP [0-9]{3}' "$error_log" | tail -1 | cut -d' ' -f2 || true)
+            case "$status" in
+              404)
+                echo "::error::there is no npm-release environment in ${GITHUB_REPOSITORY} (HTTP 404). An absent environment is an unguarded one: create it with required reviewers or a deployment branch/tag policy before releasing. Refusing."
+                ;;
+              403)
+                echo "::error::the job token cannot read the npm-release environment (HTTP 403). Reading it needs repository read access (GitHub REST, Get an environment); if GITHUB_TOKEN is not granted that here, the guard cannot tell an unguarded environment from an unreadable one. Refusing rather than treating an unreadable policy as a configured one."
+                ;;
+              *)
+                echo "::error::could not read the npm-release environment (HTTP ${status:-unknown}: $(tail -1 "$error_log")). Refusing."
+                ;;
+            esac
+            exit 1
+          fi
+          node scripts/qualification/environment-policy.mjs "$policy"
       - name: Pin npm and prove npm stage is present (G2)
         run: |
           set -euo pipefail
@@ -309,7 +346,12 @@ jobs:
           decision=$(node scripts/qualification/stage-decision.mjs "@opum-ai/quest@${alias}") || {
             code=$?
             [ "$code" -eq 3 ] || exit "$code"
-            echo "::notice::@opum-ai/quest@${alias} is already live; skipping its stage"
+            # OTSK-615 AC2: exit 3 means live, NOT that the live bytes are the
+            # ones this release qualified. Compare dist.integrity with the
+            # alias tarball in the bundle before skipping; a mismatch refuses.
+            node scripts/qualification/require-live-tarball.mjs \
+              "@opum-ai/quest@${alias}" "candidate/tarballs/opum-ai-quest-${alias}.tgz" || exit $?
+            echo "::notice::@opum-ai/quest@${alias} is already live and serves the qualified tarball; skipping its stage"
             exit 0
           }
           echo "$decision"

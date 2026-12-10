@@ -22,6 +22,14 @@
 // An unreadable list is a REFUSAL, never an empty list: "could not read" and
 // "nothing is staged" are different facts and only one is safe to act on.
 //
+// The liveness read (OTSK-615) follows the same rule. Only the MEASURED
+// not-live answer -- E404, or a successful read that prints nothing -- is
+// evidence that a version is not live. Any other `npm view` failure is a
+// registry that could not be read: a 5xx, an auth failure or a malformed
+// answer all read identically to a genuine 404 if they are collapsed into
+// "not live", and that opens the stage path on an unknown state. They refuse
+// here, naming the error, instead.
+//
 // Exit codes: 0 stage it, 3 already live so skip it, 1 refuse, 2 usage.
 
 import { execFile as execFileCallback } from "node:child_process";
@@ -29,7 +37,7 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { readStageList, REGISTRY_PINS } from "./registry-visibility.mjs";
+import { REGISTRY_PINS, readStageList } from "./registry-visibility.mjs";
 
 const execFile = promisify(execFileCallback);
 
@@ -51,6 +59,19 @@ const isNotFound = (thrown) =>
   /\bE404\b|404 Not Found/.test(
     `${thrown?.stdout ?? ""}\n${thrown?.stderr ?? ""}`,
   );
+
+/**
+ * The error text a refusal carries. execFile's `Error.message` is
+ * "Command failed: npm ..." and names no cause, so the npm error code on
+ * stderr is lifted out: a 5xx, an auth failure and a network timeout must be
+ * tellable apart in the log, not all read as "boom" (OTSK-615).
+ */
+const describeFailure = (thrown) => {
+  const stderr = typeof thrown?.stderr === "string" ? thrown.stderr : "";
+  const code = stderr.match(/\bcode (E[A-Z0-9]+)\b/)?.[1];
+  const message = thrown instanceof Error ? thrown.message : String(thrown);
+  return code ? `${code}: ${message}` : message;
+};
 
 /**
  * The decision for one package@version. Returns the process exit code, so the
@@ -84,7 +105,7 @@ export async function decideStage({
       return 1;
     }
     error(
-      `could not read the public packument for ${parsed.name} (${thrown instanceof Error ? thrown.message : String(thrown)}). Refusing.`,
+      `could not read the public packument for ${parsed.name} (${describeFailure(thrown)}). Refusing.`,
     );
     return 1;
   }
@@ -106,13 +127,22 @@ export async function decideStage({
     return 1;
   }
 
-  let live = false;
+  let live;
   try {
     const stdout = await view(["view", spec, "version", "--silent"]);
+    // A successful read that prints nothing is npm's not-live form; so is
+    // E404 (below). Nothing else is: an unread answer is not an absent one.
     live = stdout.trim().length > 0 && stdout.trim() !== "undefined";
-  } catch {
-    // Not found is the normal pre-publish answer. Any other failure makes the
-    // stage attempt fail visibly at the registry, which fails the run safely.
+  } catch (thrown) {
+    // The packument read above proved the NAME exists, so an E404 here is the
+    // VERSION missing -- the normal pre-publish answer. Any other failure is
+    // not evidence of absence and must not open the stage path.
+    if (!isNotFound(thrown)) {
+      error(
+        `could not read whether ${spec} is live (${describeFailure(thrown)}). Refusing rather than staging a version whose liveness is unknown.`,
+      );
+      return 1;
+    }
     live = false;
   }
   if (live) {

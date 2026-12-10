@@ -59,6 +59,35 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
+      # OTSK-615 AC4 (opum-doc's review of #38): an environment with no
+      # protection rule is created implicitly the first time a job names it,
+      # and a dispatch against it silently turns a "protected" publish into an
+      # unguarded one. Read the policy and refuse BEFORE any credential is
+      # read. Checkout and setup-node above are setup, not work: this is the
+      # job's first named step and it precedes every token-bearing step.
+      - name: Preflight -- npm-release has a deployment policy (OTSK-615)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          policy="$RUNNER_TEMP/npm-release-environment.json"
+          error_log="$RUNNER_TEMP/npm-release-environment.err"
+          if ! gh api "repos/${GITHUB_REPOSITORY}/environments/npm-release" > "$policy" 2> "$error_log"; then
+            status=$(grep -oE 'HTTP [0-9]{3}' "$error_log" | tail -1 | cut -d' ' -f2 || true)
+            case "$status" in
+              404)
+                echo "::error::there is no npm-release environment in ${GITHUB_REPOSITORY} (HTTP 404). An absent environment is an unguarded one: create it with required reviewers or a deployment branch/tag policy before releasing. Refusing."
+                ;;
+              403)
+                echo "::error::the job token cannot read the npm-release environment (HTTP 403). Reading it needs repository read access (GitHub REST, Get an environment); if GITHUB_TOKEN is not granted that here, the guard cannot tell an unguarded environment from an unreadable one. Refusing rather than treating an unreadable policy as a configured one."
+                ;;
+              *)
+                echo "::error::could not read the npm-release environment (HTTP ${status:-unknown}: $(tail -1 "$error_log")). Refusing."
+                ;;
+            esac
+            exit 1
+          fi
+          node scripts/qualification/environment-policy.mjs "$policy"
       # G2 (DEC-331 (a1)): an EXACT npm pin that carries `npm stage`, proved by
       # PRESENCE. Measured 2026-12-09: npm 12.2.3 exits 0 on
       # `npm stage publish --help`; 11.5.1 exits 1. A version comparison cannot
@@ -107,13 +136,27 @@ jobs:
       # until a token that can read it is stored as E2E_RECEIPT_READ_TOKEN.
       # That is the intended failure direction: an unreadable receipt is no
       # receipt. The only override is one written into the receipt itself.
+      #
+      # OTSK-615 AC5: the token is named directly, with NO GITHUB_TOKEN
+      # fallback, and a missing one is refused BY NAME before the receipt read
+      # -- the shape the OTSK-614 promote gate uses. A fallback turns a MISSING
+      # secret into a misleading "receipt not found or unreadable", because the
+      # job's own token can never read another private repository. This job
+      # holds the npm-release environment, so per DEC-331 (a3) the token is an
+      # ENVIRONMENT secret on it, not a repository secret.
       - name: Gate on the opum-e2e qualification receipt
         env:
-          GH_TOKEN: ${{ secrets.E2E_RECEIPT_READ_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.E2E_RECEIPT_READ_TOKEN }}
           # DEC-240 (4): a step output reaches the shell through env:.
           QUALIFICATION_RUN_ID: ${{ steps.qualification.outputs.run_id }}
         run: |
           set -euo pipefail
+          case "${GH_TOKEN:-}" in
+            ""|undefined|"XXXXX-XXXXX-XXXXX-XXXXX")
+              echo "::error::E2E_RECEIPT_READ_TOKEN is not set. It is the fine-grained token with Contents: read on opum-ai/opum-e2e only, stored as an ENVIRONMENT secret on npm-release (DEC-331 (a3); ODOC-664 step (3b)). Refusing by name rather than falling back to GITHUB_TOKEN, which can never read another private repository: an unreadable receipt is no receipt."
+              exit 1
+              ;;
+          esac
           version="$(node -p "require('./package.json').version")"
           node scripts/qualification/e2e-receipt.mjs --require \
             --bundle candidate \
