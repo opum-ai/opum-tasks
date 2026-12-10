@@ -239,6 +239,18 @@ test("OTSK-630 red: npm runs only as the guarded `npm stage ...` with both regis
     "both registry pins",
     "a missing scope registry",
   );
+  // OTSK-630: npmc's subcommands are a closed allowlist; a verb outside it is
+  // refused even though `npmc` itself is the guarded entry point.
+  refused(
+    mutated((j) =>
+      j.replace(
+        '            npmc stage publish "${file}"',
+        '            npmc exec -- npm run x\n            npmc stage publish "${file}"',
+      ),
+    ),
+    "closed allowlist",
+    "npmc exec",
+  );
 });
 
 // --- AC3: uses ------------------------------------------------------------
@@ -357,6 +369,18 @@ test("OTSK-630 red: BASH_ENV, ENV, NODE_OPTIONS, GITHUB_ENV and GITHUB_PATH are 
       word,
       word,
     );
+  // Quoting must not hide the name: the scanner also checks the quote-stripped
+  // text, so a split word is still refused.
+  refused(
+    mutated((j) =>
+      j.replace(
+        "          unzip -q",
+        '          export BASH_"ENV"=x\n          unzip -q',
+      ),
+    ),
+    "BASH_ENV",
+    "a split BASH_ENV",
+  );
   // In an env: key too.
   refused(
     mutated((j) =>
@@ -447,6 +471,56 @@ test("OTSK-630 red: id-token: write sits only on the credential job", () => {
     ),
     "NPM_STAGE_TOKEN",
     "the token read in another job",
+  );
+});
+
+test("OTSK-630 red: the scalar `permissions` spelling, workflow defaults/env, the preflight environment name and the dispatch default are all refused", () => {
+  // `write-all` is a scalar spelling that grants every scope, id-token
+  // included; the object-only checks used to skip it entirely.
+  refused(
+    releaseText.replace(
+      "permissions:\n  contents: read\n",
+      "permissions: write-all\n",
+    ),
+    "workflow-level permissions",
+    "write-all at the workflow level",
+  );
+  refused(
+    releaseText.replace(
+      "    permissions:\n      contents: read\n      actions: read\n",
+      "    permissions: write-all\n",
+    ),
+    "job gate sets permissions",
+    "write-all on the gate",
+  );
+  // Workflow-level keys apply to the credential job unseen by the pin.
+  refused(
+    releaseText.replace(
+      "jobs:\n",
+      "defaults:\n  run:\n    working-directory: /tmp\njobs:\n",
+    ),
+    "workflow-level defaults",
+    "a workflow-level working-directory",
+  );
+  refused(
+    releaseText.replace(
+      "permissions:\n  contents: read\n",
+      "env:\n  NODE_OPTIONS: --require /tmp/x.js\npermissions:\n  contents: read\n",
+    ),
+    "workflow-level env",
+    "a workflow-level env",
+  );
+  // The preflight must read the environment the credential job deploys to.
+  refused(
+    releaseText.replaceAll("environments/npm-release", "environments/other"),
+    "preflight reads the environments",
+    "the preflight pinned to another environment",
+  );
+  // A dispatch default of true would run the real stage path on a plain run.
+  refused(
+    releaseText.replace("        default: false\n", "        default: true\n"),
+    "defaulting to false",
+    "an input that defaults to a real stage",
   );
 });
 
@@ -1557,6 +1631,17 @@ test("OTSK-630 red: the credential job may run only the pinned node script", () 
     ),
     /pinned node script|byte-identical/,
     "a second node call",
+  );
+  // The bare `$node_bin` spelling is matched too.
+  refused(
+    mutated((j) =>
+      j.replace(
+        '  echo "::endgroup::"',
+        `  "$node_bin" -e 'require("child_process")'\n            echo "::endgroup::"`,
+      ),
+    ),
+    /pinned node script|byte-identical/,
+    "a second node call in the bare spelling",
   );
 });
 

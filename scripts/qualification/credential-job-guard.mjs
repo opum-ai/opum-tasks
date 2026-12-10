@@ -19,6 +19,9 @@
 //   their exact `with` JSON, the exact env keys and values  -> CREDENTIAL_JOB
 //   the runtime guard every run step begins with            -> GUARD_SHA256
 //   every run step's full text                              -> runSha256
+//   what reaches the job without editing it: scalar permissions, workflow
+//   defaults/env, the dispatch input's default, and the preflight's
+//   environment name are checked structurally here.
 // Changing the credential job therefore changes this file, and the change is
 // reviewed as a change to this file. `--print-pins` prints the digests for the
 // current workflow; it never writes them.
@@ -42,8 +45,19 @@ const SETUP_NODE =
 const DOWNLOAD_ARTIFACT =
   "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333";
 
-/** The one allowed node call: `"${node_bin}" -e '<script>'`. */
-const NODE_CALL = /"\$\{node_bin\}" -e '([^']*)'/g;
+/**
+ * The one allowed node call: `"${node_bin}" -e '<script>'`. Both spellings of
+ * the resolved path are matched; the script is the second capture group.
+ */
+const NODE_CALL = /"(\$\{node_bin\}|\$node_bin)" -e '([^']*)'/g;
+
+/** Text with every quote removed: shell quoting must not hide a word. */
+const unquoted = (text) => text.replace(/['"]/g, "");
+
+/** npmc subcommands the credential job may use; anything else is refused. */
+const NPMC_ALLOWED = ["install", "pack", "prefix", "stage"];
+/** npmc subcommands that reach the registry and therefore need both pins. */
+const NPMC_REGISTRY_VERBS = ["install", "pack", "stage"];
 
 /** sha256 of the pinned node script that reads a tarball with npm's own libraries. */
 export const NODE_SCRIPT_SHA256 =
@@ -245,6 +259,13 @@ export function credentialJobProblems(
     );
 
   // --- id-token and the credential live nowhere else ----------------------
+  // `permissions` has a scalar spelling (`read-all` / `write-all`) that grants
+  // every scope, id-token included. Refuse it wherever it appears: a scalar at
+  // the workflow level or on another job is the same grant.
+  if (document.permissions !== undefined && !isObject(document.permissions))
+    problems.push(
+      `workflow-level permissions is ${JSON.stringify(document.permissions)}, not a mapping; the scalar forms grant every scope, id-token included`,
+    );
   if (
     isObject(document.permissions) &&
     document.permissions["id-token"] !== undefined
@@ -252,9 +273,23 @@ export function credentialJobProblems(
     problems.push(
       "id-token is set at workflow level; it may sit only on the credential job",
     );
+  // Workflow-level `defaults` and `env` apply to the credential job's steps
+  // without changing a byte of the pinned job, so they are refused outright.
+  if (document.defaults !== undefined)
+    problems.push(
+      "the workflow sets workflow-level defaults; they change how the credential job's pinned run steps execute, unseen by the pin",
+    );
+  if (document.env !== undefined)
+    problems.push(
+      "the workflow sets workflow-level env; it reaches the credential job's steps without appearing in the pinned job",
+    );
   for (const [key, other] of Object.entries(jobs)) {
     if (key === CREDENTIAL_JOB_KEY) continue;
     const perms = other?.permissions;
+    if (perms !== undefined && !isObject(perms))
+      problems.push(
+        `job ${key} sets permissions as ${JSON.stringify(perms)}, not a mapping; the scalar forms grant every scope, id-token included`,
+      );
     if (isObject(perms) && perms["id-token"] !== undefined)
       problems.push(
         `job ${key} sets id-token; it may sit only on the credential job`,
@@ -279,16 +314,43 @@ export function credentialJobProblems(
     if (jobs[feeder] === undefined) continue;
     if (/\bcontainer\b/.test(Object.keys(jobs[feeder]).join(" ")))
       problems.push(`${feeder} runs in a container`);
-    if (
-      feeder === "preflight" &&
-      !(body.includes("environment-policy.mjs") && body.includes("--policies"))
-    )
-      problems.push(
-        "preflight does not run the exact-policy check (environment-policy.mjs --policies)",
+    if (feeder === "preflight") {
+      if (
+        !(body.includes("environment-policy.mjs") && body.includes("--policies"))
+      )
+        problems.push(
+          "preflight does not run the exact-policy check (environment-policy.mjs --policies)",
+        );
+      // The NAME is part of the check: a preflight that validates a different
+      // environment leaves the credential job's own environment unverified.
+      const read = [...body.matchAll(/environments\/([A-Za-z0-9_.-]+)/g)].map(
+        (match) => match[1],
       );
+      if (read.length < 2 || read.some((name) => name !== pins.environment))
+        problems.push(
+          `preflight reads the environments ${JSON.stringify(read)}, not exactly ${JSON.stringify(pins.environment)} twice (the credential job deploys to ${pins.environment})`,
+        );
+    }
     if (feeder === "plan" && !isObject(jobs.plan?.outputs))
       problems.push("plan declares no outputs");
   }
+
+  // The dispatch input decides dry run vs real stage. A default of true would
+  // run the token-bearing path on any plain dispatch, and the pinned `if:` and
+  // DRY expression would still look correct.
+  // `on` is a string under the CORE_SCHEMA used here; the `true` lookup keeps
+  // the check working if a caller ever parses with a YAML 1.1-style schema.
+  const triggers = document.on ?? document[true];
+  const publishInput = triggers?.workflow_dispatch?.inputs?.publish;
+  if (
+    !isObject(publishInput) ||
+    publishInput.type !== "boolean" ||
+    publishInput.default !== false ||
+    publishInput.required !== true
+  )
+    problems.push(
+      `the workflow_dispatch 'publish' input is ${JSON.stringify(publishInput)}, not a required boolean defaulting to false`,
+    );
 
   // --- the steps ----------------------------------------------------------
   const steps = Array.isArray(job.steps) ? job.steps : [];
@@ -375,39 +437,59 @@ export function credentialJobProblems(
     let body = guard === "" ? step.run : step.run.slice(guard.length);
     // The one node call the job may make reads a tarball with npm's own
     // pacote and tar; its script is pinned byte for byte, and any other
-    // mention of the resolved node binary is refused below.
+    // mention of the resolved node binary is refused below. Both the `${x}`
+    // and the bare `$x` spelling are matched, so quoting cannot hide a call.
     for (const match of body.matchAll(NODE_CALL)) {
-      if (sha256(match[1]) !== NODE_SCRIPT_SHA256)
+      if (sha256(match[2]) !== NODE_SCRIPT_SHA256)
         problems.push(
-          `${label} runs a node script that is not the pinned one (sha256 ${sha256(match[1])})`,
+          `${label} runs a node script that is not the pinned one (sha256 ${sha256(match[2])})`,
         );
     }
-    body = body.replace(NODE_CALL, "${node_bin} -e <pinned script>");
-    if (
-      /\$\{node_bin\}/.test(body.replace("${node_bin} -e <pinned script>", ""))
-    )
-      problems.push(`${label} uses the node binary outside the pinned call`);
-    for (const re of REFUSED_WORDS)
-      if (re.test(body)) problems.push(`${label} contains ${re.source}`);
-    for (const re of REPOSITORY_CODE)
-      if (re.test(body))
+    body = body.replace(NODE_CALL, "<pinned-eval>");
+    // Any remaining use of a resolved binary is outside the guarded calls.
+    for (const name of ["node_bin", "npm_bin"]) {
+      const used =
+        new RegExp(`"\\$\\{${name}\\}"`).test(body) ||
+        new RegExp(`"\\$${name}\\b`).test(body);
+      if (used)
         problems.push(
-          `${label} invokes repository or interpreter code (${re.source})`,
+          `${label} uses ${name} outside the guarded call; only the pinned node -e and npmc may run them`,
         );
-    for (const match of body.matchAll(
-      /(^|[;&|(!]|\b(?:then|do|else))[ \t]*npm\s/gm,
-    ))
-      problems.push(
-        `${label} calls bare npm at offset ${match.index}; only the guarded npmc may`,
-      );
-    for (const line of body.split("\n")) {
-      if (
-        /\bnpmc\s+(install|stage)\b/.test(line) &&
-        !REGISTRY_PINS.every((pin2) => line.includes(pin2))
-      )
+    }
+    // Quoting must not hide a refused word or an interpreter call: check the
+    // raw body and the same text with every quote removed.
+    const texts = body === unquoted(body) ? [body] : [body, unquoted(body)];
+    for (const text of texts) {
+      for (const re of REFUSED_WORDS)
+        if (re.test(text)) problems.push(`${label} contains ${re.source}`);
+      for (const re of REPOSITORY_CODE)
+        if (re.test(text))
+          problems.push(
+            `${label} invokes repository or interpreter code (${re.source})`,
+          );
+      for (const match of text.matchAll(
+        /(^|[;&|(!]|\b(?:then|do|else))[ \t]*npm\s/gm,
+      ))
         problems.push(
-          `${label} runs an npm line without both registry pins: ${line.trim()}`,
+          `${label} calls bare npm at offset ${match.index}; only the guarded npmc may`,
         );
+      for (const line of text.split("\n")) {
+        const verbs = [...line.matchAll(/\bnpmc\s+([a-z][a-z-]*)\b/g)].map(
+          (match) => match[1],
+        );
+        for (const verb of verbs)
+          if (!NPMC_ALLOWED.includes(verb))
+            problems.push(
+              `${label} runs 'npmc ${verb}', not in the closed allowlist ${JSON.stringify(NPMC_ALLOWED)}`,
+            );
+        if (
+          verbs.some((verb) => NPMC_REGISTRY_VERBS.includes(verb)) &&
+          !REGISTRY_PINS.every((pin2) => line.includes(pin2))
+        )
+          problems.push(
+            `${label} runs an npm line without both registry pins: ${line.trim()}`,
+          );
+      }
     }
   });
 
@@ -442,7 +524,7 @@ export function printPins(text) {
     guardSha256: sha256(guardOf(runs[0].run)),
     nodeScriptSha256: runs
       .flatMap((step) => [...step.run.matchAll(NODE_CALL)])
-      .map((match) => sha256(match[1])),
+      .map((match) => sha256(match[2])),
     runs: runs.map((s) => ({ name: s.name, runSha256: sha256(s.run) })),
   };
 }
