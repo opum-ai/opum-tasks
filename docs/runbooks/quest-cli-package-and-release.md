@@ -474,7 +474,13 @@ changes step 1, which is required either way.
 
    The workflow fetches the receipt from the qualification run for that exact
    commit rather than accepting one as input, and refuses to publish without
-   it. Both routes STAGE the release under `release-candidate` and leave
+   it. It also refuses a run that did not BUILD that commit (OTSK-620): the
+   qualifying run must have been triggered by `push` or `workflow_dispatch`,
+   come from this repository's head repository, and report the tag commit as
+   its head SHA. A `pull_request` run is refused by name even when its head
+   SHA is the tag commit, because it builds `refs/pull/N/merge` while
+   reporting the PR head, so its bundle is not a bundle of the tag commit.
+   Both routes STAGE the release under `release-candidate` and leave
    `latest` alone; see "Stage, qualify, promote" below for the step that moves
    it. Platform packages publish before the root, so the root never briefly
    advertises `optionalDependencies` that do not exist. Then clean-install from the registry and repeat the

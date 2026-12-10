@@ -52,6 +52,13 @@ jobs:
       # gated on the verdict -- so every clause below is a security check, and
       # any API error fails closed.
       #
+      # OTSK-620: the run-shape clauses are proved by
+      # scripts/qualification/prove-run.mjs, the same implementation release.yml
+      # uses to refuse a pull_request qualification run, so the proof lives in
+      # one place instead of two copies. This step keeps what is specific to
+      # verify: the tag dereference, and the publish-job lookup that the
+      # checkout below depends on.
+      #
       # Measured 2026-12-09 on quest-cli's tag-dispatched release runs
       # (v0.15.1, v0.13.0, v0.12.0): head_branch reads the TAG name, head_sha
       # the tagged commit, path is .github/workflows/release.yml.
@@ -66,27 +73,6 @@ jobs:
             echo "::error::could not read run ${RUN_ID} from the API; refusing (an unreadable run is not a verified run)"
             exit 2
           }
-          path=$(printf '%s' "$run" | jq -r '.path // ""')
-          [ "$path" = ".github/workflows/release.yml" ] || {
-            echo "::error::run ${RUN_ID} was created by '${path}', not .github/workflows/release.yml; refusing"
-            exit 2
-          }
-          event=$(printf '%s' "$run" | jq -r '.event // ""')
-          [ "$event" = "workflow_dispatch" ] || {
-            echo "::error::run ${RUN_ID} was triggered by '${event}', not workflow_dispatch; refusing"
-            exit 2
-          }
-          repo=$(printf '%s' "$run" | jq -r '.head_repository.full_name // ""')
-          [ "$repo" = "${GITHUB_REPOSITORY}" ] || {
-            echo "::error::run ${RUN_ID} came from head repository '${repo}', not ${GITHUB_REPOSITORY}; a fork run cannot be the staging run"
-            exit 2
-          }
-          branch=$(printf '%s' "$run" | jq -r '.head_branch // ""')
-          [ "$branch" = "${GITHUB_REF_NAME}" ] || {
-            echo "::error::run ${RUN_ID} was dispatched at '${branch}', not the release tag '${GITHUB_REF_NAME}'; refusing"
-            exit 2
-          }
-          sha=$(printf '%s' "$run" | jq -r '.head_sha // ""')
           ref=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${GITHUB_REF_NAME}") || {
             echo "::error::could not resolve refs/tags/${GITHUB_REF_NAME}; refusing"
             exit 2
@@ -98,10 +84,15 @@ jobs:
               exit 2
             }
           fi
-          [ "$sha" = "$tag_sha" ] || {
-            echo "::error::run ${RUN_ID} ran at ${sha}, but refs/tags/${GITHUB_REF_NAME} points at ${tag_sha}; refusing"
-            exit 2
-          }
+          printf '%s' "$run" > "$RUNNER_TEMP/staging-run.json"
+          node scripts/qualification/prove-run.mjs \
+            --runs-json "$RUNNER_TEMP/staging-run.json" \
+            --path .github/workflows/release.yml \
+            --event workflow_dispatch \
+            --head-repository "${GITHUB_REPOSITORY}" \
+            --head-sha "$tag_sha" \
+            --head-branch "${GITHUB_REF_NAME}" || exit 2
+          sha="$tag_sha"
           jobs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs") || {
             echo "::error::could not read the jobs of run ${RUN_ID}; refusing"
             exit 2

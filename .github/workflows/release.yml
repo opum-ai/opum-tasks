@@ -111,21 +111,60 @@ jobs:
       # The receipt is fetched from the qualification run for this exact
       # commit, not passed in. A receipt supplied by the person publishing is
       # not evidence.
-      - name: Find the qualification run for this commit
+      #
+      # OTSK-620: a successful run whose head_sha is this commit is not a run
+      # that BUILT this commit. prepublication-qualification.yml also runs on
+      # pull_request, and such a run builds refs/pull/N/merge while reporting
+      # the PR head as head_sha -- a dev-to-main promotion PR whose head is
+      # the tag commit is exactly that shape. The artifact digest binding
+      # proves the bytes belong to a run, not that the run built the tag
+      # commit. So every candidate is proved by the same script release-verify
+      # runs (scripts/qualification/prove-run.mjs): event push or
+      # workflow_dispatch, this repository as head repository, head_sha equal
+      # to GITHUB_SHA, and the qualification workflow's path. A pull_request
+      # run is refused by the event clause.
+      #
+      # Several runs can qualify on the ordinary path (the push to dev, the
+      # push to main at the same commit, a rerun). Every one of them has
+      # passed the same proof and built the same commit from the same
+      # workflow path here, so the newest by created_at is chosen, with the
+      # database id as the tiebreak, and the other qualifying ids are printed.
+      - name: Find the qualification run that built this commit
         id: qualification
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          run_id=$(gh run list \
+          ids=$(gh run list \
             --workflow prepublication-qualification.yml \
             --commit "${GITHUB_SHA}" \
             --status success \
-            --limit 20 \
+            --limit 50 \
             --json databaseId,conclusion \
-            --jq '[.[] | select(.conclusion=="success")][0].databaseId')
-          test -n "$run_id" || { echo "::error::no successful qualification run for ${GITHUB_SHA}; refusing"; exit 1; }
-          echo "Receipt comes from qualification run ${run_id}"
+            --jq '[.[] | select(.conclusion=="success") | .databaseId] | .[]') || {
+            echo "::error::could not list qualification runs for ${GITHUB_SHA}; refusing"
+            exit 2
+          }
+          runs="[]"
+          while IFS= read -r id; do
+            [ -n "$id" ] || continue
+            run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}") || {
+              echo "::error::could not read qualification run ${id} from the API; refusing (an unreadable run is not a proven run)"
+              exit 2
+            }
+            runs=$(printf '%s' "$runs" | jq --argjson run "$run" '. + [$run]')
+          done <<< "$ids"
+          printf '%s' "$runs" > "$RUNNER_TEMP/qualification-runs.json"
+          proof=$(node scripts/qualification/prove-run.mjs \
+            --runs-json "$RUNNER_TEMP/qualification-runs.json" \
+            --path .github/workflows/prepublication-qualification.yml \
+            --event push \
+            --event workflow_dispatch \
+            --head-repository "${GITHUB_REPOSITORY}" \
+            --head-sha "${GITHUB_SHA}") || exit 1
+          printf '%s\n' "$proof"
+          run_id=$(printf '%s\n' "$proof" | sed -n 's/^run_id=//p')
+          test -n "$run_id" || { echo "::error::the run proof printed no run id; refusing"; exit 2; }
           echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
 
       # OTSK-619: record WHICH artifacts the gate verified, by id and digest.
