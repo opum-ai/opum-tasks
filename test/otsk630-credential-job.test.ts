@@ -10,7 +10,9 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -809,6 +811,8 @@ const USERCONFIG = [
  * Each runtime gets a COPY of this tree; nothing is symlinked.
  */
 let npmTree: string | null = null;
+/** The isolated cache for the one host `npm pack`; never the developer's ~/.npm. */
+let npmPackCache: string | null = null;
 
 function filesUnder(dir: string): string[] {
   const found: string[] = [];
@@ -823,6 +827,9 @@ function filesUnder(dir: string): string[] {
 function npmTwelveTree(): string {
   if (npmTree !== null) return npmTree;
   const root = mkdtempSync(join(tmpdir(), "otsk630-npm-"));
+  // Fleet finding 9: a host npm with the default cache writes ~/.npm/_logs and
+  // _cacache on every run, so this spawn gets a cache of its own.
+  npmPackCache = mkdtempSync(join(tmpdir(), "otsk630-npm-cache-"));
   const packed = spawnSync(
     "npm",
     [
@@ -833,7 +840,14 @@ function npmTwelveTree(): string {
       "--registry=https://registry.npmjs.org/",
       "--@opum-ai:registry=https://registry.npmjs.org/",
     ],
-    { encoding: "utf8" },
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        npm_config_cache: npmPackCache,
+        npm_config_update_notifier: "false",
+      },
+    },
   );
   if (packed.status !== 0)
     throw new Error(
@@ -864,6 +878,8 @@ function npmTwelveTree(): string {
 afterAll(() => {
   if (npmTree !== null)
     rmSync(dirname(npmTree), { recursive: true, force: true });
+  if (npmPackCache !== null)
+    rmSync(npmPackCache, { recursive: true, force: true });
 });
 
 /** A stand-in for the runner: a toolcache, stub npm/node, setup-node's file. */
@@ -2142,6 +2158,7 @@ test("OTSK-630: the tree proof passes on a REAL global install and refuses each 
           HOME: home,
           NPM_CONFIG_USERCONFIG: userconfig,
           NPM_CONFIG_CACHE: cache,
+          npm_config_update_notifier: "false",
         },
         cwd: prefix,
         timeout: 120_000,
@@ -2341,6 +2358,103 @@ test("OTSK-630 red: the members must equal the producer's expected list, which s
     const absent = run(rt, stageStep(rt), stageEnv(fixture.plan));
     expect(absent.status).toBe(1);
     expect(npmLogOf(rt)).not.toContain("ARGV stage publish");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+});
+
+test("OTSK-630 red: a toolcache bin that is a symlink cannot move the npm root off the proven tree", async () => {
+  // Fleet finding 7: the root the inline node -e requires pacote and tar from
+  // must be the SAME canonical (readlink -f) npmroot the proof verified, never
+  // a second, lexical `$bin/../lib/node_modules/npm`, because node's path
+  // normalisation resolves `..` lexically. A toolcache whose `bin` is a
+  // symlink to a directory elsewhere is the shape where the two differ: the
+  // real npm tree sits beside the RESOLVED bin, while `${bin}/..` lexically
+  // names a different directory, which this fixture fills with a decoy.
+  const rt = runtime();
+  try {
+    const tc = join(rt.dir, "tc", "node", "24.24.0", "x64");
+    const real = join(rt.dir, "real-toolchain");
+    mkdirSync(real, { recursive: true });
+    // The binary and its npm tree live beside the RESOLVED bin, not beside the
+    // lexical one.
+    renameSync(join(tc, "bin"), join(real, "bin"));
+    renameSync(join(tc, "lib"), join(real, "lib"));
+    symlinkSync(join(real, "bin"), join(tc, "bin"));
+    // `${tc}/lib` now exists only as a decoy. Loading pacote from it throws,
+    // so a step that recomputes the root lexically fails IN the decoy.
+    const decoyPacote = join(
+      tc,
+      "lib",
+      "node_modules",
+      "npm",
+      "node_modules",
+      "pacote",
+    );
+    mkdirSync(decoyPacote, { recursive: true });
+    writeFileSync(
+      join(decoyPacote, "package.json"),
+      JSON.stringify({ name: "pacote", version: "0.0.0", main: "index.js" }),
+      { flag: "wx" },
+    );
+    const decoyIndex = join(decoyPacote, "index.js");
+    const decoyMarker = join(decoyPacote, "decoy-loaded.marker");
+    // Loading this module IS the failure. Leave a marker file (a READ-side
+    // sentinel: mtime only catches a write), write "decoy-loaded" as the last
+    // stderr line (the step's refusal quotes only `tail -1`), then exit
+    // nonzero like a hostile module would.
+    writeFileSync(
+      decoyIndex,
+      `require("node:fs").writeFileSync(${JSON.stringify(decoyMarker)}, "loaded");\n` +
+        'process.stderr.write("decoy-loaded\\n");\nprocess.exit(1);\n',
+      { flag: "wx" },
+    );
+    const decoyBefore = statSync(decoyIndex).mtimeMs;
+
+    const fixture = await stageFixture(rt);
+    // Green: readlink -f canonicalises `${bin}/..` physically, so the proof
+    // and the pinned node -e both use the tree beside the resolved bin, and
+    // the decoy is never read.
+    const green = run(rt, stageStep(rt), stageEnv(fixture.plan));
+    expect(green.status, green.out).toBe(0);
+    expect(green.out).not.toContain("decoy-loaded");
+    expect(existsSync(decoyMarker), "the decoy must not be read").toBe(false);
+    expect(statSync(decoyIndex).mtimeMs, "the decoy must not be touched").toBe(
+      decoyBefore,
+    );
+
+    // Discrimination: the pre-fix argument was the lexical root. Node joins
+    // `..` lexically, so it requires the decoy and the step dies in it. The
+    // reverted text differs from the real step in exactly that argument.
+    const lexical = stageStep(rt).replace(
+      '"${npmroot}" "${abs_file}"',
+      '"${npm_bin%/bin/npm}/lib/node_modules/npm" "${abs_file}"',
+    );
+    expect(lexical).not.toBe(stageStep(rt));
+    const reverted = run(rt, lexical, stageEnv(fixture.plan));
+    expect(reverted.status).toBe(1);
+    expect(reverted.out).toContain("decoy-loaded");
+    expect(existsSync(decoyMarker), "the reverted root loads the decoy").toBe(
+      true,
+    );
+    // The refusal happens before any npm call: the green run above staged
+    // once, and the reverted run adds no second staging.
+    expect((npmLogOf(rt).match(/ARGV stage publish/g) ?? []).length).toBe(1);
+
+    // The DERIVATION is load-bearing too. The pre-fix expression stripped
+    // `/bin/npm` before readlink -f, so it never resolved through the bin
+    // symlink and named the lexical decoy; the proof then refused a tree that
+    // was never the installed one.
+    const oldDerivation = stageStep(rt).replace(
+      '$(/usr/bin/dirname "${npm_bin}")/../lib/node_modules/npm',
+      "${npm_bin%/bin/npm}/lib/node_modules/npm",
+    );
+    expect(oldDerivation).not.toBe(stageStep(rt));
+    const stripped = run(rt, oldDerivation, stageEnv(fixture.plan));
+    expect(stripped.status).toBe(1);
+    expect(stripped.out).toContain(
+      "differs from the verified npm 12.2.3 tarball",
+    );
   } finally {
     rmSync(rt.dir, { recursive: true, force: true });
   }

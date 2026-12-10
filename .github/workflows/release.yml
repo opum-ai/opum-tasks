@@ -495,7 +495,10 @@ jobs:
           [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
           npm_bin=$(command -v npm) || refuse "npm is not on PATH"
           case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
-          npmroot=$(/usr/bin/readlink -f "${npm_bin%/bin/npm}/lib/node_modules/npm") || refuse "could not resolve the installed npm tree beside ${npm_bin}"
+          # Canonicalise the bin DIRECTORY before applying `..`: a toolcache
+          # whose bin is a symlink has a lexical `..` that is not the physical
+          # one, and node's path normalisation would take the lexical route.
+          npmroot=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/../lib/node_modules/npm") || refuse "could not resolve the installed npm tree beside ${npm_bin}"
           # The installed npm tree is re-proved against the integrity-verified
           # tarball (fleet findings 3 and 5) before any npm call, in every step.
           # The pin step creates the proof and calls this; every later step's body
@@ -624,7 +627,10 @@ jobs:
           [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
           npm_bin=$(command -v npm) || refuse "npm is not on PATH"
           case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
-          npmroot=$(/usr/bin/readlink -f "${npm_bin%/bin/npm}/lib/node_modules/npm") || refuse "could not resolve the installed npm tree beside ${npm_bin}"
+          # Canonicalise the bin DIRECTORY before applying `..`: a toolcache
+          # whose bin is a symlink has a lexical `..` that is not the physical
+          # one, and node's path normalisation would take the lexical route.
+          npmroot=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/../lib/node_modules/npm") || refuse "could not resolve the installed npm tree beside ${npm_bin}"
           # The installed npm tree is re-proved against the integrity-verified
           # tarball (fleet findings 3 and 5) before any npm call, in every step.
           # The pin step creates the proof and calls this; every later step's body
@@ -734,7 +740,10 @@ jobs:
           [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
           npm_bin=$(command -v npm) || refuse "npm is not on PATH"
           case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
-          npmroot=$(/usr/bin/readlink -f "${npm_bin%/bin/npm}/lib/node_modules/npm") || refuse "could not resolve the installed npm tree beside ${npm_bin}"
+          # Canonicalise the bin DIRECTORY before applying `..`: a toolcache
+          # whose bin is a symlink has a lexical `..` that is not the physical
+          # one, and node's path normalisation would take the lexical route.
+          npmroot=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/../lib/node_modules/npm") || refuse "could not resolve the installed npm tree beside ${npm_bin}"
           # The installed npm tree is re-proved against the integrity-verified
           # tarball (fleet findings 3 and 5) before any npm call, in every step.
           # The pin step creates the proof and calls this; every later step's body
@@ -852,7 +861,10 @@ jobs:
           [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
           npm_bin=$(command -v npm) || refuse "npm is not on PATH"
           case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
-          npmroot=$(/usr/bin/readlink -f "${npm_bin%/bin/npm}/lib/node_modules/npm") || refuse "could not resolve the installed npm tree beside ${npm_bin}"
+          # Canonicalise the bin DIRECTORY before applying `..`: a toolcache
+          # whose bin is a symlink has a lexical `..` that is not the physical
+          # one, and node's path normalisation would take the lexical route.
+          npmroot=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/../lib/node_modules/npm") || refuse "could not resolve the installed npm tree beside ${npm_bin}"
           # The installed npm tree is re-proved against the integrity-verified
           # tarball (fleet findings 3 and 5) before any npm call, in every step.
           # The pin step creates the proof and calls this; every later step's body

@@ -1,5 +1,6 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { execFile as execFileCallback } from "node:child_process";
+import { mkdtempSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -21,6 +22,24 @@ import { REGISTRY_PINS } from "../scripts/qualification/registry-visibility.mjs"
 const execFile = promisify(execFileCallback);
 const repo = join(import.meta.dir, "..");
 const PUBLIC = "https://registry.npmjs.org/";
+
+/**
+ * Fleet finding 9: `npm config get` below is a host npm run, and its default
+ * cache is ~/.npm. Give it one under tmpdir and restore the environment.
+ */
+const npmCache = mkdtempSync(join(tmpdir(), "qcli400-npm-cache-"));
+const priorNpmCache = process.env.npm_config_cache;
+const priorNotifier = process.env.npm_config_update_notifier;
+process.env.npm_config_cache = npmCache;
+process.env.npm_config_update_notifier = "false";
+afterAll(async () => {
+  if (priorNpmCache === undefined) delete process.env.npm_config_cache;
+  else process.env.npm_config_cache = priorNpmCache;
+  if (priorNotifier === undefined)
+    delete process.env.npm_config_update_notifier;
+  else process.env.npm_config_update_notifier = priorNotifier;
+  await rm(npmCache, { recursive: true, force: true });
+});
 
 test("the pins name the public registry for both the default and the @opum-ai scope", () => {
   expect([...REGISTRY_PINS]).toEqual([
@@ -46,6 +65,11 @@ test("a project .npmrc pointing @opum-ai elsewhere is overridden by both pins, a
           ["config", "get", "@opum-ai:registry", ...flags],
           {
             cwd: dir,
+            env: {
+              ...process.env,
+              npm_config_cache: npmCache,
+              npm_config_update_notifier: "false",
+            },
           },
         )
       ).stdout.trim();

@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import {
   access,
   mkdir,
@@ -42,8 +43,27 @@ async function exists(path: string) {
   }
 }
 
+/**
+ * Fleet finding 9: the real `npm pack` and `npm install` below would write
+ * ~/.npm/_logs and _cacache under npm's default cache. One cache per test
+ * process, under tmpdir, keeps every child npm off the developer's home.
+ */
+const npmCache = mkdtempSync(join(tmpdir(), "qcli535-npm-cache-"));
+afterAll(async () => {
+  await rm(npmCache, { recursive: true, force: true });
+});
+
 async function spawn(cmd: string[], cwd?: string) {
-  const child = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe" });
+  const child = Bun.spawn(cmd, {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+    env: {
+      ...process.env,
+      npm_config_cache: npmCache,
+      npm_config_update_notifier: "false",
+    },
+  });
   const [stdout, stderr, exitCode] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),

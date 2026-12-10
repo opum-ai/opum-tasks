@@ -1,10 +1,31 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdtempSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 
 const execFile = promisify(execFileCallback);
+
+/**
+ * Fleet finding 9: buildCandidateBundle runs a real host `npm pack`, which
+ * inherits the environment and would write ~/.npm/_logs and _cacache under
+ * npm's default cache. Point every child npm at a cache under tmpdir, and put
+ * the environment back afterwards so a later test file inherits what we did.
+ */
+const npmCache = mkdtempSync(join(tmpdir(), "candidate-bundle-npm-cache-"));
+const priorNpmCache = process.env.npm_config_cache;
+const priorNotifier = process.env.npm_config_update_notifier;
+process.env.npm_config_cache = npmCache;
+process.env.npm_config_update_notifier = "false";
+afterAll(async () => {
+  if (priorNpmCache === undefined) delete process.env.npm_config_cache;
+  else process.env.npm_config_cache = priorNpmCache;
+  if (priorNotifier === undefined)
+    delete process.env.npm_config_update_notifier;
+  else process.env.npm_config_update_notifier = priorNotifier;
+  await rm(npmCache, { recursive: true, force: true });
+});
 
 async function run(
   command: string,
