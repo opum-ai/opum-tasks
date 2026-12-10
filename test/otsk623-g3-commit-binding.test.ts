@@ -1111,8 +1111,9 @@ test("the G3 step binds to the proven SHA, never github.sha or HEAD", async () =
   expect(verify).toContain("opum-doc#2321");
   expect(verify).toContain("opum-doc#2331");
   expect(verify).toContain("ODOC-664");
-  // The remaining --post call belongs to PR B2, not this change.
-  expect(verify).toContain("release-provenance.mjs --post");
+  // OTSK-623 AC1 (PR B2): the --post call and the token it alone read are gone.
+  expect(verify).not.toContain("release-provenance.mjs --post");
+  expect(verify).not.toContain("E2E_RECEIPT_READ_TOKEN");
 });
 
 test("the AC 3 tag-peel refusals are still present", async () => {

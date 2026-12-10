@@ -12,8 +12,9 @@
 //   2. verdict is QUALIFIED, or a four-field override (printed verbatim)
 //   3. pair.quest.version AND pair.lore.version are the version being
 //      promoted -- Article 3.1 gives both the one number -- and
-//      pair.quest.commit is what the v<version> tag peels to, and npm's
-//      gitHead too when npm recorded one (QCLI-393)
+//      pair.quest.commit is what the v<version> tag peels to. npm's gitHead
+//      is not read: it records none for a tarball publish, and G3 binds the
+//      commit on the release route (OTSK-623 AC1)
 //   4. pair.quest.tarballs names exactly the seven archives, and each
 //      distIntegrity is what npm serves for that package right now
 //   5. (QCLI-399, TASK-126) pair.quest.launcherVersion is <version>-rc.<N>,
@@ -63,7 +64,7 @@ const isObject = (value) =>
 /**
  * Pure verdict over a pair receipt and what the registry serves now.
  * `observed.integrities` is keyed by tarball name; `observed.commit` is what
- * the v<version> tag peels to, and `observed.gitHead` npm's gitHead or null.
+ * the v<version> tag peels to.
  */
 export function evaluatePairReceipt(doc, { version, observed }) {
   if (!isObject(doc))
@@ -91,8 +92,9 @@ export function evaluatePairReceipt(doc, { version, observed }) {
       `pair.lore.version is ${JSON.stringify(lore.version)}; Article 3 pairs quest ${version} with lore ${version}`,
     );
   // Condition 3 (opum-agent ruling on QCLI-393): the receipt's commit must be
-  // what the v<version> tag peels to -- an unreadable tag refuses -- and, if
-  // npm recorded a gitHead, that too. Either disagreement refuses.
+  // what the v<version> tag peels to -- an unreadable tag refuses. npm's
+  // gitHead is not consulted: a tarball publish records none, and the release
+  // route binds the commit through G3 (OTSK-623 AC1).
   if (!observed.commit || quest.commit !== observed.commit)
     problems.push(
       `pair.quest.commit is ${JSON.stringify(quest.commit)}, ${observed.commitSource ?? `v${version}`} resolves to ${JSON.stringify(observed.commit ?? null)}${observed.commitError ? ` (${observed.commitError})` : ""}`,
@@ -102,11 +104,6 @@ export function evaluatePairReceipt(doc, { version, observed }) {
   if (!launcherVersion)
     problems.push(
       `pair.quest.launcherVersion is ${JSON.stringify(quest.launcherVersion)}, not ${version}-rc.<N>`,
-    );
-  // observed.gitHead is read from the staged launcher, the only one on npm.
-  if (observed.gitHead && quest.commit !== observed.gitHead)
-    problems.push(
-      `pair.quest.commit is ${JSON.stringify(quest.commit)}, npm records gitHead ${JSON.stringify(observed.gitHead)} for ${LAUNCHER}@${launcherVersion ?? quest.launcherVersion}`,
     );
   if (doc.installedFrom?.quest?.source !== "registry")
     problems.push(
@@ -158,10 +155,11 @@ export function evaluatePairReceipt(doc, { version, observed }) {
  * One version's registry metadata as an object, or null (QCLI-393). Read
  * WHOLE, as lore-cli's reader does, rather than by naming fields: npm 12
  * changes the answer's shape with how many named fields exist. 0.11.0 was
- * published from tarballs, which records no gitHead, so a two-field read came
- * back as a bare `["sha512-..."]` and parsed as "npm serves nothing" for all
- * seven -- a uniform null from the reader, not the registry. A whole-version
- * view is one object, wrapped in a one-element array by npm 12.
+ * published from tarballs, whose registry record carries no gitHead, so a
+ * two-field read came back as a bare `["sha512-..."]` and parsed as "npm
+ * serves nothing" for all seven -- a uniform null from the reader, not the
+ * registry. A whole-version view is one object, wrapped in a one-element
+ * array by npm 12.
  */
 export async function viewVersion(
   name,
@@ -286,7 +284,6 @@ export async function observeRegistry(
   } = {},
 ) {
   const integrities = {};
-  let gitHead = null;
   for (const name of packages) {
     // OTSK-594: the alias stages with the launcher, at the launcher's rc.
     const atVersion =
@@ -299,14 +296,6 @@ export async function observeRegistry(
       const integrity = isObject(view?.dist) ? view.dist.integrity : undefined;
       if (typeof integrity === "string")
         integrities[tarballName(name, atVersion)] = integrity;
-      // By presence, not value: a tarball publish records no gitHead at all.
-      if (
-        name === LAUNCHER &&
-        view &&
-        Object.hasOwn(view, "gitHead") &&
-        typeof view.gitHead === "string"
-      )
-        gitHead = view.gitHead;
     } catch {
       // Left absent on purpose: see above.
     }
@@ -314,7 +303,6 @@ export async function observeRegistry(
   const peeled = await resolveCommit(version);
   return {
     integrities,
-    gitHead,
     commit: peeled.commit,
     commitSource: `${OWN_REPOSITORY} tag v${version}`,
     ...(peeled.error ? { commitError: peeled.error } : {}),

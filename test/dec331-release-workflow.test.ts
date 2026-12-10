@@ -92,36 +92,34 @@ test("the verify job is credential-free and stage-alias is the ONLY job with a c
   expect(aliasBlock).not.toMatch(/^\s{4}if:/m);
 });
 
-test("the E2E receipt token is read only by the credential-free verify job", async () => {
+test("the E2E receipt token is not read by release-verify at all (OTSK-623 AC1)", async () => {
   const { verify } = await workflows();
   const verifyBlock = verify.slice(
     verify.indexOf("  verify:"),
     verify.indexOf("  stage-alias:"),
   );
   const aliasBlock = verify.slice(verify.indexOf("  stage-alias:"));
-  // Read by the credential-free verify job only.
-  expect(verifyBlock).toContain("secrets.E2E_RECEIPT_READ_TOKEN");
+  // The --post reader and its token left release-verify; release.yml's gate
+  // job keeps the token for its receipt step.
+  expect(verifyBlock).not.toContain("E2E_RECEIPT_READ_TOKEN");
   expect(aliasBlock).not.toContain("E2E_RECEIPT_READ_TOKEN");
 });
 
-// AC6: the second receipt-token read carried the same misleading fallback.
-test("OTSK-615 AC6: the verify job names the receipt token with no fallback and refuses a missing one first", async () => {
+test("OTSK-623 AC1: the verify job has no --post read; the G3 binding stands in its place", async () => {
   const { verify } = await workflows();
   const verifyBlock = verify.slice(
     verify.indexOf("  verify:"),
     verify.indexOf("  stage-alias:"),
   );
-  expect(verifyBlock).not.toContain("secrets.E2E_RECEIPT_READ_TOKEN ||");
-  expect(verifyBlock).toContain(
-    "GH_TOKEN: ${{ secrets.E2E_RECEIPT_READ_TOKEN }}",
-  );
-  const refusalAt = verifyBlock.indexOf("E2E_RECEIPT_READ_TOKEN is not set");
-  const readAt = verifyBlock.indexOf("release-provenance.mjs --post");
-  expect(refusalAt).toBeGreaterThan(-1);
-  expect(readAt).toBeGreaterThan(-1);
-  expect(refusalAt).toBeLessThan(readAt);
-  // This job holds no environment, so (a3)(4) makes it a repository secret.
-  expect(verifyBlock).toContain("stored as a REPOSITORY secret");
+  // AC1: --post is gone from the credential-free verify job, and with it the
+  // receipt token it alone read.
+  expect(verifyBlock).not.toContain("release-provenance.mjs --post");
+  expect(verifyBlock).not.toContain("E2E_RECEIPT_READ_TOKEN");
+  // The G3 attestation read is present at this commit and binds the PROVEN SHA.
+  expect(verifyBlock.indexOf("require-attestations.mjs")).toBeGreaterThan(-1);
+  expect(verifyBlock).toContain('--source-repo "${GITHUB_REPOSITORY}"');
+  expect(verifyBlock).toContain('--source-commit "${PROVEN_SHA}"');
+  expect(verifyBlock).toContain("PROVEN_SHA: ${{ steps.staging.outputs.sha }}");
 });
 
 test("the staging run uploads its tarballs with at least 30 days retention", async () => {
@@ -763,22 +761,20 @@ test("OTSK-615 AC4: the preflight accepts and names a configured policy", () => 
 // opum-doc's #42 approval follow-up (b): after (a4)(ii) the receipt token is a
 // REPOSITORY secret, so no refusal or comment may still call it an environment
 // secret. Swept over every release workflow the branch carries.
-test("OTSK-619 (b): every release workflow names E2E_RECEIPT_READ_TOKEN as a REPOSITORY secret", async () => {
+test("OTSK-619 (b): release.yml keeps the token as a REPOSITORY secret; release-verify no longer reads it", async () => {
   const { release, verify } = await workflows();
-  for (const [name, text] of [
-    ["release.yml", release],
-    ["release-verify.yml", verify],
-  ] as const) {
-    expect(text, `${name}: token read moved off the receipt step`).toContain(
-      "secrets.E2E_RECEIPT_READ_TOKEN",
-    );
-    expect(text, `${name}: stale environment-secret wording`).not.toMatch(
-      /ENVIRONMENT secret|environment secret/i,
-    );
-    expect(text, `${name}: absent REPOSITORY wording`).toContain(
-      "REPOSITORY secret",
-    );
-  }
+  expect(
+    release,
+    "release.yml: token read moved off the receipt step",
+  ).toContain("secrets.E2E_RECEIPT_READ_TOKEN");
+  expect(release, "release.yml: stale environment-secret wording").not.toMatch(
+    /ENVIRONMENT secret|environment secret/i,
+  );
+  expect(release, "release.yml: absent REPOSITORY wording").toContain(
+    "REPOSITORY secret",
+  );
+  // OTSK-623 AC1: the release-verify --post reader is gone, so its token is too.
+  expect(verify).not.toContain("E2E_RECEIPT_READ_TOKEN");
 });
 
 // AC5: the receipt token is named directly and refused by name before the read.
