@@ -441,8 +441,17 @@ jobs:
   # secret-free job: the bundle by artifact id (bound to the gate's zip
   # digest), and the per-tarball sha256/sha512 from `plan`, which it checks
   # against both the bytes it downloaded and the producer's own sha256.txt.
-  # scripts/qualification/credential-job-guard.mjs scans this job's
-  # structure; test/otsk630-credential-job.test.ts runs it in CI.
+  #
+  # TRUST ANCHOR (DEC-331 (a7) condition 1, opum-doc ruling A): the toolchain
+  # trusted here is GitHub's hosted runner image plus the SHA-pinned
+  # actions/setup-node that places node 24.24.0. The node sha256 check is an
+  # IDENTITY AND DRIFT check against that anchor, not a defence against a
+  # hostile runner: a runner that lies about its toolcache defeats it. The npm
+  # tree is separate and is proved against the integrity-verified npm 12.2.3
+  # tarball after install, then re-proved before every later npm call.
+  #
+  # scripts/qualification/credential-job-guard.mjs scans this job's structure;
+  # test/otsk630-credential-job.test.ts runs it in CI.
   publish:
     name: publish (npm stage, DEC-331 -- credential job, no repository code)
     needs: [gate, preflight, plan]
@@ -475,12 +484,25 @@ jobs:
                 refuse "the environment carries ${name}" ;;
             esac
           done
-          npm_bin=$(command -v npm) || refuse "npm is not on PATH"
+          # DEC-331 (a7) condition (1): the node binary is identity-checked
+          # FIRST, before anything executes node or npm. The trust anchor is
+          # GitHub's hosted runner image plus the SHA-pinned actions/setup-node;
+          # this sha256 is an identity and drift check against that anchor, not a
+          # defence against a hostile runner.
           node_bin=$(command -v node) || refuse "node is not on PATH"
-          case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
           case "$node_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/node) ;; *) refuse "node resolves to ${node_bin}, outside the toolcache" ;; esac
           node_sha=$(sha256sum "${node_bin}" | cut -d' ' -f1)
           [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
+          npm_bin=$(command -v npm) || refuse "npm is not on PATH"
+          case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
+          # The installed npm tree is proved against the integrity-verified
+          # tarball (fleet finding 3). The pin step writes the marker after it
+          # proves; every later step re-proves before any npm call.
+          proof="${RUNNER_TEMP}/npm-proof"
+          if [ -e "${proof}/ready" ]; then
+            [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof's tarball is missing"
+            diff -r "${proof}/package" "${npm_bin%/bin/npm}/lib/node_modules/npm" >/dev/null 2>&1 || refuse "the installed npm tree is not the verified npm 12.2.3 tarball's contents"
+          fi
           test ! -e .npmrc || refuse "a .npmrc exists in the working directory"
           test ! -e "${HOME}/.npmrc" || refuse "a .npmrc exists in HOME"
           test ! -e "${npm_bin%/bin/npm}/etc/npmrc" || refuse "a global npmrc exists beside the pinned npm"
@@ -506,6 +528,16 @@ jobs:
           npm_integrity="sha512-$(openssl dgst -sha512 -binary "${npm_tgz}" | openssl base64 -A)"
           [ "${npm_integrity}" = "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ] || refuse "the npm 12.2.3 tarball has integrity ${npm_integrity}, not the pinned dist.integrity"
           npmc install --global "${npm_tgz}" --ignore-scripts --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
+          # DEC-331 (a7) condition (1), fleet finding 3: prove the INSTALLED tree
+          # is the integrity-verified tarball's contents, then leave the tarball
+          # and the proof where every later step re-checks them.
+          proof="${RUNNER_TEMP}/npm-proof"
+          rm -rf "${proof}"
+          mkdir -p "${proof}"
+          cp "${npm_tgz}" "${proof}/npm-12.2.3.tgz"
+          /usr/bin/tar -xzf "${proof}/npm-12.2.3.tgz" -C "${proof}"
+          diff -r "${proof}/package" "${npm_bin%/bin/npm}/lib/node_modules/npm" || refuse "the installed npm tree is not the verified npm 12.2.3 tarball's contents"
+          printf 'verified\n' > "${proof}/ready"
           echo "pinned npm $(npmc --version)"
           if ! npmc stage publish --help --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
             refuse "the pinned npm lacks the stage command; DEC-331 pins 12.2.3 and proves it by PRESENCE, never by comparing versions"
@@ -538,12 +570,25 @@ jobs:
                 refuse "the environment carries ${name}" ;;
             esac
           done
-          npm_bin=$(command -v npm) || refuse "npm is not on PATH"
+          # DEC-331 (a7) condition (1): the node binary is identity-checked
+          # FIRST, before anything executes node or npm. The trust anchor is
+          # GitHub's hosted runner image plus the SHA-pinned actions/setup-node;
+          # this sha256 is an identity and drift check against that anchor, not a
+          # defence against a hostile runner.
           node_bin=$(command -v node) || refuse "node is not on PATH"
-          case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
           case "$node_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/node) ;; *) refuse "node resolves to ${node_bin}, outside the toolcache" ;; esac
           node_sha=$(sha256sum "${node_bin}" | cut -d' ' -f1)
           [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
+          npm_bin=$(command -v npm) || refuse "npm is not on PATH"
+          case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
+          # The installed npm tree is proved against the integrity-verified
+          # tarball (fleet finding 3). The pin step writes the marker after it
+          # proves; every later step re-proves before any npm call.
+          proof="${RUNNER_TEMP}/npm-proof"
+          if [ -e "${proof}/ready" ]; then
+            [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof's tarball is missing"
+            diff -r "${proof}/package" "${npm_bin%/bin/npm}/lib/node_modules/npm" >/dev/null 2>&1 || refuse "the installed npm tree is not the verified npm 12.2.3 tarball's contents"
+          fi
           test ! -e .npmrc || refuse "a .npmrc exists in the working directory"
           test ! -e "${HOME}/.npmrc" || refuse "a .npmrc exists in HOME"
           test ! -e "${npm_bin%/bin/npm}/etc/npmrc" || refuse "a global npmrc exists beside the pinned npm"
@@ -590,12 +635,25 @@ jobs:
                 refuse "the environment carries ${name}" ;;
             esac
           done
-          npm_bin=$(command -v npm) || refuse "npm is not on PATH"
+          # DEC-331 (a7) condition (1): the node binary is identity-checked
+          # FIRST, before anything executes node or npm. The trust anchor is
+          # GitHub's hosted runner image plus the SHA-pinned actions/setup-node;
+          # this sha256 is an identity and drift check against that anchor, not a
+          # defence against a hostile runner.
           node_bin=$(command -v node) || refuse "node is not on PATH"
-          case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
           case "$node_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/node) ;; *) refuse "node resolves to ${node_bin}, outside the toolcache" ;; esac
           node_sha=$(sha256sum "${node_bin}" | cut -d' ' -f1)
           [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
+          npm_bin=$(command -v npm) || refuse "npm is not on PATH"
+          case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
+          # The installed npm tree is proved against the integrity-verified
+          # tarball (fleet finding 3). The pin step writes the marker after it
+          # proves; every later step re-proves before any npm call.
+          proof="${RUNNER_TEMP}/npm-proof"
+          if [ -e "${proof}/ready" ]; then
+            [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof's tarball is missing"
+            diff -r "${proof}/package" "${npm_bin%/bin/npm}/lib/node_modules/npm" >/dev/null 2>&1 || refuse "the installed npm tree is not the verified npm 12.2.3 tarball's contents"
+          fi
           test ! -e .npmrc || refuse "a .npmrc exists in the working directory"
           test ! -e "${HOME}/.npmrc" || refuse "a .npmrc exists in HOME"
           test ! -e "${npm_bin%/bin/npm}/etc/npmrc" || refuse "a global npmrc exists beside the pinned npm"
@@ -650,12 +708,25 @@ jobs:
                 refuse "the environment carries ${name}" ;;
             esac
           done
-          npm_bin=$(command -v npm) || refuse "npm is not on PATH"
+          # DEC-331 (a7) condition (1): the node binary is identity-checked
+          # FIRST, before anything executes node or npm. The trust anchor is
+          # GitHub's hosted runner image plus the SHA-pinned actions/setup-node;
+          # this sha256 is an identity and drift check against that anchor, not a
+          # defence against a hostile runner.
           node_bin=$(command -v node) || refuse "node is not on PATH"
-          case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
           case "$node_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/node) ;; *) refuse "node resolves to ${node_bin}, outside the toolcache" ;; esac
           node_sha=$(sha256sum "${node_bin}" | cut -d' ' -f1)
           [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
+          npm_bin=$(command -v npm) || refuse "npm is not on PATH"
+          case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
+          # The installed npm tree is proved against the integrity-verified
+          # tarball (fleet finding 3). The pin step writes the marker after it
+          # proves; every later step re-proves before any npm call.
+          proof="${RUNNER_TEMP}/npm-proof"
+          if [ -e "${proof}/ready" ]; then
+            [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof's tarball is missing"
+            diff -r "${proof}/package" "${npm_bin%/bin/npm}/lib/node_modules/npm" >/dev/null 2>&1 || refuse "the installed npm tree is not the verified npm 12.2.3 tarball's contents"
+          fi
           test ! -e .npmrc || refuse "a .npmrc exists in the working directory"
           test ! -e "${HOME}/.npmrc" || refuse "a .npmrc exists in HOME"
           test ! -e "${npm_bin%/bin/npm}/etc/npmrc" || refuse "a global npmrc exists beside the pinned npm"
@@ -675,6 +746,7 @@ jobs:
           }
           [ "$(npmc prefix)" = "$(pwd -P)" ] || refuse "npm's prefix is not the working directory, so an ancestor package.json, node_modules or .npmrc would be read"
           # end runtime guard
+          [ -e "${RUNNER_TEMP}/npm-proof/ready" ] || refuse "the npm tree proof is missing; the pin step installs and proves npm 12.2.3 before anything stages"
           [ "$(ls -A | LC_ALL=C sort | tr '\n' ' ')" = "bundle-zip candidate " ] || refuse "the working directory holds more than the downloaded bundle and its unpacked tree"
           platforms='darwin-arm64|darwin-x64|linux-arm64|linux-x64|win32-arm64|win32-x64'
           spec_re="^@opum-ai/tasks(-(${platforms}))?@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?\$"
@@ -702,11 +774,24 @@ jobs:
             if printf '%s\n' "${members}" | grep -qvE '^package/[^/]'; then refuse "${base} has a member outside package/"; fi
             if printf '%s\n' "${members}" | grep -qE '(^|/)\.\.?(/|$)|//'; then refuse "${base} has a dot, dot-dot or empty path component"; fi
             [ "$(printf '%s\n' "${members}" | grep -cx 'package/package.json')" = 1 ] || refuse "${base} does not hold exactly one package/package.json"
+            # The PRODUCER's expected member list for this tarball
+            # (evidence/tarball-members.json, inside the digest-bound bundle) is
+            # read FIRST and handed to the reader, so npm's own tar checks the
+            # members before pacote reads a manifest.
+            expected_members=$(/usr/bin/jq -r --arg b "${base}" '.[$b] // empty | .[]' candidate/evidence/tarball-members.json | LC_ALL=C sort) || refuse "could not read the expected member list"
+            [ -n "${expected_members}" ] || refuse "${base} has no expected member list in the bundle"
             # The manifest npm reads is what ITS pacote and node-tar read, so ask them,
-            # without a token in the environment. The list they see must equal GNU tar's.
+            # without a token in the environment. The list they see must equal GNU tar's
+            # and the producer's list.
             abs_file="${PWD}/${file}"
+            expected_file="${PWD}/candidate/evidence/tarball-members.json"
             read_dir=$(mktemp -d)
-            read_json=$(cd "${read_dir}" && env -i "PATH=${node_bin%/*}:/usr/bin:/bin" "HOME=${read_dir}" "${node_bin}" -e 'const [root, file] = process.argv.slice(1);
+            if ! read_json=$(cd "${read_dir}" && env -i "PATH=${node_bin%/*}:/usr/bin:/bin" "HOME=${read_dir}" "${node_bin}" -e 'const [root, file, expectedPath, base] = process.argv.slice(1);
+          const fs = require("node:fs");
+          const path = require("node:path");
+          if (!path.isAbsolute(file) || !path.isAbsolute(expectedPath)) throw new Error("a tarball or expected-list path is not absolute");
+          const expected = JSON.parse(fs.readFileSync(expectedPath, "utf8"))[base];
+          if (!Array.isArray(expected) || expected.length === 0) throw new Error("no expected member list for " + base);
           const pacote = require(root + "/node_modules/pacote");
           const tar = require(root + "/node_modules/tar");
           (async () => {
@@ -721,6 +806,9 @@ jobs:
               onReadEntry: (entry) => members.push(entry.path),
             });
             if (warning !== null) throw new Error("the archive parses with a warning (" + warning + ")");
+            const sorted = (list) => [...list].sort();
+            if (JSON.stringify(sorted(members)) !== JSON.stringify(sorted(expected)))
+              throw new Error("the member list npm's tar reads is not the producer's expected list");
             const manifest = await pacote.manifest("file:" + file, {
               cache: process.cwd() + "/cache",
               registry: "https://registry.npmjs.org/",
@@ -731,12 +819,10 @@ jobs:
           })().catch((error) => {
             console.error(String((error && error.message) || error));
             process.exit(1);
-          });' "${npm_bin%/bin/npm}/lib/node_modules/npm" "${abs_file}") || refuse "${base} is not read cleanly by the bundled pacote and tar"
+          });' "${npm_bin%/bin/npm}/lib/node_modules/npm" "${abs_file}" "${expected_file}" "${base}" 2>"${read_dir}/read.err"); then
+              refuse "${base} is not read cleanly by the bundled pacote and tar ($(tail -1 "${read_dir}/read.err"))"
+            fi
             [ "$(printf '%s' "${read_json}" | /usr/bin/jq -r '.members[]')" = "${members}" ] || refuse "${base}: the bundled tar and the system tar list different members"
-            # The PRODUCER's expected member list for this tarball (evidence/tarball-members.json
-            # is inside the digest-bound bundle) must equal both readers' lists exactly.
-            expected_members=$(/usr/bin/jq -r --arg b "${base}" '.[$b] // empty | .[]' candidate/evidence/tarball-members.json | LC_ALL=C sort) || refuse "could not read the expected member list"
-            [ -n "${expected_members}" ] || refuse "${base} has no expected member list in the bundle"
             [ "$(printf '%s' "${read_json}" | /usr/bin/jq -r '.members[]' | LC_ALL=C sort)" = "${expected_members}" ] || refuse "${base}: the members npm's tar reads are not the producer's expected member list"
             [ "$(printf '%s\n' "${members}" | LC_ALL=C sort)" = "${expected_members}" ] || refuse "${base}: the members the system tar lists are not the producer's expected member list"
             printf '%s' "${read_json}" | /usr/bin/jq -e --arg n "${name}" --arg v "${version}" '.manifest | .name == $n and .version == $v and ((has("publishConfig") | not) or .publishConfig == {"access": "public"}) and (has("tag") | not)' >/dev/null || refuse "${base}: package.json is not ${spec} with no publishConfig beyond access and no tag"

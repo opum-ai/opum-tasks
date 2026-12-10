@@ -61,11 +61,11 @@ const NPMC_REGISTRY_VERBS = ["install", "pack", "stage"];
 
 /** sha256 of the pinned node script that reads a tarball with npm's own libraries. */
 export const NODE_SCRIPT_SHA256 =
-  "c8a31a2f7d388843d65c84e0ac74a2af6e94ef4a2964adfe96af2a4f99d794ee";
+  "ffb42e9ce189b51c3f0e5fb2732f8f66db0d8a0b36a168962a7964f4221e5359";
 
 /** sha256 of the runtime guard that begins every run step of the job. */
 export const GUARD_SHA256 =
-  "49e5ea2bc1487ff2d00cf4b52867422cde88dc6795e59b267c78cd0ef3bd7c74";
+  "0904e62fe57122339a52dbe12e3418befc05d10387ab76d7641ae879d1fff1bb";
 
 export const REGISTRY_PINS = [
   "--registry=https://registry.npmjs.org/",
@@ -100,7 +100,7 @@ export const CREDENTIAL_JOB = Object.freeze({
     {
       name: "Pin npm and prove npm stage is present (G2)",
       runSha256:
-        "4be88e8da76196988b39a3b720072b4702b6483e4390f64f488504fd45d82cc5",
+        "6c2b86a543385a9cdd12f96f153395cb8eb988399501ebc426ad9e73d212d89e",
     },
     {
       uses: DOWNLOAD_ARTIFACT,
@@ -118,14 +118,14 @@ export const CREDENTIAL_JOB = Object.freeze({
       name: "Bind the downloaded bundle to the gate's digest and unpack",
       env: { BUNDLE_DIGEST: "${{ needs.gate.outputs.bundle_digest }}" },
       runSha256:
-        "1ba46221fb4cf1bbe570eb6eeb11ad52a5fdb560596c080832c61e9d836215f8",
+        "c87c345dbe7aede8af1abec40a0f035f351c6d0ed4d4281b8f21bec1488b5493",
     },
     {
       name: "Require the npm-release stage token",
       if: "${{ inputs.publish == true }}",
       env: { NODE_AUTH_TOKEN: "${{ secrets.NPM_STAGE_TOKEN }}" },
       runSha256:
-        "7fdbf7249c535d9665be8bdb092a1f10fa1b30f1ff2ba94547327aae448090e7",
+        "b6f47f977f20ea9b9f402d790857a0f1168ba0a062ceedb5b96f9419782bac19",
     },
     {
       name: "Stage the planned packages",
@@ -135,7 +135,7 @@ export const CREDENTIAL_JOB = Object.freeze({
         STAGE_PLAN: "${{ needs.plan.outputs.stage_plan }}",
       },
       runSha256:
-        "70715947966186e68c82ea4ce6700e6f6dc97cf64f9629a3fdb0fdc72eac062e",
+        "5fd125f13fded1e27e2db5e752d9d202e54bf273c3128c940978ecb89da5b3f9",
     },
   ],
 });

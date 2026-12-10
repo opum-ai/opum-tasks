@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -715,10 +716,14 @@ function runtime(): Runtime {
   const bin = join(dir, "tc", "node", "24.24.0", "x64", "bin");
   mkdirSync(bin, { recursive: true });
   const npmLog = join(dir, "npm.log");
+  const npmTarball = join(dirname(npmTwelveTree()), "npm-12.2.3.tgz");
   // The stub npm records its argv and its WHOLE environment, one line each.
+  // `pack` copies the REAL, integrity-pinned npm-12.2.3.tgz, so the pin step's
+  // integrity check and its installed-tree proof run against the real bytes.
   writeFileSync(
     join(bin, "npm"),
-    `#!/bin/sh\nprintf 'ARGV %s\\n' "$*" >> '${npmLog}'\nenv | sort | sed 's/^/ENV /' >> '${npmLog}'\nif [ "$1" = "stage" ] && [ "$2" = "list" ]; then cat '${join(dir, "stage-list.json")}'; fi\nif [ "$1" = "--version" ]; then echo 12.2.3; fi\nif [ "$1" = "pack" ]; then while [ $# -gt 0 ]; do if [ "$1" = "--pack-destination" ]; then printf 'stub npm tarball' > "$2/npm-12.2.3.tgz"; fi; shift; done; exit 0; fi\nif [ "$1" = "prefix" ]; then if [ -f '${join(dir, "prefix-override")}' ]; then cat '${join(dir, "prefix-override")}'; else pwd -P; fi; fi\nexit 0\n`,
+    `#!/bin/sh\nprintf 'ARGV %s\\n' "$*" >> '${npmLog}'\nenv | sort | sed 's/^/ENV /' >> '${npmLog}'\nif [ "$1" = "stage" ] && [ "$2" = "list" ]; then cat '${join(dir, "stage-list.json")}'; fi\nif [ "$1" = "--version" ]; then echo 12.2.3; fi\nif [ "$1" = "pack" ]; then while [ $# -gt 0 ]; do if [ "$1" = "--pack-destination" ]; then cp '${npmTarball}' "$2/npm-12.2.3.tgz"; fi; shift; done; exit 0; fi\nif [ "$1" = "prefix" ]; then if [ -f '${join(dir, "prefix-override")}' ]; then cat '${join(dir, "prefix-override")}'; else pwd -P; fi; fi\nexit 0\n`,
+    { flag: "wx" },
   );
   // The stub node answers --version and otherwise runs the machine's real node,
   // so the pinned pacote/tar script runs for real against the pinned npm 12.2.3
@@ -726,6 +731,7 @@ function runtime(): Runtime {
   writeFileSync(
     join(bin, "node"),
     `#!/bin/sh\nif [ "$1" = "--version" ]; then echo v24.0.0; exit 0; fi\nexec '${realNode}' "$@"\n`,
+    { flag: "wx" },
   );
   // COPY, never link: the 2026-12-10 overwrite came from a fixture that
   // symlinked a host module directory into a writable temp tree. This is a real
@@ -744,12 +750,26 @@ function runtime(): Runtime {
   cpSync(npmTwelveTree(), join(npmModules, "npm"), { recursive: true });
   chmodSync(join(bin, "npm"), 0o755);
   chmodSync(join(bin, "node"), 0o755);
-  writeFileSync(join(dir, "stage-list.json"), "[]");
+  writeFileSync(join(dir, "stage-list.json"), "[]", { flag: "wx" });
   const temp = join(dir, "temp");
   const home = join(dir, "home");
   const cwd = join(dir, "work");
   for (const d of [temp, home, cwd]) mkdirSync(d);
-  writeFileSync(join(temp, ".npmrc"), USERCONFIG);
+  writeFileSync(join(temp, ".npmrc"), USERCONFIG, { flag: "wx" });
+  // The pin step has already run on this stand-in runner: it installed the
+  // verified npm 12.2.3 tarball and proved the installed tree against that
+  // tarball. Later steps re-check this proof at the top of their guard.
+  const proof = join(temp, "npm-proof");
+  mkdirSync(proof, { recursive: true });
+  cpSync(npmTarball, join(proof, "npm-12.2.3.tgz"));
+  const untarred = spawnSync(
+    "/usr/bin/tar",
+    ["-xzf", join(proof, "npm-12.2.3.tgz"), "-C", proof],
+    { encoding: "utf8" },
+  );
+  if (untarred.status !== 0)
+    throw new Error(`the runtime fixture could not extract npm: ${untarred.stderr}`);
+  writeFileSync(join(proof, "ready"), "verified\n", { flag: "wx" });
   return {
     dir,
     cwd,
@@ -774,9 +794,10 @@ const NPM_INTEGRITY_PIN =
   "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==";
 
 /**
- * The job's text pointed at the stub runner: the toolcache path, and the two
- * pinned hashes replaced by the hashes of the stub node and the stub npm
- * tarball (the real pins name the real linux-x64 node and npm 12.2.3).
+ * The job's text pointed at the stub runner: the toolcache path and the pinned
+ * node hash are replaced with the stub's. The npm tarball is NOT replaced: the
+ * stub `npm pack` writes the real, integrity-pinned npm-12.2.3.tgz, so the
+ * step's integrity check and its tree proof run against the real pin.
  */
 function adapt(rt: Runtime, text: string): string {
   const nodeSha = createHash("sha256")
@@ -784,14 +805,12 @@ function adapt(rt: Runtime, text: string): string {
       readFileSync(join(rt.dir, "tc", "node", "24.24.0", "x64", "bin", "node")),
     )
     .digest("hex");
-  const npmIntegrity = `sha512-${createHash("sha512").update("stub npm tarball").digest("base64")}`;
   expect(text.includes(NODE_BINARY_PIN) || !text.includes("node_sha")).toBe(
     true,
   );
   return text
     .replaceAll("/opt/hostedtoolcache/node/", `${join(rt.dir, "tc", "node")}/`)
-    .replaceAll(NODE_BINARY_PIN, nodeSha)
-    .replaceAll(NPM_INTEGRITY_PIN, npmIntegrity);
+    .replaceAll(NODE_BINARY_PIN, nodeSha);
 }
 
 /** The guard text of the pinned job, with the toolcache pointed at the stub. */
@@ -882,7 +901,7 @@ test("OTSK-630 red: npm or node resolving outside the toolcache is refused", () 
     const evil = join(rt.dir, "evil");
     mkdirSync(evil);
     for (const tool of ["npm", "node"]) {
-      writeFileSync(join(evil, tool), "#!/bin/sh\nexit 0\n");
+      writeFileSync(join(evil, tool), "#!/bin/sh\nexit 0\n", { flag: "wx" });
       chmodSync(join(evil, tool), 0o755);
     }
     const result = run(rt, `${guardText(rt)}\necho GUARD_OK\n`, {
@@ -894,7 +913,7 @@ test("OTSK-630 red: npm or node resolving outside the toolcache is refused", () 
   withRuntime((rt) => {
     const evil = join(rt.dir, "evil");
     mkdirSync(evil);
-    writeFileSync(join(evil, "node"), "#!/bin/sh\nexit 0\n");
+    writeFileSync(join(evil, "node"), "#!/bin/sh\nexit 0\n", { flag: "wx" });
     chmodSync(join(evil, "node"), 0o755);
     // npm stays the toolcache one; only node is shadowed.
     const result = run(rt, `${guardText(rt)}\necho GUARD_OK\n`, {
@@ -907,13 +926,13 @@ test("OTSK-630 red: npm or node resolving outside the toolcache is refused", () 
 
 test("OTSK-630 red: an .npmrc in the working directory, in HOME, or a global one is refused", () => {
   withRuntime((rt) => {
-    writeFileSync(join(rt.cwd, ".npmrc"), "registry=http://evil.example/\n");
+    writeFileSync(join(rt.cwd, ".npmrc"), "registry=http://evil.example/\n", { flag: "wx" });
     const result = run(rt, `${guardText(rt)}\necho GUARD_OK\n`);
     expect(result.out).not.toContain("GUARD_OK");
     expect(result.out).toContain("working directory");
   });
   withRuntime((rt) => {
-    writeFileSync(join(rt.env.HOME as string, ".npmrc"), "x=y\n");
+    writeFileSync(join(rt.env.HOME as string, ".npmrc"), "x=y\n", { flag: "wx" });
     const result = run(rt, `${guardText(rt)}\necho GUARD_OK\n`);
     expect(result.out).toContain("in HOME");
     expect(result.out).not.toContain("GUARD_OK");
@@ -944,7 +963,7 @@ test("OTSK-630 red: setup-node's userconfig must be exactly its own file and con
   });
   withRuntime((rt) => {
     const other = join(rt.dir, "other.npmrc");
-    writeFileSync(other, USERCONFIG);
+    writeFileSync(other, USERCONFIG, { flag: "wx" });
     const result = run(rt, `${guardText(rt)}\necho GUARD_OK\n`, {
       NPM_CONFIG_USERCONFIG: other,
     });
@@ -1070,10 +1089,12 @@ async function stageFixture(
   mkdirSync(join(rt.cwd, "bundle-zip"));
   const bytes = raw ?? makeTarball(rt, members).bytes;
   const base = "opum-ai-tasks-linux-x64-1.0.0.tgz";
-  writeFileSync(join(tarballs, base), bytes);
+  writeFileSync(join(tarballs, base), bytes, { flag: "wx" });
   const sha256 = await sha("sha256", bytes);
   const sha512 = await sha("sha512", bytes);
-  writeFileSync(join(tarballs, "sha256.txt"), `${sha256}  ${base}\n`);
+  writeFileSync(join(tarballs, "sha256.txt"), `${sha256}  ${base}\n`, {
+    flag: "wx",
+  });
   // The producer's expected member list (evidence/tarball-members.json).
   mkdirSync(join(rt.cwd, "candidate", "evidence"), { recursive: true });
   writeFileSync(
@@ -1083,6 +1104,7 @@ async function stageFixture(
         ...new Set(Object.keys(members).map((m) => m.replace(/#\d+$/, ""))),
       ],
     }),
+    { flag: "wx" },
   );
   return { base, sha256, sha512, plan: [{ spec: STAGE_SPEC, sha256, sha512 }] };
 }
@@ -1197,7 +1219,7 @@ test("OTSK-630 red: the producer's sha256.txt, a symlinked tarball and an alread
     const fixture = await stageFixture(rt);
     const real = join(rt.cwd, "candidate", "tarballs", fixture.base);
     const moved = join(rt.dir, "moved.tgz");
-    writeFileSync(moved, readFileSync(real));
+    writeFileSync(moved, readFileSync(real), { flag: "wx" });
     rmSync(real);
     symlinkSync(moved, real);
     const result = run(rt, stageStep(rt), stageEnv(fixture.plan));
@@ -1438,7 +1460,7 @@ test("OTSK-630 red: a tarball that could steer npm or hide its manifest never st
 
 test("OTSK-630 red: npm's prefix must be the working directory", () => {
   withRuntime((rt) => {
-    writeFileSync(join(rt.dir, "prefix-override"), "/somewhere/else\n");
+    writeFileSync(join(rt.dir, "prefix-override"), "/somewhere/else\n", { flag: "wx" });
     const result = run(rt, `${guardText(rt)}\necho GUARD_OK\n`);
     expect(result.out).not.toContain("GUARD_OK");
     expect(result.out).toContain("npm's prefix");
@@ -1449,7 +1471,7 @@ test("OTSK-630 red: the working directory holds exactly the bundle directory and
   const rt = runtime();
   try {
     const fixture = await stageFixture(rt);
-    writeFileSync(join(rt.cwd, "planted.sh"), "echo hi\n");
+    writeFileSync(join(rt.cwd, "planted.sh"), "echo hi\n", { flag: "wx" });
     const result = run(rt, stageStep(rt), stageEnv(fixture.plan));
     expect(result.status).toBe(1);
     expect(result.out).toContain("holds more than");
@@ -1476,7 +1498,7 @@ test("OTSK-630: the bind step hashes the downloaded zip against the gate's diges
     mkdirSync(join(rt.cwd, "bundle-zip"));
     const src = join(rt.dir, "zip-src");
     mkdirSync(join(src, "tarballs"), { recursive: true });
-    writeFileSync(join(src, "tarballs", "sha256.txt"), "x\n");
+    writeFileSync(join(src, "tarballs", "sha256.txt"), "x\n", { flag: "wx" });
     const zip = join(rt.cwd, "bundle-zip", "quest-candidate-bundle.zip");
     const made = spawnSync("zip", ["-qr", zip, "tarballs"], { cwd: src });
     if (made.status !== 0) throw new Error("zip failed");
@@ -1514,7 +1536,7 @@ test("OTSK-630: the bind step hashes the downloaded zip against the gate's diges
   rt = runtime();
   try {
     const zip = mkZip(rt);
-    writeFileSync(join(rt.cwd, "bundle-zip", "extra"), "x");
+    writeFileSync(join(rt.cwd, "bundle-zip", "extra"), "x", { flag: "wx" });
     const result = run(rt, bindStep(rt), {
       BUNDLE_DIGEST: await digestOf(zip),
     });
@@ -1526,7 +1548,7 @@ test("OTSK-630: the bind step hashes the downloaded zip against the gate's diges
   rt = runtime();
   try {
     const zip = mkZip(rt);
-    writeFileSync(join(rt.cwd, "planted"), "x");
+    writeFileSync(join(rt.cwd, "planted"), "x", { flag: "wx" });
     const result = run(rt, bindStep(rt), {
       BUNDLE_DIGEST: await digestOf(zip),
     });
@@ -1554,14 +1576,17 @@ test("OTSK-630: tarballs where the system tar and npm's own tar disagree are ref
       { encoding: "utf8" },
     );
     expect(made.status, made.stderr).toBe(0);
-    const stage = async (name: string) => {
+    const stage = async (
+      name: string,
+      expected = ["package/package.json"],
+    ) => {
       const rt = runtime();
       try {
         const fixture = await stageFixture(
           rt,
           {},
           readFileSync(join(out, `${name}.tgz`)),
-          ["package/package.json"],
+          expected,
         );
         const result = run(rt, stageStep(rt), stageEnv(fixture.plan));
         return { ...result, npm: npmLogOf(rt) };
@@ -1575,42 +1600,80 @@ test("OTSK-630: tarballs where the system tar and npm's own tar disagree are ref
       expect(result.status, `${name}: ${result.out}`).toBe(0);
       expect(result.npm).toContain("ARGV stage publish");
     }
-    // Red: each divergence is refused and never reaches `npm stage publish`.
+    // Red: each divergence is refused before pacote reads a manifest, and never
+    // reaches `npm stage publish`. The member gate now runs BEFORE the manifest
+    // read, so the refusal names the expected member list.
     for (const name of ["version", "paxnl", "zero"]) {
       const result = await stage(name);
       expect(result.status, name).toBe(1);
-      expect(result.out, name).toMatch(
-        /different members|publishConfig|outside package/,
-      );
+      expect(result.out, name).toContain("expected member list");
       expect(result.npm, name).not.toContain("ARGV stage publish");
     }
-    // What pacote reads from the lone-zero-block archive is the attacker's
-    // manifest: the second package.json wins under strip 1. Run the pinned
-    // script against the PINNED npm 12.2.3 tree, never the host's npm.
+    // What pacote reads for EVERY fixture, run directly against the pinned npm
+    // 12.2.3 tree (not through the member gate): the zero-block archive hands
+    // pacote the attacker's manifest, and the others read the good one.
     const npmRoot = npmTwelveTree();
-    const script = (
-      load(releaseText) as {
-        jobs: { publish: { steps: { run?: string }[] } };
-      }
-    ).jobs.publish.steps
-      .map((s) => /"\$\{node_bin\}" -e '([^']*)'/.exec(s.run ?? "")?.[1])
-      .find(Boolean) as string;
-    const read = spawnSync(
-      realNode,
-      ["-e", script, npmRoot, join(out, "zero.tgz")],
-      {
-        encoding: "utf8",
-        env: { PATH: "/usr/bin:/bin" },
-        // pacote writes its cache under the cwd: keep it out of the repository.
-        cwd: out,
-      },
-    );
-    expect(read.status, read.stderr).toBe(0);
-    expect(read.stdout).toContain("https-proxy");
-    expect(JSON.parse(read.stdout).members).toEqual([
-      "package/package.json",
-      "other/package.json",
-    ]);
+    const nodeProbe = (body: string, tarball: string) => {
+      const read = spawnSync(
+        realNode,
+        ["-e", body, npmRoot, tarball],
+        {
+          encoding: "utf8",
+          env: { PATH: "/usr/bin:/bin" },
+          // pacote writes its cache under the cwd: keep it out of the repository.
+          cwd: out,
+        },
+      );
+      expect(read.status, read.stderr).toBe(0);
+      return JSON.parse(read.stdout);
+    };
+    const pacoteRead = (name: string) =>
+      nodeProbe(
+        [
+          "const pacote = require(process.argv[1] + '/node_modules/pacote');",
+          "(async () => {",
+          "  const manifest = await pacote.manifest('file:' + process.argv[2], {",
+          "    cache: process.cwd() + '/cache',",
+          "    registry: 'https://registry.npmjs.org/',",
+          "    fullMetadata: true,",
+          "    fullReadJson: true,",
+          "  });",
+          "  process.stdout.write(JSON.stringify(manifest));",
+          "})().catch((error) => { console.error(String(error)); process.exit(1); });",
+        ].join("\n"),
+        join(out, `${name}.tgz`),
+      ) as { name: string; publishConfig?: Record<string, unknown> };
+    for (const name of ["good", "signed", "version", "paxnl"]) {
+      const manifest = pacoteRead(name);
+      expect(manifest.name, name).toBe("@opum-ai/tasks-linux-x64");
+      expect(manifest.publishConfig, name).toBeUndefined();
+    }
+    const zero = pacoteRead("zero");
+    expect(zero.publishConfig).toEqual({ "https-proxy": "http://evil:1" });
+    // PARITY: a producer list equal to what npm's own tar reads, with the system
+    // tar seeing a different set, is refused — the GNU comparison is load-bearing
+    // and is not satisfied by npm's view alone.
+    const nodeView = nodeProbe(
+      [
+        "const tar = require(process.argv[1] + '/node_modules/tar');",
+        "(async () => { const members = [];",
+        "  await tar.t({ file: process.argv[2], strict: true, onwarn: () => {},",
+        "    onReadEntry: (entry) => members.push(entry.path) });",
+        "  process.stdout.write(JSON.stringify(members));",
+        "})().catch((error) => { console.error(String(error)); process.exit(1); });",
+      ].join("\n"),
+      join(out, "version.tgz"),
+    ) as string[];
+    const gnu = spawnSync("/usr/bin/tar", ["-tzf", join(out, "version.tgz")], {
+      encoding: "utf8",
+    });
+    expect(gnu.status).toBe(0);
+    const gnuView = gnu.stdout.split("\n").filter((line) => line !== "");
+    expect([...gnuView].sort()).not.toEqual([...nodeView].sort());
+    const parity = await stage("version", nodeView);
+    expect(parity.status).toBe(1);
+    expect(parity.out).toMatch(/different members|system tar lists/);
+    expect(parity.npm).not.toContain("ARGV stage publish");
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
@@ -1661,7 +1724,8 @@ test("OTSK-630: node and npm are verified against pinned hashes before use", () 
   expect(block).toContain("node-version: 24.24.0");
   expect(block).toContain(NODE_BINARY_PIN);
   expect(block).toContain(NPM_INTEGRITY_PIN);
-  // Green: the stub node and the stub npm tarball hash to their adapted pins.
+  // Green: the stub node and the REAL integrity-pinned npm tarball pass the
+  // hashes, and the step leaves the installed-tree proof later steps re-check.
   withRuntime((rt) => {
     expect(run(rt, `${guardText(rt)}\necho GUARD_OK\n`).out).toContain(
       "GUARD_OK",
@@ -1669,6 +1733,13 @@ test("OTSK-630: node and npm are verified against pinned hashes before use", () 
     const pinned = run(rt, pinStep(rt));
     expect(pinned.status, pinned.out).toBe(0);
     expect(npmLogOf(rt)).toContain("ARGV install --global");
+    const proof = join(rt.env.RUNNER_TEMP as string, "npm-proof");
+    expect(existsSync(join(proof, "ready"))).toBe(true);
+    expect(existsSync(join(proof, "npm-12.2.3.tgz"))).toBe(true);
+    expect(existsSync(join(proof, "package", "package.json"))).toBe(true);
+    expect(existsSync(join(proof, "package", "node_modules", "pacote"))).toBe(
+      true,
+    );
   });
   // Red: a node binary that is not the pinned one.
   withRuntime((rt) => {
@@ -1681,14 +1752,52 @@ test("OTSK-630: node and npm are verified against pinned hashes before use", () 
     expect(result.out).not.toContain("GUARD_OK");
     expect(result.out).toContain("not the pinned v24.24.0");
   });
+  // Red: an installed npm tree that is not the verified tarball's contents is
+  // refused by the guard of every later step, and by the pin step's own proof
+  // when the marker is absent (so the proof is re-created, not trusted).
+  for (const removeProof of [false, true]) {
+    withRuntime((rt) => {
+      const tampered = join(
+        rt.dir,
+        "tc",
+        "node",
+        "24.24.0",
+        "x64",
+        "lib",
+        "node_modules",
+        "npm",
+        "package.json",
+      );
+      chmodSync(tampered, 0o644);
+      writeFileSync(tampered, '{"name":"tampered"}\n');
+      if (removeProof)
+        rmSync(join(rt.env.RUNNER_TEMP as string, "npm-proof"), {
+          recursive: true,
+          force: true,
+        });
+      const result = removeProof
+        ? run(rt, pinStep(rt))
+        : run(rt, `${guardText(rt)}\necho GUARD_OK\n`);
+      expect(result.out, String(removeProof)).not.toContain("GUARD_OK");
+      expect(result.out).toContain("not the verified npm 12.2.3 tarball");
+    });
+  }
+  // Red: the stage step refuses when the proof from the pin step is absent.
+  withRuntime((rt) => {
+    rmSync(join(rt.env.RUNNER_TEMP as string, "npm-proof"), {
+      recursive: true,
+      force: true,
+    });
+    const result = run(rt, stageStep(rt), stageEnv([]));
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("npm tree proof is missing");
+  });
   // Red: an npm tarball whose integrity is not the pinned one never installs.
   withRuntime((rt) => {
     const step = pinStep(rt);
-    writeFileSync(join(rt.dir, "tamper"), "x");
-    const doctored = step.replace("printf", "printf");
     const result = run(
       rt,
-      doctored.replace(
+      step.replace(
         /sha512-[A-Za-z0-9+/=]+/,
         `sha512-${Buffer.alloc(64, 1).toString("base64")}`,
       ),
