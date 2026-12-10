@@ -5,6 +5,6 @@
   },
   "enabledPlugins": {
     "opum-lore@opum": false,
-    "opum-tasks@opum": false
+    "opum-context@opum": false
   }
 }
