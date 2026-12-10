@@ -146,29 +146,30 @@ test("release-verify refuses any ref but the release tag", async () => {
 // The run proof (opum-doc #44 finding 1): a run id alone does not say WHICH
 // run. Verify checks out its head SHA, downloads its artifact and executes
 // its scripts, so each clause below is a security check, and removing any one
-// of them must redden exactly one test.
+// of them must redden exactly one test. OTSK-620 moved the run-shape clauses
+// into scripts/qualification/prove-run.mjs, shared with release.yml, so these
+// pin the expectation verify passes for each clause; the module's own tests
+// (test/otsk620-prove-run.test.ts) pin the refusal each clause produces.
 test("run proof: the run's path must be release.yml", async () => {
   const { verify } = await workflows();
-  expect(verify).toContain('[ "$path" = ".github/workflows/release.yml" ]');
-  expect(verify).toContain("not .github/workflows/release.yml; refusing");
+  expect(verify).toContain("scripts/qualification/prove-run.mjs");
+  expect(verify).toContain('--runs-json "$RUNNER_TEMP/staging-run.json"');
+  expect(verify).toContain("--path .github/workflows/release.yml");
 });
 
 test("run proof: the run's event must be workflow_dispatch", async () => {
   const { verify } = await workflows();
-  expect(verify).toContain('[ "$event" = "workflow_dispatch" ]');
-  expect(verify).toContain("not workflow_dispatch; refusing");
+  expect(verify).toContain("--event workflow_dispatch");
 });
 
 test("run proof: the run's head repository must be this repository", async () => {
   const { verify } = await workflows();
-  expect(verify).toContain('[ "$repo" = "${GITHUB_REPOSITORY}" ]');
-  expect(verify).toContain("a fork run cannot be the staging run");
+  expect(verify).toContain('--head-repository "${GITHUB_REPOSITORY}"');
 });
 
 test("run proof: head_branch must be the tag this run was dispatched at", async () => {
   const { verify } = await workflows();
-  expect(verify).toContain('[ "$branch" = "${GITHUB_REF_NAME}" ]');
-  expect(verify).toContain("not the release tag");
+  expect(verify).toContain('--head-branch "${GITHUB_REF_NAME}"');
 });
 
 test("run proof: head_sha must be the tag's commit, annotated tags dereferenced", async () => {
@@ -180,8 +181,7 @@ test("run proof: head_sha must be the tag's commit, annotated tags dereferenced"
   expect(verify).toContain(
     'gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_sha}"',
   );
-  expect(verify).toContain('[ "$sha" = "$tag_sha" ]');
-  expect(verify).toContain("points at ${tag_sha}; refusing");
+  expect(verify).toContain('--head-sha "$tag_sha"');
 });
 
 test("run proof: every API failure fails closed", async () => {
