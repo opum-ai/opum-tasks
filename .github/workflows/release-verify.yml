@@ -252,12 +252,23 @@ jobs:
           node scripts/qualification/release-provenance.mjs --post \
             --version "$launcher" --bundle candidate --run-id "$run_id"
 
-      - name: Verify attestations are present, with the 0.6.0 positive control (G3)
+      # ODOC-664 (opum-ai/opum-doc#2321) and DEC-331 (a5)
+      # (opum-ai/opum-doc#2331): on the DEC-331 route the signed SLSA
+      # attestation IS the commit binding -- it must name this repository and the
+      # PROVEN SHA the which-run proof established, never github.sha and never
+      # HEAD. For each of the seven packages, no attestation, a non-SLSA
+      # predicateType, a wrong source repository and a wrong source commit all
+      # refuse. The control and both negative arms run in this same invocation.
+      - name: Verify attestations bind the proven SHA, with the 0.6.0 positive control (G3)
+        env:
+          PROVEN_SHA: ${{ steps.staging.outputs.sha }}
         run: |
           set -euo pipefail
           version=$(node -p "require('./package.json').version")
           launcher=$(node -p "require('./staging-context.json').launcherVersion")
           node scripts/qualification/require-attestations.mjs \
+            --source-repo "${GITHUB_REPOSITORY}" \
+            --source-commit "${PROVEN_SHA}" \
             --control "@opum-ai/lore@0.6.0" \
             --require "@opum-ai/tasks@${launcher}" \
             --require "@opum-ai/tasks-darwin-arm64@${version}" \

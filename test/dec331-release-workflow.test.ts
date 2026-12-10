@@ -11,7 +11,11 @@ import {
 } from "../scripts/qualification/environment-policy.mjs";
 import { parseStageList } from "../scripts/qualification/registry-visibility.mjs";
 import { artifactBindingProblems } from "../scripts/qualification/require-artifact-binding.mjs";
-import { checkAttestations } from "../scripts/qualification/require-attestations.mjs";
+import {
+  CONTROL_SOURCE_COMMIT,
+  CONTROL_SOURCE_REPO,
+  checkAttestations,
+} from "../scripts/qualification/require-attestations.mjs";
 import { requireLiveTarball } from "../scripts/qualification/require-live-tarball.mjs";
 import {
   decideStage,
@@ -203,6 +207,10 @@ test("G3 reads attestations with the 0.6.0 positive control in the same run", as
   const { verify } = await workflows();
   expect(verify).toContain('--control "@opum-ai/lore@0.6.0"');
   expect(verify).toContain("require-attestations.mjs");
+  // ODOC-664 A: the binding is the PROVEN SHA, not github.sha or HEAD.
+  expect(verify).toContain('--source-repo "${GITHUB_REPOSITORY}"');
+  expect(verify).toContain('--source-commit "${PROVEN_SHA}"');
+  expect(verify).toContain("PROVEN_SHA: ${{ steps.staging.outputs.sha }}");
 });
 
 test("the npm pin is installed with --ignore-scripts", async () => {
@@ -345,18 +353,55 @@ test("any other packument failure refuses rather than assuming the name exists",
 
 // --- require-attestations: presence, absence, and a control that must pass ---
 
-const attestation = JSON.stringify([
-  {
-    url: "https://registry.npmjs.org/-/npm/v1/attestations/@opum-ai%2flore@0.6.0",
-    provenance: { predicateType: "https://slsa.dev/provenance/v1" },
-  },
-]);
+const SLSA = "https://slsa.dev/provenance/v1";
+const tasksSha = "a".repeat(40);
+const tasksUrl =
+  "https://registry.npmjs.org/-/npm/v1/attestations/@opum-ai%2ftasks@1.0.0";
+const loreUrl =
+  "https://registry.npmjs.org/-/npm/v1/attestations/@opum-ai%2flore@0.6.0";
+
+/** A fetched registry document with one SLSA v1 statement. */
+function registryDoc(repository: string, commit: string) {
+  const payload = Buffer.from(
+    JSON.stringify({
+      _type: "https://in-toto.io/Statement/v1",
+      predicateType: SLSA,
+      predicate: {
+        buildDefinition: {
+          externalParameters: { workflow: { repository } },
+          resolvedDependencies: [{ digest: { gitCommit: commit } }],
+        },
+      },
+    }),
+  ).toString("base64");
+  return {
+    attestations: [
+      { predicateType: SLSA, bundle: { dsseEnvelope: { payload } } },
+    ],
+  };
+}
+
+const tasksDoc = registryDoc("https://github.com/opum-ai/opum-tasks", tasksSha);
+const loreDoc = registryDoc(
+  `https://github.com/${CONTROL_SOURCE_REPO}`,
+  CONTROL_SOURCE_COMMIT,
+);
+const fetchJson = async (url: string) => (url === loreUrl ? loreDoc : tasksDoc);
 
 test("every required version and the control carrying attestations passes", async () => {
   const code = await checkAttestations({
     required: ["@opum-ai/tasks@1.0.0"],
     control: "@opum-ai/lore@0.6.0",
-    view: async () => attestation,
+    sourceRepo: "opum-ai/opum-tasks",
+    sourceCommit: tasksSha,
+    view: async (args: readonly string[]) =>
+      JSON.stringify([
+        {
+          url: args[1] === "@opum-ai/lore@0.6.0" ? loreUrl : tasksUrl,
+          provenance: { predicateType: SLSA },
+        },
+      ]),
+    fetchJson,
     log: () => {},
   });
   expect(code).toBe(0);
@@ -367,8 +412,15 @@ test("a required version with no attestations fails the run", async () => {
   const code = await checkAttestations({
     required: ["@opum-ai/tasks@1.0.0"],
     control: "@opum-ai/lore@0.6.0",
+    sourceRepo: "opum-ai/opum-tasks",
+    sourceCommit: tasksSha,
     view: async (args: readonly string[]) =>
-      args[1] === "@opum-ai/tasks@1.0.0" ? "" : attestation,
+      args[1] === "@opum-ai/tasks@1.0.0"
+        ? ""
+        : JSON.stringify([
+            { url: loreUrl, provenance: { predicateType: SLSA } },
+          ]),
+    fetchJson,
     log: () => {},
     error: (line: string) => errors.push(line),
   });
@@ -381,8 +433,15 @@ test("an absent control fails even when every required read passed", async () =>
   const code = await checkAttestations({
     required: ["@opum-ai/tasks@1.0.0"],
     control: "@opum-ai/lore@0.6.0",
+    sourceRepo: "opum-ai/opum-tasks",
+    sourceCommit: tasksSha,
     view: async (args: readonly string[]) =>
-      args[1] === "@opum-ai/lore@0.6.0" ? "" : attestation,
+      args[1] === "@opum-ai/lore@0.6.0"
+        ? ""
+        : JSON.stringify([
+            { url: tasksUrl, provenance: { predicateType: SLSA } },
+          ]),
+    fetchJson,
     log: () => {},
     error: (line: string) => errors.push(line),
   });
