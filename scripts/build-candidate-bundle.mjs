@@ -97,7 +97,22 @@ async function pack(directory, into, expectedMember) {
   });
   if (!members.split("\n").includes(expectedMember))
     throw new Error(`${filename} does not contain ${expectedMember}`);
-  return { filename, digest: sha256(await readFile(archive)) };
+  // DEC-331 (a7), OTSK-630: the PRODUCER's expected member list, from npm's own
+  // pack manifest (an independent source from the archive parse). The staging
+  // job refuses a tarball whose members, read by npm's own tar, differ from it.
+  const expected = (entry.files ?? []).map((file) => `package/${file.path}`);
+  if (expected.length === 0)
+    throw new Error(`npm pack reported no files for ${filename}`);
+  const listed = members.split("\n").filter((line) => line !== "");
+  if (JSON.stringify([...expected].sort()) !== JSON.stringify([...listed].sort()))
+    throw new Error(
+      `${filename}: npm pack's file list and the archive's members differ`,
+    );
+  return {
+    filename,
+    digest: sha256(await readFile(archive)),
+    members: [...expected].sort(),
+  };
 }
 
 export async function buildCandidateBundle({
@@ -369,6 +384,15 @@ export async function buildCandidateBundle({
   await writeFile(
     join(tarballs, "sha256.txt"),
     `${digests.map((row) => `${row.digest}  ${row.filename}`).join("\n")}\n`,
+  );
+  // The staged tarballs' expected member lists, covered by the bundle digest.
+  await writeFile(
+    join(out, "evidence", "tarball-members.json"),
+    `${JSON.stringify(
+      Object.fromEntries(digests.map((row) => [row.filename, row.members])),
+      null,
+      2,
+    )}\n`,
   );
   await writeFile(
     join(final, "sha256.txt"),

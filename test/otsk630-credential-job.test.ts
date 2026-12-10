@@ -1,0 +1,1552 @@
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  realpathSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+import { load } from "js-yaml";
+
+import {
+  CREDENTIAL_JOB_KEY,
+  credentialJobProblems,
+  guardOf,
+} from "../scripts/qualification/credential-job-guard.mjs";
+import {
+  deploymentPoliciesProblems,
+  EXPECTED_DEPLOYMENT_POLICIES,
+} from "../scripts/qualification/environment-policy.mjs";
+import {
+  buildPlan,
+  parseSha256Lines,
+  stageSpecs,
+} from "../scripts/qualification/stage-plan.mjs";
+
+/**
+ * DEC-331 (a7), OTSK-630: release.yml's credential job has no checkout and
+ * runs no repository code. Every guard in the ruling has a RED case (a mutated
+ * workflow or a hostile runtime) and a GREEN case (the real workflow, the clean
+ * runtime). The structural half runs the scanner over mutated copies of the
+ * real file; the runtime half executes the job's own guard and stage text under
+ * bash against stub binaries.
+ */
+
+// Each executed-step case spawns bash, node and python; the loop cases do ten.
+setDefaultTimeout(60_000);
+
+const repo = join(import.meta.dir, "..");
+const releaseText = readFileSync(
+  join(repo, ".github", "workflows", "release.yml"),
+  "utf8",
+);
+
+const bash = Bun.which("bash") ?? "bash";
+const realNode = realpathSync(Bun.which("node") ?? "node");
+
+/** The credential job's text, from `  publish:` to the next two-space key. */
+const publishBlock = (text: string): string => {
+  const start = text.indexOf(`\n  ${CREDENTIAL_JOB_KEY}:\n`) + 1;
+  const rest = text.slice(start);
+  const next = /\n {2}[a-z][a-z-]*:\n/.exec(rest.slice(1));
+  return next ? rest.slice(0, next.index + 1) : rest;
+};
+
+/** The workflow with one edit applied inside the credential job only. */
+const mutated = (edit: (job: string) => string): string => {
+  const job = publishBlock(releaseText);
+  const edited = edit(job);
+  expect(edited, "the mutation changed nothing").not.toBe(job);
+  return releaseText.replace(job, edited);
+};
+
+const refused = (text: string, needle: string | RegExp, why: string) => {
+  const problems = credentialJobProblems(text);
+  expect(problems.length, `${why}: nothing refused`).toBeGreaterThan(0);
+  expect(
+    problems.some((p: string) =>
+      typeof needle === "string" ? p.includes(needle) : needle.test(p),
+    ),
+    `${why}: ${JSON.stringify(problems)}`,
+  ).toBe(true);
+};
+
+// --- AC1/AC2: shape --------------------------------------------------------
+
+test("OTSK-630 green: the real release.yml credential job is exactly the pinned job", () => {
+  expect(credentialJobProblems(releaseText)).toEqual([]);
+});
+
+test("OTSK-630 red: runs-on must be exactly ubuntu-latest", () => {
+  refused(
+    mutated((j) =>
+      j.replace("runs-on: ubuntu-latest", "runs-on: ubuntu-24.04"),
+    ),
+    "runs-on",
+    "ubuntu-24.04",
+  );
+  refused(
+    mutated((j) => j.replace("runs-on: ubuntu-latest", "runs-on: self-hosted")),
+    "runs-on",
+    "self-hosted",
+  );
+});
+
+test("OTSK-630 red: the job key set is exact (container, services, outputs, env)", () => {
+  for (const [key, body] of [
+    ["container", "    container: node:24\n"],
+    ["services", "    services:\n      x:\n        image: y\n"],
+    ["outputs", "    outputs:\n      a: b\n"],
+    ["env", "    env:\n      A: b\n"],
+    ["defaults", "    defaults:\n      run:\n        shell: bash\n"],
+  ] as const)
+    refused(
+      mutated((j) => j.replace("    steps:\n", `${body}    steps:\n`)),
+      "key set",
+      key,
+    );
+});
+
+test("OTSK-630 red: the step key set is exact", () => {
+  refused(
+    mutated((j) =>
+      j.replace(
+        "      - name: Pin npm and prove npm stage is present (G2)\n",
+        "      - name: Pin npm and prove npm stage is present (G2)\n        shell: bash\n",
+      ),
+    ),
+    "shell",
+    "shell on a step",
+  );
+  refused(
+    mutated((j) =>
+      j.replace(
+        "      - name: Pin npm and prove npm stage is present (G2)\n",
+        "      - name: Pin npm and prove npm stage is present (G2)\n        id: pin\n",
+      ),
+    ),
+    "id",
+    "id on a step",
+  );
+});
+
+// --- AC2: no checkout, no repository code ---------------------------------
+
+test("OTSK-630 red: a checkout step is refused", () => {
+  refused(
+    mutated((j) =>
+      j.replace(
+        "    steps:\n",
+        "    steps:\n      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803\n        with:\n          persist-credentials: false\n",
+      ),
+    ),
+    "is a checkout",
+    "checkout",
+  );
+});
+
+test("OTSK-630 red: a run step that invokes node, bun, a script path or a repository file is refused", () => {
+  for (const [line, label] of [
+    ["node scripts/qualification/stage-decision.mjs x", "node + script"],
+    ["bun run scripts/x.ts", "the bun interpreter"],
+    ["bash ./scripts/run.sh", "script path"],
+    ["source ./env.sh", "source"],
+  ] as const) {
+    refused(
+      mutated((j) =>
+        j.replace(
+          "          unzip -q",
+          `          ${line}\n          unzip -q`,
+        ),
+      ),
+      /repository or interpreter code|byte-identical/,
+      label,
+    );
+  }
+});
+
+test("OTSK-630 red: npm runs only as the guarded `npm stage ...` with both registry pins", () => {
+  refused(
+    mutated((j) =>
+      j.replace("          npmc stage publish", "          npm stage publish"),
+    ),
+    "bare npm",
+    "bare npm",
+  );
+  refused(
+    mutated((j) =>
+      j.replace(
+        " --@opum-ai:registry=https://registry.npmjs.org/ ${DRY}",
+        " ${DRY}",
+      ),
+    ),
+    "both registry pins",
+    "a missing scope registry",
+  );
+});
+
+// --- AC3: uses ------------------------------------------------------------
+
+test("OTSK-630 red: `uses:` must be an exact SHA with exact `with` JSON", () => {
+  refused(
+    mutated((j) =>
+      j.replace(/actions\/setup-node@[0-9a-f]{40}/, "actions/setup-node@v6"),
+    ),
+    "40-hex SHA",
+    "a tag instead of a SHA",
+  );
+  refused(
+    mutated((j) =>
+      j.replace(
+        /actions\/setup-node@[0-9a-f]{40}/,
+        `actions/setup-node@${"a".repeat(40)}`,
+      ),
+    ),
+    "not exactly actions/setup-node@",
+    "a different SHA",
+  );
+  refused(
+    mutated((j) => j.replace("node-version: 24", "node-version: 22")),
+    "with",
+    "a different with value",
+  );
+  refused(
+    mutated((j) =>
+      j.replace(
+        "          path: bundle-zip\n",
+        "          path: bundle-zip\n          extra: 1\n",
+      ),
+    ),
+    "with",
+    "an extra with key",
+  );
+});
+
+test("OTSK-630 red: download-artifact takes the artifact by id, never by name", () => {
+  refused(
+    mutated((j) =>
+      j.replace(
+        "          artifact-ids: ${{ needs.gate.outputs.bundle_artifact_id }}\n",
+        "          name: quest-candidate-bundle\n",
+      ),
+    ),
+    /by name|by id/,
+    "download by name",
+  );
+});
+
+test("OTSK-630 red: no env on a `uses:` step, and no working-directory anywhere", () => {
+  refused(
+    mutated((j) =>
+      j.replace(
+        "          registry-url: https://registry.npmjs.org\n",
+        "          registry-url: https://registry.npmjs.org\n        env:\n          NODE_OPTIONS: --require x\n",
+      ),
+    ),
+    "uses step is exactly",
+    "env on setup-node",
+  );
+  refused(
+    mutated((j) =>
+      j.replace(
+        "      - name: Pin npm and prove npm stage is present (G2)\n",
+        "      - name: Pin npm and prove npm stage is present (G2)\n        working-directory: candidate\n",
+      ),
+    ),
+    "working-directory",
+    "working-directory",
+  );
+});
+
+// --- AC4: env keys and refused words --------------------------------------
+
+test("OTSK-630 red: env keys and values are exact", () => {
+  refused(
+    mutated((j) =>
+      j.replace(
+        "          STAGE_PLAN: ${{ needs.plan.outputs.stage_plan }}\n",
+        "          STAGE_PLAN: ${{ needs.plan.outputs.stage_plan }}\n          EXTRA: 1\n",
+      ),
+    ),
+    "env",
+    "an extra env key",
+  );
+  refused(
+    mutated((j) =>
+      j.replace(
+        "DRY: ${{ inputs.publish == true && ' ' || '--dry-run' }}",
+        "DRY: ' '",
+      ),
+    ),
+    "env",
+    "a changed env value",
+  );
+});
+
+test("OTSK-630 red: BASH_ENV, ENV, NODE_OPTIONS, GITHUB_ENV and GITHUB_PATH are refused in the text", () => {
+  for (const word of [
+    "BASH_ENV",
+    "ENV",
+    "NODE_OPTIONS",
+    "GITHUB_ENV",
+    "GITHUB_PATH",
+  ])
+    refused(
+      mutated((j) =>
+        j.replace(
+          "          unzip -q",
+          `          export ${word}=x\n          unzip -q`,
+        ),
+      ),
+      word,
+      word,
+    );
+  // In an env: key too.
+  refused(
+    mutated((j) =>
+      j.replace(
+        "          BUNDLE_DIGEST: ${{ needs.gate.outputs.bundle_digest }}\n",
+        "          BUNDLE_DIGEST: ${{ needs.gate.outputs.bundle_digest }}\n          NODE_OPTIONS: --require x\n",
+      ),
+    ),
+    /NODE_OPTIONS|env/,
+    "NODE_OPTIONS as env key",
+  );
+});
+
+// --- AC6: byte pins, duplicate/merge keys, id-token, needs, inputs --------
+
+test("OTSK-630 red: run text is byte-pinned", () => {
+  refused(
+    mutated((j) => j.replace('echo "pinned npm', 'echo "pinned  npm')),
+    "byte-identical",
+    "a one-character edit",
+  );
+});
+
+test("OTSK-630 red: duplicate keys, merge keys, anchors and tags are refused", () => {
+  refused(
+    mutated((j) =>
+      j.replace(
+        "    runs-on: ubuntu-latest\n",
+        "    runs-on: ubuntu-latest\n    runs-on: ubuntu-24.04\n",
+      ),
+    ),
+    "duplicate",
+    "duplicate key",
+  );
+  refused(
+    mutated((j) =>
+      j.replace(
+        "    environment: npm-release\n",
+        "    environment: npm-release\n    <<: {env: {A: b}}\n",
+      ),
+    ),
+    /merge key|key set/,
+    "merge key",
+  );
+  refused(
+    mutated((j) =>
+      j.replace(
+        "    runs-on: ubuntu-latest\n",
+        "    runs-on: &r ubuntu-latest\n",
+      ),
+    ),
+    "anchor",
+    "anchor",
+  );
+  refused(
+    mutated((j) =>
+      j.replace(
+        "    runs-on: ubuntu-latest\n",
+        "    runs-on: !!str ubuntu-latest\n",
+      ),
+    ),
+    "tag",
+    "tag",
+  );
+});
+
+test("OTSK-630 red: id-token: write sits only on the credential job", () => {
+  refused(
+    releaseText.replace(
+      /(  plan:[\s\S]*?permissions:\n {6}contents: read\n)/,
+      "$1      id-token: write\n",
+    ),
+    "id-token",
+    "id-token on plan",
+  );
+  refused(
+    releaseText.replace(
+      /(  preflight:[\s\S]*?runs-on: ubuntu-24.04\n)/,
+      "$1    environment: npm-release\n",
+    ),
+    "names an environment",
+    "environment on preflight",
+  );
+  refused(
+    releaseText.replace(
+      "        run: node scripts/check-breaking-bump.mjs --pair",
+      "        run: echo ${{ secrets.NPM_STAGE_TOKEN }}",
+    ),
+    "NPM_STAGE_TOKEN",
+    "the token read in another job",
+  );
+});
+
+test("OTSK-630 red: `needs` is exact and inputs arrive only through declared needs outputs", () => {
+  refused(
+    mutated((j) =>
+      j.replace("needs: [gate, preflight, plan]", "needs: [gate, plan]"),
+    ),
+    "needs is",
+    "preflight dropped from needs",
+  );
+  refused(
+    mutated((j) =>
+      j.replace(
+        "STAGE_PLAN: ${{ needs.plan.outputs.stage_plan }}",
+        "STAGE_PLAN: ${{ github.event.inputs.plan }}",
+      ),
+    ),
+    /not an allowed input|env/,
+    "an arbitrary expression",
+  );
+  refused(
+    releaseText.replace(
+      "      stage_plan: ${{ steps.plan.outputs.stage_plan }}\n",
+      "      other: ${{ steps.plan.outputs.stage_plan }}\n",
+    ),
+    "does not declare",
+    "reading an undeclared plan output",
+  );
+});
+
+// --- AC7: the preflight pins the exact policy set -------------------------
+
+test("OTSK-630: the preflight is a secret-free job that feeds the credential job", () => {
+  const doc = load(releaseText) as {
+    jobs: Record<string, Record<string, unknown>>;
+  };
+  expect(doc.jobs.publish?.needs).toEqual(["gate", "preflight", "plan"]);
+  expect(doc.jobs.preflight?.environment).toBeUndefined();
+  expect(JSON.stringify(doc.jobs.preflight)).toContain("--policies");
+  expect(JSON.stringify(doc.jobs.preflight)).not.toContain("NPM_STAGE_TOKEN");
+  refused(
+    releaseText.replace(
+      'environment-policy.mjs "$policy" --policies "$policies"',
+      'environment-policy.mjs "$policy"',
+    ),
+    "exact-policy check",
+    "the exact-policy check dropped",
+  );
+});
+
+test("OTSK-630: the deployment policy set must be exactly {tag v*}", () => {
+  const one = (name: string, type: string) => ({
+    total_count: 1,
+    branch_policies: [{ id: 1, name, type }],
+  });
+  // Green.
+  expect(deploymentPoliciesProblems(one("v*", "tag"))).toEqual([]);
+  expect(EXPECTED_DEPLOYMENT_POLICIES).toEqual([{ name: "v*", type: "tag" }]);
+  // Red: `*`, an added branch, a branch-type v*, an empty list, and shapes.
+  expect(deploymentPoliciesProblems(one("*", "tag"))).toHaveLength(1);
+  expect(
+    deploymentPoliciesProblems({
+      total_count: 2,
+      branch_policies: [
+        { name: "v*", type: "tag" },
+        { name: "main", type: "branch" },
+      ],
+    }),
+  ).toHaveLength(1);
+  expect(deploymentPoliciesProblems(one("v*", "branch"))).toHaveLength(1);
+  expect(
+    deploymentPoliciesProblems({ total_count: 0, branch_policies: [] }),
+  ).toHaveLength(1);
+  expect(deploymentPoliciesProblems(null)).toHaveLength(1);
+  expect(deploymentPoliciesProblems({})).toHaveLength(1);
+  // A total_count that disagrees with the list is not the pinned set.
+  expect(
+    deploymentPoliciesProblems({
+      total_count: 5,
+      branch_policies: [{ name: "v*", type: "tag" }],
+    }),
+  ).toHaveLength(1);
+});
+
+// --- AC8: the repository-script work moved out ----------------------------
+
+test("OTSK-630: the credential job names no repository script and no checkout", () => {
+  const block = publishBlock(releaseText);
+  for (const gone of [
+    "environment-policy",
+    "require-artifact-binding",
+    "stage-decision",
+    "package-metadata",
+    "staging-context",
+    "upload-artifact",
+    "actions/checkout",
+  ])
+    expect(block, gone).not.toContain(gone);
+  const doc = load(releaseText) as {
+    jobs: Record<string, { steps?: { run?: string; uses?: string }[] }>;
+  };
+  const record = JSON.stringify(doc.jobs.record);
+  expect(record).toContain("upload-artifact");
+  expect(record).toContain("staging-context.json");
+  expect(record).toContain("retention-days");
+});
+
+// --- AC5: the runtime guard, executed -------------------------------------
+
+interface Runtime {
+  dir: string;
+  cwd: string;
+  env: Record<string, string>;
+  npmLog: string;
+}
+
+const USERCONFIG = [
+  "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}",
+  "registry=https://registry.npmjs.org/",
+  "always-auth=false",
+].join("\n");
+
+/** A stand-in for the runner: a toolcache, stub npm/node, setup-node's file. */
+function runtime(): Runtime {
+  const dir = mkdtempSync(join(tmpdir(), "otsk630-"));
+  const bin = join(dir, "tc", "node", "24.24.0", "x64", "bin");
+  mkdirSync(bin, { recursive: true });
+  const npmLog = join(dir, "npm.log");
+  // The stub npm records its argv and its WHOLE environment, one line each.
+  writeFileSync(
+    join(bin, "npm"),
+    `#!/bin/sh\nprintf 'ARGV %s\\n' "$*" >> '${npmLog}'\nenv | sort | sed 's/^/ENV /' >> '${npmLog}'\nif [ "$1" = "stage" ] && [ "$2" = "list" ]; then cat '${join(dir, "stage-list.json")}'; fi\nif [ "$1" = "--version" ]; then echo 12.2.3; fi\nif [ "$1" = "pack" ]; then while [ $# -gt 0 ]; do if [ "$1" = "--pack-destination" ]; then printf 'stub npm tarball' > "$2/npm-12.2.3.tgz"; fi; shift; done; exit 0; fi\nif [ "$1" = "prefix" ]; then if [ -f '${join(dir, "prefix-override")}' ]; then cat '${join(dir, "prefix-override")}'; else pwd -P; fi; fi\nexit 0\n`,
+  );
+  // The stub node answers --version and otherwise runs the machine's real node,
+  // so the pinned pacote/tar script runs for real against the real npm libraries.
+  writeFileSync(
+    join(bin, "node"),
+    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo v24.0.0; exit 0; fi\nexec '${realNode}' "$@"\n`,
+  );
+  mkdirSync(join(dir, "tc", "node", "24.24.0", "x64", "lib", "node_modules"), {
+    recursive: true,
+  });
+  symlinkSync(
+    join(dirname(realNode), "..", "lib", "node_modules", "npm"),
+    join(dir, "tc", "node", "24.24.0", "x64", "lib", "node_modules", "npm"),
+  );
+  chmodSync(join(bin, "npm"), 0o755);
+  chmodSync(join(bin, "node"), 0o755);
+  writeFileSync(join(dir, "stage-list.json"), "[]");
+  const temp = join(dir, "temp");
+  const home = join(dir, "home");
+  const cwd = join(dir, "work");
+  for (const d of [temp, home, cwd]) mkdirSync(d);
+  writeFileSync(join(temp, ".npmrc"), USERCONFIG);
+  return {
+    dir,
+    cwd,
+    npmLog,
+    env: {
+      PATH: `${bin}:/usr/bin:/bin:/sbin:/usr/sbin:/opt/homebrew/bin`,
+      HOME: home,
+      RUNNER_TEMP: temp,
+      NPM_CONFIG_USERCONFIG: join(temp, ".npmrc"),
+      NODE_AUTH_TOKEN: "XXXXX-XXXXX-XXXXX-XXXXX",
+      GITHUB_REPOSITORY: "opum-ai/opum-tasks",
+      GITHUB_ACTIONS: "true",
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc-secret",
+    },
+  };
+}
+
+const NODE_BINARY_PIN =
+  "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f";
+const NPM_INTEGRITY_PIN =
+  "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==";
+
+/**
+ * The job's text pointed at the stub runner: the toolcache path, and the two
+ * pinned hashes replaced by the hashes of the stub node and the stub npm
+ * tarball (the real pins name the real linux-x64 node and npm 12.2.3).
+ */
+function adapt(rt: Runtime, text: string): string {
+  const nodeSha = createHash("sha256")
+    .update(
+      readFileSync(join(rt.dir, "tc", "node", "24.24.0", "x64", "bin", "node")),
+    )
+    .digest("hex");
+  const npmIntegrity = `sha512-${createHash("sha512").update("stub npm tarball").digest("base64")}`;
+  expect(text.includes(NODE_BINARY_PIN) || !text.includes("node_sha")).toBe(
+    true,
+  );
+  return text
+    .replaceAll("/opt/hostedtoolcache/node/", `${join(rt.dir, "tc", "node")}/`)
+    .replaceAll(NODE_BINARY_PIN, nodeSha)
+    .replaceAll(NPM_INTEGRITY_PIN, npmIntegrity);
+}
+
+/** The guard text of the pinned job, with the toolcache pointed at the stub. */
+function guardText(rt: Runtime, { withoutNameRefusal = false } = {}): string {
+  const doc = load(releaseText) as {
+    jobs: { publish: { steps: { run?: string }[] } };
+  };
+  const first = doc.jobs.publish.steps.find((s) => typeof s.run === "string")
+    ?.run as string;
+  let guard = guardOf(first);
+  expect(guard).not.toBe("");
+  expect(guard).toContain("/opt/hostedtoolcache/node/");
+  guard = adapt(rt, guard);
+  if (withoutNameRefusal) {
+    const start = guard.indexOf("for name in $(compgen -e); do");
+    const done = guard.indexOf("\ndone\n", start) + "\ndone\n".length;
+    guard = guard.slice(0, start) + guard.slice(done);
+  }
+  return guard;
+}
+
+function run(
+  rt: Runtime,
+  script: string,
+  extraEnv: Record<string, string> = {},
+) {
+  const file = join(rt.dir, "script.sh");
+  writeFileSync(file, script);
+  const result = spawnSync(
+    bash,
+    ["--noprofile", "--norc", "-eo", "pipefail", file],
+    {
+      cwd: rt.cwd,
+      env: { ...rt.env, ...extraEnv },
+      encoding: "utf8",
+    },
+  );
+  return {
+    status: result.status,
+    out: `${result.stdout}${result.stderr}`,
+  };
+}
+
+const withRuntime = (body: (rt: Runtime) => void) => {
+  const rt = runtime();
+  try {
+    body(rt);
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+};
+
+test("OTSK-630 green: the runtime guard passes on a clean runner", () => {
+  withRuntime((rt) => {
+    const result = run(rt, `${guardText(rt)}\necho GUARD_OK\n`);
+    expect(result.out).toContain("GUARD_OK");
+    expect(result.status).toBe(0);
+  });
+});
+
+test("OTSK-630 red: the guard refuses a hostile environment before anything runs", () => {
+  for (const [name, value] of [
+    ["NODE_OPTIONS", "--require /tmp/x.js"],
+    ["BASH_ENV", "/tmp/x.sh"],
+    ["ENV", "/tmp/x.sh"],
+    ["npm_config_registry", "http://evil.example/"],
+    ["NPM_CONFIG_GLOBALCONFIG", "/tmp/rc"],
+    ["HTTPS_PROXY", "http://evil.example:8080"],
+    ["https_proxy", "http://evil.example:8080"],
+    ["LD_PRELOAD", "/tmp/x.so"],
+    ["LD_LIBRARY_PATH", "/tmp"],
+    ["LD_AUDIT", "/tmp/x.so"],
+    ["NODE_TLS_REJECT_UNAUTHORIZED", "0"],
+    ["SSL_CERT_FILE", "/tmp/ca.pem"],
+  ])
+    withRuntime((rt) => {
+      const result = run(rt, `${guardText(rt)}\necho GUARD_OK\n`, {
+        [name]: value,
+      });
+      expect(result.out, name).not.toContain("GUARD_OK");
+      expect(result.out, name).toContain(`the environment carries ${name}`);
+      expect(result.status, name).toBe(1);
+    });
+});
+
+test("OTSK-630 red: npm or node resolving outside the toolcache is refused", () => {
+  withRuntime((rt) => {
+    const evil = join(rt.dir, "evil");
+    mkdirSync(evil);
+    for (const tool of ["npm", "node"]) {
+      writeFileSync(join(evil, tool), "#!/bin/sh\nexit 0\n");
+      chmodSync(join(evil, tool), 0o755);
+    }
+    const result = run(rt, `${guardText(rt)}\necho GUARD_OK\n`, {
+      PATH: `${evil}:${rt.env.PATH}`,
+    });
+    expect(result.out).not.toContain("GUARD_OK");
+    expect(result.out).toContain("outside the toolcache");
+  });
+  withRuntime((rt) => {
+    const evil = join(rt.dir, "evil");
+    mkdirSync(evil);
+    writeFileSync(join(evil, "node"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(evil, "node"), 0o755);
+    // npm stays the toolcache one; only node is shadowed.
+    const result = run(rt, `${guardText(rt)}\necho GUARD_OK\n`, {
+      PATH: `${evil}:${rt.env.PATH}`,
+    });
+    expect(result.out).not.toContain("GUARD_OK");
+    expect(result.out).toContain("node resolves to");
+  });
+});
+
+test("OTSK-630 red: an .npmrc in the working directory, in HOME, or a global one is refused", () => {
+  withRuntime((rt) => {
+    writeFileSync(join(rt.cwd, ".npmrc"), "registry=http://evil.example/\n");
+    const result = run(rt, `${guardText(rt)}\necho GUARD_OK\n`);
+    expect(result.out).not.toContain("GUARD_OK");
+    expect(result.out).toContain("working directory");
+  });
+  withRuntime((rt) => {
+    writeFileSync(join(rt.env.HOME as string, ".npmrc"), "x=y\n");
+    const result = run(rt, `${guardText(rt)}\necho GUARD_OK\n`);
+    expect(result.out).toContain("in HOME");
+    expect(result.out).not.toContain("GUARD_OK");
+  });
+  withRuntime((rt) => {
+    mkdirSync(join(rt.dir, "tc", "node", "24.24.0", "x64", "etc"), {
+      recursive: true,
+    });
+    writeFileSync(
+      join(rt.dir, "tc", "node", "24.24.0", "x64", "etc", "npmrc"),
+      "registry=http://evil.example/\n",
+    );
+    const result = run(rt, `${guardText(rt)}\necho GUARD_OK\n`);
+    expect(result.out).toContain("global npmrc");
+    expect(result.out).not.toContain("GUARD_OK");
+  });
+});
+
+test("OTSK-630 red: setup-node's userconfig must be exactly its own file and contents", () => {
+  withRuntime((rt) => {
+    writeFileSync(
+      join(rt.env.RUNNER_TEMP as string, ".npmrc"),
+      `${USERCONFIG}\nproxy=http://evil.example:8080\n`,
+    );
+    const result = run(rt, `${guardText(rt)}\necho GUARD_OK\n`);
+    expect(result.out).not.toContain("GUARD_OK");
+    expect(result.out).toContain("userconfig contents");
+  });
+  withRuntime((rt) => {
+    const other = join(rt.dir, "other.npmrc");
+    writeFileSync(other, USERCONFIG);
+    const result = run(rt, `${guardText(rt)}\necho GUARD_OK\n`, {
+      NPM_CONFIG_USERCONFIG: other,
+    });
+    expect(result.out).not.toContain("GUARD_OK");
+    expect(result.out).toContain("not setup-node's file");
+  });
+});
+
+test("OTSK-630: npm receives exactly the pinned env, whatever the job's environment carries", () => {
+  // The guard's own refusal is taken OUT here, so this isolates the env -i
+  // allowlist: even a hostile variable the guard did not refuse never reaches
+  // npm.
+  withRuntime((rt) => {
+    const hostile = {
+      NODE_OPTIONS: "--require /tmp/x.js",
+      npm_config_registry: "http://evil.example/",
+      HTTPS_PROXY: "http://evil.example:8080",
+      LD_PRELOAD: "/tmp/x.so",
+      EVIL: "1",
+      GITHUB_TOKEN: "ghs_secret",
+      GH_TOKEN: "ghs_secret",
+    };
+    const result = run(
+      rt,
+      `${guardText(rt, { withoutNameRefusal: true })}\nnpmc stage list x\n`,
+      hostile,
+    );
+    expect(result.status).toBe(0);
+    const log = readFileSync(rt.npmLog, "utf8");
+    const names = log
+      .split("\n")
+      .filter((l) => l.startsWith("ENV "))
+      .map((l) => l.slice(4).split("=")[0])
+      .filter((n) => n !== "_" && n !== "PWD" && n !== "SHLVL")
+      .sort();
+    expect([...new Set(names)]).toEqual(
+      [
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+        "ACTIONS_ID_TOKEN_REQUEST_URL",
+        "GITHUB_ACTIONS",
+        "GITHUB_REPOSITORY",
+        "HOME",
+        "NODE_AUTH_TOKEN",
+        "NPM_CONFIG_USERCONFIG",
+        "PATH",
+      ].sort(),
+    );
+    for (const gone of Object.keys(hostile))
+      expect(log).not.toContain(`ENV ${gone}=`);
+  });
+});
+
+// --- the stage step, executed ---------------------------------------------
+
+const STAGE_SPEC = "@opum-ai/tasks-linux-x64@1.0.0";
+
+async function sha(algorithm: "sha256" | "sha512", bytes: Buffer) {
+  const { createHash } = await import("node:crypto");
+  return createHash(algorithm).update(bytes).digest("hex");
+}
+
+const GOOD_MANIFEST = {
+  name: "@opum-ai/tasks-linux-x64",
+  version: "1.0.0",
+  publishConfig: { access: "public" },
+};
+
+const npmLogOf = (rt: Runtime): string => {
+  try {
+    return readFileSync(rt.npmLog, "utf8");
+  } catch {
+    return "";
+  }
+};
+
+/**
+ * A real .tgz built with the system tar. `members` maps a path inside the
+ * archive to its content; `manifests` are appended as package/package.json
+ * entries (two of them makes a duplicate).
+ */
+function makeTarball(
+  rt: Runtime,
+  members: Record<string, string>,
+): { file: string; bytes: Buffer } {
+  const file = join(rt.dir, `tar-${Math.random().toString(36).slice(2)}.tgz`);
+  // tarfile, because the system tar refuses to write a dot-dot member or the
+  // same member twice, and both are shapes the credential job must refuse.
+  const script = [
+    "import io, json, sys, tarfile",
+    "members = json.loads(sys.stdin.read())",
+    "with tarfile.open(sys.argv[1], 'w:gz') as t:",
+    "    for path, content in members:",
+    "        data = content.encode()",
+    "        info = tarfile.TarInfo(path)",
+    "        info.size = len(data)",
+    "        t.addfile(info, io.BytesIO(data))",
+  ].join("\n");
+  const made = spawnSync("python3", ["-I", "-c", script, file], {
+    input: JSON.stringify(
+      Object.entries(members).map(([path, content]) => [
+        path.replace(/#\d+$/, ""),
+        content,
+      ]),
+    ),
+    encoding: "utf8",
+  });
+  if (made.status !== 0) throw new Error(made.stderr);
+  return { file, bytes: readFileSync(file) };
+}
+
+/** A bundle with one tarball, and a plan that matches it. */
+async function stageFixture(
+  rt: Runtime,
+  members: Record<string, string> = {
+    "package/package.json": JSON.stringify(GOOD_MANIFEST),
+    "package/bin/opum-tasks": "binary",
+  },
+  raw?: Buffer,
+  expected?: string[],
+) {
+  const tarballs = join(rt.cwd, "candidate", "tarballs");
+  mkdirSync(tarballs, { recursive: true });
+  mkdirSync(join(rt.cwd, "bundle-zip"));
+  const bytes = raw ?? makeTarball(rt, members).bytes;
+  const base = "opum-ai-tasks-linux-x64-1.0.0.tgz";
+  writeFileSync(join(tarballs, base), bytes);
+  const sha256 = await sha("sha256", bytes);
+  const sha512 = await sha("sha512", bytes);
+  writeFileSync(join(tarballs, "sha256.txt"), `${sha256}  ${base}\n`);
+  // The producer's expected member list (evidence/tarball-members.json).
+  mkdirSync(join(rt.cwd, "candidate", "evidence"), { recursive: true });
+  writeFileSync(
+    join(rt.cwd, "candidate", "evidence", "tarball-members.json"),
+    JSON.stringify({
+      [base]: expected ?? [
+        ...new Set(Object.keys(members).map((m) => m.replace(/#\d+$/, ""))),
+      ],
+    }),
+  );
+  return { base, sha256, sha512, plan: [{ spec: STAGE_SPEC, sha256, sha512 }] };
+}
+
+function stageStep(rt: Runtime): string {
+  const doc = load(releaseText) as {
+    jobs: { publish: { steps: { name?: string; run?: string }[] } };
+  };
+  const step = doc.jobs.publish.steps.find(
+    (s) => s.name === "Stage the planned packages",
+  );
+  return adapt(rt, (step as { run: string }).run);
+}
+
+const stageEnv = (plan: unknown, dry = " ") => ({
+  STAGE_PLAN: JSON.stringify(plan),
+  DRY: dry,
+  NODE_AUTH_TOKEN: "npm_realtoken",
+});
+
+test("OTSK-630 green: the stage step verifies the plan against the bytes and stages with pinned flags", async () => {
+  const rt = runtime();
+  try {
+    const fixture = await stageFixture(rt);
+    const result = run(rt, stageStep(rt), stageEnv(fixture.plan));
+    expect(result.out).toContain(`::group::${STAGE_SPEC}`);
+    expect(result.status).toBe(0);
+    const log = readFileSync(rt.npmLog, "utf8");
+    expect(log).toContain(
+      `ARGV stage publish candidate/tarballs/${fixture.base} --provenance --access public --ignore-scripts --tag release-candidate --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
+    );
+    expect(log).toContain("ARGV stage list @opum-ai/tasks-linux-x64 --json");
+    expect(log).toContain("ENV NODE_AUTH_TOKEN=npm_realtoken");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+});
+
+test("OTSK-630 green: a dry run stages with --dry-run and reads no staged list", async () => {
+  const rt = runtime();
+  try {
+    const fixture = await stageFixture(rt);
+    const result = run(rt, stageStep(rt), stageEnv(fixture.plan, "--dry-run"));
+    expect(result.status).toBe(0);
+    const log = readFileSync(rt.npmLog, "utf8");
+    expect(log).toContain("--dry-run");
+    expect(log).not.toContain("stage list");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+});
+
+test("OTSK-630 red: the stage step refuses a plan that disagrees with the bytes, the producer or its own shape", async () => {
+  const cases: [
+    string,
+    (f: Awaited<ReturnType<typeof stageFixture>>, rt: Runtime) => unknown,
+    string,
+  ][] = [
+    [
+      "sha512 differs",
+      (f) => [{ ...f.plan[0], sha512: "0".repeat(128) }],
+      "sha512",
+    ],
+    [
+      "sha256 differs",
+      (f) => [{ ...f.plan[0], sha256: "0".repeat(64) }],
+      "sha256",
+    ],
+    [
+      "a spec outside the allowed names",
+      (f) => [{ ...f.plan[0], spec: "@evil/pkg@1.0.0" }],
+      "well-formed",
+    ],
+    ["an extra key", (f) => [{ ...f.plan[0], extra: 1 }], "well-formed"],
+    ["not an array", () => ({}), "well-formed"],
+    ["duplicate specs", (f) => [f.plan[0], f.plan[0]], "well-formed"],
+  ];
+  for (const [label, makePlan, needle] of cases) {
+    const rt = runtime();
+    try {
+      const fixture = await stageFixture(rt);
+      const result = run(rt, stageStep(rt), stageEnv(makePlan(fixture, rt)));
+      expect(result.status, label).toBe(1);
+      expect(result.out, label).toContain(needle);
+      expect(npmLogOf(rt), `${label}: npm staged`).not.toContain(
+        "ARGV stage publish",
+      );
+    } finally {
+      rmSync(rt.dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("OTSK-630 red: the producer's sha256.txt, a symlinked tarball and an already-staged version each refuse", async () => {
+  // The producer disagrees with the plan.
+  let rt = runtime();
+  try {
+    const fixture = await stageFixture(rt);
+    writeFileSync(
+      join(rt.cwd, "candidate", "tarballs", "sha256.txt"),
+      `${"1".repeat(64)}  ${fixture.base}\n`,
+    );
+    const result = run(rt, stageStep(rt), stageEnv(fixture.plan));
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("sha256.txt");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+  // A symlink in place of the tarball.
+  rt = runtime();
+  try {
+    const fixture = await stageFixture(rt);
+    const real = join(rt.cwd, "candidate", "tarballs", fixture.base);
+    const moved = join(rt.dir, "moved.tgz");
+    writeFileSync(moved, readFileSync(real));
+    rmSync(real);
+    symlinkSync(moved, real);
+    const result = run(rt, stageStep(rt), stageEnv(fixture.plan));
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("not a regular file");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+  // The version is already staged.
+  rt = runtime();
+  try {
+    const fixture = await stageFixture(rt);
+    writeFileSync(
+      join(rt.dir, "stage-list.json"),
+      JSON.stringify([{ version: "1.0.0", id: "s1" }]),
+    );
+    const result = run(rt, stageStep(rt), stageEnv(fixture.plan));
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("already staged");
+    expect(readFileSync(rt.npmLog, "utf8")).not.toContain("ARGV stage publish");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+  // An unreadable staged list is a refusal, not an empty list.
+  rt = runtime();
+  try {
+    const fixture = await stageFixture(rt);
+    writeFileSync(join(rt.dir, "stage-list.json"), "{}");
+    const result = run(rt, stageStep(rt), stageEnv(fixture.plan));
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("is not an array");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+});
+
+// --- stage-plan: the secret-free half -------------------------------------
+
+test("OTSK-630 green: the plan lists the six platforms then the launcher with both digests", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "otsk630-plan-"));
+  try {
+    const tarballs = join(dir, "tarballs");
+    mkdirSync(tarballs);
+    const rows: string[] = [];
+    for (const { name, version } of stageSpecs("1.0.0", "1.0.0-rc.1")) {
+      const file = `${name.replace("@", "").replace("/", "-")}-${version}.tgz`;
+      const bytes = Buffer.from(`bytes of ${file}`);
+      writeFileSync(join(tarballs, file), bytes);
+      rows.push(`${await sha("sha256", bytes)}  ${file}`);
+    }
+    writeFileSync(join(tarballs, "sha256.txt"), `${rows.join("\n")}\n`);
+    const plan = await buildPlan({
+      bundleDir: dir,
+      version: "1.0.0",
+      launcherVersion: "1.0.0-rc.1",
+      decide: false,
+      log: () => {},
+    });
+    expect(plan.map((e: { spec: string }) => e.spec)).toEqual([
+      "@opum-ai/tasks-darwin-arm64@1.0.0",
+      "@opum-ai/tasks-darwin-x64@1.0.0",
+      "@opum-ai/tasks-linux-arm64@1.0.0",
+      "@opum-ai/tasks-linux-x64@1.0.0",
+      "@opum-ai/tasks-win32-arm64@1.0.0",
+      "@opum-ai/tasks-win32-x64@1.0.0",
+      "@opum-ai/tasks@1.0.0-rc.1",
+    ]);
+    for (const entry of plan) {
+      expect(entry.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(entry.sha512).toMatch(/^[0-9a-f]{128}$/);
+    }
+    // A live version is dropped from a real stage's plan, a refusal refuses.
+    const dropped = await buildPlan({
+      bundleDir: dir,
+      version: "1.0.0",
+      launcherVersion: "1.0.0-rc.1",
+      decide: true,
+      log: () => {},
+      decideStageFn: async ({ spec }: { spec: string }) =>
+        spec === "@opum-ai/tasks-linux-x64@1.0.0" ? 3 : 0,
+    });
+    expect(dropped).toHaveLength(6);
+    await expect(
+      buildPlan({
+        bundleDir: dir,
+        version: "1.0.0",
+        launcherVersion: "1.0.0-rc.1",
+        decide: true,
+        log: () => {},
+        decideStageFn: async () => 1,
+      }),
+    ).rejects.toThrow("stage decision exited 1");
+    // Red: the producer's own sha256.txt disagrees with the bytes.
+    writeFileSync(
+      join(tarballs, "sha256.txt"),
+      `${rows.map((r) => r.replace(/^./, "f")).join("\n")}\n`,
+    );
+    await expect(
+      buildPlan({
+        bundleDir: dir,
+        version: "1.0.0",
+        launcherVersion: "1.0.0-rc.1",
+        decide: false,
+        log: () => {},
+      }),
+    ).rejects.toThrow("sha256.txt");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("OTSK-630: parseSha256Lines reads the producer's format and refuses anything else", () => {
+  expect([...parseSha256Lines(`${"a".repeat(64)}  x.tgz\n`)]).toEqual([
+    ["x.tgz", "a".repeat(64)],
+  ]);
+  expect(() => parseSha256Lines("not a digest line\n")).toThrow("unreadable");
+});
+
+test("OTSK-630 green: a tarball whose manifest carries only publishConfig.access stages", async () => {
+  const rt = runtime();
+  try {
+    const fixture = await stageFixture(rt);
+    const result = run(rt, stageStep(rt), stageEnv(fixture.plan));
+    expect(result.status).toBe(0);
+    // And with no publishConfig at all.
+    const rt2 = runtime();
+    try {
+      const bare = await stageFixture(rt2, {
+        "package/package.json": JSON.stringify({
+          name: GOOD_MANIFEST.name,
+          version: GOOD_MANIFEST.version,
+        }),
+      });
+      expect(run(rt2, stageStep(rt2), stageEnv(bare.plan)).status).toBe(0);
+    } finally {
+      rmSync(rt2.dir, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+});
+
+test("OTSK-630 red: a tarball that could steer npm or hide its manifest never stages", async () => {
+  const manifest = (extra: Record<string, unknown>) =>
+    JSON.stringify({ ...GOOD_MANIFEST, ...extra });
+  const cases: [string, Record<string, string>, string][] = [
+    [
+      "a proxy in publishConfig",
+      {
+        "package/package.json": manifest({
+          publishConfig: { access: "public", "https-proxy": "http://evil:1" },
+        }),
+      },
+      "publishConfig",
+    ],
+    [
+      "strict-ssl off in publishConfig",
+      {
+        "package/package.json": manifest({
+          publishConfig: { "strict-ssl": false },
+        }),
+      },
+      "publishConfig",
+    ],
+    [
+      "a ca in publishConfig",
+      {
+        "package/package.json": manifest({ publishConfig: { ca: "x" } }),
+      },
+      "publishConfig",
+    ],
+    [
+      "a registry in publishConfig",
+      {
+        "package/package.json": manifest({
+          publishConfig: { registry: "http://evil/" },
+        }),
+      },
+      "publishConfig",
+    ],
+    [
+      "a stray top-level directory carrying a package.json",
+      {
+        "package/package.json": manifest({}),
+        "other/package.json": manifest({
+          publishConfig: { "https-proxy": "http://evil:1" },
+        }),
+      },
+      "outside package/",
+    ],
+    [
+      "a duplicate package/package.json",
+      {
+        "package/package.json": manifest({}),
+        "package/package.json#2": manifest({
+          publishConfig: { "https-proxy": "http://evil:1" },
+        }),
+      },
+      "exactly one package/package.json",
+    ],
+    [
+      "a wrong name",
+      { "package/package.json": manifest({ name: "@opum-ai/other" }) },
+      "package.json is not",
+    ],
+    [
+      "a wrong version",
+      { "package/package.json": manifest({ version: "9.9.9" }) },
+      "package.json is not",
+    ],
+    [
+      "no manifest at all",
+      { "package/bin/x": "x" },
+      "exactly one package/package.json",
+    ],
+    [
+      "a dot-dot member",
+      {
+        "package/package.json": manifest({}),
+        "package/../evil": "x",
+      },
+      "component",
+    ],
+  ];
+  for (const [label, members, needle] of cases) {
+    const rt = runtime();
+    try {
+      const fixture = await stageFixture(rt, members);
+      const result = run(rt, stageStep(rt), stageEnv(fixture.plan));
+      expect(result.status, label).toBe(1);
+      expect(result.out, label).toContain(needle);
+      expect(npmLogOf(rt), label).not.toContain("ARGV stage publish");
+    } finally {
+      rmSync(rt.dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("OTSK-630 red: npm's prefix must be the working directory", () => {
+  withRuntime((rt) => {
+    writeFileSync(join(rt.dir, "prefix-override"), "/somewhere/else\n");
+    const result = run(rt, `${guardText(rt)}\necho GUARD_OK\n`);
+    expect(result.out).not.toContain("GUARD_OK");
+    expect(result.out).toContain("npm's prefix");
+  });
+});
+
+test("OTSK-630 red: the working directory holds exactly the bundle directory and its unpacked tree", async () => {
+  const rt = runtime();
+  try {
+    const fixture = await stageFixture(rt);
+    writeFileSync(join(rt.cwd, "planted.sh"), "echo hi\n");
+    const result = run(rt, stageStep(rt), stageEnv(fixture.plan));
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("holds more than");
+    expect(npmLogOf(rt)).not.toContain("ARGV stage publish");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+});
+
+// --- the bind step, executed ----------------------------------------------
+
+function bindStep(rt: Runtime): string {
+  const doc = load(releaseText) as {
+    jobs: { publish: { steps: { name?: string; run?: string }[] } };
+  };
+  const step = doc.jobs.publish.steps.find((s) =>
+    s.name?.startsWith("Bind the downloaded bundle"),
+  );
+  return adapt(rt, (step as { run: string }).run);
+}
+
+test("OTSK-630: the bind step hashes the downloaded zip against the gate's digest, and pins the directory listing", async () => {
+  const mkZip = (rt: Runtime) => {
+    mkdirSync(join(rt.cwd, "bundle-zip"));
+    const src = join(rt.dir, "zip-src");
+    mkdirSync(join(src, "tarballs"), { recursive: true });
+    writeFileSync(join(src, "tarballs", "sha256.txt"), "x\n");
+    const zip = join(rt.cwd, "bundle-zip", "quest-candidate-bundle.zip");
+    const made = spawnSync("zip", ["-qr", zip, "tarballs"], { cwd: src });
+    if (made.status !== 0) throw new Error("zip failed");
+    return zip;
+  };
+  const digestOf = async (file: string) =>
+    `sha256:${await sha("sha256", readFileSync(file))}`;
+  // Green.
+  let rt = runtime();
+  try {
+    const zip = mkZip(rt);
+    const result = run(rt, bindStep(rt), {
+      BUNDLE_DIGEST: await digestOf(zip),
+    });
+    expect(result.status).toBe(0);
+    expect(
+      readFileSync(join(rt.cwd, "candidate", "tarballs", "sha256.txt"), "utf8"),
+    ).toBe("x\n");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+  // Red: a digest the gate did not record.
+  rt = runtime();
+  try {
+    mkZip(rt);
+    const result = run(rt, bindStep(rt), {
+      BUNDLE_DIGEST: `sha256:${"0".repeat(64)}`,
+    });
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("not the gate's");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+  // Red: an extra entry beside the zip, and an extra file beside the directory.
+  rt = runtime();
+  try {
+    const zip = mkZip(rt);
+    writeFileSync(join(rt.cwd, "bundle-zip", "extra"), "x");
+    const result = run(rt, bindStep(rt), {
+      BUNDLE_DIGEST: await digestOf(zip),
+    });
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("exactly one entry");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+  rt = runtime();
+  try {
+    const zip = mkZip(rt);
+    writeFileSync(join(rt.cwd, "planted"), "x");
+    const result = run(rt, bindStep(rt), {
+      BUNDLE_DIGEST: await digestOf(zip),
+    });
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("more than the downloaded bundle directory");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+});
+
+test("OTSK-630 red: setup-node must disable the package-manager cache", () => {
+  refused(
+    mutated((j) => j.replace("          package-manager-cache: false\n", "")),
+    "with",
+    "package-manager-cache dropped",
+  );
+});
+
+test("OTSK-630: tarballs where the system tar and npm's own tar disagree are refused, and the good control stays accepted", async () => {
+  const out = mkdtempSync(join(tmpdir(), "otsk630-craft-"));
+  try {
+    const made = spawnSync(
+      "python3",
+      ["-I", join(repo, "test", "fixtures", "otsk630-craft-tarballs.py"), out],
+      { encoding: "utf8" },
+    );
+    expect(made.status, made.stderr).toBe(0);
+    const stage = async (name: string) => {
+      const rt = runtime();
+      try {
+        const fixture = await stageFixture(
+          rt,
+          {},
+          readFileSync(join(out, `${name}.tgz`)),
+          ["package/package.json"],
+        );
+        const result = run(rt, stageStep(rt), stageEnv(fixture.plan));
+        return { ...result, npm: npmLogOf(rt) };
+      } finally {
+        rmSync(rt.dir, { recursive: true, force: true });
+      }
+    };
+    // Green controls: a byte-built archive both parsers read the same way.
+    for (const name of ["good", "signed"]) {
+      const result = await stage(name);
+      expect(result.status, `${name}: ${result.out}`).toBe(0);
+      expect(result.npm).toContain("ARGV stage publish");
+    }
+    // Red: each divergence is refused and never reaches `npm stage publish`.
+    for (const name of ["version", "paxnl", "zero"]) {
+      const result = await stage(name);
+      expect(result.status, name).toBe(1);
+      expect(result.out, name).toMatch(
+        /different members|publishConfig|outside package/,
+      );
+      expect(result.npm, name).not.toContain("ARGV stage publish");
+    }
+    // What pacote reads from the lone-zero-block archive is the attacker's
+    // manifest: the second package.json wins under strip 1.
+    const npmRoot = join(dirname(realNode), "..", "lib", "node_modules", "npm");
+    const script = (
+      load(releaseText) as {
+        jobs: { publish: { steps: { run?: string }[] } };
+      }
+    ).jobs.publish.steps
+      .map((s) => /"\$\{node_bin\}" -e '([^']*)'/.exec(s.run ?? "")?.[1])
+      .find(Boolean) as string;
+    const read = spawnSync(
+      realNode,
+      ["-e", script, npmRoot, join(out, "zero.tgz")],
+      {
+        encoding: "utf8",
+        env: { PATH: "/usr/bin:/bin" },
+        // pacote writes its cache under the cwd: keep it out of the repository.
+        cwd: out,
+      },
+    );
+    expect(read.status, read.stderr).toBe(0);
+    expect(read.stdout).toContain("https-proxy");
+    expect(JSON.parse(read.stdout).members).toEqual([
+      "package/package.json",
+      "other/package.json",
+    ]);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test("OTSK-630 red: the credential job may run only the pinned node script", () => {
+  refused(
+    mutated((j) => j.replace("process.exit(1);", "process.exit(2);")),
+    /pinned node script|byte-identical/,
+    "an edited node script",
+  );
+  refused(
+    mutated((j) =>
+      j.replace(
+        '  echo "::endgroup::"',
+        `  "\${node_bin}" -e 'require("child_process")'\n            echo "::endgroup::"`,
+      ),
+    ),
+    /pinned node script|byte-identical/,
+    "a second node call",
+  );
+});
+
+function pinStep(rt: Runtime): string {
+  const doc = load(releaseText) as {
+    jobs: { publish: { steps: { name?: string; run?: string }[] } };
+  };
+  const step = doc.jobs.publish.steps.find((s) =>
+    s.name?.startsWith("Pin npm"),
+  );
+  return adapt(rt, (step as { run: string }).run);
+}
+
+test("OTSK-630: node and npm are verified against pinned hashes before use", () => {
+  // The workflow pins an exact node version and the real hashes.
+  const block = publishBlock(releaseText);
+  expect(block).toContain("node-version: 24.24.0");
+  expect(block).toContain(NODE_BINARY_PIN);
+  expect(block).toContain(NPM_INTEGRITY_PIN);
+  // Green: the stub node and the stub npm tarball hash to their adapted pins.
+  withRuntime((rt) => {
+    expect(run(rt, `${guardText(rt)}\necho GUARD_OK\n`).out).toContain(
+      "GUARD_OK",
+    );
+    const pinned = run(rt, pinStep(rt));
+    expect(pinned.status, pinned.out).toBe(0);
+    expect(npmLogOf(rt)).toContain("ARGV install --global");
+  });
+  // Red: a node binary that is not the pinned one.
+  withRuntime((rt) => {
+    const guard = guardText(rt);
+    writeFileSync(
+      join(rt.dir, "tc", "node", "24.24.0", "x64", "bin", "node"),
+      "#!/bin/sh\necho tampered\n",
+    );
+    const result = run(rt, `${guard}\necho GUARD_OK\n`);
+    expect(result.out).not.toContain("GUARD_OK");
+    expect(result.out).toContain("not the pinned v24.24.0");
+  });
+  // Red: an npm tarball whose integrity is not the pinned one never installs.
+  withRuntime((rt) => {
+    const step = pinStep(rt);
+    writeFileSync(join(rt.dir, "tamper"), "x");
+    const doctored = step.replace("printf", "printf");
+    const result = run(
+      rt,
+      doctored.replace(
+        /sha512-[A-Za-z0-9+/=]+/,
+        `sha512-${Buffer.alloc(64, 1).toString("base64")}`,
+      ),
+    );
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("not the pinned dist.integrity");
+    expect(npmLogOf(rt)).not.toContain("ARGV install --global");
+  });
+});
+
+test("OTSK-630: the stage step re-checks the sha512 immediately before publishing", () => {
+  const block = publishBlock(releaseText);
+  expect(block).toContain("changed after it was verified");
+  expect(block.indexOf("changed after it was verified")).toBeLessThan(
+    block.indexOf('npmc stage publish "${file}"'),
+  );
+});
+
+test("OTSK-630 red: the members must equal the producer's expected list, which sits in the bundle", async () => {
+  // Green is every other stage test: the fixture writes the list its tarball holds.
+  // Red: the tarball holds a member the producer did not list.
+  let rt = runtime();
+  try {
+    const fixture = await stageFixture(
+      rt,
+      {
+        "package/package.json": JSON.stringify(GOOD_MANIFEST),
+        "package/extra": "x",
+      },
+      undefined,
+      ["package/package.json"],
+    );
+    const result = run(rt, stageStep(rt), stageEnv(fixture.plan));
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("expected member list");
+    expect(npmLogOf(rt)).not.toContain("ARGV stage publish");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+  // Red: the producer listed a member the tarball lacks.
+  rt = runtime();
+  try {
+    const fixture = await stageFixture(
+      rt,
+      { "package/package.json": JSON.stringify(GOOD_MANIFEST) },
+      undefined,
+      ["package/package.json", "package/bin/opum-tasks"],
+    );
+    const result = run(rt, stageStep(rt), stageEnv(fixture.plan));
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("expected member list");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+  // Red: no entry for this tarball, and no list file at all.
+  rt = runtime();
+  try {
+    const fixture = await stageFixture(rt, undefined, undefined, []);
+    const result = run(rt, stageStep(rt), stageEnv(fixture.plan));
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("no expected member list");
+    rmSync(join(rt.cwd, "candidate", "evidence"), { recursive: true });
+    const absent = run(rt, stageStep(rt), stageEnv(fixture.plan));
+    expect(absent.status).toBe(1);
+    expect(npmLogOf(rt)).not.toContain("ARGV stage publish");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+});

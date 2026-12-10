@@ -56,7 +56,9 @@ const jobBlock = (workflow: string, name: string): string => {
 
 test("the staging job is named for the new route and runs in npm-release", async () => {
   const { release } = await workflows();
-  expect(release).toContain("name: publish (npm stage, DEC-331)");
+  expect(release).toContain(
+    "name: publish (npm stage, DEC-331 -- credential job, no repository code)",
+  );
   expect(release).toContain("environment: npm-release");
   // The job, not the file: a jobs:->steps: slice would now stop inside the
   // credential-free gate, which is deliberately id-token-free (OTSK-619).
@@ -65,7 +67,8 @@ test("the staging job is named for the new route and runs in npm-release", async
   expect(job).toContain("actions: read");
   expect(job).toContain("id-token: write");
   expect(job).not.toContain("contents: write");
-  expect(job).toContain("needs: gate");
+  // OTSK-630: the preflight and the plan are secret-free jobs it needs.
+  expect(job).toContain("needs: [gate, preflight, plan]");
 });
 
 test("the verify job is credential-free and stage-alias is the ONLY job with a credential", async () => {
@@ -213,7 +216,10 @@ test("G3 reads attestations with the 0.6.0 positive control in the same run", as
 
 test("the npm pin is installed with --ignore-scripts", async () => {
   const { release, verify } = await workflows();
-  expect(release).toContain("npm install --global npm@12.2.3 --ignore-scripts");
+  // OTSK-630: in the credential job npm runs only through the guarded `npmc`.
+  expect(release).toContain(
+    'npmc install --global "${npm_tgz}" --ignore-scripts --registry=https://registry.npmjs.org/',
+  );
   expect(verify).toContain("npm install --global npm@12.2.3 --ignore-scripts");
 });
 
@@ -656,17 +662,32 @@ const assertPreflightFirst = (block: string, name: string) => {
   ).not.toContain("secrets.");
 };
 
-test("OTSK-615 AC4: every npm-release job begins with the environment preflight", async () => {
+test("OTSK-615 AC4: every npm-release job is gated by the environment preflight", async () => {
   const { release, verify } = await workflows();
+  // OTSK-630: release.yml's preflight is its own secret-free job that the
+  // credential job `needs`, so it refuses before the credential job starts.
+  const preflight = jobBlock(release, "preflight");
   const publish = jobBlock(release, "publish");
   expect(publish).toContain("environment: npm-release");
-  assertPreflightFirst(publish, "publish");
+  expect(publish).toContain("needs: [gate, preflight, plan]");
+  expect(preflight).not.toContain("environment: npm-release");
+  expect(preflight).not.toContain("NPM_STAGE_TOKEN");
+  expect(preflight).not.toMatch(/^\s+id-token:/m);
+  assertPreflightFirst(
+    preflight.replace(
+      "Preflight -- npm-release has exactly the pinned deployment policy",
+      "Preflight -- npm-release has a deployment policy",
+    ),
+    "preflight",
+  );
+  expect(preflight).toContain("--policies");
+  // release-verify's stage-alias still carries its own preflight step.
   const stageAlias = jobBlock(verify, "stage-alias");
   expect(stageAlias).toContain("environment: npm-release");
   assertPreflightFirst(stageAlias, "stage-alias");
   // An absent environment and an unreadable one have different remedies, so
   // the refusal names which it saw.
-  for (const block of [publish, stageAlias]) {
+  for (const block of [preflight, stageAlias]) {
     expect(block).toContain("there is no npm-release environment");
     expect(block).toContain("(HTTP 404)");
     expect(block).toContain("cannot read the npm-release environment");
@@ -811,10 +832,15 @@ test("OTSK-619: the receipt token lives only in the credential-free gate, never 
   expect(gate).not.toContain("NPM_STAGE_TOKEN");
   expect(gate).toContain("contents: read");
   expect(gate).toContain("actions: read");
-  // publish needs the gate and checks out only the sha it proved.
-  expect(publish).toContain("needs: gate");
-  expect(publish).toContain("ref: ${{ needs.gate.outputs.sha }}");
-  expect(publish).toContain("persist-credentials: false");
+  // OTSK-630: publish needs the gate (through the plan) and checks out
+  // nothing; the secret-free jobs that do check out only the proven sha.
+  expect(publish).toContain("needs: [gate, preflight, plan]");
+  expect(publish).not.toContain("actions/checkout");
+  for (const feeder of ["preflight", "plan", "record"]) {
+    const block = jobBlock(release, feeder);
+    expect(block, feeder).toContain("ref: ${{ needs.gate.outputs.sha }}");
+    expect(block, feeder).toContain("persist-credentials: false");
+  }
 });
 
 test("OTSK-619: the gate records artifact ids and digests, and refuses a digestless artifact", async () => {
@@ -838,24 +864,32 @@ test("OTSK-619: the gate records artifact ids and digests, and refuses a digestl
   expect(gate).not.toContain("gh run download");
 });
 
-test("OTSK-619: publish binds the downloaded artifacts to the gate's digest before staging", async () => {
+test("OTSK-619: publish binds the downloaded bundle to the gate's digest before staging", async () => {
   const { release } = await workflows();
   const publish = jobBlock(release, "publish");
-  const bindAt = publish.indexOf("require-artifact-binding.mjs");
-  // The first STAGING step; "npm stage publish" also appears in the G2
-  // presence check, which is not a stage.
-  const stageAt = publish.indexOf("Stage the platform packages");
-  expect(bindAt).toBeGreaterThan(-1);
-  expect(stageAt).toBeGreaterThan(-1);
-  expect(bindAt).toBeLessThan(stageAt);
-  expect(publish).toContain('--expected-id "$id" --expected-digest "$digest"');
-  expect(publish).toContain('--downloaded-digest "$downloaded"');
-  expect(publish).toContain("sha256sum");
-  // The name-based fetch is gone; re-fetching by id is what makes the digest
-  // check mean anything.
+  const downloadAt = publish.indexOf("actions/download-artifact@");
+  const bindAt = publish.indexOf(
+    "Bind the downloaded bundle to the gate's digest",
+  );
+  const stageAt = publish.indexOf("Stage the planned packages");
+  expect(downloadAt).toBeGreaterThan(-1);
+  expect(bindAt).toBeGreaterThan(downloadAt);
+  expect(stageAt).toBeGreaterThan(bindAt);
+  // OTSK-630: no repository script binds it; the zip is kept as a zip and its
+  // sha256 is compared inline with the gate's recorded digest.
+  expect(publish).toContain("skip-decompress: true");
+  expect(publish).toContain("digest-mismatch: error");
+  expect(publish).toContain('[ "${got}" = "${BUNDLE_DIGEST}" ]');
+  expect(publish).toContain(
+    "artifact-ids: ${{ needs.gate.outputs.bundle_artifact_id }}",
+  );
+  expect(publish).not.toContain("require-artifact-binding.mjs");
   expect(publish).not.toContain("gh run download");
-  expect(publish).toContain("needs.gate.outputs.bundle_artifact_id");
-  expect(publish).toContain("needs.gate.outputs.receipt_artifact_id");
+  // The secret-free plan job still runs the repository binding script.
+  const plan = jobBlock(release, "plan");
+  expect(plan).toContain("require-artifact-binding.mjs");
+  expect(plan).toContain("needs.gate.outputs.bundle_artifact_id");
+  expect(plan).toContain("needs.gate.outputs.receipt_artifact_id");
 });
 
 test("OTSK-619: the gate runs no npm", async () => {
@@ -871,15 +905,17 @@ test("OTSK-619: the gate runs no npm", async () => {
   // Positive control: the scanner sees the publish job's npm pin, so the
   // empty result above is a reading of the gate, not a blind spot.
   const publish = jobBlock(release, "publish");
-  expect(npmLines(publish)).toContain(
-    "          npm install --global npm@12.2.3 --ignore-scripts",
-  );
+  expect(publish).toContain("npmc pack npm@12.2.3");
 });
 
-test("OTSK-619: every npm-release job checks out a proven sha with no project install", async () => {
+test("OTSK-619: every npm-release job takes a proven sha with no project install", async () => {
   const { release, verify } = await workflows();
+  // OTSK-630: release.yml's credential job checks nothing out at all, so only
+  // stage-alias still has the proven-sha checkout to pin.
+  const publish = jobBlock(release, "publish");
+  expect(publish).toContain("environment: npm-release");
+  expect(publish).not.toContain("actions/checkout");
   const cases: Array<[string, string, RegExp]> = [
-    [release, "publish", /ref: \$\{\{ needs\.gate\.outputs\.sha \}\}/],
     [verify, "stage-alias", /ref: \$\{\{ needs\.verify\.outputs\.sha \}\}/],
   ];
   for (const [workflow, name, ref] of cases) {
@@ -897,6 +933,15 @@ test("OTSK-619: every npm-release job checks out a proven sha with no project in
       "npm install --global npm@12.2.3 --ignore-scripts",
     ]);
   }
+  // The credential job's only install is the pinned npm, with scripts off.
+  const installs = publish
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => /^npmc (ci|install)\b/.test(line));
+  expect(installs).toHaveLength(1);
+  // OTSK-630: it installs the integrity-pinned npm 12.2.3 tarball it packed.
+  expect(publish).toContain("npmc pack npm@12.2.3");
+  expect(installs[0]).toContain("--ignore-scripts");
 });
 
 // --- OTSK-619: the artifact binding predicate and its CLI. ------------------

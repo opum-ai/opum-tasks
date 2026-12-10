@@ -62,6 +62,52 @@ export function environmentPolicyProblems(
   return [];
 }
 
+/**
+ * DEC-331 (a7): the ref restriction is not just "some custom policy" but
+ * EXACTLY the pinned set. release.yml dispatches only at v* tags, so the one
+ * deployable ref pattern is the tag pattern v*. A `*` tag pattern, an added
+ * branch, a branch-type v* or an empty list each leave a ref deployable that
+ * the release design does not name.
+ */
+export const EXPECTED_DEPLOYMENT_POLICIES = Object.freeze([
+  Object.freeze({ name: "v*", type: "tag" }),
+]);
+
+/**
+ * Problems with one `deployment-branch-policies` response; empty means the
+ * policies are exactly `expected`.
+ */
+export function deploymentPoliciesProblems(
+  response,
+  { expected = EXPECTED_DEPLOYMENT_POLICIES, name = DEFAULT_ENVIRONMENT } = {},
+) {
+  const want = JSON.stringify(
+    expected.map((policy) => `${policy.type}:${policy.name}`).sort(),
+  );
+  if (
+    response === null ||
+    typeof response !== "object" ||
+    Array.isArray(response) ||
+    !Array.isArray(response.branch_policies)
+  )
+    return [
+      `the ${name} deployment-branch-policies response is not {branch_policies: [...]}; an unreadable policy set is not the pinned set ${want}, so refusing`,
+    ];
+  const got = response.branch_policies.map((policy) =>
+    typeof policy?.name === "string" && typeof policy?.type === "string"
+      ? `${policy.type}:${policy.name}`
+      : "<unreadable>",
+  );
+  if (
+    response.total_count !== response.branch_policies.length ||
+    JSON.stringify([...got].sort()) !== want
+  )
+    return [
+      `the ${name} environment's deployment policies are ${JSON.stringify([...got].sort())} (total_count ${JSON.stringify(response.total_count)}), not exactly ${want}. DEC-331 (a7) pins the deployable refs to the release tag pattern; any other, added or missing policy leaves a ref deployable that the release design does not name. Refusing.`,
+    ];
+  return [];
+}
+
 /** The configured policy, as the line a green preflight logs. */
 export function describePolicy(
   environment,
@@ -75,9 +121,20 @@ export function describePolicy(
 }
 
 async function main(argv) {
-  const path = argv.find((arg) => !arg.startsWith("--"));
+  const policiesAt = argv.indexOf("--policies");
+  const policiesPath = policiesAt === -1 ? null : argv[policiesAt + 1];
+  if (policiesAt !== -1 && !policiesPath) {
+    console.error("--policies needs a file");
+    return 2;
+  }
+  const path = argv.find(
+    (arg, index) =>
+      !arg.startsWith("--") && (policiesAt === -1 || index !== policiesAt + 1),
+  );
   if (!path) {
-    console.error("usage: environment-policy.mjs <environment-json-file>");
+    console.error(
+      "usage: environment-policy.mjs <environment-json-file> [--policies <deployment-branch-policies-json-file>]",
+    );
     return 2;
   }
   let parsed;
@@ -94,6 +151,24 @@ async function main(argv) {
   if (problems.length !== 0) {
     for (const problem of problems) console.error(`::error::${problem}`);
     return 1;
+  }
+  if (policiesPath !== null) {
+    let policies;
+    try {
+      policies = JSON.parse(await readFile(policiesPath, "utf8"));
+    } catch (thrown) {
+      const message = thrown instanceof Error ? thrown.message : String(thrown);
+      console.error(
+        `::error::could not read the deployment policies from ${policiesPath} (${message}); refusing`,
+      );
+      return 1;
+    }
+    const policyProblems = deploymentPoliciesProblems(policies);
+    if (policyProblems.length !== 0) {
+      for (const problem of policyProblems)
+        console.error(`::error::${problem}`);
+      return 1;
+    }
   }
   console.log(`${describePolicy(parsed)}; proceeding.`);
   return 0;

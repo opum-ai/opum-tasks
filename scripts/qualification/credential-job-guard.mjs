@@ -1,0 +1,472 @@
+#!/usr/bin/env node
+// DEC-331 (a7), OTSK-630: a structural scanner for release.yml's credential
+// job.
+//
+// The job that reads NPM_STAGE_TOKEN and holds `id-token: write` must run NO
+// repository code and check nothing out: a reviewed change landed on main could
+// otherwise reach the token by editing a script it runs, a committed .npmrc, or
+// BASH_ENV / GITHUB_PATH written through the job's own files. So the job is
+// pinned to an exact shape and this file is what says what that shape is.
+//
+// It reads the PARSED workflow (js-yaml, CORE_SCHEMA so `<<` is a plain key and
+// is refused as one; duplicate keys make the parser throw and that is a refusal
+// too), never substrings of the file for a structural question. Three things
+// are still checked as text, because they are about text: anchors, aliases and
+// tags, the words the ruling refuses, and the byte content of each `run:`.
+//
+// What is pinned, and where each pin is stated:
+//   job and step key sets, runs-on, needs, permissions, the `uses` SHAs and
+//   their exact `with` JSON, the exact env keys and values  -> CREDENTIAL_JOB
+//   the runtime guard every run step begins with            -> GUARD_SHA256
+//   every run step's full text                              -> runSha256
+// Changing the credential job therefore changes this file, and the change is
+// reviewed as a change to this file. `--print-pins` prints the digests for the
+// current workflow; it never writes them.
+//
+// Exit codes: 0 clean, 1 problems, 2 usage.
+
+import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import * as yaml from "js-yaml";
+
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+
+export const CREDENTIAL_JOB_KEY = "publish";
+
+const SETUP_NODE =
+  "actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903";
+const DOWNLOAD_ARTIFACT =
+  "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333";
+
+/** The one allowed node call: `"${node_bin}" -e '<script>'`. */
+const NODE_CALL = /"\$\{node_bin\}" -e '([^']*)'/g;
+
+/** sha256 of the pinned node script that reads a tarball with npm's own libraries. */
+export const NODE_SCRIPT_SHA256 =
+  "c8a31a2f7d388843d65c84e0ac74a2af6e94ef4a2964adfe96af2a4f99d794ee";
+
+/** sha256 of the runtime guard that begins every run step of the job. */
+export const GUARD_SHA256 =
+  "49e5ea2bc1487ff2d00cf4b52867422cde88dc6795e59b267c78cd0ef3bd7c74";
+
+export const REGISTRY_PINS = [
+  "--registry=https://registry.npmjs.org/",
+  "--@opum-ai:registry=https://registry.npmjs.org/",
+];
+
+/** The exact credential job. `runSha256` pins each run step's whole text. */
+export const CREDENTIAL_JOB = Object.freeze({
+  keys: [
+    "environment",
+    "if",
+    "name",
+    "needs",
+    "permissions",
+    "runs-on",
+    "steps",
+  ],
+  runsOn: "ubuntu-latest",
+  environment: "npm-release",
+  needs: ["gate", "preflight", "plan"],
+  if: "startsWith(github.ref, 'refs/tags/v')",
+  permissions: { contents: "read", actions: "read", "id-token": "write" },
+  steps: [
+    {
+      uses: SETUP_NODE,
+      with: {
+        "node-version": "24.24.0",
+        "registry-url": "https://registry.npmjs.org",
+        "package-manager-cache": false,
+      },
+    },
+    {
+      name: "Pin npm and prove npm stage is present (G2)",
+      runSha256:
+        "4be88e8da76196988b39a3b720072b4702b6483e4390f64f488504fd45d82cc5",
+    },
+    {
+      uses: DOWNLOAD_ARTIFACT,
+      with: {
+        "artifact-ids": "${{ needs.gate.outputs.bundle_artifact_id }}",
+        "github-token": "${{ secrets.GITHUB_TOKEN }}",
+        repository: "${{ github.repository }}",
+        "run-id": "${{ needs.gate.outputs.run_id }}",
+        path: "bundle-zip",
+        "skip-decompress": true,
+        "digest-mismatch": "error",
+      },
+    },
+    {
+      name: "Bind the downloaded bundle to the gate's digest and unpack",
+      env: { BUNDLE_DIGEST: "${{ needs.gate.outputs.bundle_digest }}" },
+      runSha256:
+        "1ba46221fb4cf1bbe570eb6eeb11ad52a5fdb560596c080832c61e9d836215f8",
+    },
+    {
+      name: "Require the npm-release stage token",
+      if: "${{ inputs.publish == true }}",
+      env: { NODE_AUTH_TOKEN: "${{ secrets.NPM_STAGE_TOKEN }}" },
+      runSha256:
+        "7fdbf7249c535d9665be8bdb092a1f10fa1b30f1ff2ba94547327aae448090e7",
+    },
+    {
+      name: "Stage the planned packages",
+      env: {
+        NODE_AUTH_TOKEN: "${{ secrets.NPM_STAGE_TOKEN }}",
+        DRY: "${{ inputs.publish == true && ' ' || '--dry-run' }}",
+        STAGE_PLAN: "${{ needs.plan.outputs.stage_plan }}",
+      },
+      runSha256:
+        "70715947966186e68c82ea4ce6700e6f6dc97cf64f9629a3fdb0fdc72eac062e",
+    },
+  ],
+});
+
+/** Words the ruling refuses in the job's text, outside the runtime guard. */
+const REFUSED_WORDS = [
+  /\bBASH_ENV\b/,
+  /\bENV\b/,
+  /\bNODE_OPTIONS\b/,
+  /\bGITHUB_ENV\b/,
+  /\bGITHUB_PATH\b/,
+];
+/** Refused everywhere, the guard included: it has no business naming them. */
+const REFUSED_EVERYWHERE = [/\bGITHUB_ENV\b/, /\bGITHUB_PATH\b/];
+
+/** What a run step of the credential job may never invoke. */
+const REPOSITORY_CODE = [
+  /(^|[\s;&|(`'"])(node|bun|bunx|npx|deno|python3?|ruby|perl)(\s|$)/m,
+  /\.(mjs|cjs|js|ts|mts|cts|sh|py)\b/,
+  /(^|[\s;&|(`'"])\.{1,2}\//m,
+  /\bscripts\//,
+  /(^|[\s;&|(`'"])(source|\.)\s+\S/m,
+];
+
+/** Every `${{ }}` expression the job may contain, exactly. */
+const ALLOWED_EXPRESSIONS = new Set([
+  "needs.gate.outputs.bundle_artifact_id",
+  "secrets.GITHUB_TOKEN",
+  "github.repository",
+  "needs.gate.outputs.run_id",
+  "needs.gate.outputs.bundle_digest",
+  "inputs.publish == true",
+  "secrets.NPM_STAGE_TOKEN",
+  "inputs.publish == true && ' ' || '--dry-run'",
+  "needs.plan.outputs.stage_plan",
+]);
+
+const isObject = (value) =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const sortedKeys = (value) => Object.keys(value).sort();
+
+/** Parse; a duplicate key, merge key, anchor, alias or tag is a problem. */
+export function parseWorkflow(text) {
+  const problems = [];
+  if (/^[^#\n]*(^|[\s:\-,\[{])[&*][A-Za-z0-9_-]+/m.test(text))
+    problems.push("the workflow uses a YAML anchor or alias");
+  if (/(^|\s)!!?[A-Za-z]/m.test(text.replace(/#.*$/gm, "")))
+    problems.push("the workflow uses a YAML tag");
+  let document;
+  try {
+    document = yaml.load(text, { schema: yaml.CORE_SCHEMA });
+  } catch (thrown) {
+    problems.push(
+      `the workflow does not parse strictly (duplicate keys are refused): ${thrown instanceof Error ? thrown.message.split("\n")[0] : String(thrown)}`,
+    );
+    return { document: null, problems };
+  }
+  const walk = (node, path) => {
+    if (Array.isArray(node))
+      for (const [i, item] of node.entries()) walk(item, `${path}[${i}]`);
+    else if (isObject(node))
+      for (const [key, value] of Object.entries(node)) {
+        if (key === "<<") problems.push(`${path} has a merge key`);
+        walk(value, `${path}.${key}`);
+      }
+  };
+  walk(document, "$");
+  return { document, problems };
+}
+
+/** The runtime guard: everything up to and including its end marker, or "". */
+export const GUARD_END = "\n# end runtime guard\n";
+export const guardOf = (run) => {
+  const at = run.indexOf(GUARD_END);
+  return at === -1 ? "" : run.slice(0, at + GUARD_END.length);
+};
+
+/** `${{ expr }}` bodies in one string. */
+const expressionsOf = (value) =>
+  [...String(value).matchAll(/\$\{\{\s*([\s\S]*?)\s*\}\}/g)].map((m) => m[1]);
+
+/** Problems with one workflow's credential job; empty means it is the pinned job. */
+export function credentialJobProblems(
+  text,
+  { pins = CREDENTIAL_JOB, guardSha256 = GUARD_SHA256 } = {},
+) {
+  const { document, problems } = parseWorkflow(text);
+  if (document === null) return problems;
+  if (!isObject(document?.jobs))
+    return [...problems, "the workflow has no jobs"];
+  const jobs = document.jobs;
+  const job = jobs[CREDENTIAL_JOB_KEY];
+  if (!isObject(job))
+    return [...problems, `the workflow has no ${CREDENTIAL_JOB_KEY} job`];
+
+  // --- the job's own shape ------------------------------------------------
+  if (!same(sortedKeys(job), pins.keys))
+    problems.push(
+      `the credential job's key set is ${JSON.stringify(sortedKeys(job))}, not exactly ${JSON.stringify(pins.keys)} (no container, services, outputs, defaults, env or timeout)`,
+    );
+  if (job["runs-on"] !== pins.runsOn)
+    problems.push(
+      `runs-on is ${JSON.stringify(job["runs-on"])}, not exactly ${pins.runsOn}`,
+    );
+  if (job.environment !== pins.environment)
+    problems.push(
+      `environment is ${JSON.stringify(job.environment)}, not ${pins.environment}`,
+    );
+  if (!same(job.needs, pins.needs))
+    problems.push(
+      `needs is ${JSON.stringify(job.needs)}, not exactly ${JSON.stringify(pins.needs)}`,
+    );
+  if (job.if !== pins.if)
+    problems.push(
+      `the job condition is ${JSON.stringify(job.if)}, not ${JSON.stringify(pins.if)}`,
+    );
+  if (!same(job.permissions, pins.permissions))
+    problems.push(
+      `permissions are ${JSON.stringify(job.permissions)}, not exactly ${JSON.stringify(pins.permissions)}`,
+    );
+
+  // --- id-token and the credential live nowhere else ----------------------
+  if (
+    isObject(document.permissions) &&
+    document.permissions["id-token"] !== undefined
+  )
+    problems.push(
+      "id-token is set at workflow level; it may sit only on the credential job",
+    );
+  for (const [key, other] of Object.entries(jobs)) {
+    if (key === CREDENTIAL_JOB_KEY) continue;
+    const perms = other?.permissions;
+    if (isObject(perms) && perms["id-token"] !== undefined)
+      problems.push(
+        `job ${key} sets id-token; it may sit only on the credential job`,
+      );
+    if (other?.environment !== undefined)
+      problems.push(
+        `job ${key} names an environment; only the credential job may`,
+      );
+    if (JSON.stringify(other).includes("NPM_STAGE_TOKEN"))
+      problems.push(
+        `job ${key} reads NPM_STAGE_TOKEN; only the credential job may`,
+      );
+  }
+
+  // --- feeding jobs exist, hold no credential, and declare what is read ----
+  for (const needed of pins.needs) {
+    if (!isObject(jobs[needed]))
+      problems.push(`needs names ${needed}, which is not a job`);
+  }
+  for (const feeder of ["preflight", "plan"]) {
+    const body = JSON.stringify(jobs[feeder] ?? {});
+    if (jobs[feeder] === undefined) continue;
+    if (/\bcontainer\b/.test(Object.keys(jobs[feeder]).join(" ")))
+      problems.push(`${feeder} runs in a container`);
+    if (
+      feeder === "preflight" &&
+      !(body.includes("environment-policy.mjs") && body.includes("--policies"))
+    )
+      problems.push(
+        "preflight does not run the exact-policy check (environment-policy.mjs --policies)",
+      );
+    if (feeder === "plan" && !isObject(jobs.plan?.outputs))
+      problems.push("plan declares no outputs");
+  }
+
+  // --- the steps ----------------------------------------------------------
+  const steps = Array.isArray(job.steps) ? job.steps : [];
+  if (steps.length !== pins.steps.length)
+    problems.push(
+      `the credential job has ${steps.length} steps, not exactly ${pins.steps.length}`,
+    );
+  const jobText = JSON.stringify(job);
+  steps.forEach((step, index) => {
+    const label = `step ${index + 1} (${step?.name ?? step?.uses ?? "unnamed"})`;
+    const pin = pins.steps[index];
+    if (!isObject(step)) {
+      problems.push(`${label} is not a mapping`);
+      return;
+    }
+    const keys = sortedKeys(step);
+    for (const banned of [
+      "working-directory",
+      "shell",
+      "continue-on-error",
+      "timeout-minutes",
+      "id",
+    ])
+      if (step[banned] !== undefined) problems.push(`${label} sets ${banned}`);
+    if (step.uses !== undefined) {
+      // A `uses:` step: exactly {uses, with}; no env, no name, no if.
+      if (!same(keys, ["uses", "with"]))
+        problems.push(
+          `${label} has keys ${JSON.stringify(keys)}; a uses step is exactly [uses, with] (no env, no name)`,
+        );
+      if (/^actions\/checkout@/.test(step.uses))
+        problems.push(`${label} is a checkout`);
+      if (!/^[^@\s]+@[0-9a-f]{40}$/.test(String(step.uses)))
+        problems.push(`${label} is not pinned to a 40-hex SHA`);
+      if (pin && pin.uses !== step.uses)
+        problems.push(`${label} uses ${step.uses}, not exactly ${pin.uses}`);
+      if (pin && !same(step.with, pin.with))
+        problems.push(
+          `${label} has with ${JSON.stringify(step.with)}, not exactly ${JSON.stringify(pin.with)}`,
+        );
+      if (
+        /download-artifact@/.test(step.uses) &&
+        step.with?.["artifact-ids"] === undefined
+      )
+        problems.push(`${label} does not take the artifact by id`);
+      if (/download-artifact@/.test(step.uses) && step.with?.name !== undefined)
+        problems.push(`${label} takes the artifact by name`);
+      return;
+    }
+    // A run step.
+    if (typeof step.run !== "string") {
+      problems.push(`${label} has neither uses nor run`);
+      return;
+    }
+    const allowedKeys = ["env", "if", "name", "run"].filter((k) => k in step);
+    if (!same(keys, allowedKeys))
+      problems.push(
+        `${label} has keys ${JSON.stringify(keys)}; a run step has only name, if, env, run`,
+      );
+    if (!pin || pin.runSha256 === undefined) {
+      problems.push(`${label} is a run step where the pinned job has none`);
+      return;
+    }
+    if (step.name !== pin.name)
+      problems.push(
+        `${label} is named ${JSON.stringify(step.name)}, not ${JSON.stringify(pin.name)}`,
+      );
+    if (step.if !== pin.if)
+      problems.push(
+        `${label} has if ${JSON.stringify(step.if)}, not ${JSON.stringify(pin.if)}`,
+      );
+    if (!same(step.env ?? null, pin.env ?? null))
+      problems.push(
+        `${label} has env ${JSON.stringify(step.env)}, not exactly ${JSON.stringify(pin.env)}`,
+      );
+    if (sha256(step.run) !== pin.runSha256)
+      problems.push(
+        `${label}: the run text is not byte-identical to the pinned text (sha256 ${sha256(step.run)})`,
+      );
+    // The runtime guard heads every run step, byte for byte.
+    const guard = guardOf(step.run);
+    if (sha256(guard) !== guardSha256)
+      problems.push(`${label} does not begin with the pinned runtime guard`);
+    let body = guard === "" ? step.run : step.run.slice(guard.length);
+    // The one node call the job may make reads a tarball with npm's own
+    // pacote and tar; its script is pinned byte for byte, and any other
+    // mention of the resolved node binary is refused below.
+    for (const match of body.matchAll(NODE_CALL)) {
+      if (sha256(match[1]) !== NODE_SCRIPT_SHA256)
+        problems.push(
+          `${label} runs a node script that is not the pinned one (sha256 ${sha256(match[1])})`,
+        );
+    }
+    body = body.replace(NODE_CALL, "${node_bin} -e <pinned script>");
+    if (
+      /\$\{node_bin\}/.test(body.replace("${node_bin} -e <pinned script>", ""))
+    )
+      problems.push(`${label} uses the node binary outside the pinned call`);
+    for (const re of REFUSED_WORDS)
+      if (re.test(body)) problems.push(`${label} contains ${re.source}`);
+    for (const re of REPOSITORY_CODE)
+      if (re.test(body))
+        problems.push(
+          `${label} invokes repository or interpreter code (${re.source})`,
+        );
+    for (const match of body.matchAll(
+      /(^|[;&|(!]|\b(?:then|do|else))[ \t]*npm\s/gm,
+    ))
+      problems.push(
+        `${label} calls bare npm at offset ${match.index}; only the guarded npmc may`,
+      );
+    for (const line of body.split("\n")) {
+      if (
+        /\bnpmc\s+(install|stage)\b/.test(line) &&
+        !REGISTRY_PINS.every((pin2) => line.includes(pin2))
+      )
+        problems.push(
+          `${label} runs an npm line without both registry pins: ${line.trim()}`,
+        );
+    }
+  });
+
+  // --- text-level refusals over the whole job -----------------------------
+  for (const re of REFUSED_EVERYWHERE)
+    if (re.test(jobText))
+      problems.push(`the credential job mentions ${re.source}`);
+  if (/\bworking-directory\b/.test(jobText))
+    problems.push("the credential job sets working-directory");
+
+  // --- inputs arrive only through the allowed expressions -----------------
+  for (const expr of expressionsOf(jobText.replace(/\\"/g, '"'))) {
+    if (!ALLOWED_EXPRESSIONS.has(expr))
+      problems.push(
+        `the credential job reads \${{ ${expr} }}, which is not an allowed input`,
+      );
+    const needsRef = /^needs\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_]+)$/.exec(
+      expr,
+    );
+    if (needsRef && jobs[needsRef[1]]?.outputs?.[needsRef[2]] === undefined)
+      problems.push(`${expr} reads an output ${needsRef[1]} does not declare`);
+  }
+  return problems;
+}
+
+/** The digests the current workflow would need pinned; for a human to review. */
+export function printPins(text) {
+  const { document } = parseWorkflow(text);
+  const job = document.jobs[CREDENTIAL_JOB_KEY];
+  const runs = job.steps.filter((s) => typeof s.run === "string");
+  return {
+    guardSha256: sha256(guardOf(runs[0].run)),
+    nodeScriptSha256: runs
+      .flatMap((step) => [...step.run.matchAll(NODE_CALL)])
+      .map((match) => sha256(match[1])),
+    runs: runs.map((s) => ({ name: s.name, runSha256: sha256(s.run) })),
+  };
+}
+
+async function main(argv) {
+  const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const file =
+    argv.find((a) => !a.startsWith("--")) ??
+    join(root, ".github", "workflows", "release.yml");
+  const text = await readFile(file, "utf8");
+  if (argv.includes("--print-pins")) {
+    console.log(JSON.stringify(printPins(text), null, 2));
+    return 0;
+  }
+  const problems = credentialJobProblems(text);
+  for (const problem of problems) console.error(`::error::${problem}`);
+  if (problems.length === 0)
+    console.log("the credential job is exactly the pinned job");
+  return problems.length === 0 ? 0 : 1;
+}
+
+if (
+  process.argv[1] &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+) {
+  process.exit(await main(process.argv.slice(2)));
+}
