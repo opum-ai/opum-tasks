@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -10,7 +10,6 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -21,9 +20,11 @@ import { dirname, join } from "node:path";
 import { load } from "js-yaml";
 
 import {
+  CREDENTIAL_JOB,
   CREDENTIAL_JOB_KEY,
   credentialJobProblems,
   guardOf,
+  PREFLIGHT_JOB,
 } from "../scripts/qualification/credential-job-guard.mjs";
 import {
   deploymentPoliciesProblems,
@@ -59,47 +60,22 @@ const realNode = realpathSync(Bun.which("node") ?? "node");
 /**
  * The 2026-12-10 incident: another repository's test fixture overwrote the host
  * node and bun with a 27-byte `#!/usr/bin/env bash` / `exit 0` stub through a
- * symlinked fixture directory. A suite that runs against a stub passes
- * everything it runs and proves nothing. So this one REFUSES to start when
- * either binary is under MIN_HOST_BINARY_BYTES, and re-hashes both after every
- * test to catch a replacement that happens while it runs. Nothing in this file
- * symlinks a host binary or a host module directory into a fixture; module trees
- * are copied (see npmTwelveTree below).
+ * symlinked fixture directory. The mechanical guard now lives in the test
+ * preload (test/preload-symlink-guard.ts): it refuses to start on a stub, it
+ * re-checks both binaries after every test in every suite, and it refuses a
+ * symlink or hard link outside os.tmpdir() and this repository. Nothing in this
+ * file links a host binary or module tree; module trees are copied (see
+ * npmTwelveTree below).
  */
-const MIN_HOST_BINARY_BYTES = 4096;
 
-function sha256OfFile(file: string): string {
-  return createHash("sha256").update(readFileSync(file)).digest("hex");
+/**
+ * Create-only write (N4): remove any previous file, then write with `wx`, so a
+ * fixture can never silently overwrite something it did not expect to exist.
+ */
+function createFile(file: string, content: string): void {
+  rmSync(file, { force: true });
+  writeFileSync(file, content, { flag: "wx" });
 }
-
-function hostBinary(label: string, file: string) {
-  const size = statSync(file).size;
-  if (size < MIN_HOST_BINARY_BYTES)
-    throw new Error(
-      `${label} at ${file} is ${size} bytes, under ${MIN_HOST_BINARY_BYTES}: it looks like the exit-0 stub from the 2026-12-10 host overwrite, so this suite refuses to run rather than certify a stub`,
-    );
-  return { file, sha256: sha256OfFile(file) };
-}
-
-const hostNode = hostBinary("the host node binary", realNode);
-// The bun that is actually running this suite: if that one is a stub, nothing
-// below it can be trusted. (A stubbed bun elsewhere on PATH does not decide the
-// run, so it is not the file to certify.)
-const hostBun = hostBinary(
-  "the host bun binary",
-  realpathSync(process.execPath),
-);
-
-afterEach(() => {
-  expect(
-    sha256OfFile(hostNode.file),
-    `${hostNode.file} changed during this test: a fixture wrote through to the host toolchain`,
-  ).toBe(hostNode.sha256);
-  expect(
-    sha256OfFile(hostBun.file),
-    `${hostBun.file} changed during this test: a fixture wrote through to the host toolchain`,
-  ).toBe(hostBun.sha256);
-});
 
 /** The credential job's text, from `  publish:` to the next two-space key. */
 const publishBlock = (text: string): string => {
@@ -568,9 +544,172 @@ test("OTSK-630: the preflight is a secret-free job that feeds the credential job
       'environment-policy.mjs "$policy" --policies "$policies"',
       'environment-policy.mjs "$policy"',
     ),
-    "exact-policy check",
+    "byte-identical",
     "the exact-policy check dropped",
   );
+});
+
+test("OTSK-630 red: the preflight job is pinned structurally", () => {
+  // B3: `|| true`, `continue-on-error` and `if: false` all passed the old
+  // substring checks. Each element is pinned now; each red changes one.
+  const preflightJob = (text: string): string => {
+    const start = text.indexOf("\n  preflight:\n") + 1;
+    const rest = text.slice(start);
+    const next = /\n {2}[a-z][a-z-]*:\n/.exec(rest.slice(1));
+    return next ? rest.slice(0, next.index + 1) : rest;
+  };
+  const edited = (edit: (job: string) => string): string => {
+    const job = preflightJob(releaseText);
+    const changed = edit(job);
+    expect(changed, "the mutation changed nothing").not.toBe(job);
+    return releaseText.replace(job, changed);
+  };
+  const red = (edit: (job: string) => string, needle: string, why: string) => {
+    const problems = credentialJobProblems(edited(edit));
+    expect(problems.length, `${why}: nothing refused`).toBeGreaterThan(0);
+    expect(
+      problems.some((p: string) => p.includes(needle)),
+      `${why}: ${JSON.stringify(problems)}`,
+    ).toBe(true);
+  };
+  const replaced =
+    (from: string, to: string) =>
+    (job: string): string =>
+      job.replace(from, to);
+  const inserted =
+    (where: string, text: string) =>
+    (job: string): string =>
+      job.replace(where, `${where}${text}`);
+
+  const run = "          set -euo pipefail\n";
+  const setupNode =
+    "actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903";
+  expect(JSON.stringify(PREFLIGHT_JOB.steps)).toContain("Preflight --");
+  red(
+    inserted("    runs-on: ubuntu-24.04\n", "    timeout-minutes: 10\n"),
+    "key set",
+    "a job-level timeout",
+  );
+  red(
+    replaced("runs-on: ubuntu-24.04", "runs-on: ubuntu-latest"),
+    "preflight runs-on",
+    "another runner",
+  );
+  red(
+    replaced("needs: gate", "needs: plan"),
+    "preflight needs",
+    "another need",
+  );
+  red(
+    replaced("startsWith(github.ref, 'refs/tags/v')", "false"),
+    "preflight's job condition",
+    "a disabled preflight",
+  );
+  red(
+    replaced("      contents: read\n", "      actions: read\n"),
+    "preflight permissions",
+    "other permissions",
+  );
+  red(
+    replaced(setupNode, "actions/setup-node@main"),
+    "40-hex SHA",
+    "an unpinned action",
+  );
+  red(
+    replaced("node-version: 24", "node-version: 24.24.0"),
+    "has with",
+    "another node version",
+  );
+  red(
+    replaced(run, "          set -euxo pipefail\n"),
+    "byte-identical",
+    "an edited run text",
+  );
+  red(
+    replaced(run, "          set -euo pipefail || true\n"),
+    "byte-identical",
+    "a `|| true` shell body",
+  );
+  red(
+    inserted(run, "        continue-on-error: true\n"),
+    "continue-on-error",
+    "continue-on-error",
+  );
+  red(
+    inserted(run, "        timeout-minutes: 5\n"),
+    "timeout-minutes",
+    "a step timeout",
+  );
+  red(inserted(run, "        if: ${{ always() }}\n"), "sets if", "a step if");
+});
+
+test("OTSK-630 red: the trigger is exactly workflow_dispatch", () => {
+  refused(
+    releaseText.replace(
+      "on:\n  workflow_dispatch:\n",
+      "on:\n  push:\n  workflow_dispatch:\n",
+    ),
+    'not exactly ["workflow_dispatch"]',
+    "an added push trigger",
+  );
+  refused(
+    releaseText.replace(
+      "  workflow_dispatch:\n    inputs:\n",
+      "  workflow_dispatch:\n    branches: [main]\n    inputs:\n",
+    ),
+    'not exactly ["inputs"]',
+    "a key beside inputs",
+  );
+  refused(
+    releaseText.replace(
+      "        required: true\n",
+      "        required: true\n      other:\n        type: string\n",
+    ),
+    'not exactly ["publish"]',
+    "a second input",
+  );
+});
+
+test("OTSK-630 red: the node script pin is isolated from the run pin", () => {
+  // N2: recompute every run pin, so the ONLY difference left is the node
+  // script. Without this, the byte-identical pin fires first and the
+  // node-script rule is never reached.
+  const pinsFor = (text: string) => {
+    const doc = load(text) as {
+      jobs: { publish: { steps: { run?: string }[] } };
+    };
+    const runs = doc.jobs.publish.steps
+      .filter((s) => typeof s.run === "string")
+      .map((s) => s.run as string);
+    let next = 0;
+    const steps = CREDENTIAL_JOB.steps.map((step) => {
+      if ((step as { runSha256?: string }).runSha256 === undefined) return step;
+      next += 1;
+      return {
+        ...step,
+        runSha256: createHash("sha256").update(runs[next - 1]).digest("hex"),
+      };
+    });
+    return { ...CREDENTIAL_JOB, steps };
+  };
+  const edited = mutated((j) =>
+    j.replace("process.exit(1);", "process.exit(2);"),
+  );
+  const problems = credentialJobProblems(edited, { pins: pinsFor(edited) });
+  expect(problems).toHaveLength(1);
+  expect(problems[0]).toContain("node script");
+  // The bare, unquoted spelling must be refused as well.
+  const unquoted = mutated((j) =>
+    j.replace(
+      '  echo "::endgroup::"',
+      `  $node_bin -e 'require("child_process")'\n            echo "::endgroup::"`,
+    ),
+  );
+  const bare = credentialJobProblems(unquoted, { pins: pinsFor(unquoted) });
+  expect(
+    bare.some((p) => p.includes("outside the guarded call")),
+    JSON.stringify(bare),
+  ).toBe(true);
 });
 
 test("OTSK-630: the deployment policy set must be exactly {tag v*}", () => {
@@ -712,11 +851,12 @@ afterAll(() => {
 
 /** A stand-in for the runner: a toolcache, stub npm/node, setup-node's file. */
 function runtime(): Runtime {
-  const dir = mkdtempSync(join(tmpdir(), "otsk630-"));
+  // N5: realpath, because macOS tmpdir is /var -> /private/var and the guard
+  // derives npmroot with readlink -f.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "otsk630-")));
   const bin = join(dir, "tc", "node", "24.24.0", "x64", "bin");
   mkdirSync(bin, { recursive: true });
   const npmLog = join(dir, "npm.log");
-  const npmTarball = join(dirname(npmTwelveTree()), "npm-12.2.3.tgz");
   // COPY, never link: the 2026-12-10 overwrite came from a fixture that
   // symlinked a host module directory into a writable temp tree. This is a real
   // copy of the integrity-pinned npm 12.2.3 package, so a bug that writes into
@@ -736,10 +876,9 @@ function runtime(): Runtime {
   // The stub npm lives WHERE A REAL GLOBAL INSTALL PUTS IT, npmroot/bin/npm-cli.js,
   // and bin/npm is the usual relative symlink to it. That way the proof's
   // entry-point equality is exercised against the real layout while every npm
-  // call is intercepted. `pack` copies the real, integrity-pinned tarball.
-  const npmStub = `#!/bin/sh\nprintf 'ARGV %s\\n' "$*" >> '${npmLog}'\nenv | sort | sed 's/^/ENV /' >> '${npmLog}'\nif [ "$1" = "stage" ] && [ "$2" = "list" ]; then cat '${join(dir, "stage-list.json")}'; fi\nif [ "$1" = "--version" ]; then echo 12.2.3; fi\nif [ "$1" = "pack" ]; then while [ $# -gt 0 ]; do if [ "$1" = "--pack-destination" ]; then cp '${npmTarball}' "$2/npm-12.2.3.tgz"; fi; shift; done; exit 0; fi\nif [ "$1" = "prefix" ]; then if [ -f '${join(dir, "prefix-override")}' ]; then cat '${join(dir, "prefix-override")}'; else pwd -P; fi; fi\nexit 0\n`;
-  chmodSync(join(npmroot, "bin", "npm-cli.js"), 0o644);
-  writeFileSync(join(npmroot, "bin", "npm-cli.js"), npmStub);
+  // call is intercepted. `pack` copies the fixture tarball built below.
+  const npmStub = `#!/bin/sh\nprintf 'ARGV %s\\n' "$*" >> '${npmLog}'\nenv | sort | sed 's/^/ENV /' >> '${npmLog}'\nif [ "$1" = "stage" ] && [ "$2" = "list" ]; then cat '${join(dir, "stage-list.json")}'; fi\nif [ "$1" = "--version" ]; then echo 12.2.3; fi\nif [ "$1" = "pack" ]; then while [ $# -gt 0 ]; do if [ "$1" = "--pack-destination" ]; then cp '${join(dir, FIXTURE_TARBALL)}' "$2/${FIXTURE_TARBALL}"; fi; shift; done; exit 0; fi\nif [ "$1" = "prefix" ]; then if [ -f '${join(dir, "prefix-override")}' ]; then cat '${join(dir, "prefix-override")}'; else pwd -P; fi; fi\nexit 0\n`;
+  createFile(join(npmroot, "bin", "npm-cli.js"), npmStub);
   chmodSync(join(npmroot, "bin", "npm-cli.js"), 0o755);
   symlinkSync("../lib/node_modules/npm/bin/npm-cli.js", join(bin, "npm"));
   // The stub node answers --version and otherwise runs the machine's real node,
@@ -753,7 +892,7 @@ function runtime(): Runtime {
   chmodSync(join(bin, "node"), 0o755);
   // npm's global install adds exactly node_modules/.bin: nine relative symlinks
   // (measured by opum-core with npm 10.9.8/10.9.9 in an isolated prefix). The
-  // fixture models that ONE difference so the guard's bounded proof passes; the
+  // fixture models that ONE difference so the bounded proof passes; the
   // executed real-install test proves the same text against a real install.
   const binDir = join(npmroot, "node_modules", ".bin");
   mkdirSync(binDir, { recursive: true });
@@ -769,25 +908,42 @@ function runtime(): Runtime {
     "semver",
   ])
     symlinkSync("../pacote/package.json", join(binDir, name));
+  // B1: the fixture tarball is the ONLY tree the proof may re-derive. It is
+  // packed FROM this stub tree minus the bounded .bin directory, so every
+  // green below is a real extract-and-diff, never a comparison of the stub
+  // with itself; the real-install test repeats it against real bytes.
+  const fixtureTarball = join(dir, FIXTURE_TARBALL);
+  const stageTree = join(dir, "fixture-package");
+  cpSync(npmroot, join(stageTree, "package"), { recursive: true });
+  rmSync(join(stageTree, "package", "node_modules", ".bin"), {
+    recursive: true,
+    force: true,
+  });
+  const packedFixture = spawnSync(
+    "/usr/bin/tar",
+    ["-czf", fixtureTarball, "-C", stageTree, "package"],
+    { encoding: "utf8", env: { ...process.env, COPYFILE_DISABLE: "1" } },
+  );
+  if (packedFixture.status !== 0)
+    throw new Error(
+      `could not build the fixture tarball (${packedFixture.stderr})`,
+    );
+  rmSync(stageTree, { recursive: true, force: true });
   writeFileSync(join(dir, "stage-list.json"), "[]", { flag: "wx" });
   const temp = join(dir, "temp");
   const home = join(dir, "home");
   const cwd = join(dir, "work");
   for (const d of [temp, home, cwd]) mkdirSync(d);
   writeFileSync(join(temp, ".npmrc"), USERCONFIG, { flag: "wx" });
-  // The pin step has already run on this stand-in runner: the real pinned
-  // tarball is in the proof directory and package/ mirrors the installed tree
-  // minus the one bounded .bin directory.
+  // The pin step has already run on this stand-in runner: the proof holds the
+  // tarball and the marker, and NO extracted tree. prove_npm_tree re-derives
+  // the tree from that tarball in a fresh mktemp directory every time.
   const proof = join(temp, "npm-proof");
   mkdirSync(proof, { recursive: true });
-  cpSync(npmTarball, join(proof, "npm-12.2.3.tgz"));
-  cpSync(npmroot, join(proof, "package"), { recursive: true });
-  rmSync(join(proof, "package", "node_modules", ".bin"), {
-    recursive: true,
-    force: true,
-  });
-  // The marker is an EXTRA fail-closed presence check; the guard re-runs the
-  // real proof (hashes, diff, .bin bounds, entry point) in every later step.
+  cpSync(join(dir, FIXTURE_TARBALL), join(proof, FIXTURE_TARBALL));
+  // The marker is an EXTRA fail-closed presence check; the proof re-runs the
+  // real checks (hash of its own copy, extraction, diff, .bin bounds, entry
+  // point) in every step, so its absence cannot skip them.
   writeFileSync(join(proof, "ready"), "verified\n", { flag: "wx" });
   return {
     dir,
@@ -807,17 +963,52 @@ function runtime(): Runtime {
   };
 }
 
+/** The fixture tarball's name: adapt() substitutes it for npm-12.2.3.tgz. */
+const FIXTURE_TARBALL = "npm-fixture.tgz";
+
 const NODE_BINARY_PIN =
   "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f";
 const NPM_INTEGRITY_PIN =
   "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==";
 
 /**
- * The job's text pointed at the stub runner: the toolcache path and the pinned
- * node hash are replaced with the stub's. The npm tarball is NOT replaced: the
- * stub `npm pack` writes the real, integrity-pinned npm-12.2.3.tgz, so the
- * step's integrity check and its tree proof run against the real pin.
+ * B1: the job's text pointed at the stub runner. The toolcache path, the stub
+ * node's hash, the fixture tarball's NAME and its sha512 are the fixture-bound
+ * values, and the proof's tree is now RE-DERIVED from that tarball, so the
+ * tarball is substituted exactly as the node hash is. With the real pin the
+ * stub runtime could not carry bytes that hash to it.
+ *
+ * The proof text itself is not rewritten for the platform: only the host
+ * locations of the tools N8 names absolutely, and only where the host does not
+ * keep them at /usr/bin (macOS keeps sha256sum, sha512sum, realpath and ls
+ * elsewhere; on the Linux runner every substitution is a no-op, so CI runs the
+ * literal text).
  */
+const ABSOLUTE_TOOLS = [
+  "openssl",
+  "sha256sum",
+  "sha512sum",
+  "realpath",
+  "readlink",
+  "ls",
+  "grep",
+  "cut",
+  "tr",
+  "sort",
+  "find",
+  "wc",
+];
+
+function hostPaths(text: string): string {
+  let adapted = text;
+  for (const tool of ABSOLUTE_TOOLS) {
+    if (existsSync(`/usr/bin/${tool}`)) continue;
+    const host = Bun.which(tool);
+    if (host !== null) adapted = adapted.replaceAll(`/usr/bin/${tool}`, host);
+  }
+  return adapted;
+}
+
 function adapt(rt: Runtime, text: string): string {
   const nodeSha = createHash("sha256")
     .update(
@@ -827,13 +1018,19 @@ function adapt(rt: Runtime, text: string): string {
   expect(text.includes(NODE_BINARY_PIN) || !text.includes("node_sha")).toBe(
     true,
   );
-  // No platform-specific rewriting: darwin's diff supports -r --no-dereference
-  // and its readlink supports -f (measured on the host), so the proof text runs
-  // VERBATIM on every platform. adapt() changes only the two fixture
-  // substitutions below: the toolcache path and the stub node's hash.
-  return text
-    .replaceAll("/opt/hostedtoolcache/node/", `${join(rt.dir, "tc", "node")}/`)
-    .replaceAll(NODE_BINARY_PIN, nodeSha);
+  const fixtureIntegrity = `sha512-${createHash("sha512")
+    .update(readFileSync(join(rt.dir, FIXTURE_TARBALL)))
+    .digest("base64")}`;
+  return hostPaths(
+    text
+      .replaceAll(
+        "/opt/hostedtoolcache/node/",
+        `${join(rt.dir, "tc", "node")}/`,
+      )
+      .replaceAll(NODE_BINARY_PIN, nodeSha)
+      .replaceAll("npm-12.2.3.tgz", FIXTURE_TARBALL)
+      .replaceAll(NPM_INTEGRITY_PIN, fixtureIntegrity),
+  );
 }
 
 /** The guard text of the pinned job, with the toolcache pointed at the stub. */
@@ -1024,8 +1221,6 @@ test("OTSK-630: npm receives exactly the pinned env, whatever the job's environm
       .sort();
     expect([...new Set(names)]).toEqual(
       [
-        "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
-        "ACTIONS_ID_TOKEN_REQUEST_URL",
         "GITHUB_ACTIONS",
         "GITHUB_REPOSITORY",
         "HOME",
@@ -1036,6 +1231,21 @@ test("OTSK-630: npm receives exactly the pinned env, whatever the job's environm
     );
     for (const gone of Object.keys(hostile))
       expect(log).not.toContain(`ENV ${gone}=`);
+  });
+  // N1: `stage publish` is the ONLY npm call that carries the OIDC request
+  // token; every other call, this one included, runs without it.
+  withRuntime((rt) => {
+    const result = run(
+      rt,
+      `${guardText(rt, { withoutNameRefusal: true })}\nnpmc stage publish x\n`,
+    );
+    expect(result.status).toBe(0);
+    const log = readFileSync(rt.npmLog, "utf8");
+    for (const name of [
+      "ACTIONS_ID_TOKEN_REQUEST_URL",
+      "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    ])
+      expect(log, name).toContain(`ENV ${name}=`);
   });
 });
 
@@ -1484,9 +1694,12 @@ test("OTSK-630 red: a tarball that could steer npm or hide its manifest never st
 test("OTSK-630 red: npm's prefix must be the working directory", () => {
   withRuntime((rt) => {
     writeFileSync(join(rt.dir, "prefix-override"), "/somewhere/else\n", { flag: "wx" });
-    const result = run(rt, `${guardText(rt)}\necho GUARD_OK\n`);
-    expect(result.out).not.toContain("GUARD_OK");
+    // B2 moved the prefix check out of the shared guard into each body; the
+    // pin step does its own before its first npm call.
+    const result = run(rt, pinStep(rt));
+    expect(result.status).toBe(1);
     expect(result.out).toContain("npm's prefix");
+    expect(npmLogOf(rt)).not.toContain("ARGV pack");
   });
 });
 
@@ -1757,19 +1970,20 @@ test("OTSK-630: node and npm are verified against pinned hashes before use", () 
   expect(block).toContain(NODE_BINARY_PIN);
   expect(block).toContain(NPM_INTEGRITY_PIN);
   // Green: the fixture's installed tree plus its one bounded .bin directory
-  // satisfies the re-run proof, so the guard and later steps proceed.
+  // satisfies the proof, which re-derives the tree from the fixture tarball.
   withRuntime((rt) => {
-    expect(run(rt, `${guardText(rt)}\necho GUARD_OK\n`).out).toContain(
-      "GUARD_OK",
-    );
+    expect(
+      run(rt, `${guardText(rt)}\nprove_npm_tree\necho GUARD_OK\n`).out,
+    ).toContain("GUARD_OK");
     const proof = join(rt.env.RUNNER_TEMP as string, "npm-proof");
-    expect(existsSync(join(proof, "npm-12.2.3.tgz"))).toBe(true);
-    expect(existsSync(join(proof, "package", "package.json"))).toBe(true);
+    expect(existsSync(join(proof, FIXTURE_TARBALL))).toBe(true);
+    // B1: no extracted tree is left for a later step to trust.
+    expect(existsSync(join(proof, "package"))).toBe(false);
   });
   // Red: a node binary that is not the pinned one.
   withRuntime((rt) => {
     const guard = guardText(rt);
-    writeFileSync(
+    createFile(
       join(rt.dir, "tc", "node", "24.24.0", "x64", "bin", "node"),
       "#!/bin/sh\necho tampered\n",
     );
@@ -1778,24 +1992,26 @@ test("OTSK-630: node and npm are verified against pinned hashes before use", () 
     expect(result.out).toContain("not the pinned v24.24.0");
   });
   // Red: an installed npm tree that differs from the verified tarball beyond
-  // the one bounded .bin directory is refused by the guard of every later
-  // step, and by the pin step's own proof when the proof is absent (it is then
-  // re-created from the real tarball and re-checked).
+  // the one bounded .bin directory is refused by the proof every later body
+  // runs first, and by the pin step's own proof when the proof directory is
+  // absent (the pin step re-creates it from the fixture tarball and re-derives
+  // the tree). Both branches fail because of the tamper and nothing else.
   for (const removeProof of [false, true]) {
     withRuntime((rt) => {
-      const tampered = join(
-        rt.dir,
-        "tc",
-        "node",
-        "24.24.0",
-        "x64",
-        "lib",
-        "node_modules",
-        "npm",
-        "package.json",
+      createFile(
+        join(
+          rt.dir,
+          "tc",
+          "node",
+          "24.24.0",
+          "x64",
+          "lib",
+          "node_modules",
+          "npm",
+          "package.json",
+        ),
+        '{"name":"tampered"}\n',
       );
-      chmodSync(tampered, 0o644);
-      writeFileSync(tampered, '{"name":"tampered"}\n');
       if (removeProof)
         rmSync(join(rt.env.RUNNER_TEMP as string, "npm-proof"), {
           recursive: true,
@@ -1803,31 +2019,36 @@ test("OTSK-630: node and npm are verified against pinned hashes before use", () 
         });
       const result = removeProof
         ? run(rt, pinStep(rt))
-        : run(rt, `${guardText(rt)}\necho GUARD_OK\n`);
+        : run(rt, `${guardText(rt)}\nprove_npm_tree\necho GUARD_OK\n`);
       expect(result.out, String(removeProof)).not.toContain("GUARD_OK");
       expect(result.out).toContain("beyond node_modules/.bin");
     });
   }
-  // Red: the stage step refuses when the proof from the pin step is absent.
-  withRuntime((rt) => {
-    rmSync(join(rt.env.RUNNER_TEMP as string, "npm-proof"), {
-      recursive: true,
-      force: true,
+  // Red: a later step refuses before ANY npm call when the proof is absent
+  // (B2: prove_npm_tree runs unconditionally first, so `npmc prefix` can no
+  // longer carry the token ahead of the refusal).
+  for (const [name, env] of [
+    ["Stage the planned packages", stageEnv([])],
+    ["Require the npm-release stage token", {}],
+  ] as const) {
+    withRuntime((rt) => {
+      rmSync(join(rt.env.RUNNER_TEMP as string, "npm-proof"), {
+        recursive: true,
+        force: true,
+      });
+      const result = run(rt, stepByName(rt, name), env);
+      expect(result.status, name).toBe(1);
+      expect(result.out, name).toContain("presence marker is missing");
+      expect(npmLogOf(rt), name).toBe("");
     });
-    const result = run(rt, stageStep(rt), stageEnv([]));
-    expect(result.status).toBe(1);
-    expect(result.out).toContain("npm tree proof is missing");
-  });
+  }
   // Red: an npm tarball whose integrity is not the pinned one never installs.
   withRuntime((rt) => {
-    const step = pinStep(rt);
-    const result = run(
-      rt,
-      step.replace(
-        /sha512-[A-Za-z0-9+/=]+/,
-        `sha512-${Buffer.alloc(64, 1).toString("base64")}`,
-      ),
+    const step = pinStep(rt).replace(
+      /npm_integrity="sha512-\$\([^\n]*\)"/,
+      'npm_integrity="sha512-bogus"',
     );
+    const result = run(rt, step);
     expect(result.status).toBe(1);
     expect(result.out).toContain("not the pinned dist.integrity");
     expect(npmLogOf(rt)).not.toContain("ARGV install --global");
@@ -1854,13 +2075,18 @@ function proveText(): string {
 }
 
 /** The proof text against a given installed tree, as a bash script. */
-function runProof(proof: string, npmroot: string, npmBin: string) {
+function runProof(
+  proof: string,
+  npmroot: string,
+  npmBin: string,
+  proofBody: string = hostPaths(proveText()),
+) {
   const script = [
     'refuse() { echo "::error::$1; refusing"; exit 1; }',
     `proof='${proof}'`,
     `npmroot='${npmroot}'`,
     `npm_bin='${npmBin}'`,
-    proveText(),
+    proofBody,
     "prove_npm_tree",
     "echo PROOF_OK",
     "",
@@ -1878,8 +2104,9 @@ test("OTSK-630: the tree proof passes on a REAL global install and refuses each 
   // Fleet finding 3: an EXECUTED proof against a real `npm install -g`, into a
   // temp prefix, never the host prefix.
   const tarball = join(dirname(npmTwelveTree()), "npm-12.2.3.tgz");
-  const prefix = mkdtempSync(join(tmpdir(), "otsk630-real-"));
-  const home = mkdtempSync(join(tmpdir(), "otsk630-realhome-"));
+  // N5: realpath, because macOS tmpdir is /var -> /private/var.
+  const prefix = realpathSync(mkdtempSync(join(tmpdir(), "otsk630-real-")));
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "otsk630-realhome-")));
   const cache = join(home, "npm-cache");
   mkdirSync(cache, { recursive: true });
   const userconfig = join(home, ".npmrc");
@@ -1887,7 +2114,7 @@ test("OTSK-630: the tree proof passes on a REAL global install and refuses each 
   // A COPY of the real node, never a link: the install runs a toolchain no
   // other fixture can mutate.
   const nodeCopy = join(
-    mkdtempSync(join(tmpdir(), "otsk630-realnode-")),
+    realpathSync(mkdtempSync(join(tmpdir(), "otsk630-realnode-"))),
     "node",
   );
   cpSync(realNode, nodeCopy);
@@ -1925,14 +2152,12 @@ test("OTSK-630: the tree proof passes on a REAL global install and refuses each 
     const npmBin = join(prefix, "bin", "npm");
     expect(existsSync(join(npmroot, "bin", "npm-cli.js"))).toBe(true);
     expect(existsSync(npmBin)).toBe(true);
-    const proof = mkdtempSync(join(tmpdir(), "otsk630-realproof-"));
-    cpSync(tarball, join(proof, "npm-12.2.3.tgz"));
-    const untarred = spawnSync(
-      "/usr/bin/tar",
-      ["-xzf", join(proof, "npm-12.2.3.tgz"), "-C", proof],
-      { encoding: "utf8" },
+    // B1: the proof holds only the tarball; it extracts its own copy into a
+    // fresh directory and diffs that, so this green proves the re-derivation.
+    const proof = realpathSync(
+      mkdtempSync(join(tmpdir(), "otsk630-realproof-")),
     );
-    expect(untarred.status, untarred.stderr).toBe(0);
+    cpSync(tarball, join(proof, "npm-12.2.3.tgz"));
     writeFileSync(join(proof, "ready"), "verified\n", { flag: "wx" });
     // Green: the real install plus its real node_modules/.bin.
     const green = runProof(proof, npmroot, npmBin);
@@ -1943,11 +2168,11 @@ test("OTSK-630: the tree proof passes on a REAL global install and refuses each 
     // Red: one altered file.
     const altered = join(npmroot, "package.json");
     const original = readFileSync(altered);
-    writeFileSync(altered, Buffer.concat([original, Buffer.from("\n")]));
+    createFile(altered, String(Buffer.concat([original, Buffer.from("\n")])));
     expect(runProof(proof, npmroot, npmBin).out).toContain(
       "beyond node_modules/.bin",
     );
-    writeFileSync(altered, original);
+    createFile(altered, String(original));
     // Red: one extra file.
     const extraFile = join(npmroot, "extra.txt");
     writeFileSync(extraFile, "x", { flag: "wx" });
@@ -1955,16 +2180,14 @@ test("OTSK-630: the tree proof passes on a REAL global install and refuses each 
       "beyond node_modules/.bin",
     );
     rmSync(extraFile);
-    // Red: an extra .bin elsewhere in the tree.
-    const extra = join(npmroot, "node_modules", "extra", ".bin");
+    // Red: an extra .bin inside an EXISTING package directory (N6): the proof
+    // allows exactly one, at node_modules/.bin, and no `diff -x` wildcard.
+    const extra = join(npmroot, "node_modules", "pacote", ".bin");
     mkdirSync(extra, { recursive: true });
     expect(runProof(proof, npmroot, npmBin).out).toContain(
       "beyond node_modules/.bin",
     );
-    rmSync(join(npmroot, "node_modules", "extra"), {
-      recursive: true,
-      force: true,
-    });
+    rmSync(extra, { recursive: true, force: true });
     // Red: a non-symlink in the one bounded .bin.
     const oneShim = join(npmroot, "node_modules", ".bin", "semver");
     rmSync(oneShim);
@@ -1972,9 +2195,13 @@ test("OTSK-630: the tree proof passes on a REAL global install and refuses each 
     expect(runProof(proof, npmroot, npmBin).out).toContain(
       "node_modules/.bin entry is not a symlink",
     );
-    // Red: a .bin entry resolving outside npmroot.
+    // Red: a .bin entry resolving outside npmroot. The target is a temp file,
+    // not a host file: the suite's symlink guard (bunfig.toml) admits only
+    // os.tmpdir() and this repository.
     rmSync(oneShim);
-    symlinkSync("/etc/hosts", oneShim);
+    const outsideNpmroot = join(home, "outside-npmroot");
+    writeFileSync(outsideNpmroot, "x", { flag: "wx" });
+    symlinkSync(outsideNpmroot, oneShim);
     expect(runProof(proof, npmroot, npmBin).out).toContain(
       "resolves outside",
     );
@@ -1991,6 +2218,13 @@ test("OTSK-630: the tree proof passes on a REAL global install and refuses each 
     expect(runProof(proof, npmroot, npmBin).out).toContain(
       "beyond node_modules/.bin",
     );
+    // N7: the same swap PASSES without the flag and is refused with it, which
+    // is what makes --no-dereference load-bearing rather than decorative.
+    const withoutFlag = hostPaths(proveText()).replace(" --no-dereference", "");
+    expect(withoutFlag).not.toBe(hostPaths(proveText()));
+    const followed = runProof(proof, npmroot, npmBin, withoutFlag);
+    expect(followed.out).toContain("PROOF_OK");
+    expect(followed.status).toBe(0);
   } finally {
     rmSync(prefix, { recursive: true, force: true });
     rmSync(home, { recursive: true, force: true });
@@ -2004,29 +2238,30 @@ test("OTSK-630 red: each token-holding step re-proves the node and the npm tree 
     "Stage the planned packages",
   ]) {
     const env = name.startsWith("Stage") ? stageEnv([]) : {};
-    // A tampered npm tree is refused by the shared guard before the step
-    // reaches any npm call.
+    // A tampered npm tree is refused by prove_npm_tree, which every later
+    // body runs first, before the step reaches any npm call.
     withRuntime((rt) => {
-      const tampered = join(
-        rt.dir,
-        "tc",
-        "node",
-        "24.24.0",
-        "x64",
-        "lib",
-        "node_modules",
-        "npm",
-        "package.json",
+      createFile(
+        join(
+          rt.dir,
+          "tc",
+          "node",
+          "24.24.0",
+          "x64",
+          "lib",
+          "node_modules",
+          "npm",
+          "package.json",
+        ),
+        '{"name":"tampered"}\n',
       );
-      chmodSync(tampered, 0o644);
-      writeFileSync(tampered, '{"name":"tampered"}\n');
       const result = run(rt, stepByName(rt, name), env);
       expect(result.status, name).toBe(1);
       expect(result.out, name).toContain("beyond node_modules/.bin");
     });
     // A node binary that is not the pinned one is refused first.
     withRuntime((rt) => {
-      writeFileSync(
+      createFile(
         join(rt.dir, "tc", "node", "24.24.0", "x64", "bin", "node"),
         "#!/bin/sh\necho tampered\n",
       );

@@ -3,22 +3,52 @@
 export const CREDENTIAL_JOB_KEY: string;
 export const GUARD_SHA256: string;
 export const REGISTRY_PINS: readonly string[];
-export const CREDENTIAL_JOB: unknown;
+
+/** One pinned step: either a `uses` step or a `run` step. */
+export interface StepPin {
+  uses?: string;
+  with?: Record<string, unknown>;
+  name?: string;
+  if?: string;
+  env?: Record<string, unknown>;
+  runSha256?: string;
+}
+
+export interface JobPin {
+  keys: readonly string[];
+  runsOn: string;
+  needs: string | readonly string[];
+  if: string;
+  permissions: Record<string, unknown>;
+  steps: readonly StepPin[];
+}
+
+export const CREDENTIAL_JOB: JobPin & { environment: string };
+export const PREFLIGHT_JOB: JobPin;
 
 export function parseWorkflow(text: string): {
   document: unknown;
   problems: string[];
 };
 
+/** Problems with the preflight job; empty means it is the pinned job. */
+export function preflightProblems(job: unknown, pins?: JobPin): string[];
+
 /** Problems with the credential job; empty means it is exactly the pinned job. */
 export function credentialJobProblems(
   text: string,
-  options?: { pins?: unknown; guardSha256?: string },
+  options?: {
+    pins?: unknown;
+    guardSha256?: string;
+    preflightPins?: JobPin;
+  },
 ): string[];
 
 export function printPins(text: string): {
   guardSha256: string;
+  nodeScriptSha256: string[];
   runs: { name: string; runSha256: string }[];
+  preflightRuns: { name: string; runSha256: string }[];
 };
 
 export const GUARD_END: string;
