@@ -495,13 +495,43 @@ jobs:
           [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
           npm_bin=$(command -v npm) || refuse "npm is not on PATH"
           case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
-          # The installed npm tree is proved against the integrity-verified
-          # tarball (fleet finding 3). The pin step writes the marker after it
-          # proves; every later step re-proves before any npm call.
+          # The installed npm tree is re-proved against the integrity-verified
+          # tarball (fleet findings 3 and 5) before any npm call, in every step.
+          # The pin step creates the proof and calls this; every later step's
+          # body additionally refuses when the proof is absent, so a marker file
+          # is never what a step trusts.
+          #
+          # npm's global install adds exactly ONE directory the verified tarball
+          # does not carry: node_modules/.bin, holding nine relative symlinks
+          # (measured by opum-core with npm 10.9.8 and 10.9.9 in an isolated
+          # prefix; arborist reify creates them even under --ignore-scripts).
+          # The proof allows that one path and bounds it: the tarball must carry
+          # no .bin entry, .bin must hold only the nine named symlinks, and each
+          # must resolve inside node_modules. No wildcard, and no `diff -x .bin`
+          # (which would match that basename at every depth).
           proof="${RUNNER_TEMP}/npm-proof"
-          if [ -e "${proof}/ready" ]; then
-            [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof's tarball is missing"
-            diff -r "${proof}/package" "${npm_bin%/bin/npm}/lib/node_modules/npm" >/dev/null 2>&1 || refuse "the installed npm tree is not the verified npm 12.2.3 tarball's contents"
+          npmroot="${npm_bin%/bin/npm}/lib/node_modules/npm"
+          prove_npm_tree() {
+            [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof tarball is missing"
+            [ "$(openssl dgst -sha512 -binary "${proof}/npm-12.2.3.tgz" | openssl base64 -A)" = "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ] || refuse "the npm tree proof tarball is not the pinned npm 12.2.3 tarball"
+            [ -z "$(/usr/bin/tar -tzf "${proof}/npm-12.2.3.tgz" | grep -F '/.bin' || true)" ] || refuse "the verified npm 12.2.3 tarball carries a .bin entry"
+            proof_out="$(/usr/bin/diff -r --no-dereference "${proof}/package" "${npmroot}")" || proof_rc=$?
+            proof_rc="${proof_rc:-0}"
+            [ "${proof_rc}" = "1" ] || refuse "the installed npm tree diff exited ${proof_rc}, not 1 with the one bounded .bin difference"
+            [ "${proof_out}" = "Only in ${npmroot}/node_modules: .bin" ] || refuse "the installed npm tree differs from the verified npm 12.2.3 tarball beyond node_modules/.bin: ${proof_out}"
+            [ -z "$(/usr/bin/find "${npmroot}/node_modules/.bin" -mindepth 1 ! -type l)" ] || refuse "a node_modules/.bin entry is not a symlink"
+            bin_names="$(ls -1 "${npmroot}/node_modules/.bin" | LC_ALL=C sort | tr '\n' ' ')"
+            [ "${bin_names}" = "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ] || refuse "node_modules/.bin holds ${bin_names}, not the expected nine shims"
+            for link in "${npmroot}/node_modules/.bin"/*; do
+              case "$(realpath "${link}")" in
+                "${npmroot}/node_modules/"*) ;;
+                *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
+              esac
+            done
+            [ "$(realpath "${npm_bin}")" = "$(realpath "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
+          }
+          if [ -d "${proof}/package" ]; then
+            prove_npm_tree
           fi
           test ! -e .npmrc || refuse "a .npmrc exists in the working directory"
           test ! -e "${HOME}/.npmrc" || refuse "a .npmrc exists in HOME"
@@ -536,8 +566,7 @@ jobs:
           mkdir -p "${proof}"
           cp "${npm_tgz}" "${proof}/npm-12.2.3.tgz"
           /usr/bin/tar -xzf "${proof}/npm-12.2.3.tgz" -C "${proof}"
-          diff -r "${proof}/package" "${npm_bin%/bin/npm}/lib/node_modules/npm" || refuse "the installed npm tree is not the verified npm 12.2.3 tarball's contents"
-          printf 'verified\n' > "${proof}/ready"
+          prove_npm_tree
           echo "pinned npm $(npmc --version)"
           if ! npmc stage publish --help --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
             refuse "the pinned npm lacks the stage command; DEC-331 pins 12.2.3 and proves it by PRESENCE, never by comparing versions"
@@ -581,13 +610,43 @@ jobs:
           [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
           npm_bin=$(command -v npm) || refuse "npm is not on PATH"
           case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
-          # The installed npm tree is proved against the integrity-verified
-          # tarball (fleet finding 3). The pin step writes the marker after it
-          # proves; every later step re-proves before any npm call.
+          # The installed npm tree is re-proved against the integrity-verified
+          # tarball (fleet findings 3 and 5) before any npm call, in every step.
+          # The pin step creates the proof and calls this; every later step's
+          # body additionally refuses when the proof is absent, so a marker file
+          # is never what a step trusts.
+          #
+          # npm's global install adds exactly ONE directory the verified tarball
+          # does not carry: node_modules/.bin, holding nine relative symlinks
+          # (measured by opum-core with npm 10.9.8 and 10.9.9 in an isolated
+          # prefix; arborist reify creates them even under --ignore-scripts).
+          # The proof allows that one path and bounds it: the tarball must carry
+          # no .bin entry, .bin must hold only the nine named symlinks, and each
+          # must resolve inside node_modules. No wildcard, and no `diff -x .bin`
+          # (which would match that basename at every depth).
           proof="${RUNNER_TEMP}/npm-proof"
-          if [ -e "${proof}/ready" ]; then
-            [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof's tarball is missing"
-            diff -r "${proof}/package" "${npm_bin%/bin/npm}/lib/node_modules/npm" >/dev/null 2>&1 || refuse "the installed npm tree is not the verified npm 12.2.3 tarball's contents"
+          npmroot="${npm_bin%/bin/npm}/lib/node_modules/npm"
+          prove_npm_tree() {
+            [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof tarball is missing"
+            [ "$(openssl dgst -sha512 -binary "${proof}/npm-12.2.3.tgz" | openssl base64 -A)" = "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ] || refuse "the npm tree proof tarball is not the pinned npm 12.2.3 tarball"
+            [ -z "$(/usr/bin/tar -tzf "${proof}/npm-12.2.3.tgz" | grep -F '/.bin' || true)" ] || refuse "the verified npm 12.2.3 tarball carries a .bin entry"
+            proof_out="$(/usr/bin/diff -r --no-dereference "${proof}/package" "${npmroot}")" || proof_rc=$?
+            proof_rc="${proof_rc:-0}"
+            [ "${proof_rc}" = "1" ] || refuse "the installed npm tree diff exited ${proof_rc}, not 1 with the one bounded .bin difference"
+            [ "${proof_out}" = "Only in ${npmroot}/node_modules: .bin" ] || refuse "the installed npm tree differs from the verified npm 12.2.3 tarball beyond node_modules/.bin: ${proof_out}"
+            [ -z "$(/usr/bin/find "${npmroot}/node_modules/.bin" -mindepth 1 ! -type l)" ] || refuse "a node_modules/.bin entry is not a symlink"
+            bin_names="$(ls -1 "${npmroot}/node_modules/.bin" | LC_ALL=C sort | tr '\n' ' ')"
+            [ "${bin_names}" = "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ] || refuse "node_modules/.bin holds ${bin_names}, not the expected nine shims"
+            for link in "${npmroot}/node_modules/.bin"/*; do
+              case "$(realpath "${link}")" in
+                "${npmroot}/node_modules/"*) ;;
+                *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
+              esac
+            done
+            [ "$(realpath "${npm_bin}")" = "$(realpath "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
+          }
+          if [ -d "${proof}/package" ]; then
+            prove_npm_tree
           fi
           test ! -e .npmrc || refuse "a .npmrc exists in the working directory"
           test ! -e "${HOME}/.npmrc" || refuse "a .npmrc exists in HOME"
@@ -608,6 +667,7 @@ jobs:
           }
           [ "$(npmc prefix)" = "$(pwd -P)" ] || refuse "npm's prefix is not the working directory, so an ancestor package.json, node_modules or .npmrc would be read"
           # end runtime guard
+          [ -d "${proof}/package" ] || refuse "the npm tree proof is missing; the pin step installs and proves npm 12.2.3 before this step runs"
           [ "$(ls -A)" = "bundle-zip" ] || refuse "the working directory holds more than the downloaded bundle directory"
           [ "$(find bundle-zip -mindepth 1 | wc -l | tr -d ' ')" = 1 ] || refuse "expected exactly one entry in the downloaded bundle directory"
           zip=$(find bundle-zip -mindepth 1 -type f)
@@ -646,13 +706,43 @@ jobs:
           [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
           npm_bin=$(command -v npm) || refuse "npm is not on PATH"
           case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
-          # The installed npm tree is proved against the integrity-verified
-          # tarball (fleet finding 3). The pin step writes the marker after it
-          # proves; every later step re-proves before any npm call.
+          # The installed npm tree is re-proved against the integrity-verified
+          # tarball (fleet findings 3 and 5) before any npm call, in every step.
+          # The pin step creates the proof and calls this; every later step's
+          # body additionally refuses when the proof is absent, so a marker file
+          # is never what a step trusts.
+          #
+          # npm's global install adds exactly ONE directory the verified tarball
+          # does not carry: node_modules/.bin, holding nine relative symlinks
+          # (measured by opum-core with npm 10.9.8 and 10.9.9 in an isolated
+          # prefix; arborist reify creates them even under --ignore-scripts).
+          # The proof allows that one path and bounds it: the tarball must carry
+          # no .bin entry, .bin must hold only the nine named symlinks, and each
+          # must resolve inside node_modules. No wildcard, and no `diff -x .bin`
+          # (which would match that basename at every depth).
           proof="${RUNNER_TEMP}/npm-proof"
-          if [ -e "${proof}/ready" ]; then
-            [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof's tarball is missing"
-            diff -r "${proof}/package" "${npm_bin%/bin/npm}/lib/node_modules/npm" >/dev/null 2>&1 || refuse "the installed npm tree is not the verified npm 12.2.3 tarball's contents"
+          npmroot="${npm_bin%/bin/npm}/lib/node_modules/npm"
+          prove_npm_tree() {
+            [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof tarball is missing"
+            [ "$(openssl dgst -sha512 -binary "${proof}/npm-12.2.3.tgz" | openssl base64 -A)" = "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ] || refuse "the npm tree proof tarball is not the pinned npm 12.2.3 tarball"
+            [ -z "$(/usr/bin/tar -tzf "${proof}/npm-12.2.3.tgz" | grep -F '/.bin' || true)" ] || refuse "the verified npm 12.2.3 tarball carries a .bin entry"
+            proof_out="$(/usr/bin/diff -r --no-dereference "${proof}/package" "${npmroot}")" || proof_rc=$?
+            proof_rc="${proof_rc:-0}"
+            [ "${proof_rc}" = "1" ] || refuse "the installed npm tree diff exited ${proof_rc}, not 1 with the one bounded .bin difference"
+            [ "${proof_out}" = "Only in ${npmroot}/node_modules: .bin" ] || refuse "the installed npm tree differs from the verified npm 12.2.3 tarball beyond node_modules/.bin: ${proof_out}"
+            [ -z "$(/usr/bin/find "${npmroot}/node_modules/.bin" -mindepth 1 ! -type l)" ] || refuse "a node_modules/.bin entry is not a symlink"
+            bin_names="$(ls -1 "${npmroot}/node_modules/.bin" | LC_ALL=C sort | tr '\n' ' ')"
+            [ "${bin_names}" = "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ] || refuse "node_modules/.bin holds ${bin_names}, not the expected nine shims"
+            for link in "${npmroot}/node_modules/.bin"/*; do
+              case "$(realpath "${link}")" in
+                "${npmroot}/node_modules/"*) ;;
+                *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
+              esac
+            done
+            [ "$(realpath "${npm_bin}")" = "$(realpath "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
+          }
+          if [ -d "${proof}/package" ]; then
+            prove_npm_tree
           fi
           test ! -e .npmrc || refuse "a .npmrc exists in the working directory"
           test ! -e "${HOME}/.npmrc" || refuse "a .npmrc exists in HOME"
@@ -673,6 +763,7 @@ jobs:
           }
           [ "$(npmc prefix)" = "$(pwd -P)" ] || refuse "npm's prefix is not the working directory, so an ancestor package.json, node_modules or .npmrc would be read"
           # end runtime guard
+          [ -d "${proof}/package" ] || refuse "the npm tree proof is missing; the pin step installs and proves npm 12.2.3 before this step runs"
           case "${NODE_AUTH_TOKEN:-}" in
             ""|undefined|"XXXXX-XXXXX-XXXXX-XXXXX")
               refuse "NPM_STAGE_TOKEN is not set on the npm-release environment. It is the stage-only granular token the operator creates (DEC-331 item 2); this workflow creates no credential and reads no other token"
@@ -719,13 +810,43 @@ jobs:
           [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
           npm_bin=$(command -v npm) || refuse "npm is not on PATH"
           case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
-          # The installed npm tree is proved against the integrity-verified
-          # tarball (fleet finding 3). The pin step writes the marker after it
-          # proves; every later step re-proves before any npm call.
+          # The installed npm tree is re-proved against the integrity-verified
+          # tarball (fleet findings 3 and 5) before any npm call, in every step.
+          # The pin step creates the proof and calls this; every later step's
+          # body additionally refuses when the proof is absent, so a marker file
+          # is never what a step trusts.
+          #
+          # npm's global install adds exactly ONE directory the verified tarball
+          # does not carry: node_modules/.bin, holding nine relative symlinks
+          # (measured by opum-core with npm 10.9.8 and 10.9.9 in an isolated
+          # prefix; arborist reify creates them even under --ignore-scripts).
+          # The proof allows that one path and bounds it: the tarball must carry
+          # no .bin entry, .bin must hold only the nine named symlinks, and each
+          # must resolve inside node_modules. No wildcard, and no `diff -x .bin`
+          # (which would match that basename at every depth).
           proof="${RUNNER_TEMP}/npm-proof"
-          if [ -e "${proof}/ready" ]; then
-            [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof's tarball is missing"
-            diff -r "${proof}/package" "${npm_bin%/bin/npm}/lib/node_modules/npm" >/dev/null 2>&1 || refuse "the installed npm tree is not the verified npm 12.2.3 tarball's contents"
+          npmroot="${npm_bin%/bin/npm}/lib/node_modules/npm"
+          prove_npm_tree() {
+            [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof tarball is missing"
+            [ "$(openssl dgst -sha512 -binary "${proof}/npm-12.2.3.tgz" | openssl base64 -A)" = "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ] || refuse "the npm tree proof tarball is not the pinned npm 12.2.3 tarball"
+            [ -z "$(/usr/bin/tar -tzf "${proof}/npm-12.2.3.tgz" | grep -F '/.bin' || true)" ] || refuse "the verified npm 12.2.3 tarball carries a .bin entry"
+            proof_out="$(/usr/bin/diff -r --no-dereference "${proof}/package" "${npmroot}")" || proof_rc=$?
+            proof_rc="${proof_rc:-0}"
+            [ "${proof_rc}" = "1" ] || refuse "the installed npm tree diff exited ${proof_rc}, not 1 with the one bounded .bin difference"
+            [ "${proof_out}" = "Only in ${npmroot}/node_modules: .bin" ] || refuse "the installed npm tree differs from the verified npm 12.2.3 tarball beyond node_modules/.bin: ${proof_out}"
+            [ -z "$(/usr/bin/find "${npmroot}/node_modules/.bin" -mindepth 1 ! -type l)" ] || refuse "a node_modules/.bin entry is not a symlink"
+            bin_names="$(ls -1 "${npmroot}/node_modules/.bin" | LC_ALL=C sort | tr '\n' ' ')"
+            [ "${bin_names}" = "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ] || refuse "node_modules/.bin holds ${bin_names}, not the expected nine shims"
+            for link in "${npmroot}/node_modules/.bin"/*; do
+              case "$(realpath "${link}")" in
+                "${npmroot}/node_modules/"*) ;;
+                *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
+              esac
+            done
+            [ "$(realpath "${npm_bin}")" = "$(realpath "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
+          }
+          if [ -d "${proof}/package" ]; then
+            prove_npm_tree
           fi
           test ! -e .npmrc || refuse "a .npmrc exists in the working directory"
           test ! -e "${HOME}/.npmrc" || refuse "a .npmrc exists in HOME"
@@ -746,7 +867,7 @@ jobs:
           }
           [ "$(npmc prefix)" = "$(pwd -P)" ] || refuse "npm's prefix is not the working directory, so an ancestor package.json, node_modules or .npmrc would be read"
           # end runtime guard
-          [ -e "${RUNNER_TEMP}/npm-proof/ready" ] || refuse "the npm tree proof is missing; the pin step installs and proves npm 12.2.3 before anything stages"
+          [ -d "${proof}/package" ] || refuse "the npm tree proof is missing; the pin step installs and proves npm 12.2.3 before this step runs"
           [ "$(ls -A | LC_ALL=C sort | tr '\n' ' ')" = "bundle-zip candidate " ] || refuse "the working directory holds more than the downloaded bundle and its unpacked tree"
           platforms='darwin-arm64|darwin-x64|linux-arm64|linux-x64|win32-arm64|win32-x64'
           spec_re="^@opum-ai/tasks(-(${platforms}))?@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?\$"

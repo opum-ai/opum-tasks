@@ -717,22 +717,6 @@ function runtime(): Runtime {
   mkdirSync(bin, { recursive: true });
   const npmLog = join(dir, "npm.log");
   const npmTarball = join(dirname(npmTwelveTree()), "npm-12.2.3.tgz");
-  // The stub npm records its argv and its WHOLE environment, one line each.
-  // `pack` copies the REAL, integrity-pinned npm-12.2.3.tgz, so the pin step's
-  // integrity check and its installed-tree proof run against the real bytes.
-  writeFileSync(
-    join(bin, "npm"),
-    `#!/bin/sh\nprintf 'ARGV %s\\n' "$*" >> '${npmLog}'\nenv | sort | sed 's/^/ENV /' >> '${npmLog}'\nif [ "$1" = "stage" ] && [ "$2" = "list" ]; then cat '${join(dir, "stage-list.json")}'; fi\nif [ "$1" = "--version" ]; then echo 12.2.3; fi\nif [ "$1" = "pack" ]; then while [ $# -gt 0 ]; do if [ "$1" = "--pack-destination" ]; then cp '${npmTarball}' "$2/npm-12.2.3.tgz"; fi; shift; done; exit 0; fi\nif [ "$1" = "prefix" ]; then if [ -f '${join(dir, "prefix-override")}' ]; then cat '${join(dir, "prefix-override")}'; else pwd -P; fi; fi\nexit 0\n`,
-    { flag: "wx" },
-  );
-  // The stub node answers --version and otherwise runs the machine's real node,
-  // so the pinned pacote/tar script runs for real against the pinned npm 12.2.3
-  // library copy this runtime owns.
-  writeFileSync(
-    join(bin, "node"),
-    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo v24.0.0; exit 0; fi\nexec '${realNode}' "$@"\n`,
-    { flag: "wx" },
-  );
   // COPY, never link: the 2026-12-10 overwrite came from a fixture that
   // symlinked a host module directory into a writable temp tree. This is a real
   // copy of the integrity-pinned npm 12.2.3 package, so a bug that writes into
@@ -746,30 +730,62 @@ function runtime(): Runtime {
     "lib",
     "node_modules",
   );
+  const npmroot = join(npmModules, "npm");
   mkdirSync(npmModules, { recursive: true });
-  cpSync(npmTwelveTree(), join(npmModules, "npm"), { recursive: true });
-  chmodSync(join(bin, "npm"), 0o755);
+  cpSync(npmTwelveTree(), npmroot, { recursive: true });
+  // The stub npm lives WHERE A REAL GLOBAL INSTALL PUTS IT, npmroot/bin/npm-cli.js,
+  // and bin/npm is the usual relative symlink to it. That way the proof's
+  // entry-point equality is exercised against the real layout while every npm
+  // call is intercepted. `pack` copies the real, integrity-pinned tarball.
+  const npmStub = `#!/bin/sh\nprintf 'ARGV %s\\n' "$*" >> '${npmLog}'\nenv | sort | sed 's/^/ENV /' >> '${npmLog}'\nif [ "$1" = "stage" ] && [ "$2" = "list" ]; then cat '${join(dir, "stage-list.json")}'; fi\nif [ "$1" = "--version" ]; then echo 12.2.3; fi\nif [ "$1" = "pack" ]; then while [ $# -gt 0 ]; do if [ "$1" = "--pack-destination" ]; then cp '${npmTarball}' "$2/npm-12.2.3.tgz"; fi; shift; done; exit 0; fi\nif [ "$1" = "prefix" ]; then if [ -f '${join(dir, "prefix-override")}' ]; then cat '${join(dir, "prefix-override")}'; else pwd -P; fi; fi\nexit 0\n`;
+  chmodSync(join(npmroot, "bin", "npm-cli.js"), 0o644);
+  writeFileSync(join(npmroot, "bin", "npm-cli.js"), npmStub);
+  chmodSync(join(npmroot, "bin", "npm-cli.js"), 0o755);
+  symlinkSync("../lib/node_modules/npm/bin/npm-cli.js", join(bin, "npm"));
+  // The stub node answers --version and otherwise runs the machine's real node,
+  // so the pinned pacote/tar script runs for real against the pinned npm 12.2.3
+  // library copy this runtime owns.
+  writeFileSync(
+    join(bin, "node"),
+    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo v24.0.0; exit 0; fi\nexec '${realNode}' "$@"\n`,
+    { flag: "wx" },
+  );
   chmodSync(join(bin, "node"), 0o755);
+  // npm's global install adds exactly node_modules/.bin: nine relative symlinks
+  // (measured by opum-core with npm 10.9.8/10.9.9 in an isolated prefix). The
+  // fixture models that ONE difference so the guard's bounded proof passes; the
+  // executed real-install test proves the same text against a real install.
+  const binDir = join(npmroot, "node_modules", ".bin");
+  mkdirSync(binDir, { recursive: true });
+  for (const name of [
+    "arborist",
+    "cssesc",
+    "installed-package-contents",
+    "node-gyp",
+    "node-which",
+    "nopt",
+    "pacote",
+    "qrcode-terminal",
+    "semver",
+  ])
+    symlinkSync("../pacote/package.json", join(binDir, name));
   writeFileSync(join(dir, "stage-list.json"), "[]", { flag: "wx" });
   const temp = join(dir, "temp");
   const home = join(dir, "home");
   const cwd = join(dir, "work");
   for (const d of [temp, home, cwd]) mkdirSync(d);
   writeFileSync(join(temp, ".npmrc"), USERCONFIG, { flag: "wx" });
-  // The pin step has already run on this stand-in runner: it installed the
-  // verified npm 12.2.3 tarball and proved the installed tree against that
-  // tarball. Later steps re-check this proof at the top of their guard.
+  // The pin step has already run on this stand-in runner: the real pinned
+  // tarball is in the proof directory and package/ mirrors the installed tree
+  // minus the one bounded .bin directory.
   const proof = join(temp, "npm-proof");
   mkdirSync(proof, { recursive: true });
   cpSync(npmTarball, join(proof, "npm-12.2.3.tgz"));
-  const untarred = spawnSync(
-    "/usr/bin/tar",
-    ["-xzf", join(proof, "npm-12.2.3.tgz"), "-C", proof],
-    { encoding: "utf8" },
-  );
-  if (untarred.status !== 0)
-    throw new Error(`the runtime fixture could not extract npm: ${untarred.stderr}`);
-  writeFileSync(join(proof, "ready"), "verified\n", { flag: "wx" });
+  cpSync(npmroot, join(proof, "package"), { recursive: true });
+  rmSync(join(proof, "package", "node_modules", ".bin"), {
+    recursive: true,
+    force: true,
+  });
   return {
     dir,
     cwd,
@@ -808,7 +824,17 @@ function adapt(rt: Runtime, text: string): string {
   expect(text.includes(NODE_BINARY_PIN) || !text.includes("node_sha")).toBe(
     true,
   );
-  return text
+  // The workflow keeps GNU `diff --no-dereference`; BSD diff on the local
+  // macOS host has no such flag, so only the local execution drops it. CI runs
+  // the workflow text verbatim.
+  const portable =
+    process.platform === "darwin"
+      ? text.replaceAll(
+          "/usr/bin/diff -r --no-dereference",
+          "/usr/bin/diff -r",
+        )
+      : text;
+  return portable
     .replaceAll("/opt/hostedtoolcache/node/", `${join(rt.dir, "tc", "node")}/`)
     .replaceAll(NODE_BINARY_PIN, nodeSha);
 }
@@ -1718,28 +1744,30 @@ function pinStep(rt: Runtime): string {
   return adapt(rt, (step as { run: string }).run);
 }
 
+function stepByName(rt: Runtime, name: string): string {
+  const doc = load(releaseText) as {
+    jobs: { publish: { steps: { name?: string; run?: string }[] } };
+  };
+  const step = doc.jobs.publish.steps.find((s) => s.name === name);
+  if (!step?.run) throw new Error(`no run step named ${name}`);
+  return adapt(rt, step.run);
+}
+
 test("OTSK-630: node and npm are verified against pinned hashes before use", () => {
   // The workflow pins an exact node version and the real hashes.
   const block = publishBlock(releaseText);
   expect(block).toContain("node-version: 24.24.0");
   expect(block).toContain(NODE_BINARY_PIN);
   expect(block).toContain(NPM_INTEGRITY_PIN);
-  // Green: the stub node and the REAL integrity-pinned npm tarball pass the
-  // hashes, and the step leaves the installed-tree proof later steps re-check.
+  // Green: the fixture's installed tree plus its one bounded .bin directory
+  // satisfies the re-run proof, so the guard and later steps proceed.
   withRuntime((rt) => {
     expect(run(rt, `${guardText(rt)}\necho GUARD_OK\n`).out).toContain(
       "GUARD_OK",
     );
-    const pinned = run(rt, pinStep(rt));
-    expect(pinned.status, pinned.out).toBe(0);
-    expect(npmLogOf(rt)).toContain("ARGV install --global");
     const proof = join(rt.env.RUNNER_TEMP as string, "npm-proof");
-    expect(existsSync(join(proof, "ready"))).toBe(true);
     expect(existsSync(join(proof, "npm-12.2.3.tgz"))).toBe(true);
     expect(existsSync(join(proof, "package", "package.json"))).toBe(true);
-    expect(existsSync(join(proof, "package", "node_modules", "pacote"))).toBe(
-      true,
-    );
   });
   // Red: a node binary that is not the pinned one.
   withRuntime((rt) => {
@@ -1752,9 +1780,10 @@ test("OTSK-630: node and npm are verified against pinned hashes before use", () 
     expect(result.out).not.toContain("GUARD_OK");
     expect(result.out).toContain("not the pinned v24.24.0");
   });
-  // Red: an installed npm tree that is not the verified tarball's contents is
-  // refused by the guard of every later step, and by the pin step's own proof
-  // when the marker is absent (so the proof is re-created, not trusted).
+  // Red: an installed npm tree that differs from the verified tarball beyond
+  // the one bounded .bin directory is refused by the guard of every later
+  // step, and by the pin step's own proof when the proof is absent (it is then
+  // re-created from the real tarball and re-checked).
   for (const removeProof of [false, true]) {
     withRuntime((rt) => {
       const tampered = join(
@@ -1779,7 +1808,7 @@ test("OTSK-630: node and npm are verified against pinned hashes before use", () 
         ? run(rt, pinStep(rt))
         : run(rt, `${guardText(rt)}\necho GUARD_OK\n`);
       expect(result.out, String(removeProof)).not.toContain("GUARD_OK");
-      expect(result.out).toContain("not the verified npm 12.2.3 tarball");
+      expect(result.out).toContain("beyond node_modules/.bin");
     });
   }
   // Red: the stage step refuses when the proof from the pin step is absent.
@@ -1806,6 +1835,167 @@ test("OTSK-630: node and npm are verified against pinned hashes before use", () 
     expect(result.out).toContain("not the pinned dist.integrity");
     expect(npmLogOf(rt)).not.toContain("ARGV install --global");
   });
+});
+
+/**
+ * The proof text as it appears in the workflow, extracted verbatim from the
+ * shared guard so the executed cases below run the same bytes CI runs.
+ */
+function proveText(): string {
+  const doc = load(releaseText) as {
+    jobs: { publish: { steps: { run?: string }[] } };
+  };
+  const firstRun = doc.jobs.publish.steps.find(
+    (s) => typeof s.run === "string",
+  )?.run as string;
+  const guard = guardOf(firstRun);
+  const start = guard.indexOf("prove_npm_tree() {");
+  const end = guard.indexOf("\n}\n", start) + 2;
+  expect(start, "no prove_npm_tree in the guard").toBeGreaterThan(-1);
+  expect(end, "no close for prove_npm_tree").toBeGreaterThan(start);
+  return guard.slice(start, end);
+}
+
+/** The proof text against a given installed tree, as a bash script. */
+function runProof(proof: string, npmroot: string, npmBin: string) {
+  const script = [
+    'refuse() { echo "::error::$1; refusing"; exit 1; }',
+    `proof='${proof}'`,
+    `npmroot='${npmroot}'`,
+    `npm_bin='${npmBin}'`,
+    proveText(),
+    "prove_npm_tree",
+    "echo PROOF_OK",
+    "",
+  ].join("\n");
+  const file = join(mkdtempSync(join(tmpdir(), "otsk630-proofrun-")), "proof.sh");
+  writeFileSync(file, script, { flag: "wx" });
+  const result = spawnSync(bash, ["--noprofile", "--norc", "-eo", "pipefail", file], {
+    encoding: "utf8",
+    env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+  });
+  return { status: result.status, out: `${result.stdout}${result.stderr}` };
+}
+
+test("OTSK-630: the tree proof passes on a REAL global install and refuses each bounded .bin violation", () => {
+  // Fleet finding 3: an EXECUTED proof against a real `npm install -g`, into a
+  // temp prefix, never the host prefix.
+  const tarball = join(dirname(npmTwelveTree()), "npm-12.2.3.tgz");
+  const prefix = mkdtempSync(join(tmpdir(), "otsk630-real-"));
+  const home = mkdtempSync(join(tmpdir(), "otsk630-realhome-"));
+  try {
+    const installed = spawnSync(
+      realNode,
+      [
+        join(npmTwelveTree(), "bin", "npm-cli.js"),
+        "install",
+        "-g",
+        tarball,
+        "--ignore-scripts",
+        "--prefix",
+        prefix,
+        "--no-audit",
+        "--no-fund",
+      ],
+      {
+        encoding: "utf8",
+        env: { PATH: "/usr/bin:/bin", HOME: home },
+        cwd: prefix,
+        timeout: 120_000,
+      },
+    );
+    expect(installed.status, installed.stderr).toBe(0);
+    const npmroot = join(prefix, "lib", "node_modules", "npm");
+    const npmBin = join(prefix, "bin", "npm");
+    expect(existsSync(join(npmroot, "bin", "npm-cli.js"))).toBe(true);
+    expect(existsSync(npmBin)).toBe(true);
+    const proof = mkdtempSync(join(tmpdir(), "otsk630-realproof-"));
+    cpSync(tarball, join(proof, "npm-12.2.3.tgz"));
+    const untarred = spawnSync(
+      "/usr/bin/tar",
+      ["-xzf", join(proof, "npm-12.2.3.tgz"), "-C", proof],
+      { encoding: "utf8" },
+    );
+    expect(untarred.status, untarred.stderr).toBe(0);
+    // Green: the real install plus its real node_modules/.bin.
+    const green = runProof(proof, npmroot, npmBin);
+    expect(green.out, "the real install must satisfy the proof").toContain(
+      "PROOF_OK",
+    );
+    expect(green.status).toBe(0);
+    // Red: one altered file.
+    const altered = join(npmroot, "package.json");
+    const original = readFileSync(altered);
+    writeFileSync(altered, Buffer.concat([original, Buffer.from("\n")]));
+    expect(runProof(proof, npmroot, npmBin).out).toContain(
+      "beyond node_modules/.bin",
+    );
+    writeFileSync(altered, original);
+    // Red: an extra .bin elsewhere in the tree.
+    const extra = join(npmroot, "node_modules", "extra", ".bin");
+    mkdirSync(extra, { recursive: true });
+    expect(runProof(proof, npmroot, npmBin).out).toContain(
+      "beyond node_modules/.bin",
+    );
+    rmSync(join(npmroot, "node_modules", "extra"), {
+      recursive: true,
+      force: true,
+    });
+    // Red: a non-symlink in the one bounded .bin.
+    const oneShim = join(npmroot, "node_modules", ".bin", "semver");
+    rmSync(oneShim);
+    writeFileSync(oneShim, "x", { flag: "wx" });
+    expect(runProof(proof, npmroot, npmBin).out).toContain(
+      "node_modules/.bin entry is not a symlink",
+    );
+    // Red: a .bin entry resolving outside npmroot.
+    rmSync(oneShim);
+    symlinkSync("/etc/hosts", oneShim);
+    expect(runProof(proof, npmroot, npmBin).out).toContain(
+      "resolves outside",
+    );
+  } finally {
+    rmSync(prefix, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("OTSK-630 red: each token-holding step re-proves the node and the npm tree before it runs npm", () => {
+  for (const name of [
+    "Require the npm-release stage token",
+    "Stage the planned packages",
+  ]) {
+    const env = name.startsWith("Stage") ? stageEnv([]) : {};
+    // A tampered npm tree is refused by the shared guard before the step
+    // reaches any npm call.
+    withRuntime((rt) => {
+      const tampered = join(
+        rt.dir,
+        "tc",
+        "node",
+        "24.24.0",
+        "x64",
+        "lib",
+        "node_modules",
+        "npm",
+        "package.json",
+      );
+      chmodSync(tampered, 0o644);
+      writeFileSync(tampered, '{"name":"tampered"}\n');
+      const result = run(rt, stepByName(rt, name), env);
+      expect(result.status, name).toBe(1);
+      expect(result.out, name).toContain("beyond node_modules/.bin");
+    });
+    // A node binary that is not the pinned one is refused first.
+    withRuntime((rt) => {
+      writeFileSync(
+        join(rt.dir, "tc", "node", "24.24.0", "x64", "bin", "node"),
+        "#!/bin/sh\necho tampered\n",
+      );
+      const result = run(rt, stepByName(rt, name), env);
+      expect(result.out, name).toContain("not the pinned v24.24.0");
+    });
+  }
 });
 
 test("OTSK-630: the stage step re-checks the sha512 immediately before publishing", () => {
