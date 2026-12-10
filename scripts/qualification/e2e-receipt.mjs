@@ -9,8 +9,8 @@
 //
 // The receipt format is opum-cli-e2e's, agreed with lore-cli on LCLI-578 and
 // deliberately not redesigned here. It lives at receipts/quest/<version>.json
-// on opum-cli-e2e's main and binds version, commit, releaseRunId and the
-// sha256 of every tarball.
+// on opum-ai/opum-e2e (RECEIPT_REPOSITORY, read at RECEIPT_REF) and binds
+// version, commit, releaseRunId and the sha256 of every tarball.
 //
 // For quest, "the release run" is the prepublication-qualification run on the
 // tag that uploaded quest-candidate-bundle, because that is the run whose
@@ -38,7 +38,17 @@ import { REQUIRED_PLATFORMS } from "./native-execution-receipt.mjs";
 const execFile = promisify(execFileCallback);
 
 export const RECEIPT_KIND = "opum.qualification-receipt.v1";
-export const RECEIPT_REPOSITORY = "opum-ai/opum-cli-e2e";
+// DEC-316 item 4 freezes opum-cli-e2e; 1.0.0 qualification receipts land in
+// opum-ai/opum-e2e (OTSK-616).
+export const RECEIPT_REPOSITORY = "opum-ai/opum-e2e";
+// The consumer's contract has always been "the harness's main", and main is
+// the fleet's promoted ref, so the reader keeps reading main. Measured
+// 2026-12-09: opum-e2e's main was still the DEC-305 seed commit while dev held
+// every receipt (receipts/pair/, receipts/quest/, 0.10.0-0.15.1); promoting
+// dev to main is that repository's fix, not a second ref to read here. Until
+// it lands, every receipt reads ABSENT and the publisher refuses -- the
+// intended failure direction, since an unreadable receipt is no receipt.
+export const RECEIPT_REF = "main";
 export const PRODUCT = "quest";
 export const LAUNCHER = "@opum-ai/tasks";
 // OTSK-594 / DEC-317 (a1) clause 1: the alias stages and promotes with the
@@ -436,8 +446,9 @@ export function evaluateVerdict(doc) {
 }
 
 /**
- * Reads the receipt from opum-cli-e2e's main. Every failure is returned as
- * `doc: null` with the reason, never thrown and never retried into a pass.
+ * Reads the receipt from RECEIPT_REPOSITORY at RECEIPT_REF. Every failure is
+ * returned as `doc: null` with the reason, never thrown and never retried into
+ * a pass.
  */
 export async function fetchReceipt(
   version,
@@ -452,13 +463,13 @@ export async function fetchReceipt(
         "github.com",
         "-H",
         "Accept: application/vnd.github.raw",
-        `repos/${RECEIPT_REPOSITORY}/contents/${path}?ref=main`,
+        `repos/${RECEIPT_REPOSITORY}/contents/${path}?ref=${RECEIPT_REF}`,
       ],
       { maxBuffer: 8 * 1024 * 1024 },
     );
     return {
       doc: JSON.parse(stdout),
-      source: `${RECEIPT_REPOSITORY}@main:${path}`,
+      source: `${RECEIPT_REPOSITORY}@${RECEIPT_REF}:${path}`,
     };
   } catch (error) {
     const detail = String(error?.stderr || error?.message || error)
@@ -466,7 +477,7 @@ export async function fetchReceipt(
       .split("\n")[0];
     return {
       doc: null,
-      source: `${RECEIPT_REPOSITORY}@main:${path}`,
+      source: `${RECEIPT_REPOSITORY}@${RECEIPT_REF}:${path}`,
       error: detail,
     };
   }
@@ -541,7 +552,7 @@ export async function requireQualification({
   const fetched = await fetch(version);
   if (!fetched.doc) {
     problems.push(
-      `no opum-cli-e2e qualification receipt at ${fetched.source} (${fetched.error ?? "unreadable"})`,
+      `no opum-e2e qualification receipt at ${fetched.source} (${fetched.error ?? "unreadable"})`,
     );
     return {
       ok: false,
@@ -612,14 +623,14 @@ async function main(argv) {
   });
   if (!gate.ok) {
     console.error(
-      `Refusing to publish ${version} at ${commit.slice(0, 7)}: no opum-cli-e2e qualification receipt binds these bytes.`,
+      `Refusing to publish ${version} at ${commit.slice(0, 7)}: no opum-e2e qualification receipt binds these bytes.`,
     );
     for (const problem of gate.problems) console.error(`  - ${problem}`);
     process.exit(1);
   }
   if (gate.override) console.log(describeOverride(gate.override, gate.source));
   console.log(
-    `opum-cli-e2e receipt ${gate.source} binds ${version} at ${commit.slice(0, 7)}, run ${releaseRunId}, all ${Object.keys(gate.bundle.tarballs).length} staged tarballs (launcher ${gate.launcher.stagedVersion}), and the ${version} launcher.`,
+    `opum-e2e receipt ${gate.source} binds ${version} at ${commit.slice(0, 7)}, run ${releaseRunId}, all ${Object.keys(gate.bundle.tarballs).length} staged tarballs (launcher ${gate.launcher.stagedVersion}), and the ${version} launcher.`,
   );
 }
 
