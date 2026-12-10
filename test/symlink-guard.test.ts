@@ -11,6 +11,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { link, symlink } from "node:fs/promises";
+import * as fsNamespace from "node:fs";
+import * as fsPromisesNamespace from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import {
@@ -132,6 +134,31 @@ test("red: a host binary rewritten during a test is refused by name", () => {
   expect(problems[0]).toContain(copy);
   expect(problems[0]).toContain("host toolchain");
 });
+
+test(
+  "red: the patch is visible through every import style the fixtures use",
+  async () => {
+    const directory = temporary();
+    // Named imports of node:fs and node:fs/promises cover every other case in
+    // this file. These are the namespace styles, which Bun could bind without
+    // seeing the patched exports -- if it does, this test fails loudly rather
+    // than leaving the guard silently uninstalled.
+    expect(() =>
+      fsNamespace.symlinkSync(hostNode, join(directory, "ns-symlink")),
+    ).toThrow(/outside/);
+    expect(() =>
+      fsNamespace.linkSync(hostNode, join(directory, "ns-link")),
+    ).toThrow(/outside/);
+    await expect(
+      fsPromisesNamespace.symlink(hostNode, join(directory, "ns-asymlink")),
+    ).rejects.toThrow(/outside/);
+    await expect(
+      fsPromisesNamespace.link(hostNode, join(directory, "ns-alink")),
+    ).rejects.toThrow(/outside/);
+    expect(existsSync(join(directory, "ns-symlink"))).toBe(false);
+    expect(existsSync(join(directory, "ns-link"))).toBe(false);
+  },
+);
 
 test("green: the preload recorded the node and bun this run depends on", () => {
   expect(HOST_BINARIES).toHaveLength(2);
