@@ -145,12 +145,20 @@ test("OTSK-623 AC1: the verify job has no --post read; the G3 binding stands in 
 
 test("the staging run uploads its tarballs with at least 30 days retention", async () => {
   const { release } = await workflows();
-  const retentions = [...release.matchAll(/retention-days:\s*(\d+)/g)].map(
-    (match) => Number(match[1]),
+  // Scope to the STAGING upload block. The pack-only job (DEC-317 (a13))
+  // adds its own `candidate-tarballs` and `candidate-receipt` uploads with
+  // their own 90-day retention; counting every retention-days in the file
+  // would conflate the two contracts.
+  const lines = release.split("\n");
+  const at = lines.findIndex(
+    (line) => line.trim() === "name: release-candidate-bundle",
   );
-  expect(retentions).toHaveLength(1);
-  expect(retentions[0]).toBeGreaterThanOrEqual(30);
-  expect(release).toContain("name: release-candidate-bundle");
+  expect(at).toBeGreaterThan(-1);
+  const block = lines.slice(at, at + 12).join("\n");
+  const match = /retention-days:\s*(\d+)/.exec(block);
+  if (match === null)
+    throw new Error("the staging upload block carries no retention-days");
+  expect(Number(match[1])).toBeGreaterThanOrEqual(30);
 });
 
 test("the staging run prints the exact post-approval dispatch", async () => {
