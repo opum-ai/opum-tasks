@@ -301,6 +301,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/qualification/version-parity.mjs --require
 
+      # OTSK-631, constitution Article 3.8 (ODOC-667): the alias packages travel
+      # with the pair. @opum-ai/quest must carry this version and depend on
+      # @opum-ai/tasks at exactly this version; a range, tag, rc prefix or a
+      # second dependency refuses. Local files only, so no token and no
+      # network. The X-rc.N spelling the staging pipeline packs is substituted
+      # after this gate (DEC-317 (a1) item 1), so the committed manifest is
+      # compared as X here and the equality does not refuse the rc release.
+      - name: Gate on the quest alias version and dependency
+        run: node scripts/qualification/alias-parity.mjs --require
+
       # QCLI-403: one version means one bump level. A `### ... (breaking)`
       # heading in EITHER CHANGELOG's notes for this version refuses a
       # patch-level bump of the pair. lore-cli's CHANGELOG is read by ref on
