@@ -2,6 +2,9 @@
 
 export const ALIAS_PATH: string;
 
+/** The root manifest, the source of X (OTSK-649). */
+export const PACKAGE_PATH: string;
+
 export type AliasParityVerdict =
   | { readonly ok: true; readonly problem: null; readonly message: string }
   | { readonly ok: false; readonly problem: string };

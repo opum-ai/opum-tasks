@@ -33,6 +33,9 @@ const root = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 /** The alias manifest, relative to the repository root. */
 export const ALIAS_PATH = join("npm/quest-alias", "package.json");
 
+/** The root manifest, relative to the repository root: the source of X. */
+export const PACKAGE_PATH = "package.json";
+
 /**
  * Pure verdict: X plus the alias manifest. Refuses rather than assumes when X
  * is absent, and otherwise defers to the shared rule.
@@ -41,7 +44,7 @@ export function checkAliasParity({ version, manifest, source = ALIAS_PATH }) {
   if (typeof version !== "string" || version === "")
     return {
       ok: false,
-      problem: `this checkout's package.json carries no version (${ALIAS_PATH}); Article 3.8 refuses rather than assumes`,
+      problem: `this checkout's ${PACKAGE_PATH} carries no version, and that file is the source of X; Article 3.8 refuses rather than assumes`,
     };
   const problems = validateAliasManifest(manifest, version);
   if (problems.length > 0)
@@ -81,7 +84,7 @@ async function main(argv) {
   if (!argv.includes("--require"))
     throw new Error("usage: alias-parity.mjs --require");
   const { version } = JSON.parse(
-    await readFile(join(root, "package.json"), "utf8"),
+    await readFile(join(root, PACKAGE_PATH), "utf8"),
   );
   const verdict = await requireAliasParity({ version });
   if (!verdict.ok) {
