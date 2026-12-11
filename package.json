@@ -52,7 +52,7 @@
     "deliver:packages": "\"$npm_execpath\" run scripts/deliver-package-artifacts.mjs",
     "install:platform-candidates": "node scripts/install-platform-candidates.mjs",
     "test:package-artifact-delivery": "\"$npm_execpath\" run scripts/test-package-artifact-delivery.mjs",
-    "test:repository-check-scope": "node scripts/test-repository-check-scope.mjs",
+    "test:repository-check-scope": "\"$npm_execpath\" run scripts/test-repository-check-scope.mjs",
     "test:mod": "node scripts/mod-test.mjs",
     "test": "\"$npm_execpath\" run test:repository-check-scope && \"$npm_execpath\" run test:package-artifact-delivery && OPUM_TASKS_AGENT_PLUGINS=off \"$npm_execpath\" test --path-ignore-patterns='tests/**'",
     "check": "\"$npm_execpath\" run typecheck && \"$npm_execpath\" run lint && \"$npm_execpath\" run format:check && \"$npm_execpath\" run layer:check && \"$npm_execpath\" run test && \"$npm_execpath\" run test:mod",
