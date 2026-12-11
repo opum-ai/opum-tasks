@@ -227,6 +227,23 @@ test("the bundle matches the consumer's contract exactly", async () => {
         sha256(await readFile(join(out, "tarballs", filename as string))),
       ).toBe(digest);
     }
+
+    // OTSK-630 PR 2 review finding 3: the producer's expected-member map
+    // covers every tarball it packed, the alias included, so the credential
+    // job's member check has the same list to compare against. release.yml's
+    // own check iterates the STAGE PLAN, not this map's keys, so the alias
+    // entry cannot change what that job checks.
+    const members = JSON.parse(
+      await readFile(join(out, "evidence", "tarball-members.json"), "utf8"),
+    );
+    expect(Object.keys(members).sort()).toEqual([...names].sort());
+    expect(Object.keys(members)).toContain("opum-ai-quest-9.9.9-rc.1.tgz");
+    for (const filename of Object.keys(members)) {
+      const listed = (
+        await readFile(join(out, "tarballs", "sha256.txt"), "utf8")
+      ).includes(`  ${filename}`);
+      expect(listed, filename).toBe(true);
+    }
   } finally {
     await rm(directory, { recursive: true, force: true });
     await rm(out, { recursive: true, force: true });

@@ -235,10 +235,19 @@ export const RELEASE_PROFILE = Object.freeze({
  * byte for byte, and only the two alias steps are its own.
  */
 export const STAGE_ALIAS_JOB = Object.freeze({
-  keys: ["environment", "name", "needs", "permissions", "runs-on", "steps"],
+  keys: [
+    "environment",
+    "if",
+    "name",
+    "needs",
+    "permissions",
+    "runs-on",
+    "steps",
+  ],
   runsOn: "ubuntu-24.04",
   environment: "npm-release",
   needs: ["prepare", "preflight"],
+  if: "startsWith(github.ref, 'refs/tags/v')",
   permissions: { contents: "read", actions: "read", "id-token": "write" },
   steps: [
     {
@@ -260,7 +269,7 @@ export const STAGE_ALIAS_JOB = Object.freeze({
         "artifact-ids": "${{ needs.prepare.outputs.bundle_artifact_id }}",
         "github-token": "${{ secrets.GITHUB_TOKEN }}",
         repository: "${{ github.repository }}",
-        "run-id": "${{ inputs.run_id }}",
+        "run-id": "${{ needs.prepare.outputs.run_id }}",
         path: "bundle-zip",
         "skip-decompress": true,
         "digest-mismatch": "error",
@@ -285,7 +294,7 @@ export const STAGE_ALIAS_JOB = Object.freeze({
         ALIAS_SHA512: "${{ needs.prepare.outputs.alias_sha512 }}",
       },
       runSha256:
-        "1550cb6750d6b6fb2a4520a1d3e264e419692ee549729ccdf8f2c353c211949a",
+        "f207fc727996b2ad2c02bfa5e022768885e2b16918756516b80f156738046379",
     },
     {
       name: "Stage the alias, after a consumer-side read",
@@ -296,7 +305,7 @@ export const STAGE_ALIAS_JOB = Object.freeze({
         STAGE_MODE: "${{ needs.prepare.outputs.stage_mode }}",
       },
       runSha256:
-        "00c8c02c2f4f7d9baacc517516f8221cf73694533734b72b2b10d7039ff626a6",
+        "c1ea34e1f44bf535ea8f6fe698014957162c672065c88b29068d27434b882984",
     },
   ],
 });
@@ -345,6 +354,7 @@ export const RELEASE_VERIFY_PROFILE = Object.freeze({
     "secrets.NPM_STAGE_TOKEN",
     "needs.prepare.outputs.bundle_artifact_id",
     "needs.prepare.outputs.bundle_digest",
+    "needs.prepare.outputs.run_id",
     "needs.prepare.outputs.alias_tarball",
     "needs.prepare.outputs.alias_sha512",
     "needs.prepare.outputs.stage_mode",

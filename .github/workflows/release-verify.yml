@@ -278,6 +278,7 @@ jobs:
     outputs:
       bundle_artifact_id: ${{ steps.artifact.outputs.bundle_artifact_id }}
       bundle_digest: ${{ steps.artifact.outputs.bundle_digest }}
+      run_id: ${{ steps.artifact.outputs.run_id }}
       alias_tarball: ${{ steps.plan.outputs.alias_tarball }}
       alias_sha512: ${{ steps.plan.outputs.alias_sha512 }}
       stage_mode: ${{ steps.plan.outputs.stage_mode }}
@@ -294,8 +295,23 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_ID: ${{ inputs.run_id }}
+          VERIFIED_SHA: ${{ needs.verify.outputs.sha }}
         run: |
           set -euo pipefail
+          # The run id is an INPUT. verify proved the sha of the run it read, so
+          # this output is the run id that proof is about: the credential job
+          # downloads by THIS output, never by a raw dispatch input (OTSK-630
+          # PR 2 review finding 6).
+          run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}") || {
+            echo "::error::could not read run ${RUN_ID}; refusing"
+            exit 2
+          }
+          head_sha=$(printf '%s' "$run" | jq -r '.head_sha // ""')
+          [ "$head_sha" = "$VERIFIED_SHA" ] || {
+            echo "::error::run ${RUN_ID} has head_sha ${head_sha:-empty}, not the verified ${VERIFIED_SHA}; refusing"
+            exit 2
+          }
+          echo "run_id=${RUN_ID}" >> "$GITHUB_OUTPUT"
           artifacts="$RUNNER_TEMP/artifacts.json"
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/artifacts?per_page=100" > "$artifacts" || {
             echo "::error::could not read the artifacts of run ${RUN_ID}; refusing"
@@ -361,7 +377,7 @@ jobs:
           }
           sha512="sha512-$(openssl dgst -sha512 -binary "$alias_path" | openssl base64 -A)"
           mode=stage
-          if decision=$(node scripts/qualification/stage-decision.mjs "@opum-ai/quest@${alias}"); then
+          if decision=$(node scripts/qualification/stage-decision.mjs "@opum-ai/quest@${alias}" --without-staged-list); then
             echo "$decision"
           else
             code=$?
@@ -428,6 +444,7 @@ jobs:
   stage-alias:
     name: stage-alias (post-approval, npm-release)
     needs: [prepare, preflight]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     environment: npm-release
     permissions:
@@ -573,7 +590,7 @@ jobs:
           artifact-ids: ${{ needs.prepare.outputs.bundle_artifact_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           repository: ${{ github.repository }}
-          run-id: ${{ inputs.run_id }}
+          run-id: ${{ needs.prepare.outputs.run_id }}
           path: bundle-zip
           skip-decompress: true
           digest-mismatch: error
@@ -913,12 +930,69 @@ jobs:
           # end runtime guard
           prove_npm_tree
           [ "$(npmc prefix)" = "$(pwd -P)" ] || refuse "npm's prefix is not the working directory, so an ancestor package.json, node_modules or .npmrc would be read"
-          case "${ALIAS_TARBALL:-}" in
-            opum-ai-quest-*.tgz) ;;
-            *) refuse "the plan's alias tarball name is ${ALIAS_TARBALL:-empty}, not an alias tarball" ;;
-          esac
-          alias_path="candidate/tarballs/${ALIAS_TARBALL}"
+          # The alias tarball name is data from the plan, never a path: one fixed
+          # shape, no slash, no dot-dot, and a real version tail.
+          printf '%s' "${ALIAS_TARBALL:-}" | /usr/bin/grep -Eq '^opum-ai-quest-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?\.tgz$' || refuse "the plan's alias tarball name is ${ALIAS_TARBALL:-empty}, not an alias tarball"
+          # Artifact layout, measured 2026-12-10 (OTSK-630 PR 2 review finding 1):
+          # upload-artifact v4.6.2 uploads a real single-path bundle rooted below
+          # the path (the 2026-12-08 qualification artifact carries tarballs/...
+          # at its root), and its fixed LCA rule roots a MULTI-path upload one
+          # level above each path. The gate uploads candidate, receipt and
+          # staging-context.json, so the zip carries candidate/..., and this job's
+          # bind step -- release.yml's text byte for byte -- unpacks it INTO
+          # candidate/.
+          alias_path="candidate/candidate/tarballs/${ALIAS_TARBALL}"
           [ -f "${alias_path}" ] || refuse "the unpacked bundle carries no ${alias_path}"
+          # Parity with release.yml (OTSK-630 PR 2 review finding 3): the alias
+          # manifest is read by the SAME pinned reader, through the proven npm's
+          # own pacote and tar, and its members must equal the producer's
+          # expected list in the digest-bound bundle. The bundle producer writes
+          # the alias entry there from the tarballs it packs.
+          abs_file="${PWD}/${alias_path}"
+          expected_file="${PWD}/candidate/candidate/evidence/tarball-members.json"
+          read_dir=$(/usr/bin/mktemp -d)
+          if ! read_json=$(cd "${read_dir}" && env -i "PATH=${node_bin%/*}:/usr/bin:/bin" "HOME=${read_dir}" "${node_bin}" -e 'const [root, file, expectedPath, base] = process.argv.slice(1);
+          // The two builtins load first, before any module under root:
+          const fs = require("node:fs");
+          const path = require("node:path");
+          if (!path.isAbsolute(root) || !path.isAbsolute(file) || !path.isAbsolute(expectedPath)) throw new Error("the npm root or a tarball or expected-list path is not absolute");
+          const expected = JSON.parse(fs.readFileSync(expectedPath, "utf8"))[base];
+          if (!Array.isArray(expected) || expected.length === 0) throw new Error("no expected member list for " + base);
+          const pacote = require(root + "/node_modules/pacote");
+          const tar = require(root + "/node_modules/tar");
+          (async () => {
+            const members = [];
+            let warning = null;
+            await tar.t({
+              file,
+              strict: true,
+              onwarn: (code, message) => {
+                warning = code + ": " + message;
+              },
+              onReadEntry: (entry) => members.push(entry.path),
+            });
+            if (warning !== null) throw new Error("the archive parses with a warning (" + warning + ")");
+            const sorted = (list) => [...list].sort();
+            if (JSON.stringify(sorted(members)) !== JSON.stringify(sorted(expected)))
+              throw new Error("the member list the bundled tar reads is not the producer expected member list");
+            const manifest = await pacote.manifest("file:" + file, {
+              cache: process.cwd() + "/cache",
+              registry: "https://registry.npmjs.org/",
+              fullMetadata: true,
+              fullReadJson: true,
+            });
+            process.stdout.write(JSON.stringify({ members, manifest }) + "\n");
+          })().catch((error) => {
+            console.error(String((error && error.message) || error));
+            process.exit(1);
+          });' "${npmroot}" "${abs_file}" "${expected_file}" "${ALIAS_TARBALL}" 2>"${read_dir}/read.err"); then
+            refuse "${ALIAS_TARBALL} is not read cleanly by the bundled pacote and tar ($(/usr/bin/tail -1 "${read_dir}/read.err"))"
+          fi
+          alias_version="${ALIAS_TARBALL#opum-ai-quest-}"
+          alias_version="${alias_version%.tgz}"
+          printf '%s' "${read_json}" | /usr/bin/jq -e --arg n "@opum-ai/quest" --arg v "${alias_version}" '.manifest | .name == $n and .version == $v and ((has("publishConfig") | not) or .publishConfig == {"access": "public"}) and (has("tag") | not)' >/dev/null || refuse "${ALIAS_TARBALL}: package.json is not @opum-ai/quest@${alias_version} with no publishConfig beyond access and no tag"
+          got256=$(/usr/bin/shasum -a 256 "${alias_path}" | /usr/bin/cut -d' ' -f1)
+          /usr/bin/grep -Fxq "${got256}  ${ALIAS_TARBALL}" candidate/candidate/tarballs/sha256.txt || refuse "${ALIAS_TARBALL}: the bundle's own sha256.txt does not list ${got256}"
           alias_sha="sha512-$(/usr/bin/openssl dgst -sha512 -binary "${alias_path}" | /usr/bin/openssl base64 -A)"
           [ "${alias_sha}" = "${ALIAS_SHA512}" ] || refuse "the alias tarball hashes to ${alias_sha}, not the plan's ${ALIAS_SHA512}"
       - name: Stage the alias, after a consumer-side read
@@ -1042,8 +1116,19 @@ jobs:
             stage) ;;
             *) refuse "the plan's stage mode is ${STAGE_MODE:-empty}, not stage or skip" ;;
           esac
-          alias_path="candidate/tarballs/${ALIAS_TARBALL}"
+          printf '%s' "${ALIAS_TARBALL:-}" | /usr/bin/grep -Eq '^opum-ai-quest-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?\.tgz$' || refuse "the plan's alias tarball name is ${ALIAS_TARBALL:-empty}, not an alias tarball"
+          alias_path="candidate/candidate/tarballs/${ALIAS_TARBALL}"
           [ -f "${alias_path}" ] || refuse "the unpacked bundle carries no ${alias_path}"
+          alias_version="${ALIAS_TARBALL#opum-ai-quest-}"
+          alias_version="${alias_version%.tgz}"
+          # release.yml's inline already-staged block, same in shape: the staged list
+          # needs the stage token this job holds, so it runs HERE and not in the
+          # secret-free prepare job (OTSK-630 PR 2 review finding 2).
+          listed=$(npmc stage list "@opum-ai/quest" --json --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/) || refuse "could not read the staged list for @opum-ai/quest@${alias_version}; not risking a re-stage of an already-staged version"
+          printf '%s' "${listed:-[]}" | /usr/bin/jq -e 'type == "array" and all(.[]; type == "object" and (.version | type == "string"))' >/dev/null || refuse "the staged list for @opum-ai/quest is not an array of entries with a string version"
+          if printf '%s' "${listed:-[]}" | /usr/bin/jq -e --arg v "${alias_version}" 'any(.[]; .version == $v)' >/dev/null; then
+            refuse "@opum-ai/quest@${alias_version} is already staged. The operator approves or rejects it on npmjs.com (Staged Packages); a re-run must not stage it again"
+          fi
           alias_sha="sha512-$(/usr/bin/openssl dgst -sha512 -binary "${alias_path}" | /usr/bin/openssl base64 -A)"
           [ "${alias_sha}" = "${ALIAS_SHA512}" ] || refuse "the alias tarball changed between the plan and the stage: ${alias_sha}, not ${ALIAS_SHA512}"
           echo "::group::@opum-ai/quest"

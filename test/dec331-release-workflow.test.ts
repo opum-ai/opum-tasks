@@ -105,7 +105,12 @@ test("the verify job is credential-free and stage-alias is the ONLY job with a c
   expect(aliasBlock).toContain("needs: [prepare, preflight]");
   expect(jobBlock(verify, "prepare")).toContain("needs: verify");
   expect(jobBlock(verify, "preflight")).toContain("needs: verify");
-  expect(aliasBlock).not.toMatch(/^\s{4}if:/m);
+  // OTSK-630 PR 2 review finding 5: the credential job carries the tag
+  // condition itself, not only the verify job's first-step refusal, so the
+  // npm-release environment can never start it off a tag.
+  expect(aliasBlock).toMatch(
+    /^\s{4}if: startsWith\(github\.ref, 'refs\/tags\/v'\)$/m,
+  );
 });
 
 test("the E2E receipt token is not read by release-verify at all (OTSK-623 AC1)", async () => {
@@ -654,6 +659,13 @@ test("OTSK-615 AC2: the stage-alias skip compares before it skips", async () => 
   expect(decisionAt).toBeGreaterThan(-1);
   expect(compareAt).toBeGreaterThan(decisionAt);
   expect(noticeAt).toBeGreaterThan(compareAt);
+  // OTSK-630 PR 2 review finding 2: the staged-list read needs the stage
+  // token, which prepare does not hold, so the decision runs token-free and
+  // the credential job repeats that refusal inline against the bytes it has.
+  expect(prepare).toContain(
+    'stage-decision.mjs "@opum-ai/quest@${alias}" --without-staged-list',
+  );
+  expect(prepare).not.toContain("stage list");
   expect(prepare).toContain('"@opum-ai/quest@${alias}" "$alias_path"');
   const aliasBlock = jobBlock(verify, "stage-alias");
   expect(aliasBlock).toContain("stage_mode");
