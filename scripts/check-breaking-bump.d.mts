@@ -1,5 +1,5 @@
 // Types for the breaking-change bump check (QCLI-328), and its pair form
-// over lore-cli's CHANGELOG (QCLI-403).
+// over the peer's (opum-ai/opum-context) CHANGELOG (QCLI-403).
 
 export const BREAKING_HEADING: RegExp;
 

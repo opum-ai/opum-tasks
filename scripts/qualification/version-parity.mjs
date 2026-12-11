@@ -3,14 +3,19 @@
 // publish when the two version numbers differ. That check, not this
 // paragraph, is what keeps the pair together.").
 //
-// What is compared: this repository's package.json version against
-// lore-cli's package.json version on lore-cli's `main`, read through the
-// GitHub contents API. Not the registry, because whichever side stages first
+// What is compared: this repository's package.json version against the peer's
+// package.json version on the peer's `dev`, read through the GitHub contents
+// API. The peer is opum-ai/opum-context, the former Lore renamed in the
+// 2026-12 rebrand; opum-ai/lore-cli is its frozen predecessor, which nothing
+// updates, so reading it answered about the wrong repository (OTSK-659). `dev`
+// is Context's default branch and the branch its release line lives on; its
+// `main` is a seed commit with no release manifest. (History: before the
+// rebrand the peer was lore-cli, read at `main`, and it ran the mirror of this
+// against quest-cli.) Not the registry, because whichever side stages first
 // would see the other still on the old number and neither could ever go
 // first. Not a lore tag, because that forces a tag order across repositories.
-// `main` reading the same number on both sides is a state a paired release
-// already has to reach before either side tags. lore-cli runs the mirror of
-// this against quest-cli.
+// `dev` reading the same number on both sides is a state a paired release
+// already has to reach before either side tags.
 //
 // Fail closed: a read that fails, answers something that is not a
 // package.json, or names another package refuses exactly like a mismatch.
@@ -28,10 +33,17 @@ import { promisify } from "node:util";
 const execFile = promisify(execFileCallback);
 const root = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 
+/**
+ * The peer whose package.json this compares: opum-ai/opum-context, the former
+ * Lore renamed in the 2026-12 rebrand, on its default and release-line branch
+ * `dev`. Its root package is `@opum-ai/context`; `@opum-ai/lore` is the alias
+ * package that stages beside this one. (History: the peer was
+ * opum-ai/lore-cli@main before the rebrand.)
+ */
 export const PEER = Object.freeze({
-  repository: "opum-ai/lore-cli",
-  ref: "main",
-  packageName: "@opum-ai/lore",
+  repository: "opum-ai/opum-context",
+  ref: "dev",
+  packageName: "@opum-ai/context",
 });
 
 /** The one argv this reads the peer with. Exported so a test can pin it. */
@@ -82,17 +94,17 @@ export function checkVersionParity({ version, peerRead }) {
   if (peerRead.version === null)
     return {
       ok: false,
-      problem: `lore's version could not be read from ${peerRead.source} (${peerRead.error}); Article 3.6 refuses rather than assumes`,
+      problem: `opum-context's version could not be read from ${peerRead.source} (${peerRead.error}); Article 3.6 refuses rather than assumes`,
     };
   if (peerRead.version !== version)
     return {
       ok: false,
-      problem: `quest is ${version} (this checkout's package.json) but lore is ${peerRead.version} (${peerRead.source}); Article 3.6: lore and quest publish at one version, or not at all`,
+      problem: `opum-tasks is ${version} (this checkout's package.json) but opum-context is ${peerRead.version} (${peerRead.source}); Article 3.6: the pair publishes at one version, or not at all`,
     };
   return {
     ok: true,
     problem: null,
-    message: `quest ${version} and lore ${peerRead.version} (${peerRead.source}) are one version (Article 3.6).`,
+    message: `opum-tasks ${version} and opum-context ${peerRead.version} (${peerRead.source}) are one version (Article 3.6).`,
   };
 }
 
