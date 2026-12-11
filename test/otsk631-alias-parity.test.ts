@@ -155,6 +155,12 @@ test("release.yml runs the alias gate, in the secret-free gate job, before npm",
     jobs: Record<string, { steps?: Array<Record<string, unknown>> }>;
   };
   const steps = doc.jobs.gate?.steps ?? [];
+  const names = steps
+    .map(
+      (step, position) =>
+        `${position}:${String(step.name ?? step.uses ?? "?")}`,
+    )
+    .join(" | ");
   const index = steps.findIndex((step) =>
     String(step.run ?? "").includes(
       "scripts/qualification/alias-parity.mjs --require",
@@ -164,16 +170,61 @@ test("release.yml runs the alias gate, in the secret-free gate job, before npm",
   expect(steps[index].env).toBeUndefined();
   expect(steps[index].uses).toBeUndefined();
 
-  // After the peer parity gate: the pair is checked first.
+  // OTSK-649(b): the pair is checked first, so the alias gate IMMEDIATELY
+  // follows the lore/quest peer parity gate. The assertion that stood here was
+  // `npm === -1 || index < npm`, and the gate job has no npm step, so npm was
+  // always -1 and the disjunct always true: it tested nothing. This pins the
+  // adjacency the plan asked for, and names both gates in the failure.
   const peer = steps.findIndex((step) =>
     String(step.run ?? "").includes("version-parity.mjs --require"),
   );
-  expect(peer).toBeGreaterThan(-1);
-  expect(index).toBeGreaterThan(peer);
+  expect(
+    peer,
+    `the gate job does not run the peer parity gate; steps: ${names}`,
+  ).toBeGreaterThan(-1);
+  expect(
+    index,
+    `the alias gate does not follow the peer parity gate; steps: ${names}`,
+  ).toBe(peer + 1);
 
-  // No npm call precedes it in the same job, and none follows in that job.
-  const npm = steps.findIndex((step) => /\bnpm\b/.test(String(step.run ?? "")));
-  expect(npm === -1 || index < npm).toBe(true);
+  // Still before the pair's bump-level gate, which reads both CHANGELOGs over
+  // the network and must not run ahead of the local checks it depends on.
+  const bump = steps.findIndex((step) =>
+    String(step.run ?? "").includes("check-breaking-bump.mjs --pair"),
+  );
+  expect(
+    bump,
+    `the gate job does not run the pair bump gate; steps: ${names}`,
+  ).toBeGreaterThan(-1);
+  expect(
+    index,
+    `the alias gate moved after the pair bump gate; steps: ${names}`,
+  ).toBeLessThan(bump);
+
+  // Non-vacuous npm comparison: the gate job holds no npm step, so compare
+  // against the WORKFLOW's real npm calls, flattened in document order. The
+  // positive control is the count assertion: with no npm call anywhere the
+  // empty-before list below would pass for the wrong reason.
+  const ordered = Object.entries(doc.jobs).flatMap(([job, definition]) =>
+    (definition.steps ?? []).map((step, position) => ({
+      job,
+      position,
+      run: String(step.run ?? ""),
+    })),
+  );
+  const gateStart = ordered.findIndex((entry) => entry.job === "gate");
+  expect(gateStart, "release.yml has no gate job").toBeGreaterThan(-1);
+  const npmCalls = ordered
+    .map((entry, offset) => ({ ...entry, offset }))
+    .filter((entry) => /\bnpm\b/.test(entry.run));
+  expect(
+    npmCalls.length,
+    "release.yml runs no npm command; the comparison below would be vacuous",
+  ).toBeGreaterThan(0);
+  const before = npmCalls
+    .filter((entry) => entry.offset < gateStart + index)
+    .map((entry) => `${entry.job}:${entry.position}`);
+  expect(before, "an npm call runs before the alias gate").toEqual([]);
 
   // Adding a step to a secret-free job leaves the credential job untouched.
   expect(credentialJobProblems(text)).toEqual([]);
