@@ -131,21 +131,31 @@ jobs:
     name: lore check
     runs-on: ubuntu-24.04
     env:
-      # DEC-169 (opum-doc, 2026-10-07, opum-ai/opum-doc#809): for the paired
-      # 0.15.0 release this job installs the pinned lore from npm as always, and
-      # FALLS BACK to building it from a lore-cli git commit when npm does not yet
-      # have it -- the mirror of lore-cli's own setup-quest action (lore-cli
-      # DEC-55). It exists because the pair rule refuses a 0.12.0 lore against
-      # this 0.15.0 tree (exit 6), while lore cannot publish 0.15.0 until
-      # quest-cli's `main` reads it (scripts/version-parity.mjs reads the peer's
-      # main, not the registry). The source fallback lets this job go green before
-      # either side publishes; both mains then carry 0.15.0 and both publishes
-      # follow. The pair moved here from 0.14.0, which was tagged on both sides
-      # and never published (DEC-204 (2)). TEMPORARY: once 0.15.0 is on npm a
-      # follow-up PR drops this variable and the npm install is again the only
-      # path. The value is a lore-cli commit carrying this checkout's version; the
-      # assertion step below fails loudly if it does not.
-      LORE_SOURCE_REF: a58cdfbd4aec233c987c7c0da4d19ad2289b46d4
+      # DEC-169 (opum-doc, 2026-10-07, opum-ai/opum-doc#809): this job installs
+      # the pinned lore from npm as always, and FALLS BACK to building it from a
+      # Context git commit when npm does not yet have it -- the mirror of
+      # Context's own setup-quest action (DEC-55). It exists because the pair
+      # rule refuses a mismatched lore against this tree (exit 6), while Context
+      # cannot publish the pair version until this repository's `main` reads it.
+      # The source fallback lets this job go green before either side publishes.
+      # It was introduced for the 0.15.0 pair, which was tagged on both sides and
+      # never published (DEC-204 (2)).
+      #
+      # FOR 1.0.0 THE PIN IS A PULL-REQUEST HEAD, DELIBERATELY. The pair lands
+      # Tasks first, so this checkout declares 1.0.0 while npm has no 1.0.0 to
+      # install; the fallback is the published path here, not a stopgap. The
+      # value is the head of Context's 1.0.0 bump PR (opum-ai/opum-context#77),
+      # whose package.json was read at that exact ref and reads 1.0.0. Note the
+      # repository: Context moved to opum-ai/opum-context in the rebrand, and
+      # the install name stays @opum-ai/lore because that is its alias package.
+      # Two consequences. The assertion step below fails loudly if the ref does
+      # not carry this checkout's version. And the commit must STAY REACHABLE
+      # until lore 1.0.0 is on npm: a squash merge does not put it in Context's
+      # dev history, so deleting that branch makes `git cat-file -e` below fail
+      # and turns this required context red (the QCLI-550 shape). Repin it to
+      # Context's dev squash SHA once Context lands, and to the npm install once
+      # 1.0.0 publishes.
+      LORE_SOURCE_REF: 5da7d35bb0c90000a79dc2c6c6df1fdbb1ebfee1
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -159,7 +169,7 @@ jobs:
         run: |
           set -euo pipefail
           # Bake the ABSOLUTE bun path set up above. A later step installs the bun
-          # pin the lore-cli source build needs, and that must not change which
+          # pin the Context source build needs, and that must not change which
           # runtime runs THIS repository's own quest.
           quest_bun="$(command -v bun)"
           shim_dir="$RUNNER_TEMP/quest-shim"
@@ -186,10 +196,10 @@ jobs:
           echo "quest on PATH: $resolved (reports $reported, package.json $packaged)"
 
       # DEC-169: install the pinned lore from npm, or -- when it is not yet on
-      # npm -- build it from a lore-cli git commit (LORE_SOURCE_REF). The npm
+      # npm -- build it from a Context git commit (LORE_SOURCE_REF). The npm
       # attempt comes FIRST and the literal pin stays a single line, so
       # scripts/lore-pin-staleness.mjs still reads it (QCLI-358). This is the
-      # exact mirror of lore-cli's setup-quest action (DEC-55). The fallback takes
+      # exact mirror of Context's setup-quest action (DEC-55). The fallback takes
       # ANY npm failure, not only "no matching version": an unreachable registry
       # is indistinguishable from an absent version at the exit code, and the
       # assertion below refuses a build that does not carry the right version.
@@ -197,33 +207,33 @@ jobs:
         id: lore
         run: |
           set -euo pipefail
-          if npm install -g --ignore-scripts @opum-ai/lore@0.15.1; then
+          if npm install -g --ignore-scripts @opum-ai/lore@1.0.0; then
             echo "method=npm" >> "$GITHUB_OUTPUT"
-            echo "::notice::lore 0.15.1 installed from npm, exactly as before DEC-169"
+            echo "::notice::lore 1.0.0 installed from npm, exactly as before DEC-169"
           else
             echo "method=source" >> "$GITHUB_OUTPUT"
-            echo "::notice::lore 0.15.1 is not on npm; building opum-ai/lore-cli at $LORE_SOURCE_REF"
+            echo "::notice::lore 1.0.0 is not on npm; building opum-ai/opum-context at $LORE_SOURCE_REF"
           fi
 
       - if: steps.lore.outputs.method == 'source'
-        name: Clone lore-cli at the pinned source ref and read its bun pin
+        name: Clone Context at the pinned source ref and read its bun pin
         id: loresrc
         run: |
           set -euo pipefail
-          dest="$RUNNER_TEMP/lore-cli"
-          git clone --quiet --filter=blob:none --no-checkout https://github.com/opum-ai/lore-cli.git "$dest"
+          dest="$RUNNER_TEMP/opum-context"
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/opum-ai/opum-context.git "$dest"
           git -C "$dest" cat-file -e "$LORE_SOURCE_REF^{commit}" 2>/dev/null || {
-            echo "::error::the pinned lore-cli ref $LORE_SOURCE_REF is not a commit in the cloned repository. Verify it against the remote rather than assuming the clone is broken: a 40-character value that resolves nowhere is usually a composed or mistyped id, and a string that denotes no object answers identically from every query."
+            echo "::error::the pinned Context ref $LORE_SOURCE_REF is not a commit in the cloned repository. Verify it against the remote rather than assuming the clone is broken: a 40-character value that resolves nowhere is usually a composed or mistyped id, and a string that denotes no object answers identically from every query."
             exit 1
           }
           git -C "$dest" checkout --quiet "$LORE_SOURCE_REF"
           bun_version="$(cat "$dest/.bun-version")"
           echo "bun-version=${bun_version}" >> "$GITHUB_OUTPUT"
 
-      # lore-cli's lockfile was written by its OWN pinned runtime; a different
+      # Context's lockfile was written by its OWN pinned runtime; a different
       # bun compares against another runtime's lock and fails for a reason that
       # has nothing to do with the docs under test (the reason setup-quest
-      # records in lore-cli).
+      # records in Context).
       - if: steps.lore.outputs.method == 'source'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -233,7 +243,7 @@ jobs:
         name: Build lore from the pinned ref and put it on PATH
         run: |
           set -euo pipefail
-          dest="$RUNNER_TEMP/lore-cli"
+          dest="$RUNNER_TEMP/opum-context"
           (cd "$dest" && bun install --frozen-lockfile --linker=isolated)
           lore_bun="$(command -v bun)"
           bin="$RUNNER_TEMP/lore-bin"

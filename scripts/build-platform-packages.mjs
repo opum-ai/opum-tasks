@@ -105,6 +105,7 @@ for (const [os, cpu] of selectedPlatforms) {
       {
         name,
         version,
+        publishConfig: { access: "public" },
         description: `Opum Tasks CLI binary for ${os}-${cpu}.`,
         license: "MIT",
         author: "Opum AI",
