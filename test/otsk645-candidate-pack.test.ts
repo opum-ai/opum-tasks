@@ -9,6 +9,7 @@ import * as yaml from "js-yaml";
 import {
   generateReceipt,
   verifyReceipt,
+  workflowFile,
 } from "../scripts/candidate-receipt.mjs";
 import { credentialJobProblems } from "../scripts/qualification/credential-job-guard.mjs";
 
@@ -275,6 +276,11 @@ test("the receipt's workflow is the file path from GITHUB_WORKFLOW_REF; a displa
       write: false,
     });
     expect(receipt.workflow).toBe(".github/workflows/release.yml");
+    // The full real-shaped ref strips BOTH the owner/repo prefix and @ref.
+    expect(ENV.GITHUB_WORKFLOW_REF).toBe(
+      "opum-ai/opum-tasks/.github/workflows/release.yml@refs/heads/release/1.0.0-rc",
+    );
+    expect(workflowFile(ENV)).toBe(".github/workflows/release.yml");
 
     // GITHUB_WORKFLOW is the display name ("Release"), not the contract value.
     await expect(
