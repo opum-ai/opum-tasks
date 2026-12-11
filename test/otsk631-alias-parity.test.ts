@@ -8,6 +8,7 @@ import { load } from "js-yaml";
 import {
   ALIAS_PATH,
   checkAliasParity,
+  PACKAGE_PATH,
   requireAliasParity,
 } from "../scripts/qualification/alias-parity.mjs";
 import { credentialJobProblems } from "../scripts/qualification/credential-job-guard.mjs";
@@ -88,6 +89,12 @@ test("red: a missing or malformed X refuses rather than passing", () => {
     });
     expect(verdict.ok, String(version)).toBe(false);
     expect(verdict.problem).toContain("refuses rather than assumes");
+    // OTSK-649(c): the missing X comes from the ROOT manifest, so the refusal
+    // must name that file. It used to cite the alias manifest instead, sending
+    // a reader to the file the version was being checked against.
+    expect(verdict.problem, String(version)).toContain(PACKAGE_PATH);
+    expect(verdict.problem, String(version)).toContain("source of X");
+    expect(verdict.problem, String(version)).not.toContain(ALIAS_PATH);
   }
 });
 
