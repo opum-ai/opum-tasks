@@ -35,7 +35,7 @@ test("matching versions pass and say what was compared", async () => {
     }),
   });
   expect(verdict.ok).toBe(true);
-  if (verdict.ok) expect(verdict.message).toContain("lore 0.11.0");
+  if (verdict.ok) expect(verdict.message).toContain("opum-context 0.11.0");
 });
 
 test("a mismatch refuses and names both versions and the ref read", () => {
@@ -48,8 +48,8 @@ test("a mismatch refuses and names both versions and the ref read", () => {
   });
   expect(verdict.ok).toBe(false);
   if (verdict.ok) return;
-  expect(verdict.problem).toContain("quest is 0.11.0");
-  expect(verdict.problem).toContain("lore is 0.9.3");
+  expect(verdict.problem).toContain("opum-tasks is 0.11.0");
+  expect(verdict.problem).toContain("opum-context is 0.9.3");
   expect(verdict.problem).toContain("opum-ai/opum-context@dev");
 });
 
@@ -67,18 +67,42 @@ test("a read failure refuses rather than passes", async () => {
   if (!verdict.ok) expect(verdict.problem).toContain("HTTP 404");
 });
 
-test("malformed JSON, another package, and a missing version all refuse", async () => {
-  for (const stdout of [
-    "<html>",
-    JSON.stringify({ name: "@opum-ai/tasks", version: "0.11.0" }),
-    JSON.stringify({ name: "@opum-ai/lore" }),
-  ]) {
-    const read = await readPeerVersion({ execFile: answering(stdout) });
-    expect(read.version).toBeNull();
-    expect(checkVersionParity({ version: "0.11.0", peerRead: read }).ok).toBe(
-      false,
-    );
-  }
+test("malformed JSON, another package, and a missing version all refuse, with the reason pinned", async () => {
+  const malformed = await readPeerVersion({
+    execFile: answering("<html>"),
+  });
+  expect(malformed.version).toBeNull();
+  expect(
+    checkVersionParity({ version: "0.11.0", peerRead: malformed }).ok,
+  ).toBe(false);
+
+  // The realistic wrong-package failure: the ALIAS at the matching version.
+  // It must refuse on the name, and the reason must say so.
+  const alias = await readPeerVersion({
+    execFile: answering(
+      JSON.stringify({ name: "@opum-ai/lore", version: "1.0.0" }),
+    ),
+  });
+  expect(alias).toMatchObject({
+    version: null,
+    error: expect.stringContaining("names package"),
+  });
+  expect(checkVersionParity({ version: "1.0.0", peerRead: alias }).ok).toBe(
+    false,
+  );
+
+  // The right package with no version: refused on the VERSION branch, not
+  // mistaken for a wrong package.
+  const versionless = await readPeerVersion({
+    execFile: answering(JSON.stringify({ name: "@opum-ai/context" })),
+  });
+  expect(versionless).toMatchObject({
+    version: null,
+    error: "carries no version",
+  });
+  expect(
+    checkVersionParity({ version: "0.11.0", peerRead: versionless }).ok,
+  ).toBe(false);
 });
 
 test("a well-formed Context manifest is read", async () => {

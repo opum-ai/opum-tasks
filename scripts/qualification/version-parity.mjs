@@ -94,17 +94,17 @@ export function checkVersionParity({ version, peerRead }) {
   if (peerRead.version === null)
     return {
       ok: false,
-      problem: `lore's version could not be read from ${peerRead.source} (${peerRead.error}); Article 3.6 refuses rather than assumes`,
+      problem: `opum-context's version could not be read from ${peerRead.source} (${peerRead.error}); Article 3.6 refuses rather than assumes`,
     };
   if (peerRead.version !== version)
     return {
       ok: false,
-      problem: `quest is ${version} (this checkout's package.json) but lore is ${peerRead.version} (${peerRead.source}); Article 3.6: lore and quest publish at one version, or not at all`,
+      problem: `opum-tasks is ${version} (this checkout's package.json) but opum-context is ${peerRead.version} (${peerRead.source}); Article 3.6: the pair publishes at one version, or not at all`,
     };
   return {
     ok: true,
     problem: null,
-    message: `quest ${version} and lore ${peerRead.version} (${peerRead.source}) are one version (Article 3.6).`,
+    message: `opum-tasks ${version} and opum-context ${peerRead.version} (${peerRead.source}) are one version (Article 3.6).`,
   };
 }
 

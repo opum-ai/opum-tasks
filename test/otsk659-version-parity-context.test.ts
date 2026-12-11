@@ -66,8 +66,8 @@ test("the real Context 1.0.0 manifest passes against a 1.0.0 checkout, and the r
   const verdict = checkVersionParity({ version: "1.0.0", peerRead: read });
   expect(verdict.ok).toBe(true);
   if (verdict.ok) {
-    expect(verdict.message).toContain("quest 1.0.0");
-    expect(verdict.message).toContain("lore 1.0.0");
+    expect(verdict.message).toContain("opum-tasks 1.0.0");
+    expect(verdict.message).toContain("opum-context 1.0.0");
     expect(verdict.message).toContain("opum-ai/opum-context@dev");
   }
 });
@@ -78,8 +78,8 @@ test("the same real manifest at a different version refuses and names both sides
   const verdict = checkVersionParity({ version: "1.0.1", peerRead: read });
   expect(verdict.ok).toBe(false);
   if (!verdict.ok) {
-    expect(verdict.problem).toContain("quest is 1.0.1");
-    expect(verdict.problem).toContain("lore is 1.0.0");
+    expect(verdict.problem).toContain("opum-tasks is 1.0.1");
+    expect(verdict.problem).toContain("opum-context is 1.0.0");
     expect(verdict.problem).toContain("opum-ai/opum-context@dev");
   }
 });
