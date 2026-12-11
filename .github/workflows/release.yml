@@ -292,10 +292,11 @@ jobs:
       - name: Gate on release provenance
         run: node scripts/qualification/release-provenance.mjs --pre
 
-      # QCLI-386, constitution Article 3.6: refuse unless lore-cli's
-      # package.json on its main names this same version. lore-cli runs the
+      # QCLI-386, constitution Article 3.6: refuse unless the peer's (Context's)
+      # package.json on its dev names this same version. Context runs the
       # mirror check. Public repository, so the job's own token reads it; any
-      # read failure refuses.
+      # read failure refuses. (History: the peer was lore-cli@main before the
+      # 2026-12 rebrand; OTSK-659 re-pointed it.)
       - name: Gate on lore/quest version parity
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
