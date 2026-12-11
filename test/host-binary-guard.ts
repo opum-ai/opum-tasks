@@ -37,8 +37,10 @@ const fileSystem = require("node:fs") as unknown as {
     mtimeMs: number;
     ctimeMs: number;
     ino: number;
+    isSymbolicLink: () => boolean;
   };
   readFileSync: (path: string) => Buffer;
+  readlinkSync: (path: string) => string;
   realpathSync: (path: string) => string;
   statSync: (path: string) => {
     size: number;
@@ -194,20 +196,26 @@ export interface CollectHostBinariesOptions {
   which?: (name: string) => string | null;
   execPath?: string;
   notice?: (message: string) => void;
+  /** For tests: the platform the missing-node decision is made for. */
+  platform?: string;
 }
 
 /**
  * Resolve the two binaries this run must not lose. A path that does not exist
- * is SKIPPED with a logged notice rather than crashing the suite: the Windows
- * tag legs install bun but no node, and a preload that fails to load there
- * blocks the release. The link is recorded unresolved, so a replaced PATH
- * symlink is noticed even when its target hashes identically.
+ * is SKIPPED with a logged notice; the one exception is node itself: a
+ * non-win32 host without node is not the environment this suite qualifies, so
+ * there the run is REFUSED. The Windows tag legs install bun but no node, and
+ * a preload that fails to load there blocks the release, so win32 keeps the
+ * notice (opum-doc review of f024dcc, OTSK-639). The link is recorded
+ * unresolved, so a replaced PATH symlink is noticed even when its target hashes
+ * identically.
  */
 export function collectHostBinaries(
   options: CollectHostBinariesOptions = {},
 ): HostBinary[] {
   const which = options.which ?? ((name: string) => Bun.which(name));
   const execPath = options.execPath ?? process.execPath;
+  const platform = options.platform ?? process.platform;
   const notice =
     options.notice ??
     ((message: string) => {
@@ -225,11 +233,18 @@ export function collectHostBinaries(
     entries.push({ label, file, link, digest: sha256OfFile(file) });
   };
   const nodeLink = which("node");
-  if (nodeLink === null)
+  if (nodeLink === null) {
+    // A non-win32 host without node is not the environment this suite
+    // qualifies: the incident's host lost node the same way, so a run that
+    // merely notices would certify a damaged toolchain.
+    if (platform !== "win32")
+      throw new Error(
+        "host-runtime guard: no node on PATH. Off win32 the suite refuses to start without node, because a host that lost node is not the environment this suite qualifies (2026-12-10 host-toolchain rule)",
+      );
     notice(
       "host-runtime guard: no node on PATH, so only the bun running this suite is re-hashed (the suite still runs)",
     );
-  else add("the host node binary", nodeLink);
+  } else add("the host node binary", nodeLink);
   add("the bun running this suite", execPath);
   return entries;
 }
@@ -286,24 +301,87 @@ export function containedIn(root: string, path: string): boolean {
  * link's is relative to the process working directory, which is why the two
  * styles must not share one resolution.
  */
+/** Like the kernel's ELOOP bound: a symlink chain longer than this is a loop. */
+const MAX_LINK_DEPTH = 40;
+
+/**
+ * Resolve a path exactly as the kernel resolves it: components left to right,
+ * each symlink followed IN PLACE, so a `..` after a symlink is applied to the
+ * symlink's TARGET (POSIX), never cancelled lexically.
+ *
+ * realpath(3) is NOT usable for this: measured on darwin, 2026-12-11, with
+ * `a` a symlink to `real`,
+ *   open("<base>/a/../b")    -> "<dir>/b"       (the kernel's answer)
+ *   realpath("<base>/a/../b") -> "<base>/b"     (lexical, and wrong)
+ * so a realpath-based resolve agrees with the kernel only by accident.
+ *
+ * A component that does not exist is appended as written, and a `..` after it
+ * cancels it lexically: a path with a missing tail has no kernel answer, and
+ * the appended form is the one a later open would try. On win32 the platform
+ * form is kept, because a POSIX component walk does not describe junctions.
+ */
+export function resolveLikeKernel(path: string, depth = 0): string {
+  if (depth > MAX_LINK_DEPTH)
+    throw new Error(`symbolic link loop resolving ${path}`);
+  if (process.platform === "win32") return realOrResolved(path);
+  const absolute = isAbsolute(path)
+    ? path
+    : `${realOrResolved(process.cwd())}${sep}${path}`;
+  let resolved = "";
+  for (const part of absolute.split(sep)) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      resolved = dirname(resolved === "" ? sep : resolved);
+      continue;
+    }
+    const candidate =
+      resolved === "" ? `${sep}${part}` : `${resolved}${sep}${part}`;
+    let stat: { isSymbolicLink: () => boolean };
+    try {
+      stat = fileSystem.lstatSync(candidate);
+    } catch {
+      resolved = candidate;
+      continue;
+    }
+    if (!stat.isSymbolicLink()) {
+      resolved = candidate;
+      continue;
+    }
+    let target: string;
+    try {
+      target = fileSystem.readlinkSync(candidate);
+    } catch {
+      resolved = candidate;
+      continue;
+    }
+    resolved = resolveLikeKernel(
+      isAbsolute(target)
+        ? target
+        : `${resolved === "" ? sep : resolved}${sep}${target}`,
+      depth + 1,
+    );
+  }
+  return resolved === "" ? sep : resolved;
+}
+
 export function resolvedTarget(
   targetText: string,
   linkText: string,
   style: LinkStyle,
 ): string {
+  // A SYMLINK's relative target is relative to the directory holding the link
+  // as the KERNEL sees it, and a HARD link's to the working directory; that
+  // base is resolved kernel-style first, so `dir/..` is applied after a
+  // symlinked directory resolves, not cancelled lexically (finding 7's class).
+  const base = resolveLikeKernel(
+    style === "hardlink" ? process.cwd() : dirname(linkText),
+  );
+  // The target is CONCATENATED, never normalized by join() or resolve(): an
+  // INTERIOR `..` (OTSK-639, NB4: `a/../b`) must be applied AFTER `a` resolves.
   const absolute = isAbsolute(targetText)
     ? targetText
-    : resolve(
-        // A SYMLINK's relative target is relative to the directory holding
-        // the link as the KERNEL sees it, so that directory is resolved
-        // physically first: `dir/..` must be applied after a symlinked
-        // directory resolves, not cancelled lexically (finding 7's class).
-        style === "hardlink"
-          ? process.cwd()
-          : realOrResolved(dirname(linkText)),
-        targetText,
-      );
-  return realOrResolved(absolute);
+    : `${base}${base.endsWith(sep) ? "" : sep}${targetText}`;
+  return resolveLikeKernel(absolute);
 }
 
 /** The refusal text for a link outside both roots, or null when it is allowed. */

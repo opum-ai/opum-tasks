@@ -287,6 +287,71 @@ test("green: the preload gives child npm an isolated cache and disables the noti
   expect(process.env.npm_config_update_notifier).toBe("false");
 });
 
+/**
+ * The preload's afterEach hook, matched over source text with `//` comments
+ * stripped FIRST: a commented-out call satisfies a raw substring check while
+ * doing nothing (OTSK-639, NB5 from the round-3 review).
+ */
+function preloadHookChecksPerTest(source: string): boolean {
+  const start = source.indexOf("afterEach(");
+  if (start === -1) return false;
+  const end = source.indexOf("\n});", start);
+  if (end === -1) return false;
+  const hook = source.slice(start, end).replace(/\/\/[^\n]*/g, "");
+  return (
+    hook.includes("hostBinaryPerTestProblems(baseline)") &&
+    hook.includes("throw new Error(problems.join")
+  );
+}
+
+test("green: the preload removes the npm cache directory it creates", () => {
+  // OTSK-639: the mkdtemp directory must not outlive the process. A child run
+  // records the path the preload set and exits; the parent then observes that
+  // exact directory gone, so the run leaves no opum-tasks-npm-cache-* behind.
+  const directory = realpathSync(
+    mkdtempSync(join(tmpdir(), "preload-cache-probe-")),
+  );
+  try {
+    writeFileSync(
+      join(directory, "bunfig.toml"),
+      `[test]\npreload = ["${join(import.meta.dir, "preload-symlink-guard.ts")}"]\n`,
+      { flag: "wx" },
+    );
+    writeFileSync(
+      join(directory, "probe.test.ts"),
+      [
+        'import { expect, test } from "bun:test";',
+        'import { writeFileSync } from "node:fs";',
+        'test("records the cache directory", () => {',
+        "  const cache = process.env.npm_config_cache as string;",
+        '  expect(cache).toContain("opum-tasks-npm-cache-");',
+        "  writeFileSync(process.env.PROBE_OUT as string, cache);",
+        "});",
+        "",
+      ].join("\n"),
+      { flag: "wx" },
+    );
+    const out = join(directory, "cache-path.txt");
+    const result = Bun.spawnSync(
+      [process.execPath, "test", "./probe.test.ts"],
+      {
+        cwd: directory,
+        env: { ...process.env, PROBE_OUT: out },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    expect(result.exitCode, String(result.stderr ?? result.stdout ?? "")).toBe(
+      0,
+    );
+    const cachePath = readFileSync(out, "utf8");
+    expect(cachePath).toContain("opum-tasks-npm-cache-");
+    expect(existsSync(cachePath)).toBe(false);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("green: the preload re-checks the host binaries after every test", () => {
   // NB5: the afterEach hook is what turns the load-time baseline into a
   // per-test refusal. Importing the preload here would install the patch under
@@ -296,11 +361,22 @@ test("green: the preload re-checks the host binaries after every test", () => {
     join(import.meta.dir, "preload-symlink-guard.ts"),
     "utf8",
   );
-  const start = source.indexOf("afterEach(");
-  expect(start).toBeGreaterThan(-1);
-  const hook = source.slice(start, source.indexOf("\n});", start));
-  expect(hook).toContain("hostBinaryPerTestProblems(baseline)");
-  expect(hook).toContain("throw new Error(problems.join");
+  expect(preloadHookChecksPerTest(source)).toBe(true);
+});
+
+test("red: a commented-out per-test check no longer satisfies the source assertion", () => {
+  // NB5's red: the same source with the call commented out must fail, so the
+  // assertion cannot be satisfied by a hook that checks nothing.
+  const source = readFileSync(
+    join(import.meta.dir, "preload-symlink-guard.ts"),
+    "utf8",
+  );
+  const commented = source.replace(
+    "  const problems = hostBinaryPerTestProblems(baseline);",
+    "  // const problems = hostBinaryPerTestProblems(baseline);",
+  );
+  expect(commented).not.toBe(source);
+  expect(preloadHookChecksPerTest(commented)).toBe(false);
 });
 
 test("red: a swapped PATH symlink cannot pass on the resolved file alone", () => {
@@ -349,17 +425,89 @@ test("red: a relative symlink target resolves through a symlinked directory", ()
   );
 });
 
+test.skipIf(process.platform === "win32")(
+  "red: an INTERIOR .. in a symlink target resolves the way the kernel does",
+  () => {
+    // This red is POSIX semantics. win32 resolves junctions differently, and
+    // resolveLikeKernel's win32 branch deliberately returns realOrResolved, so
+    // the assertion does not describe that platform; symlinkSync may also need
+    // privileges there. The 1.0.0 tag runs this suite on the win32
+    // immutable-candidates legs, and a red there could block the paired
+    // release, so this ONE test skips on win32. It is not skipped everywhere:
+    // ubuntu source-gates runs it on every PR (and darwin runs it here).
+    // OTSK-639, NB4: the test above covers a LEADING ../x target. Here the `..`
+    // sits inside the path, and the kernel's own answer is MEASURED rather than
+    // assumed: every candidate is a real file with distinct content, and the
+    // path is opened through the symlinks. Measured on darwin, 2026-12-11, with
+    // `a` and `s` symlinks to `real`:
+    //   open("<base>/a/../b")     -> "<dir>/b"    (the symlink is followed first)
+    //   realpath("<base>/a/../b") -> "<base>/b"   (lexical: realpath is NOT the
+    //                                              kernel for an interior `..`)
+    // The same holds for s/x/../b. A lexical resolve names "<base>/b" for both,
+    // so an implementation that normalizes the target fails the kernel assertion
+    // below on every POSIX platform -- win32 is skipped for the reason above.
+    const directory = realpathSync(temporary());
+    const real = join(directory, "real");
+    const base = join(directory, "base");
+    mkdirSync(join(real, "x"), { recursive: true });
+    mkdirSync(base, { recursive: true });
+    symlinkSync(real, join(base, "a"));
+    symlinkSync(real, join(base, "s"));
+    writeFileSync(join(directory, "b"), "kernel-parent");
+    writeFileSync(join(real, "b"), "kernel-target-parent");
+    writeFileSync(join(base, "b"), "lexical-sibling");
+    const kernelAnswer = (target: string): string => {
+      // Never join(): join normalizes and would open the lexical path instead.
+      const content = readFileSync(`${base}/${target}`, "utf8");
+      if (content === "kernel-parent") return join(directory, "b");
+      if (content === "kernel-target-parent") return join(real, "b");
+      return join(base, "b");
+    };
+    for (const target of ["a/../b", "s/x/../b"]) {
+      expect(
+        resolvedTarget(target, join(base, "link"), "symlink"),
+        `the kernel reads ${base}/${target} as ${kernelAnswer(target)}`,
+      ).toBe(realOrResolved(kernelAnswer(target)));
+    }
+    // The red proper: the lexical answer names a DIFFERENT file for both
+    // targets, so the old normalize-the-target resolve() fails the loop above.
+    for (const target of ["a/../b", "s/x/../b"]) {
+      expect(
+        resolvedTarget(target, join(base, "link"), "symlink"),
+        `a lexical resolve names ${resolve(base, target)} for ${target}`,
+      ).not.toBe(resolve(base, target));
+    }
+  },
+);
+
 test("green: the guard hashes the node and bun this run depends on", () => {
   const entries = collectHostBinaries();
   expect(entries.map((entry) => entry.file)).toContain(hostNode);
   expect(hostBinaryProblems(entries)).toEqual([]);
 });
 
-test("green: a host path that does not exist is skipped with a notice", () => {
+test("red: a non-win32 host with no node on PATH is refused, not noticed", () => {
+  // opum-doc's review of f024dcc (carried into OTSK-639): opum-core throws on
+  // non-win32, while this guard only noticed, on every platform. A host that
+  // lost node is the incident's own damage, so the run must not certify it.
+  expect(() =>
+    collectHostBinaries({
+      which: () => null,
+      execPath: "/nonexistent/bun",
+      platform: "darwin",
+      notice: () => {},
+    }),
+  ).toThrow(/no node on PATH/);
+});
+
+test("green: on win32 a missing node is a notice, and the bun is still recorded", () => {
+  // The Windows tag legs install bun but no node; a preload that fails to load
+  // there blocks the release, so win32 keeps the notice.
   const notices: string[] = [];
   const entries = collectHostBinaries({
     which: () => null,
     execPath: "/nonexistent/bun",
+    platform: "win32",
     notice: (message) => notices.push(message),
   });
   expect(entries).toEqual([]);
