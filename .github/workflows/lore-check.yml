@@ -63,13 +63,15 @@ name: lore check
 #     had a regenerated tree that passed the old pin, so the third case was
 #     never measured when the rule was worded.)
 #
-# DEC-169 (opum-doc, 2026-10-07, opum-ai/opum-doc#809) applied a temporary
+# DEC-169 (opum-doc, 2026-10-07, opum-ai/opum-doc#809) introduced the source
 # fallback here for the paired 0.13.0 release: install the npm pin, and when npm
-# did not yet carry it, build lore from a pinned lore-cli git commit -- the
-# mirror of lore-cli's own QUEST_SOURCE_REF. With 0.13.0 published the npm pin is
-# again the only path (QCLI-433 step 5); the DEC-169 precedent is on QCLI-433 and
-# is the shape to reach for if a future pair must go green before one side
-# publishes.
+# did not yet carry it, build lore from a pinned Context git commit -- the
+# mirror of Context's own setup-quest action. HISTORY, superseded by the 1.0.0
+# pair: with 0.13.0 published the npm pin WAS the only path once more (QCLI-433
+# step 5), but for 1.0.0 the source fallback is the LIVE path, because Tasks
+# lands first so npm has no 1.0.0 to install (see LORE_SOURCE_REF below). The
+# DEC-169 precedent is on QCLI-433 and is the shape to reach for whenever a
+# future pair must go green before one side publishes.
 # Run the new lore with `npx --yes @opum-ai/lore@<version>` rather than upgrading
 # the shared global binary. A `lore check` exit 7 (indeterminate: a schema it
 # cannot attribute) means stop and report -- never delete or re-export past it.
@@ -244,7 +246,12 @@ jobs:
         run: |
           set -euo pipefail
           dest="$RUNNER_TEMP/opum-context"
-          (cd "$dest" && bun install --frozen-lockfile --linker=isolated)
+          # --ignore-scripts, matching the npm install above (OTSK-658): this is
+          # ANOTHER repository's dependency tree, and its lifecycle scripts have
+          # no business running on this job's runner. The Context CLI runs from
+          # source without an install-time script, and the pair-version
+          # assertion below fails loudly if it does not.
+          (cd "$dest" && bun install --frozen-lockfile --linker=isolated --ignore-scripts)
           lore_bun="$(command -v bun)"
           bin="$RUNNER_TEMP/lore-bin"
           mkdir -p "$bin"
