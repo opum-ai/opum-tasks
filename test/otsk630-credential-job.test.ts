@@ -3013,6 +3013,166 @@ test("OTSK-630 PR 2 execution: a bad stage mode refuses, and skip stages nothing
   });
 });
 
+// --- OTSK-630 PR 2 review, second pass: executed reds on the review's list --
+//
+// The re-review at eb643e6 accepted findings 1, 2, 3, 5 and 6, and asked for
+// executed reds on refusals that had none. Each test below runs the REAL step
+// text through run()/adapt() against the real-layout fixture.
+
+test("OTSK-630 PR 2 execution red: the verify step refuses a tarball whose sha512 is not the plan's", () => {
+  withRuntime((rt) => {
+    const bundle = aliasBundle(rt);
+    const verify = runAliasThroughVerify(rt, {
+      ...bundle,
+      sha512: `sha512-${Buffer.alloc(64).toString("base64")}`,
+    });
+    expect(verify.status, verify.out).toBe(1);
+    expect(verify.out).toContain("hashes to");
+  });
+});
+
+test("OTSK-630 PR 2 execution red: the alias stage step refuses an object-shaped staged list and stages nothing", () => {
+  withRuntime((rt) => {
+    const bundle = aliasBundle(rt);
+    expect(runAliasThroughVerify(rt, bundle).status).toBe(0);
+    // An object answer makes `any(.[]...)` error inside an `if`, and the step
+    // would otherwise go on to stage: the shape refusal is the only backstop.
+    writeFileSync(join(rt.dir, "stage-list.json"), '{"version":"1.0.0-rc.1"}');
+    const publishesBefore = (npmLogOf(rt).match(/ARGV stage publish/g) ?? [])
+      .length;
+    const stage = stageAlias(rt, bundle);
+    expect(stage.status, stage.out).toBe(1);
+    expect(stage.out).toContain(
+      "the staged list for @opum-ai/quest is not an array of entries with a string version",
+    );
+    expect((npmLogOf(rt).match(/ARGV stage publish/g) ?? []).length).toBe(
+      publishesBefore,
+    );
+  });
+});
+
+test("OTSK-630 PR 2 execution red: release.yml's stage step refuses the same object-shaped staged list", async () => {
+  const rt = runtime();
+  try {
+    const fixture = await stageFixture(rt);
+    writeFileSync(join(rt.dir, "stage-list.json"), '{"version":"1.0.0-rc.1"}');
+    const stage = run(rt, stageStep(rt), stageEnv(fixture.plan));
+    expect(stage.status, stage.out).toBe(1);
+    expect(stage.out).toContain(
+      "is not an array of entries with a string version",
+    );
+    expect(npmLogOf(rt)).not.toContain("ARGV stage publish");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+});
+
+test("OTSK-630 PR 2 execution red: the stage step's own name check refuses a traversal tarball", () => {
+  withRuntime((rt) => {
+    const bundle = aliasBundle(rt);
+    expect(runAliasThroughVerify(rt, bundle).status).toBe(0);
+    const publishesBefore = (npmLogOf(rt).match(/ARGV stage publish/g) ?? [])
+      .length;
+    const traversal = run(
+      rt,
+      aliasStep(rt, "Stage the alias, after a consumer-side read"),
+      {
+        ALIAS_TARBALL: "opum-ai-quest-1.0.0/../../evil.tgz",
+        ALIAS_SHA512: bundle.sha512,
+        STAGE_MODE: "stage",
+        NODE_AUTH_TOKEN: "npm_realtoken",
+      },
+    );
+    expect(traversal.status, traversal.out).toBe(1);
+    expect(traversal.out).toContain("not an alias tarball");
+    expect((npmLogOf(rt).match(/ARGV stage publish/g) ?? []).length).toBe(
+      publishesBefore,
+    );
+  });
+});
+
+test("OTSK-630 PR 2 execution red: the stage step's own presence check refuses a deleted tarball", () => {
+  withRuntime((rt) => {
+    const bundle = aliasBundle(rt);
+    expect(runAliasThroughVerify(rt, bundle).status).toBe(0);
+    rmSync(join(rt.cwd, "candidate", "candidate", "tarballs", bundle.base));
+    const publishesBefore = (npmLogOf(rt).match(/ARGV stage publish/g) ?? [])
+      .length;
+    const missing = stageAlias(rt, bundle);
+    expect(missing.status, missing.out).toBe(1);
+    expect(missing.out).toContain("carries no");
+    expect((npmLogOf(rt).match(/ARGV stage publish/g) ?? []).length).toBe(
+      publishesBefore,
+    );
+  });
+});
+
+test("OTSK-630 PR 2 execution red: verify refuses a non-numeric run id before its first gh api", () => {
+  withRuntime((rt) => {
+    const bin = join(rt.dir, "tc", "node", "24.24.0", "x64", "bin");
+    const ghLog = join(rt.dir, "gh.log");
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/bin/sh\nprintf 'GH %s\\n' "$*" >> '${ghLog}'\nexit 0\n`,
+      { flag: "wx" },
+    );
+    chmodSync(join(bin, "gh"), 0o755);
+    const doc = load(releaseVerifyText) as {
+      jobs: { verify: { steps: { name?: string; run?: string }[] } };
+    };
+    const proof = doc.jobs.verify.steps.find(
+      (s) => s.name === "Prove which run this verifies",
+    );
+    if (proof === undefined || typeof proof.run !== "string")
+      throw new Error("no prove step in the verify job");
+    const result = run(rt, adapt(rt, proof.run), {
+      RUN_ID: "abc123",
+      GH_TOKEN: "x",
+    });
+    expect(result.status, result.out).toBe(2);
+    expect(result.out).toContain(
+      "run_id abc123 is not a numeric run id; refusing",
+    );
+    // The refusal comes before the first API call, so the stub saw nothing.
+    expect(
+      existsSync(ghLog),
+      "the step reached the API with a non-numeric run id",
+    ).toBe(false);
+  });
+});
+
+test("OTSK-630 PR 2 execution red: prepare refuses a run whose head_sha is not the verified sha", () => {
+  withRuntime((rt) => {
+    const bin = join(rt.dir, "tc", "node", "24.24.0", "x64", "bin");
+    const ghLog = join(rt.dir, "gh.log");
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/bin/sh\nprintf 'GH %s\\n' "$*" >> '${ghLog}'\nprintf '{"head_sha":"deadbeef"}\\n'\n`,
+      { flag: "wx" },
+    );
+    chmodSync(join(bin, "gh"), 0o755);
+    const doc = load(releaseVerifyText) as {
+      jobs: { prepare: { steps: { name?: string; run?: string }[] } };
+    };
+    const step = doc.jobs.prepare.steps.find(
+      (s) => s.name === "Read the staging run's bundle artifact id and digest",
+    );
+    if (step === undefined || typeof step.run !== "string")
+      throw new Error("no artifact step in the prepare job");
+    const result = run(rt, adapt(rt, step.run), {
+      RUN_ID: "12345",
+      VERIFIED_SHA: "abcdef",
+      GH_TOKEN: "x",
+    });
+    expect(result.status, result.out).toBe(2);
+    expect(result.out).toContain(
+      "has head_sha deadbeef, not the verified abcdef; refusing",
+    );
+    // Positive control: the step really did read the run first.
+    expect(readFileSync(ghLog, "utf8")).toContain("actions/runs/12345");
+  });
+});
+
 test("OTSK-630 PR 2: prepare's run_id output is what the download reads", () => {
   expect(releaseVerifyText).toContain(
     "run_id: ${{ steps.artifact.outputs.run_id }}",

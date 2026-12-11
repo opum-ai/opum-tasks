@@ -88,6 +88,7 @@ jobs:
           RUN_ID: ${{ inputs.run_id }}
         run: |
           set -euo pipefail
+          case "${RUN_ID}" in ''|*[!0-9]*) echo "::error::run_id ${RUN_ID} is not a numeric run id; refusing"; exit 2;; esac
           run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}") || {
             echo "::error::could not read run ${RUN_ID} from the API; refusing (an unreadable run is not a verified run)"
             exit 2
