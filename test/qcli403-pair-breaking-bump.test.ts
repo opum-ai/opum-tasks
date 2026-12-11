@@ -91,7 +91,7 @@ test("a breaking lore section refuses a patch bump of the pair and accepts a min
     expect(patch.problems).toHaveLength(1);
     expect(patch.problems[0]).toStartWith("lore (");
     expect(patch.problems[0]).toContain("1.4.0 -> 1.4.1 is a patch bump");
-    expect(patch.problems[0]).toContain(`${LORE.repository}@main (${SHA})`);
+    expect(patch.problems[0]).toContain(`${LORE.repository}@dev (${SHA})`);
 
     const minor = await checkPairBreakingBump({
       directory,
@@ -193,7 +193,7 @@ test("the reader resolves the ref to a commit first, then reads the file AT that
   });
   expect(failing).toEqual({
     text: null,
-    ref: "main",
+    ref: "dev",
     sha: null,
     error: "gh: Not Found (HTTP 404)",
   });
