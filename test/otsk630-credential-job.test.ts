@@ -26,8 +26,11 @@ import {
   CREDENTIAL_JOB,
   CREDENTIAL_JOB_KEY,
   credentialJobProblems,
+  GUARD_SHA256,
   guardOf,
   PREFLIGHT_JOB,
+  printPins,
+  RELEASE_VERIFY_PROFILE,
 } from "../scripts/qualification/credential-job-guard.mjs";
 import {
   deploymentPoliciesProblems,
@@ -2530,4 +2533,159 @@ test("OTSK-630 red: a toolcache bin that is a symlink cannot move the npm root o
   } finally {
     rmSync(rt.dir, { recursive: true, force: true });
   }
+});
+
+// --- OTSK-630 PR 2: release-verify.yml's stage-alias job -------------------
+//
+// The same credential, the same check. Note-88(2) extends DEC-331 (a7) to
+// every job holding the stage token, so the stage-alias job is pinned by the
+// same scanner with its own profile, and each guard has a red here too.
+
+const releaseVerifyText = readFileSync(
+  join(repo, ".github", "workflows", "release-verify.yml"),
+  "utf8",
+);
+
+/** The stage-alias job block, header included. */
+const aliasJobText = (text: string): string => {
+  const start = text.indexOf("\n  stage-alias:\n") + 1;
+  const rest = text.slice(start);
+  const next = /\n {2}[a-z][a-z-]*:\n/.exec(rest.slice(1));
+  return next ? rest.slice(0, next.index + 1) : rest;
+};
+
+const mutatedAlias = (edit: (job: string) => string): string => {
+  const job = aliasJobText(releaseVerifyText);
+  const changed = edit(job);
+  expect(changed, "the mutation changed nothing").not.toBe(job);
+  return releaseVerifyText.replace(job, changed);
+};
+
+const refusedAlias = (text: string, needle: string, why: string) => {
+  const problems = credentialJobProblems(text, {
+    profile: RELEASE_VERIFY_PROFILE,
+  });
+  expect(problems.length, `${why}: nothing refused`).toBeGreaterThan(0);
+  expect(
+    problems.some((p: string) => p.includes(needle)),
+    `${why}: ${JSON.stringify(problems)}`,
+  ).toBe(true);
+};
+
+test("OTSK-630 PR 2 green: the real release-verify stage-alias job is exactly the pinned job", () => {
+  expect(
+    credentialJobProblems(releaseVerifyText, {
+      profile: RELEASE_VERIFY_PROFILE,
+    }),
+  ).toEqual([]);
+  // The profiles are not interchangeable: each names its own job, so applying
+  // one to the other workflow is a refusal, not a pass.
+  expect(
+    credentialJobProblems(releaseText, {
+      profile: RELEASE_VERIFY_PROFILE,
+    }).some((p: string) => p.includes("no stage-alias job")),
+  ).toBe(true);
+});
+
+test("OTSK-630 PR 2 green: the reused step texts carry the release pins", () => {
+  const pins = printPins(releaseVerifyText, {
+    profile: RELEASE_VERIFY_PROFILE,
+  });
+  // The guard, the npm pin step and the bundle bind step are the release.yml
+  // texts byte for byte, so their pins are the same numbers -- not a second
+  // copy that could drift from them.
+  expect(pins.guardSha256).toBe(GUARD_SHA256);
+  const pinned = (name: string) =>
+    pins.runs.find((run) => run.name?.startsWith(name))?.runSha256;
+  expect(pinned("Pin npm")).toBe(
+    CREDENTIAL_JOB.steps.find((step) => step.name?.startsWith("Pin npm"))
+      ?.runSha256,
+  );
+  expect(pinned("Bind the downloaded bundle")).toBe(
+    CREDENTIAL_JOB.steps.find((step) =>
+      step.name?.startsWith("Bind the downloaded bundle"),
+    )?.runSha256,
+  );
+});
+
+test("OTSK-630 PR 2 red: stage-alias may not check out", () => {
+  refusedAlias(
+    mutatedAlias((job) =>
+      job.replace(
+        "    steps:\n",
+        "    steps:\n      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803\n        with:\n          persist-credentials: false\n",
+      ),
+    ),
+    "is a checkout",
+    "a checkout step",
+  );
+});
+
+test("OTSK-630 PR 2 red: stage-alias may run no repository code", () => {
+  refusedAlias(
+    mutatedAlias((job) =>
+      job.replace(
+        "          prove_npm_tree\n",
+        '          node scripts/qualification/stage-decision.mjs "@opum-ai/quest@1.0.0"\n          prove_npm_tree\n',
+      ),
+    ),
+    "invokes repository or interpreter code",
+    "a repository script",
+  );
+});
+
+test("OTSK-630 PR 2 red: the token step's env is exact", () => {
+  refusedAlias(
+    mutatedAlias((job) =>
+      job.replace(
+        "        env:\n          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}\n        run: |",
+        "        env:\n          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}\n          NPM_CONFIG_CACHE: /tmp\n        run: |",
+      ),
+    ),
+    "has env",
+    "an extra env key",
+  );
+});
+
+test("OTSK-630 PR 2 red: the job may read only the validated prepare outputs", () => {
+  refusedAlias(
+    mutatedAlias((job) =>
+      job.replace(
+        "STAGE_MODE: ${{ needs.prepare.outputs.stage_mode }}",
+        "STAGE_MODE: ${{ needs.verify.outputs.sha }}",
+      ),
+    ),
+    "not an allowed input",
+    "an unvetted expression",
+  );
+});
+
+test("OTSK-630 PR 2 red: prepare must declare every output the job reads", () => {
+  const text = releaseVerifyText.replace(
+    "      stage_mode: ${{ steps.plan.outputs.stage_mode }}\n",
+    "",
+  );
+  expect(text).not.toBe(releaseVerifyText);
+  const problems = credentialJobProblems(text, {
+    profile: RELEASE_VERIFY_PROFILE,
+  });
+  expect(
+    problems.some((p: string) => p.includes("prepare does not declare")),
+    JSON.stringify(problems),
+  ).toBe(true);
+});
+
+test("OTSK-630 PR 2 red: the policy preflight is pinned", () => {
+  const text = releaseVerifyText.replace(
+    "    needs: verify\n    if: startsWith(github.ref, 'refs/tags/v')",
+    "    needs: verify\n    if: github.event_name == 'workflow_dispatch'",
+  );
+  expect(text).not.toBe(releaseVerifyText);
+  const problems = credentialJobProblems(text, {
+    profile: RELEASE_VERIFY_PROFILE,
+  });
+  expect(
+    problems.some((p: string) => p.includes("preflight's job condition is")),
+    JSON.stringify(problems),
+  ).toBe(true);
 });

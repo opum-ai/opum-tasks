@@ -76,22 +76,35 @@ test("the verify job is credential-free and stage-alias is the ONLY job with a c
   const jobHeaders = [...verify.matchAll(/^ {2}([a-z][a-z-]*):$/gm)].map(
     (match) => match[1],
   );
-  expect(jobHeaders).toEqual(["verify", "stage-alias"]);
+  // OTSK-630 PR 2: prepare and preflight are the secret-free jobs the
+  // credential job needs; a new job here is a deliberate edit.
+  expect(jobHeaders).toEqual(["verify", "prepare", "preflight", "stage-alias"]);
 
   const verifyBlock = verify.slice(
     verify.indexOf("  verify:"),
-    verify.indexOf("  stage-alias:"),
+    verify.indexOf("  prepare:"),
   );
   expect(verifyBlock).not.toContain("environment:");
   expect(verifyBlock).not.toContain("id-token");
   expect(verifyBlock).not.toContain("NPM_STAGE_TOKEN");
 
+  for (const name of ["prepare", "preflight"]) {
+    const block = jobBlock(verify, name);
+    expect(block, name).not.toContain("environment:");
+    expect(block, name).not.toContain("id-token");
+    expect(block, name).not.toContain("NPM_STAGE_TOKEN");
+  }
+
   const aliasBlock = verify.slice(verify.indexOf("  stage-alias:"));
   expect(aliasBlock).toContain("environment: npm-release");
   expect(aliasBlock).toContain("id-token: write");
   expect(aliasBlock).toContain("NPM_STAGE_TOKEN");
-  // DEC-331 (a1)(2): the alias stage runs only after the verify job passed.
-  expect(aliasBlock).toContain("needs: verify");
+  // DEC-331 (a1)(2): the alias stage runs only after the verify job passed,
+  // and after the secret-free jobs that prepare its inputs and check the
+  // environment policy.
+  expect(aliasBlock).toContain("needs: [prepare, preflight]");
+  expect(jobBlock(verify, "prepare")).toContain("needs: verify");
+  expect(jobBlock(verify, "preflight")).toContain("needs: verify");
   expect(aliasBlock).not.toMatch(/^\s{4}if:/m);
 });
 
@@ -224,11 +237,15 @@ test("G3 reads attestations with the 0.6.0 positive control in the same run", as
 
 test("the npm pin is installed with --ignore-scripts", async () => {
   const { release, verify } = await workflows();
-  // OTSK-630: in the credential job npm runs only through the guarded `npmc`.
+  // OTSK-630: in the credential job npm runs only through the guarded `npmc`,
+  // and PR 2 makes release-verify's stage-alias install the same
+  // integrity-checked npm 12.2.3 tarball it packed.
   expect(release).toContain(
     'npmc install --global "${npm_tgz}" --ignore-scripts --registry=https://registry.npmjs.org/',
   );
-  expect(verify).toContain("npm install --global npm@12.2.3 --ignore-scripts");
+  expect(verify).toContain(
+    'npmc install --global "${npm_tgz}" --ignore-scripts --registry=https://registry.npmjs.org/',
+  );
 });
 
 // opum-doc #44 finding 2: an unexpected shape must be UNREADABLE, not empty.
@@ -625,18 +642,22 @@ test("OTSK-615 AC2: an unreadable live integrity refuses, never passes", async (
 
 test("OTSK-615 AC2: the stage-alias skip compares before it skips", async () => {
   const { verify } = await workflows();
-  const aliasBlock = verify.slice(verify.indexOf("  stage-alias:"));
-  const decisionAt = aliasBlock.indexOf("stage-decision.mjs");
-  const compareAt = aliasBlock.indexOf("require-live-tarball.mjs");
-  const noticeAt = aliasBlock.indexOf(
+  // OTSK-630 PR 2: the decision runs in the secret-free prepare job, which
+  // hands the credential job a validated `stage_mode`; the credential job acts
+  // on that output and stages nothing when it is `skip`.
+  const prepare = jobBlock(verify, "prepare");
+  const decisionAt = prepare.indexOf("stage-decision.mjs");
+  const compareAt = prepare.indexOf("require-live-tarball.mjs");
+  const noticeAt = prepare.indexOf(
     "is already live and serves the qualified tarball",
   );
   expect(decisionAt).toBeGreaterThan(-1);
   expect(compareAt).toBeGreaterThan(decisionAt);
   expect(noticeAt).toBeGreaterThan(compareAt);
-  expect(aliasBlock).toContain(
-    '"candidate/tarballs/opum-ai-quest-${alias}.tgz"',
-  );
+  expect(prepare).toContain('"@opum-ai/quest@${alias}" "$alias_path"');
+  const aliasBlock = jobBlock(verify, "stage-alias");
+  expect(aliasBlock).toContain("stage_mode");
+  expect(aliasBlock).toContain("nothing to stage");
 });
 
 // AC3: only a publishing job needs an npmrc.
@@ -689,13 +710,21 @@ test("OTSK-615 AC4: every npm-release job is gated by the environment preflight"
     "preflight",
   );
   expect(preflight).toContain("--policies");
-  // release-verify's stage-alias still carries its own preflight step.
+  // OTSK-630 PR 2: release-verify's policy preflight is its own secret-free
+  // job now, and the credential job needs it.
+  const verifyPreflight = jobBlock(verify, "preflight");
+  expect(verifyPreflight).toContain(
+    "node scripts/qualification/environment-policy.mjs",
+  );
+  expect(verifyPreflight).toContain("--policies");
+  expect(verifyPreflight).not.toContain("NPM_STAGE_TOKEN");
+  expect(verifyPreflight).not.toMatch(/^\s+id-token:/m);
   const stageAlias = jobBlock(verify, "stage-alias");
   expect(stageAlias).toContain("environment: npm-release");
-  assertPreflightFirst(stageAlias, "stage-alias");
+  expect(stageAlias).toContain("needs: [prepare, preflight]");
   // An absent environment and an unreadable one have different remedies, so
   // the refusal names which it saw.
-  for (const block of [preflight, stageAlias]) {
+  for (const block of [preflight, verifyPreflight]) {
     expect(block).toContain("there is no npm-release environment");
     expect(block).toContain("(HTTP 404)");
     expect(block).toContain("cannot read the npm-release environment");
@@ -918,28 +947,29 @@ test("OTSK-619: the gate runs no npm", async () => {
 
 test("OTSK-619: every npm-release job takes a proven sha with no project install", async () => {
   const { release, verify } = await workflows();
-  // OTSK-630: release.yml's credential job checks nothing out at all, so only
-  // stage-alias still has the proven-sha checkout to pin.
+  // OTSK-630: release.yml's credential job checks nothing out at all. PR 2
+  // moves release-verify's proven-sha checkout to the secret-free prepare and
+  // preflight jobs, and the credential job checks out nothing either.
   const publish = jobBlock(release, "publish");
   expect(publish).toContain("environment: npm-release");
   expect(publish).not.toContain("actions/checkout");
+  const stageAlias = jobBlock(verify, "stage-alias");
+  expect(stageAlias).toContain("environment: npm-release");
+  expect(stageAlias).not.toContain("actions/checkout");
   const cases: Array<[string, string, RegExp]> = [
-    [verify, "stage-alias", /ref: \$\{\{ needs\.verify\.outputs\.sha \}\}/],
+    [verify, "prepare", /ref: \$\{\{ needs\.verify\.outputs\.sha \}\}/],
+    [verify, "preflight", /ref: \$\{\{ needs\.verify\.outputs\.sha \}\}/],
   ];
   for (const [workflow, name, ref] of cases) {
     const block = jobBlock(workflow, name);
-    expect(block, name).toContain("environment: npm-release");
     expect(block, name).toMatch(ref);
     expect(block, name).toContain("persist-credentials: false");
     const installs = block
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => /^npm (ci|install)\b/.test(line));
-    // (a4)(i): the only install is the pinned npm, with scripts off. No
-    // project dependency install, no lifecycle script.
-    expect(installs, name).toEqual([
-      "npm install --global npm@12.2.3 --ignore-scripts",
-    ]);
+    // (a4)(i): no project dependency install, no lifecycle script.
+    expect(installs, name).toEqual([]);
   }
   // The credential job's only install is the pinned npm, with scripts off.
   const installs = publish

@@ -232,11 +232,12 @@ test("every registry npm call in the release workflows carries both pins", async
   const local = (line: string) =>
     /\bnpmc? install --global npm@[^\s]+(?:\s+--[\w-]+)*\s*$/.test(line) ||
     /\bnpmc? stage publish --help\b/.test(line);
-  // Read the count: four in the staging run (npmc pack, npmc install of the
-  // verified tarball, npmc stage list inside its command substitution, npmc
-  // stage publish) and two in release-verify (npm view, npm stage publish),
-  // each pinned.
-  expect(calls.filter((line) => !local(line))).toHaveLength(6);
+  // Read the count: four in release.yml's credential job (npmc pack, npmc
+  // install of the verified tarball, npmc stage list inside its command
+  // substitution, npmc stage publish) and four in release-verify (the
+  // stage-alias job's npmc pack, npmc install of the verified tarball and
+  // npmc stage publish, plus the verify job's npm view), each pinned.
+  expect(calls.filter((line) => !local(line))).toHaveLength(8);
   for (const call of calls.filter((line) => !local(line)))
     for (const pin of REGISTRY_PINS) expect(call).toContain(pin);
 });

@@ -228,6 +228,128 @@ export const RELEASE_PROFILE = Object.freeze({
   expressions: ALLOWED_EXPRESSIONS,
 });
 
+/**
+ * release-verify.yml's stage-alias job (OTSK-630 PR 2, note-88(2)). It holds the
+ * same stage credential, so it is held to the same shape with no checkout: the
+ * pin, bind and token steps and the runtime guard are the release.yml texts
+ * byte for byte, and only the two alias steps are its own.
+ */
+export const STAGE_ALIAS_JOB = Object.freeze({
+  keys: ["environment", "name", "needs", "permissions", "runs-on", "steps"],
+  runsOn: "ubuntu-24.04",
+  environment: "npm-release",
+  needs: ["prepare", "preflight"],
+  permissions: { contents: "read", actions: "read", "id-token": "write" },
+  steps: [
+    {
+      uses: SETUP_NODE,
+      with: {
+        "node-version": "24.24.0",
+        "registry-url": "https://registry.npmjs.org",
+        "package-manager-cache": false,
+      },
+    },
+    {
+      name: "Pin npm and prove npm stage is present (G2)",
+      runSha256:
+        "0fb10510a87f0fa9560cd2cd77cd88cd530e31c590e746145d4796c794f31c4f",
+    },
+    {
+      uses: DOWNLOAD_ARTIFACT,
+      with: {
+        "artifact-ids": "${{ needs.prepare.outputs.bundle_artifact_id }}",
+        "github-token": "${{ secrets.GITHUB_TOKEN }}",
+        repository: "${{ github.repository }}",
+        "run-id": "${{ inputs.run_id }}",
+        path: "bundle-zip",
+        "skip-decompress": true,
+        "digest-mismatch": "error",
+      },
+    },
+    {
+      name: "Bind the downloaded bundle to the gate's digest and unpack",
+      env: { BUNDLE_DIGEST: "${{ needs.prepare.outputs.bundle_digest }}" },
+      runSha256:
+        "85df8946bf9aa5172c3882ff4c405ae0d8e29839b42f9db5340cbd1b0d5b66c5",
+    },
+    {
+      name: "Require the npm-release stage token",
+      env: { NODE_AUTH_TOKEN: "${{ secrets.NPM_STAGE_TOKEN }}" },
+      runSha256:
+        "bf02b7dc07959b4ab3176af30c88d5edf315670654bcb347dc8c9f226d13c0dd",
+    },
+    {
+      name: "Verify the alias tarball against the plan",
+      env: {
+        ALIAS_TARBALL: "${{ needs.prepare.outputs.alias_tarball }}",
+        ALIAS_SHA512: "${{ needs.prepare.outputs.alias_sha512 }}",
+      },
+      runSha256:
+        "1550cb6750d6b6fb2a4520a1d3e264e419692ee549729ccdf8f2c353c211949a",
+    },
+    {
+      name: "Stage the alias, after a consumer-side read",
+      env: {
+        NODE_AUTH_TOKEN: "${{ secrets.NPM_STAGE_TOKEN }}",
+        ALIAS_TARBALL: "${{ needs.prepare.outputs.alias_tarball }}",
+        ALIAS_SHA512: "${{ needs.prepare.outputs.alias_sha512 }}",
+        STAGE_MODE: "${{ needs.prepare.outputs.stage_mode }}",
+      },
+      runSha256:
+        "00c8c02c2f4f7d9baacc517516f8221cf73694533734b72b2b10d7039ff626a6",
+    },
+  ],
+});
+
+/** The same policy preflight, fed by verify instead of gate. */
+export const VERIFY_PREFLIGHT_JOB = Object.freeze({
+  keys: ["if", "name", "needs", "permissions", "runs-on", "steps"],
+  runsOn: "ubuntu-24.04",
+  needs: "verify",
+  if: "startsWith(github.ref, 'refs/tags/v')",
+  permissions: { contents: "read" },
+  steps: [
+    {
+      uses: CHECKOUT,
+      with: {
+        ref: "${{ needs.verify.outputs.sha }}",
+        "persist-credentials": false,
+      },
+    },
+    { uses: SETUP_NODE, with: { "node-version": 24 } },
+    {
+      name: "Preflight -- npm-release has exactly the pinned deployment policy (OTSK-615, DEC-331 a7)",
+      env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" },
+      runSha256:
+        "e14041c6d12542eb57e80477c0b9b41238599c36683b4f00a58d8a87f575db39",
+    },
+  ],
+});
+
+export const RELEASE_VERIFY_PROFILE = Object.freeze({
+  name: "release-verify",
+  credentialJobKey: "stage-alias",
+  pins: STAGE_ALIAS_JOB,
+  guardSha256: GUARD_SHA256,
+  preflightJobKey: "preflight",
+  preflightPins: VERIFY_PREFLIGHT_JOB,
+  outputFeeds: ["prepare"],
+  inputs: [
+    { name: "launcher_rc", type: "number", required: true },
+    { name: "run_id", type: "string", required: true },
+  ],
+  expressions: new Set([
+    "secrets.GITHUB_TOKEN",
+    "github.repository",
+    "inputs.run_id",
+    "secrets.NPM_STAGE_TOKEN",
+    "needs.prepare.outputs.bundle_artifact_id",
+    "needs.prepare.outputs.bundle_digest",
+    "needs.prepare.outputs.alias_tarball",
+    "needs.prepare.outputs.alias_sha512",
+    "needs.prepare.outputs.stage_mode",
+  ]),
+});
 
 const isObject = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -722,17 +844,22 @@ export function printPins(text, { profile = RELEASE_PROFILE } = {}) {
 }
 
 /** Profiles by CLI name, so a second credential workflow is one flag away. */
-export const PROFILES = Object.freeze({ release: RELEASE_PROFILE });
+export const PROFILES = Object.freeze({
+  release: RELEASE_PROFILE,
+  "release-verify": RELEASE_VERIFY_PROFILE,
+});
 
 const DEFAULT_FILES = Object.freeze({
   release: "release.yml",
+  "release-verify": "release-verify.yml",
 });
 
 async function main(argv) {
   const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
   const rest = [...argv];
   const profileAt = rest.indexOf("--profile");
-  const profileName = profileAt === -1 ? "release" : rest.splice(profileAt, 2)[1];
+  const profileName =
+    profileAt === -1 ? "release" : rest.splice(profileAt, 2)[1];
   const profile = PROFILES[profileName];
   if (profile === undefined) {
     console.error(

@@ -263,26 +263,25 @@ jobs:
             --require "@opum-ai/tasks-win32-arm64@${version}" \
             --require "@opum-ai/tasks-win32-x64@${version}"
 
-  stage-alias:
-    name: stage-alias (post-approval, npm-release)
+  # DEC-331 (a7), OTSK-630 PR 2 (note-88(2)): the stage-alias job holds the
+  # stage token, so it may run no repository code and check nothing out. This
+  # job does the repository work instead -- it binds the staging run's bundle
+  # by id and digest, decides live-vs-stage, and hands the credential job the
+  # tarball name, its sha512 and the mode as validated outputs.
+  prepare:
+    name: prepare (alias stage inputs -- no credential)
     needs: verify
     runs-on: ubuntu-24.04
-    environment: npm-release
     permissions:
       contents: read
       actions: read
-      id-token: write
+    outputs:
+      bundle_artifact_id: ${{ steps.artifact.outputs.bundle_artifact_id }}
+      bundle_digest: ${{ steps.artifact.outputs.bundle_digest }}
+      alias_tarball: ${{ steps.plan.outputs.alias_tarball }}
+      alias_sha512: ${{ steps.plan.outputs.alias_sha512 }}
+      stage_mode: ${{ steps.plan.outputs.stage_mode }}
     steps:
-      - name: Refuse any ref but the release tag
-        run: |
-          set -euo pipefail
-          case "${GITHUB_REF}" in
-            refs/tags/v*) ;;
-            *)
-              echo "::error::stage-alias must run at the release tag (refs/tags/v<version>); the npm-release environment is restricted to tags v*. Got ${GITHUB_REF}."
-              exit 2
-              ;;
-          esac
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.verify.outputs.sha }}
@@ -290,11 +289,110 @@ jobs:
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
-      # OTSK-615 AC4: this job holds npm-release, so it begins (after the ref
-      # guard and setup) with the environment-policy preflight, before any
-      # credential is read.
-      - name: Preflight -- npm-release has a deployment policy (OTSK-615)
+      - name: Read the staging run's bundle artifact id and digest
+        id: artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          artifacts="$RUNNER_TEMP/artifacts.json"
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/artifacts?per_page=100" > "$artifacts" || {
+            echo "::error::could not read the artifacts of run ${RUN_ID}; refusing"
+            exit 2
+          }
+          count=$(jq '[.artifacts[] | select(.name=="release-candidate-bundle" and .expired==false)] | length' "$artifacts")
+          [ "$count" = "1" ] || {
+            echo "::error::run ${RUN_ID} carries ${count} unexpired release-candidate-bundle artifacts, not 1; refusing to choose. Its 30-day retention may have expired, and nothing can reconstruct the staged bytes"
+            exit 1
+          }
+          id=$(jq -r '[.artifacts[] | select(.name=="release-candidate-bundle" and .expired==false)][0].id' "$artifacts")
+          digest=$(jq -r '[.artifacts[] | select(.name=="release-candidate-bundle" and .expired==false)][0].digest // ""' "$artifacts")
+          [ -n "$id" ] && [ -n "$digest" ] || {
+            echo "::error::the release-candidate-bundle of run ${RUN_ID} carries no id or digest; refusing"
+            exit 1
+          }
+          echo "bundle_artifact_id=${id}" >> "$GITHUB_OUTPUT"
+          echo "bundle_digest=${digest}" >> "$GITHUB_OUTPUT"
+      - name: Fetch the bundle bytes by id and unpack them
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACT_ID: ${{ steps.artifact.outputs.bundle_artifact_id }}
+          BUNDLE_DIGEST: ${{ steps.artifact.outputs.bundle_digest }}
+        run: |
+          set -euo pipefail
+          zip="$RUNNER_TEMP/bundle.zip"
+          gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${ARTIFACT_ID}/zip" > "$zip" || {
+            echo "::error::could not download artifact ${ARTIFACT_ID}; refusing"
+            exit 1
+          }
+          downloaded="sha256:$(sha256sum "$zip" | cut -d' ' -f1)"
+          [ "$downloaded" = "$BUNDLE_DIGEST" ] || {
+            echo "::error::the artifact zip hashes to ${downloaded}, not the run's ${BUNDLE_DIGEST}; refusing"
+            exit 1
+          }
+          unzip -q "$zip" -d .
+      - name: Plan the alias stage
+        id: plan
+        run: |
+          set -euo pipefail
+          launcher=$(node -p "require('./staging-context.json').launcherVersion")
+          alias=$(node -p "require('./staging-context.json').aliasVersion")
+          [ "$alias" = "$launcher" ] || {
+            echo "::error::refusing to stage: alias.stagedVersion ${alias} differs from launcher.stagedVersion ${launcher}; they stage together"
+            exit 1
+          }
+          EXPECTED_ALIAS="$alias" node -e '
+            const manifest = require("./npm/quest-alias/package.json");
+            const fail = (message) => { console.error("::error::" + message); process.exit(1); };
+            if (manifest.name !== "@opum-ai/quest") fail("the alias manifest is " + manifest.name);
+            if (manifest.version !== process.env.EXPECTED_ALIAS) fail("the alias manifest declares " + manifest.version + ", not the staged " + process.env.EXPECTED_ALIAS);
+            const publish = manifest.publishConfig;
+            if (publish !== undefined && (Object.keys(publish).length !== 1 || publish.access !== "public")) fail("the alias publishConfig is " + JSON.stringify(publish) + ", not exactly access public");
+            const deps = Object.keys(manifest.dependencies ?? {});
+            if (deps.length !== 1 || deps[0] !== "@opum-ai/tasks") fail("the alias dependencies are " + JSON.stringify(manifest.dependencies) + ", not exactly the @opum-ai/tasks module");
+            if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(manifest.dependencies["@opum-ai/tasks"])) fail("the alias requires @opum-ai/tasks " + manifest.dependencies["@opum-ai/tasks"] + ", not an exact version");
+          '
+          tarball="opum-ai-quest-${alias}.tgz"
+          alias_path="candidate/tarballs/${tarball}"
+          [ -f "$alias_path" ] || {
+            echo "::error::the bundle carries no ${alias_path}; refusing"
+            exit 1
+          }
+          sha512="sha512-$(openssl dgst -sha512 -binary "$alias_path" | openssl base64 -A)"
+          mode=stage
+          if decision=$(node scripts/qualification/stage-decision.mjs "@opum-ai/quest@${alias}"); then
+            echo "$decision"
+          else
+            code=$?
+            [ "$code" -eq 3 ] || exit "$code"
+            node scripts/qualification/require-live-tarball.mjs "@opum-ai/quest@${alias}" "$alias_path" || exit $?
+            echo "::notice::@opum-ai/quest@${alias} is already live and serves the qualified tarball; the stage will be skipped"
+            mode=skip
+          fi
+          echo "alias_tarball=${tarball}" >> "$GITHUB_OUTPUT"
+          echo "alias_sha512=${sha512}" >> "$GITHUB_OUTPUT"
+          echo "stage_mode=${mode}" >> "$GITHUB_OUTPUT"
+
+  # OTSK-615 AC4 and DEC-331 (a7): read the environment's policy and refuse
+  # BEFORE the job that holds the stage token starts. The step text is the one
+  # release.yml's preflight runs, byte for byte, so it carries the same pin.
+  preflight:
+    name: preflight (npm-release deployment policy -- no credential)
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 24
+      - name: Preflight -- npm-release has exactly the pinned deployment policy (OTSK-615, DEC-331 a7)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -316,61 +414,639 @@ jobs:
             esac
             exit 1
           fi
-          node scripts/qualification/environment-policy.mjs "$policy"
+          # DEC-331 (a7): the deployable refs are exactly the pinned set.
+          policies="$RUNNER_TEMP/npm-release-policies.json"
+          gh api "repos/${GITHUB_REPOSITORY}/environments/npm-release/deployment-branch-policies" > "$policies" 2> "$error_log" || {
+            echo "::error::could not read the npm-release deployment policies ($(tail -1 "$error_log")). Refusing."
+            exit 1
+          }
+          node scripts/qualification/environment-policy.mjs "$policy" --policies "$policies"
+
+  # DEC-331 (a7) B: the credential job. No checkout, no repository code, no
+  # node or npm it did not pin itself; it receives only the tarball by artifact
+  # id, re-checks its digest inline, and stages it with the pinned npm.
+  stage-alias:
+    name: stage-alias (post-approval, npm-release)
+    needs: [prepare, preflight]
+    runs-on: ubuntu-24.04
+    environment: npm-release
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 24.24.0
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
       - name: Pin npm and prove npm stage is present (G2)
         run: |
           set -euo pipefail
-          npm install --global npm@12.2.3 --ignore-scripts
-          echo "npm $(npm --version), node $(node --version)"
-          if ! npm stage publish --help >/dev/null 2>&1; then
-            echo "::error::npm $(npm --version) does not carry 'npm stage publish'. DEC-331 pins npm 12.2.3 and proves it by PRESENCE."
-            exit 1
+          # DEC-331 (a7) runtime guard. Nothing below runs until the environment, the
+          # toolchain and the npm config are the ones this job names.
+          refuse() { echo "::error::$1; refusing"; exit 1; }
+          for name in $(compgen -e); do
+            case "$name" in
+              NPM_CONFIG_USERCONFIG) ;;
+              BASH_ENV|ENV|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|LD_*|DYLD_*|SSL_CERT_FILE|SSL_CERT_DIR|[Hh][Tt][Tt][Pp]_[Pp][Rr][Oo][Xx][Yy]|[Hh][Tt][Tt][Pp][Ss]_[Pp][Rr][Oo][Xx][Yy]|[Aa][Ll][Ll]_[Pp][Rr][Oo][Xx][Yy]|[Nn][Pp][Mm]_[Cc][Oo][Nn][Ff][Ii][Gg]_*)
+                refuse "the environment carries ${name}" ;;
+            esac
+          done
+          # DEC-331 (a7) condition (1): the node binary is identity-checked
+          # FIRST, before anything executes node or npm. The trust anchor is
+          # GitHub's hosted runner image plus the SHA-pinned actions/setup-node;
+          # this sha256 is an identity and drift check against that anchor, not a
+          # defence against a hostile runner.
+          node_bin=$(command -v node) || refuse "node is not on PATH"
+          case "$node_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/node) ;; *) refuse "node resolves to ${node_bin}, outside the toolcache" ;; esac
+          node_sha=$(/usr/bin/shasum -a 256 "${node_bin}" | /usr/bin/cut -d' ' -f1)
+          [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
+          npm_bin=$(command -v npm) || refuse "npm is not on PATH"
+          case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
+          # Canonicalise the bin DIRECTORY before applying `..`: a toolcache
+          # whose bin is a symlink has a lexical `..` that is not the physical
+          # one, and node's path normalisation would take the lexical route.
+          npm_prefix=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/..") || refuse "could not resolve npm's prefix"
+          node_real=$(/usr/bin/readlink -f "${node_bin}") || refuse "could not resolve node"
+          node_prefix=$(/usr/bin/dirname "$(/usr/bin/dirname "${node_real}")")
+          npmroot=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/../lib/node_modules/npm") || refuse "could not resolve the installed npm tree beside ${npm_bin}"
+          [ "${npm_prefix}/lib/node_modules/npm" = "${npmroot}" ] || refuse "npm's prefix and the proven npm tree disagree"
+          # The installed npm tree is re-proved against the integrity-verified
+          # tarball (fleet findings 3 and 5) before any npm call, in every step.
+          # The pin step creates the proof and calls this; every later step's body
+          # calls it unconditionally before anything else, so a marker file is
+          # never what a step trusts. The proof RE-DERIVES the tarball's tree in a
+          # fresh mktemp directory: it hashes the copy it extracts and never reads
+          # a tree extracted by an earlier step.
+          #
+          # npm's global install adds exactly ONE directory the verified tarball
+          # does not carry: node_modules/.bin, holding nine relative symlinks
+          # (measured by opum-core with npm 10.9.8 and 10.9.9 in an isolated
+          # prefix; arborist reify creates them even under --ignore-scripts).
+          # The proof allows that one path and bounds it: the tarball must carry
+          # no .bin entry, .bin must hold only the nine named symlinks, and each
+          # must resolve inside node_modules. No wildcard, and no `diff -x .bin`
+          # (which would match that basename at every depth).
+          proof="${RUNNER_TEMP}/npm-proof"
+          prove_npm_tree() {
+            [ -f "${proof}/ready" ] || refuse "the npm tree proof presence marker is missing"
+            [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof tarball is missing"
+            prove_dir=$(/usr/bin/mktemp -d)
+            /bin/cp "${proof}/npm-12.2.3.tgz" "${prove_dir}/npm-12.2.3.tgz"
+            [ "sha512-$(/usr/bin/openssl dgst -sha512 -binary "${prove_dir}/npm-12.2.3.tgz" | /usr/bin/openssl base64 -A)" = "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ] || refuse "the npm tree proof tarball copy is not the pinned npm 12.2.3 tarball"
+            /usr/bin/tar -xzf "${prove_dir}/npm-12.2.3.tgz" -C "${prove_dir}" || refuse "the npm tree proof tarball copy does not extract"
+            [ -z "$(/usr/bin/tar -tzf "${prove_dir}/npm-12.2.3.tgz" | /usr/bin/grep -F '/.bin' || true)" ] || refuse "the verified npm 12.2.3 tarball carries a .bin entry"
+            proof_out="$(/usr/bin/diff -r --no-dereference "${prove_dir}/package" "${npmroot}")" || proof_rc=$?
+            proof_rc="${proof_rc:-0}"
+            [ "${proof_rc}" = "1" ] || refuse "the installed npm tree diff exited ${proof_rc}, not 1 with the one bounded .bin difference"
+            [ "${proof_out}" = "Only in ${npmroot}/node_modules: .bin" ] || refuse "the installed npm tree differs from the verified npm 12.2.3 tarball beyond node_modules/.bin: ${proof_out}"
+            [ -z "$(/usr/bin/find "${npmroot}/node_modules/.bin" -mindepth 1 ! -type l)" ] || refuse "a node_modules/.bin entry is not a symlink"
+            bin_names="$(/bin/ls -1A "${npmroot}/node_modules/.bin" | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+            [ "${bin_names}" = "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ] || refuse "node_modules/.bin holds ${bin_names}, not the expected nine shims"
+            for link in "${npmroot}/node_modules/.bin"/*; do
+              case "$(/bin/realpath "${link}")" in
+                "${npmroot}/node_modules/"*) ;;
+                *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
+              esac
+            done
+            [ "$(/usr/bin/readlink -f "${npm_bin}")" = "$(/usr/bin/readlink -f "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
+            /bin/rm -rf "${prove_dir}"
+          }
+          test ! -e .npmrc || refuse "a .npmrc exists in the working directory"
+          test ! -e "${HOME}/.npmrc" || refuse "a .npmrc exists in HOME"
+          test ! -e "${npm_prefix}/etc/npmrc" || refuse "a global npmrc exists beside the pinned npm"
+          # node and npm must share a prefix: npm then reads only the npmrc the
+          # line above refuses, and a swapped node cannot pin a second prefix.
+          [ "${node_prefix}" = "${npm_prefix}" ] || refuse "node and npm do not share a prefix"
+          userconfig="${NPM_CONFIG_USERCONFIG:-}"
+          [ "${userconfig}" = "${RUNNER_TEMP}/.npmrc" ] || refuse "the npm userconfig is ${userconfig}, not setup-node's file"
+          expected_userconfig='//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
+          registry=https://registry.npmjs.org/
+          always-auth=false'
+          [ "$(/bin/cat "${userconfig}")" = "${expected_userconfig}" ] || refuse "the npm userconfig contents are not setup-node's"
+          npmc() {
+            local args=("PATH=${node_bin%/*}:/usr/bin:/bin" "HOME=${HOME}" "NPM_CONFIG_USERCONFIG=${userconfig}" "NODE_AUTH_TOKEN=${NODE_AUTH_TOKEN:-}")
+            local n
+            for n in GITHUB_ACTIONS GITHUB_WORKFLOW_REF GITHUB_REPOSITORY GITHUB_SERVER_URL GITHUB_EVENT_NAME GITHUB_REPOSITORY_ID GITHUB_REPOSITORY_OWNER_ID GITHUB_REF GITHUB_SHA GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUNNER_ENVIRONMENT; do
+              if [ -n "${!n+x}" ]; then args+=("${n}=${!n}"); fi
+            done
+            # N1: the OIDC request token reaches only `stage publish`, where npm signs
+            # provenance. No other npm call needs it, so no other call carries it.
+            if [ "${1:-}" = "stage" ] && [ "${2:-}" = "publish" ]; then
+              for n in ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
+                if [ -n "${!n+x}" ]; then args+=("${n}=${!n}"); fi
+              done
+            fi
+            env -i "${args[@]}" "${npm_bin}" "$@"
+          }
+          # end runtime guard
+          # The prefix check needs npm, so it runs here, after the guard and
+          # before this job's first npm call.
+          [ "$(npmc prefix)" = "$(pwd -P)" ] || refuse "npm's prefix is not the working directory, so an ancestor package.json, node_modules or .npmrc would be read"
+          pack_dir=$(/usr/bin/mktemp -d)
+          npmc pack npm@12.2.3 --pack-destination "${pack_dir}" --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
+          npm_tgz="${pack_dir}/npm-12.2.3.tgz"
+          npm_integrity="sha512-$(/usr/bin/openssl dgst -sha512 -binary "${npm_tgz}" | /usr/bin/openssl base64 -A)"
+          [ "${npm_integrity}" = "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ] || refuse "the npm 12.2.3 tarball has integrity ${npm_integrity}, not the pinned dist.integrity"
+          npmc install --global "${npm_tgz}" --ignore-scripts --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
+          # DEC-331 (a7) condition (1), fleet finding 3: prove the INSTALLED tree
+          # is the integrity-verified tarball's contents, then keep only the
+          # tarball and the marker: every later step re-derives the tree from
+          # that tarball itself, so no tree extracted here is trusted later.
+          proof="${RUNNER_TEMP}/npm-proof"
+          /bin/rm -rf "${proof}"
+          /bin/mkdir -p "${proof}"
+          /bin/cp "${npm_tgz}" "${proof}/npm-12.2.3.tgz"
+          printf 'verified\n' > "${proof}/ready"
+          prove_npm_tree
+          echo "pinned npm $(npmc --version)"
+          if ! npmc stage publish --help --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
+            refuse "the pinned npm lacks the stage command; DEC-331 pins 12.2.3 and proves it by PRESENCE, never by comparing versions"
           fi
+
+      # The bundle zip is fetched by the GATE's artifact id and kept as a zip
+      # (skip-decompress), so the next step can hash the very bytes the gate
+      # recorded a digest for. The action also checks GitHub's own digest.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.bundle_artifact_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.run_id }}
+          path: bundle-zip
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Bind the downloaded bundle to the gate's digest and unpack
+        env:
+          BUNDLE_DIGEST: ${{ needs.prepare.outputs.bundle_digest }}
+        run: |
+          set -euo pipefail
+          # DEC-331 (a7) runtime guard. Nothing below runs until the environment, the
+          # toolchain and the npm config are the ones this job names.
+          refuse() { echo "::error::$1; refusing"; exit 1; }
+          for name in $(compgen -e); do
+            case "$name" in
+              NPM_CONFIG_USERCONFIG) ;;
+              BASH_ENV|ENV|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|LD_*|DYLD_*|SSL_CERT_FILE|SSL_CERT_DIR|[Hh][Tt][Tt][Pp]_[Pp][Rr][Oo][Xx][Yy]|[Hh][Tt][Tt][Pp][Ss]_[Pp][Rr][Oo][Xx][Yy]|[Aa][Ll][Ll]_[Pp][Rr][Oo][Xx][Yy]|[Nn][Pp][Mm]_[Cc][Oo][Nn][Ff][Ii][Gg]_*)
+                refuse "the environment carries ${name}" ;;
+            esac
+          done
+          # DEC-331 (a7) condition (1): the node binary is identity-checked
+          # FIRST, before anything executes node or npm. The trust anchor is
+          # GitHub's hosted runner image plus the SHA-pinned actions/setup-node;
+          # this sha256 is an identity and drift check against that anchor, not a
+          # defence against a hostile runner.
+          node_bin=$(command -v node) || refuse "node is not on PATH"
+          case "$node_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/node) ;; *) refuse "node resolves to ${node_bin}, outside the toolcache" ;; esac
+          node_sha=$(/usr/bin/shasum -a 256 "${node_bin}" | /usr/bin/cut -d' ' -f1)
+          [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
+          npm_bin=$(command -v npm) || refuse "npm is not on PATH"
+          case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
+          # Canonicalise the bin DIRECTORY before applying `..`: a toolcache
+          # whose bin is a symlink has a lexical `..` that is not the physical
+          # one, and node's path normalisation would take the lexical route.
+          npm_prefix=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/..") || refuse "could not resolve npm's prefix"
+          node_real=$(/usr/bin/readlink -f "${node_bin}") || refuse "could not resolve node"
+          node_prefix=$(/usr/bin/dirname "$(/usr/bin/dirname "${node_real}")")
+          npmroot=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/../lib/node_modules/npm") || refuse "could not resolve the installed npm tree beside ${npm_bin}"
+          [ "${npm_prefix}/lib/node_modules/npm" = "${npmroot}" ] || refuse "npm's prefix and the proven npm tree disagree"
+          # The installed npm tree is re-proved against the integrity-verified
+          # tarball (fleet findings 3 and 5) before any npm call, in every step.
+          # The pin step creates the proof and calls this; every later step's body
+          # calls it unconditionally before anything else, so a marker file is
+          # never what a step trusts. The proof RE-DERIVES the tarball's tree in a
+          # fresh mktemp directory: it hashes the copy it extracts and never reads
+          # a tree extracted by an earlier step.
+          #
+          # npm's global install adds exactly ONE directory the verified tarball
+          # does not carry: node_modules/.bin, holding nine relative symlinks
+          # (measured by opum-core with npm 10.9.8 and 10.9.9 in an isolated
+          # prefix; arborist reify creates them even under --ignore-scripts).
+          # The proof allows that one path and bounds it: the tarball must carry
+          # no .bin entry, .bin must hold only the nine named symlinks, and each
+          # must resolve inside node_modules. No wildcard, and no `diff -x .bin`
+          # (which would match that basename at every depth).
+          proof="${RUNNER_TEMP}/npm-proof"
+          prove_npm_tree() {
+            [ -f "${proof}/ready" ] || refuse "the npm tree proof presence marker is missing"
+            [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof tarball is missing"
+            prove_dir=$(/usr/bin/mktemp -d)
+            /bin/cp "${proof}/npm-12.2.3.tgz" "${prove_dir}/npm-12.2.3.tgz"
+            [ "sha512-$(/usr/bin/openssl dgst -sha512 -binary "${prove_dir}/npm-12.2.3.tgz" | /usr/bin/openssl base64 -A)" = "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ] || refuse "the npm tree proof tarball copy is not the pinned npm 12.2.3 tarball"
+            /usr/bin/tar -xzf "${prove_dir}/npm-12.2.3.tgz" -C "${prove_dir}" || refuse "the npm tree proof tarball copy does not extract"
+            [ -z "$(/usr/bin/tar -tzf "${prove_dir}/npm-12.2.3.tgz" | /usr/bin/grep -F '/.bin' || true)" ] || refuse "the verified npm 12.2.3 tarball carries a .bin entry"
+            proof_out="$(/usr/bin/diff -r --no-dereference "${prove_dir}/package" "${npmroot}")" || proof_rc=$?
+            proof_rc="${proof_rc:-0}"
+            [ "${proof_rc}" = "1" ] || refuse "the installed npm tree diff exited ${proof_rc}, not 1 with the one bounded .bin difference"
+            [ "${proof_out}" = "Only in ${npmroot}/node_modules: .bin" ] || refuse "the installed npm tree differs from the verified npm 12.2.3 tarball beyond node_modules/.bin: ${proof_out}"
+            [ -z "$(/usr/bin/find "${npmroot}/node_modules/.bin" -mindepth 1 ! -type l)" ] || refuse "a node_modules/.bin entry is not a symlink"
+            bin_names="$(/bin/ls -1A "${npmroot}/node_modules/.bin" | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+            [ "${bin_names}" = "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ] || refuse "node_modules/.bin holds ${bin_names}, not the expected nine shims"
+            for link in "${npmroot}/node_modules/.bin"/*; do
+              case "$(/bin/realpath "${link}")" in
+                "${npmroot}/node_modules/"*) ;;
+                *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
+              esac
+            done
+            [ "$(/usr/bin/readlink -f "${npm_bin}")" = "$(/usr/bin/readlink -f "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
+            /bin/rm -rf "${prove_dir}"
+          }
+          test ! -e .npmrc || refuse "a .npmrc exists in the working directory"
+          test ! -e "${HOME}/.npmrc" || refuse "a .npmrc exists in HOME"
+          test ! -e "${npm_prefix}/etc/npmrc" || refuse "a global npmrc exists beside the pinned npm"
+          # node and npm must share a prefix: npm then reads only the npmrc the
+          # line above refuses, and a swapped node cannot pin a second prefix.
+          [ "${node_prefix}" = "${npm_prefix}" ] || refuse "node and npm do not share a prefix"
+          userconfig="${NPM_CONFIG_USERCONFIG:-}"
+          [ "${userconfig}" = "${RUNNER_TEMP}/.npmrc" ] || refuse "the npm userconfig is ${userconfig}, not setup-node's file"
+          expected_userconfig='//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
+          registry=https://registry.npmjs.org/
+          always-auth=false'
+          [ "$(/bin/cat "${userconfig}")" = "${expected_userconfig}" ] || refuse "the npm userconfig contents are not setup-node's"
+          npmc() {
+            local args=("PATH=${node_bin%/*}:/usr/bin:/bin" "HOME=${HOME}" "NPM_CONFIG_USERCONFIG=${userconfig}" "NODE_AUTH_TOKEN=${NODE_AUTH_TOKEN:-}")
+            local n
+            for n in GITHUB_ACTIONS GITHUB_WORKFLOW_REF GITHUB_REPOSITORY GITHUB_SERVER_URL GITHUB_EVENT_NAME GITHUB_REPOSITORY_ID GITHUB_REPOSITORY_OWNER_ID GITHUB_REF GITHUB_SHA GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUNNER_ENVIRONMENT; do
+              if [ -n "${!n+x}" ]; then args+=("${n}=${!n}"); fi
+            done
+            # N1: the OIDC request token reaches only `stage publish`, where npm signs
+            # provenance. No other npm call needs it, so no other call carries it.
+            if [ "${1:-}" = "stage" ] && [ "${2:-}" = "publish" ]; then
+              for n in ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
+                if [ -n "${!n+x}" ]; then args+=("${n}=${!n}"); fi
+              done
+            fi
+            env -i "${args[@]}" "${npm_bin}" "$@"
+          }
+          # end runtime guard
+          # The proof runs FIRST, unconditionally: it refuses when the marker or
+          # the tarball is absent, so no npm call can run before the installed
+          # tree has been re-derived from the pinned tarball.
+          prove_npm_tree
+          [ "$(npmc prefix)" = "$(pwd -P)" ] || refuse "npm's prefix is not the working directory, so an ancestor package.json, node_modules or .npmrc would be read"
+          [ "$(/bin/ls -A)" = "bundle-zip" ] || refuse "the working directory holds more than the downloaded bundle directory"
+          [ "$(/usr/bin/find bundle-zip -mindepth 1 | /usr/bin/wc -l | /usr/bin/tr -d ' ')" = 1 ] || refuse "expected exactly one entry in the downloaded bundle directory"
+          zip=$(/usr/bin/find bundle-zip -mindepth 1 -type f)
+          [ -n "${zip}" ] || refuse "the downloaded bundle is not a single regular file"
+          got="sha256:$(/usr/bin/shasum -a 256 "${zip}" | /usr/bin/cut -d' ' -f1)"
+          [ "${got}" = "${BUNDLE_DIGEST}" ] || refuse "the downloaded bundle hashes to ${got}, not the gate's ${BUNDLE_DIGEST}"
+          /bin/mkdir candidate
+          /usr/bin/unzip -q "${zip}" -d candidate
       - name: Require the npm-release stage token
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
         run: |
           set -euo pipefail
+          # DEC-331 (a7) runtime guard. Nothing below runs until the environment, the
+          # toolchain and the npm config are the ones this job names.
+          refuse() { echo "::error::$1; refusing"; exit 1; }
+          for name in $(compgen -e); do
+            case "$name" in
+              NPM_CONFIG_USERCONFIG) ;;
+              BASH_ENV|ENV|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|LD_*|DYLD_*|SSL_CERT_FILE|SSL_CERT_DIR|[Hh][Tt][Tt][Pp]_[Pp][Rr][Oo][Xx][Yy]|[Hh][Tt][Tt][Pp][Ss]_[Pp][Rr][Oo][Xx][Yy]|[Aa][Ll][Ll]_[Pp][Rr][Oo][Xx][Yy]|[Nn][Pp][Mm]_[Cc][Oo][Nn][Ff][Ii][Gg]_*)
+                refuse "the environment carries ${name}" ;;
+            esac
+          done
+          # DEC-331 (a7) condition (1): the node binary is identity-checked
+          # FIRST, before anything executes node or npm. The trust anchor is
+          # GitHub's hosted runner image plus the SHA-pinned actions/setup-node;
+          # this sha256 is an identity and drift check against that anchor, not a
+          # defence against a hostile runner.
+          node_bin=$(command -v node) || refuse "node is not on PATH"
+          case "$node_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/node) ;; *) refuse "node resolves to ${node_bin}, outside the toolcache" ;; esac
+          node_sha=$(/usr/bin/shasum -a 256 "${node_bin}" | /usr/bin/cut -d' ' -f1)
+          [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
+          npm_bin=$(command -v npm) || refuse "npm is not on PATH"
+          case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
+          # Canonicalise the bin DIRECTORY before applying `..`: a toolcache
+          # whose bin is a symlink has a lexical `..` that is not the physical
+          # one, and node's path normalisation would take the lexical route.
+          npm_prefix=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/..") || refuse "could not resolve npm's prefix"
+          node_real=$(/usr/bin/readlink -f "${node_bin}") || refuse "could not resolve node"
+          node_prefix=$(/usr/bin/dirname "$(/usr/bin/dirname "${node_real}")")
+          npmroot=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/../lib/node_modules/npm") || refuse "could not resolve the installed npm tree beside ${npm_bin}"
+          [ "${npm_prefix}/lib/node_modules/npm" = "${npmroot}" ] || refuse "npm's prefix and the proven npm tree disagree"
+          # The installed npm tree is re-proved against the integrity-verified
+          # tarball (fleet findings 3 and 5) before any npm call, in every step.
+          # The pin step creates the proof and calls this; every later step's body
+          # calls it unconditionally before anything else, so a marker file is
+          # never what a step trusts. The proof RE-DERIVES the tarball's tree in a
+          # fresh mktemp directory: it hashes the copy it extracts and never reads
+          # a tree extracted by an earlier step.
+          #
+          # npm's global install adds exactly ONE directory the verified tarball
+          # does not carry: node_modules/.bin, holding nine relative symlinks
+          # (measured by opum-core with npm 10.9.8 and 10.9.9 in an isolated
+          # prefix; arborist reify creates them even under --ignore-scripts).
+          # The proof allows that one path and bounds it: the tarball must carry
+          # no .bin entry, .bin must hold only the nine named symlinks, and each
+          # must resolve inside node_modules. No wildcard, and no `diff -x .bin`
+          # (which would match that basename at every depth).
+          proof="${RUNNER_TEMP}/npm-proof"
+          prove_npm_tree() {
+            [ -f "${proof}/ready" ] || refuse "the npm tree proof presence marker is missing"
+            [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof tarball is missing"
+            prove_dir=$(/usr/bin/mktemp -d)
+            /bin/cp "${proof}/npm-12.2.3.tgz" "${prove_dir}/npm-12.2.3.tgz"
+            [ "sha512-$(/usr/bin/openssl dgst -sha512 -binary "${prove_dir}/npm-12.2.3.tgz" | /usr/bin/openssl base64 -A)" = "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ] || refuse "the npm tree proof tarball copy is not the pinned npm 12.2.3 tarball"
+            /usr/bin/tar -xzf "${prove_dir}/npm-12.2.3.tgz" -C "${prove_dir}" || refuse "the npm tree proof tarball copy does not extract"
+            [ -z "$(/usr/bin/tar -tzf "${prove_dir}/npm-12.2.3.tgz" | /usr/bin/grep -F '/.bin' || true)" ] || refuse "the verified npm 12.2.3 tarball carries a .bin entry"
+            proof_out="$(/usr/bin/diff -r --no-dereference "${prove_dir}/package" "${npmroot}")" || proof_rc=$?
+            proof_rc="${proof_rc:-0}"
+            [ "${proof_rc}" = "1" ] || refuse "the installed npm tree diff exited ${proof_rc}, not 1 with the one bounded .bin difference"
+            [ "${proof_out}" = "Only in ${npmroot}/node_modules: .bin" ] || refuse "the installed npm tree differs from the verified npm 12.2.3 tarball beyond node_modules/.bin: ${proof_out}"
+            [ -z "$(/usr/bin/find "${npmroot}/node_modules/.bin" -mindepth 1 ! -type l)" ] || refuse "a node_modules/.bin entry is not a symlink"
+            bin_names="$(/bin/ls -1A "${npmroot}/node_modules/.bin" | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+            [ "${bin_names}" = "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ] || refuse "node_modules/.bin holds ${bin_names}, not the expected nine shims"
+            for link in "${npmroot}/node_modules/.bin"/*; do
+              case "$(/bin/realpath "${link}")" in
+                "${npmroot}/node_modules/"*) ;;
+                *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
+              esac
+            done
+            [ "$(/usr/bin/readlink -f "${npm_bin}")" = "$(/usr/bin/readlink -f "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
+            /bin/rm -rf "${prove_dir}"
+          }
+          test ! -e .npmrc || refuse "a .npmrc exists in the working directory"
+          test ! -e "${HOME}/.npmrc" || refuse "a .npmrc exists in HOME"
+          test ! -e "${npm_prefix}/etc/npmrc" || refuse "a global npmrc exists beside the pinned npm"
+          # node and npm must share a prefix: npm then reads only the npmrc the
+          # line above refuses, and a swapped node cannot pin a second prefix.
+          [ "${node_prefix}" = "${npm_prefix}" ] || refuse "node and npm do not share a prefix"
+          userconfig="${NPM_CONFIG_USERCONFIG:-}"
+          [ "${userconfig}" = "${RUNNER_TEMP}/.npmrc" ] || refuse "the npm userconfig is ${userconfig}, not setup-node's file"
+          expected_userconfig='//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
+          registry=https://registry.npmjs.org/
+          always-auth=false'
+          [ "$(/bin/cat "${userconfig}")" = "${expected_userconfig}" ] || refuse "the npm userconfig contents are not setup-node's"
+          npmc() {
+            local args=("PATH=${node_bin%/*}:/usr/bin:/bin" "HOME=${HOME}" "NPM_CONFIG_USERCONFIG=${userconfig}" "NODE_AUTH_TOKEN=${NODE_AUTH_TOKEN:-}")
+            local n
+            for n in GITHUB_ACTIONS GITHUB_WORKFLOW_REF GITHUB_REPOSITORY GITHUB_SERVER_URL GITHUB_EVENT_NAME GITHUB_REPOSITORY_ID GITHUB_REPOSITORY_OWNER_ID GITHUB_REF GITHUB_SHA GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUNNER_ENVIRONMENT; do
+              if [ -n "${!n+x}" ]; then args+=("${n}=${!n}"); fi
+            done
+            # N1: the OIDC request token reaches only `stage publish`, where npm signs
+            # provenance. No other npm call needs it, so no other call carries it.
+            if [ "${1:-}" = "stage" ] && [ "${2:-}" = "publish" ]; then
+              for n in ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
+                if [ -n "${!n+x}" ]; then args+=("${n}=${!n}"); fi
+              done
+            fi
+            env -i "${args[@]}" "${npm_bin}" "$@"
+          }
+          # end runtime guard
+          # The proof runs FIRST, unconditionally: it refuses when the marker or
+          # the tarball is absent, so no npm call can run before the installed
+          # tree has been re-derived from the pinned tarball.
+          prove_npm_tree
+          [ "$(npmc prefix)" = "$(pwd -P)" ] || refuse "npm's prefix is not the working directory, so an ancestor package.json, node_modules or .npmrc would be read"
           case "${NODE_AUTH_TOKEN:-}" in
             ""|undefined|"XXXXX-XXXXX-XXXXX-XXXXX")
-              echo "::error::NPM_STAGE_TOKEN is not set on the npm-release environment."
-              exit 1
+              refuse "NPM_STAGE_TOKEN is not set on the npm-release environment. It is the stage-only granular token the operator creates (DEC-331 item 2); this workflow creates no credential and reads no other token"
               ;;
           esac
-      - name: Download the staged tarball artifact
+          echo "::notice::Stage token present. It can stage, deprecate and move dist-tags; it cannot publish a version live."
+      - name: Verify the alias tarball against the plan
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RUN_ID: ${{ inputs.run_id }}
+          ALIAS_TARBALL: ${{ needs.prepare.outputs.alias_tarball }}
+          ALIAS_SHA512: ${{ needs.prepare.outputs.alias_sha512 }}
         run: |
           set -euo pipefail
-          if ! gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-candidate-bundle --dir .; then
-            echo "::error::could not download release-candidate-bundle from run ${RUN_ID}; its 30-day retention may have expired."
-            exit 1
-          fi
-      - name: Stage the alias, after the module resolves
+          # DEC-331 (a7) runtime guard. Nothing below runs until the environment, the
+          # toolchain and the npm config are the ones this job names.
+          refuse() { echo "::error::$1; refusing"; exit 1; }
+          for name in $(compgen -e); do
+            case "$name" in
+              NPM_CONFIG_USERCONFIG) ;;
+              BASH_ENV|ENV|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|LD_*|DYLD_*|SSL_CERT_FILE|SSL_CERT_DIR|[Hh][Tt][Tt][Pp]_[Pp][Rr][Oo][Xx][Yy]|[Hh][Tt][Tt][Pp][Ss]_[Pp][Rr][Oo][Xx][Yy]|[Aa][Ll][Ll]_[Pp][Rr][Oo][Xx][Yy]|[Nn][Pp][Mm]_[Cc][Oo][Nn][Ff][Ii][Gg]_*)
+                refuse "the environment carries ${name}" ;;
+            esac
+          done
+          # DEC-331 (a7) condition (1): the node binary is identity-checked
+          # FIRST, before anything executes node or npm. The trust anchor is
+          # GitHub's hosted runner image plus the SHA-pinned actions/setup-node;
+          # this sha256 is an identity and drift check against that anchor, not a
+          # defence against a hostile runner.
+          node_bin=$(command -v node) || refuse "node is not on PATH"
+          case "$node_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/node) ;; *) refuse "node resolves to ${node_bin}, outside the toolcache" ;; esac
+          node_sha=$(/usr/bin/shasum -a 256 "${node_bin}" | /usr/bin/cut -d' ' -f1)
+          [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
+          npm_bin=$(command -v npm) || refuse "npm is not on PATH"
+          case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
+          # Canonicalise the bin DIRECTORY before applying `..`: a toolcache
+          # whose bin is a symlink has a lexical `..` that is not the physical
+          # one, and node's path normalisation would take the lexical route.
+          npm_prefix=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/..") || refuse "could not resolve npm's prefix"
+          node_real=$(/usr/bin/readlink -f "${node_bin}") || refuse "could not resolve node"
+          node_prefix=$(/usr/bin/dirname "$(/usr/bin/dirname "${node_real}")")
+          npmroot=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/../lib/node_modules/npm") || refuse "could not resolve the installed npm tree beside ${npm_bin}"
+          [ "${npm_prefix}/lib/node_modules/npm" = "${npmroot}" ] || refuse "npm's prefix and the proven npm tree disagree"
+          # The installed npm tree is re-proved against the integrity-verified
+          # tarball (fleet findings 3 and 5) before any npm call, in every step.
+          # The pin step creates the proof and calls this; every later step's body
+          # calls it unconditionally before anything else, so a marker file is
+          # never what a step trusts. The proof RE-DERIVES the tarball's tree in a
+          # fresh mktemp directory: it hashes the copy it extracts and never reads
+          # a tree extracted by an earlier step.
+          #
+          # npm's global install adds exactly ONE directory the verified tarball
+          # does not carry: node_modules/.bin, holding nine relative symlinks
+          # (measured by opum-core with npm 10.9.8 and 10.9.9 in an isolated
+          # prefix; arborist reify creates them even under --ignore-scripts).
+          # The proof allows that one path and bounds it: the tarball must carry
+          # no .bin entry, .bin must hold only the nine named symlinks, and each
+          # must resolve inside node_modules. No wildcard, and no `diff -x .bin`
+          # (which would match that basename at every depth).
+          proof="${RUNNER_TEMP}/npm-proof"
+          prove_npm_tree() {
+            [ -f "${proof}/ready" ] || refuse "the npm tree proof presence marker is missing"
+            [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof tarball is missing"
+            prove_dir=$(/usr/bin/mktemp -d)
+            /bin/cp "${proof}/npm-12.2.3.tgz" "${prove_dir}/npm-12.2.3.tgz"
+            [ "sha512-$(/usr/bin/openssl dgst -sha512 -binary "${prove_dir}/npm-12.2.3.tgz" | /usr/bin/openssl base64 -A)" = "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ] || refuse "the npm tree proof tarball copy is not the pinned npm 12.2.3 tarball"
+            /usr/bin/tar -xzf "${prove_dir}/npm-12.2.3.tgz" -C "${prove_dir}" || refuse "the npm tree proof tarball copy does not extract"
+            [ -z "$(/usr/bin/tar -tzf "${prove_dir}/npm-12.2.3.tgz" | /usr/bin/grep -F '/.bin' || true)" ] || refuse "the verified npm 12.2.3 tarball carries a .bin entry"
+            proof_out="$(/usr/bin/diff -r --no-dereference "${prove_dir}/package" "${npmroot}")" || proof_rc=$?
+            proof_rc="${proof_rc:-0}"
+            [ "${proof_rc}" = "1" ] || refuse "the installed npm tree diff exited ${proof_rc}, not 1 with the one bounded .bin difference"
+            [ "${proof_out}" = "Only in ${npmroot}/node_modules: .bin" ] || refuse "the installed npm tree differs from the verified npm 12.2.3 tarball beyond node_modules/.bin: ${proof_out}"
+            [ -z "$(/usr/bin/find "${npmroot}/node_modules/.bin" -mindepth 1 ! -type l)" ] || refuse "a node_modules/.bin entry is not a symlink"
+            bin_names="$(/bin/ls -1A "${npmroot}/node_modules/.bin" | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+            [ "${bin_names}" = "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ] || refuse "node_modules/.bin holds ${bin_names}, not the expected nine shims"
+            for link in "${npmroot}/node_modules/.bin"/*; do
+              case "$(/bin/realpath "${link}")" in
+                "${npmroot}/node_modules/"*) ;;
+                *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
+              esac
+            done
+            [ "$(/usr/bin/readlink -f "${npm_bin}")" = "$(/usr/bin/readlink -f "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
+            /bin/rm -rf "${prove_dir}"
+          }
+          test ! -e .npmrc || refuse "a .npmrc exists in the working directory"
+          test ! -e "${HOME}/.npmrc" || refuse "a .npmrc exists in HOME"
+          test ! -e "${npm_prefix}/etc/npmrc" || refuse "a global npmrc exists beside the pinned npm"
+          # node and npm must share a prefix: npm then reads only the npmrc the
+          # line above refuses, and a swapped node cannot pin a second prefix.
+          [ "${node_prefix}" = "${npm_prefix}" ] || refuse "node and npm do not share a prefix"
+          userconfig="${NPM_CONFIG_USERCONFIG:-}"
+          [ "${userconfig}" = "${RUNNER_TEMP}/.npmrc" ] || refuse "the npm userconfig is ${userconfig}, not setup-node's file"
+          expected_userconfig='//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
+          registry=https://registry.npmjs.org/
+          always-auth=false'
+          [ "$(/bin/cat "${userconfig}")" = "${expected_userconfig}" ] || refuse "the npm userconfig contents are not setup-node's"
+          npmc() {
+            local args=("PATH=${node_bin%/*}:/usr/bin:/bin" "HOME=${HOME}" "NPM_CONFIG_USERCONFIG=${userconfig}" "NODE_AUTH_TOKEN=${NODE_AUTH_TOKEN:-}")
+            local n
+            for n in GITHUB_ACTIONS GITHUB_WORKFLOW_REF GITHUB_REPOSITORY GITHUB_SERVER_URL GITHUB_EVENT_NAME GITHUB_REPOSITORY_ID GITHUB_REPOSITORY_OWNER_ID GITHUB_REF GITHUB_SHA GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUNNER_ENVIRONMENT; do
+              if [ -n "${!n+x}" ]; then args+=("${n}=${!n}"); fi
+            done
+            # N1: the OIDC request token reaches only `stage publish`, where npm signs
+            # provenance. No other npm call needs it, so no other call carries it.
+            if [ "${1:-}" = "stage" ] && [ "${2:-}" = "publish" ]; then
+              for n in ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
+                if [ -n "${!n+x}" ]; then args+=("${n}=${!n}"); fi
+              done
+            fi
+            env -i "${args[@]}" "${npm_bin}" "$@"
+          }
+          # end runtime guard
+          prove_npm_tree
+          [ "$(npmc prefix)" = "$(pwd -P)" ] || refuse "npm's prefix is not the working directory, so an ancestor package.json, node_modules or .npmrc would be read"
+          case "${ALIAS_TARBALL:-}" in
+            opum-ai-quest-*.tgz) ;;
+            *) refuse "the plan's alias tarball name is ${ALIAS_TARBALL:-empty}, not an alias tarball" ;;
+          esac
+          alias_path="candidate/tarballs/${ALIAS_TARBALL}"
+          [ -f "${alias_path}" ] || refuse "the unpacked bundle carries no ${alias_path}"
+          alias_sha="sha512-$(/usr/bin/openssl dgst -sha512 -binary "${alias_path}" | /usr/bin/openssl base64 -A)"
+          [ "${alias_sha}" = "${ALIAS_SHA512}" ] || refuse "the alias tarball hashes to ${alias_sha}, not the plan's ${ALIAS_SHA512}"
+      - name: Stage the alias, after a consumer-side read
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
+          ALIAS_TARBALL: ${{ needs.prepare.outputs.alias_tarball }}
+          ALIAS_SHA512: ${{ needs.prepare.outputs.alias_sha512 }}
+          STAGE_MODE: ${{ needs.prepare.outputs.stage_mode }}
         run: |
           set -euo pipefail
-          launcher=$(node -p "require('./staging-context.json').launcherVersion")
-          alias=$(node -p "require('./staging-context.json').aliasVersion")
-          if [ "$alias" != "$launcher" ]; then
-            echo "::error::refusing to stage: alias.stagedVersion ${alias} differs from launcher.stagedVersion ${launcher}; they stage together"
-            exit 1
-          fi
-          decision=$(node scripts/qualification/stage-decision.mjs "@opum-ai/quest@${alias}") || {
-            code=$?
-            [ "$code" -eq 3 ] || exit "$code"
-            # OTSK-615 AC2: exit 3 means live, NOT that the live bytes are the
-            # ones this release qualified. Compare dist.integrity with the
-            # alias tarball in the bundle before skipping; a mismatch refuses.
-            node scripts/qualification/require-live-tarball.mjs \
-              "@opum-ai/quest@${alias}" "candidate/tarballs/opum-ai-quest-${alias}.tgz" || exit $?
-            echo "::notice::@opum-ai/quest@${alias} is already live and serves the qualified tarball; skipping its stage"
-            exit 0
+          # DEC-331 (a7) runtime guard. Nothing below runs until the environment, the
+          # toolchain and the npm config are the ones this job names.
+          refuse() { echo "::error::$1; refusing"; exit 1; }
+          for name in $(compgen -e); do
+            case "$name" in
+              NPM_CONFIG_USERCONFIG) ;;
+              BASH_ENV|ENV|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED|LD_*|DYLD_*|SSL_CERT_FILE|SSL_CERT_DIR|[Hh][Tt][Tt][Pp]_[Pp][Rr][Oo][Xx][Yy]|[Hh][Tt][Tt][Pp][Ss]_[Pp][Rr][Oo][Xx][Yy]|[Aa][Ll][Ll]_[Pp][Rr][Oo][Xx][Yy]|[Nn][Pp][Mm]_[Cc][Oo][Nn][Ff][Ii][Gg]_*)
+                refuse "the environment carries ${name}" ;;
+            esac
+          done
+          # DEC-331 (a7) condition (1): the node binary is identity-checked
+          # FIRST, before anything executes node or npm. The trust anchor is
+          # GitHub's hosted runner image plus the SHA-pinned actions/setup-node;
+          # this sha256 is an identity and drift check against that anchor, not a
+          # defence against a hostile runner.
+          node_bin=$(command -v node) || refuse "node is not on PATH"
+          case "$node_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/node) ;; *) refuse "node resolves to ${node_bin}, outside the toolcache" ;; esac
+          node_sha=$(/usr/bin/shasum -a 256 "${node_bin}" | /usr/bin/cut -d' ' -f1)
+          [ "${node_sha}" = "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f" ] || refuse "the node binary hashes to ${node_sha}, not the pinned v24.24.0 linux-x64 binary (nodejs.org SHASUMS256 e18f625c... for node-v24.24.0-linux-x64.tar.xz)"
+          npm_bin=$(command -v npm) || refuse "npm is not on PATH"
+          case "$npm_bin" in /opt/hostedtoolcache/node/24.24.0/x64/bin/npm) ;; *) refuse "npm resolves to ${npm_bin}, outside the toolcache" ;; esac
+          # Canonicalise the bin DIRECTORY before applying `..`: a toolcache
+          # whose bin is a symlink has a lexical `..` that is not the physical
+          # one, and node's path normalisation would take the lexical route.
+          npm_prefix=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/..") || refuse "could not resolve npm's prefix"
+          node_real=$(/usr/bin/readlink -f "${node_bin}") || refuse "could not resolve node"
+          node_prefix=$(/usr/bin/dirname "$(/usr/bin/dirname "${node_real}")")
+          npmroot=$(/usr/bin/readlink -f "$(/usr/bin/dirname "${npm_bin}")/../lib/node_modules/npm") || refuse "could not resolve the installed npm tree beside ${npm_bin}"
+          [ "${npm_prefix}/lib/node_modules/npm" = "${npmroot}" ] || refuse "npm's prefix and the proven npm tree disagree"
+          # The installed npm tree is re-proved against the integrity-verified
+          # tarball (fleet findings 3 and 5) before any npm call, in every step.
+          # The pin step creates the proof and calls this; every later step's body
+          # calls it unconditionally before anything else, so a marker file is
+          # never what a step trusts. The proof RE-DERIVES the tarball's tree in a
+          # fresh mktemp directory: it hashes the copy it extracts and never reads
+          # a tree extracted by an earlier step.
+          #
+          # npm's global install adds exactly ONE directory the verified tarball
+          # does not carry: node_modules/.bin, holding nine relative symlinks
+          # (measured by opum-core with npm 10.9.8 and 10.9.9 in an isolated
+          # prefix; arborist reify creates them even under --ignore-scripts).
+          # The proof allows that one path and bounds it: the tarball must carry
+          # no .bin entry, .bin must hold only the nine named symlinks, and each
+          # must resolve inside node_modules. No wildcard, and no `diff -x .bin`
+          # (which would match that basename at every depth).
+          proof="${RUNNER_TEMP}/npm-proof"
+          prove_npm_tree() {
+            [ -f "${proof}/ready" ] || refuse "the npm tree proof presence marker is missing"
+            [ -f "${proof}/npm-12.2.3.tgz" ] || refuse "the npm tree proof tarball is missing"
+            prove_dir=$(/usr/bin/mktemp -d)
+            /bin/cp "${proof}/npm-12.2.3.tgz" "${prove_dir}/npm-12.2.3.tgz"
+            [ "sha512-$(/usr/bin/openssl dgst -sha512 -binary "${prove_dir}/npm-12.2.3.tgz" | /usr/bin/openssl base64 -A)" = "sha512-ovmNRRe76Jvcp1E6iOePQ6H9Zr4XMOrqgfaeGNhtRvP3XSl2Lo/a9C1N5/jRlLLrsqCem/omgGdZHpZ5a6yn1Q==" ] || refuse "the npm tree proof tarball copy is not the pinned npm 12.2.3 tarball"
+            /usr/bin/tar -xzf "${prove_dir}/npm-12.2.3.tgz" -C "${prove_dir}" || refuse "the npm tree proof tarball copy does not extract"
+            [ -z "$(/usr/bin/tar -tzf "${prove_dir}/npm-12.2.3.tgz" | /usr/bin/grep -F '/.bin' || true)" ] || refuse "the verified npm 12.2.3 tarball carries a .bin entry"
+            proof_out="$(/usr/bin/diff -r --no-dereference "${prove_dir}/package" "${npmroot}")" || proof_rc=$?
+            proof_rc="${proof_rc:-0}"
+            [ "${proof_rc}" = "1" ] || refuse "the installed npm tree diff exited ${proof_rc}, not 1 with the one bounded .bin difference"
+            [ "${proof_out}" = "Only in ${npmroot}/node_modules: .bin" ] || refuse "the installed npm tree differs from the verified npm 12.2.3 tarball beyond node_modules/.bin: ${proof_out}"
+            [ -z "$(/usr/bin/find "${npmroot}/node_modules/.bin" -mindepth 1 ! -type l)" ] || refuse "a node_modules/.bin entry is not a symlink"
+            bin_names="$(/bin/ls -1A "${npmroot}/node_modules/.bin" | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+            [ "${bin_names}" = "arborist cssesc installed-package-contents node-gyp node-which nopt pacote qrcode-terminal semver " ] || refuse "node_modules/.bin holds ${bin_names}, not the expected nine shims"
+            for link in "${npmroot}/node_modules/.bin"/*; do
+              case "$(/bin/realpath "${link}")" in
+                "${npmroot}/node_modules/"*) ;;
+                *) refuse "node_modules/.bin/${link##*/} resolves outside ${npmroot}/node_modules" ;;
+              esac
+            done
+            [ "$(/usr/bin/readlink -f "${npm_bin}")" = "$(/usr/bin/readlink -f "${npmroot}/bin/npm-cli.js")" ] || refuse "the npm entry point does not resolve to the proven npm-cli.js"
+            /bin/rm -rf "${prove_dir}"
           }
-          echo "$decision"
-          echo "::group::@opum-ai/quest@${alias}"
-          npm stage publish "candidate/tarballs/opum-ai-quest-${alias}.tgz" --provenance --access public --ignore-scripts --tag release-candidate --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
+          test ! -e .npmrc || refuse "a .npmrc exists in the working directory"
+          test ! -e "${HOME}/.npmrc" || refuse "a .npmrc exists in HOME"
+          test ! -e "${npm_prefix}/etc/npmrc" || refuse "a global npmrc exists beside the pinned npm"
+          # node and npm must share a prefix: npm then reads only the npmrc the
+          # line above refuses, and a swapped node cannot pin a second prefix.
+          [ "${node_prefix}" = "${npm_prefix}" ] || refuse "node and npm do not share a prefix"
+          userconfig="${NPM_CONFIG_USERCONFIG:-}"
+          [ "${userconfig}" = "${RUNNER_TEMP}/.npmrc" ] || refuse "the npm userconfig is ${userconfig}, not setup-node's file"
+          expected_userconfig='//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
+          registry=https://registry.npmjs.org/
+          always-auth=false'
+          [ "$(/bin/cat "${userconfig}")" = "${expected_userconfig}" ] || refuse "the npm userconfig contents are not setup-node's"
+          npmc() {
+            local args=("PATH=${node_bin%/*}:/usr/bin:/bin" "HOME=${HOME}" "NPM_CONFIG_USERCONFIG=${userconfig}" "NODE_AUTH_TOKEN=${NODE_AUTH_TOKEN:-}")
+            local n
+            for n in GITHUB_ACTIONS GITHUB_WORKFLOW_REF GITHUB_REPOSITORY GITHUB_SERVER_URL GITHUB_EVENT_NAME GITHUB_REPOSITORY_ID GITHUB_REPOSITORY_OWNER_ID GITHUB_REF GITHUB_SHA GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUNNER_ENVIRONMENT; do
+              if [ -n "${!n+x}" ]; then args+=("${n}=${!n}"); fi
+            done
+            # N1: the OIDC request token reaches only `stage publish`, where npm signs
+            # provenance. No other npm call needs it, so no other call carries it.
+            if [ "${1:-}" = "stage" ] && [ "${2:-}" = "publish" ]; then
+              for n in ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
+                if [ -n "${!n+x}" ]; then args+=("${n}=${!n}"); fi
+              done
+            fi
+            env -i "${args[@]}" "${npm_bin}" "$@"
+          }
+          # end runtime guard
+          prove_npm_tree
+          [ "$(npmc prefix)" = "$(pwd -P)" ] || refuse "npm's prefix is not the working directory, so an ancestor package.json, node_modules or .npmrc would be read"
+          case "${NODE_AUTH_TOKEN:-}" in
+            ""|undefined|"XXXXX-XXXXX-XXXXX-XXXXX")
+              refuse "NPM_STAGE_TOKEN is not set on the npm-release environment. It is the stage-only granular token the operator creates (DEC-331 item 2); this workflow creates no credential and reads no other token"
+              ;;
+          esac
+          case "${STAGE_MODE:-}" in
+            skip)
+              echo "::notice::@opum-ai/quest is already live and serves the qualified tarball; nothing to stage"
+              exit 0
+              ;;
+            stage) ;;
+            *) refuse "the plan's stage mode is ${STAGE_MODE:-empty}, not stage or skip" ;;
+          esac
+          alias_path="candidate/tarballs/${ALIAS_TARBALL}"
+          [ -f "${alias_path}" ] || refuse "the unpacked bundle carries no ${alias_path}"
+          alias_sha="sha512-$(/usr/bin/openssl dgst -sha512 -binary "${alias_path}" | /usr/bin/openssl base64 -A)"
+          [ "${alias_sha}" = "${ALIAS_SHA512}" ] || refuse "the alias tarball changed between the plan and the stage: ${alias_sha}, not ${ALIAS_SHA512}"
+          echo "::group::@opum-ai/quest"
+          npmc stage publish "${alias_path}" --provenance --access public --ignore-scripts --tag release-candidate --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
           echo "::endgroup::"
           echo "::notice::The alias is staged, not live. The operator approves it on npmjs.com (Staged Packages) with a second 2FA."
