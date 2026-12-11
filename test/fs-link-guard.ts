@@ -24,8 +24,18 @@
  * opum-core on its own preload, 2026-12-10). test/host-binary-guard.ts uses
  * require() for the same reason.
  *
- * Known limit: a recursive copy (fs.cpSync / fs.cp) reproduces a symlink
- * without calling these functions, so this guard cannot see it.
+ * Recursive copy is neither an unqualified hole nor a guarantee: whether
+ * fs.cpSync / fs.cp / fs.promises.cp with recursive: true can reproduce a link
+ * this module never sees is a property of the RUNTIME's copy routine. Measured
+ * 2026-12-11 on the pinned bun 1.4.2, all three forms are refused with this
+ * guard's own message when the copied tree carries a link out of root, and the
+ * link is not created -- including the decisive shape where cp was
+ * NAMED-imported before this module, because bun's copy routes through the
+ * patched exports object. On bun 1.3.14 the same tree copied through unrefused
+ * and the link WAS created, which is the hole this docblock used to state
+ * unconditionally. So re-measure on any runtime bump rather than assuming
+ * either answer; test/otsk646-recursive-copy-guard.test.ts pins the
+ * pinned-runtime refusal.
  */
 import {
   allowedRoots,
