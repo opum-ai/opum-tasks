@@ -1,6 +1,6 @@
 {
   "name": "@opum-ai/quest",
-  "version": "0.15.1",
+  "version": "1.0.0",
   "publishConfig": {
     "access": "public"
   },
@@ -23,6 +23,6 @@
     "node": ">=18"
   },
   "dependencies": {
-    "@opum-ai/tasks": "0.15.1"
+    "@opum-ai/tasks": "1.0.0"
   }
 }

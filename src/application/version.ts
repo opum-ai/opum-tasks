@@ -16,4 +16,4 @@ declare const __OPUM_TASKS_BUILD_VERSION__: string;
 export const QUEST_VERSION: string =
   typeof __OPUM_TASKS_BUILD_VERSION__ === "string"
     ? __OPUM_TASKS_BUILD_VERSION__
-    : "0.15.1";
+    : "1.0.0";
