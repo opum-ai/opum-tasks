@@ -252,19 +252,26 @@ test("OTSK-594: release-verify gates the platforms, gates the module, then stage
   };
   const platformGate = at("- name: Gate -- all six platform packages");
   const moduleGate = at("- name: Gate -- the module resolves");
+  const prepareJob = at("\n  prepare:");
   const aliasJob = at("\n  stage-alias:");
   expect(platformGate).toBeLessThan(moduleGate);
-  expect(moduleGate).toBeLessThan(aliasJob);
+  expect(moduleGate).toBeLessThan(prepareJob);
+  expect(prepareJob).toBeLessThan(aliasJob);
 
-  // The alias stage is a sibling job gated on the verify job, so a failed
+  // The alias stage is a sibling job gated on the verify job -- through the
+  // secret-free prepare and preflight jobs (OTSK-630 PR 2) -- so a failed
   // module read leaves the alias unstaged (DEC-331 (a1)(2)).
   expect(workflow).toContain("needs: verify");
 
-  // The alias publishes byte for byte from the qualified bundle, refuses when
-  // its staged version differs from the launcher's, and carries the flags.
+  // The alias publishes byte for byte from the qualified bundle. prepare
+  // refuses when its staged version differs from the launcher's and derives
+  // the tarball name; the credential job stages exactly that tarball, by the
+  // plan's name, with the flags.
+  const prepareBlock = workflow.slice(prepareJob, aliasJob);
+  expect(prepareBlock).toContain('[ "$alias" = "$launcher" ]');
+  expect(prepareBlock).toContain("they stage together");
+  expect(prepareBlock).toContain('tarball="opum-ai-quest-${alias}.tgz"');
   const aliasBlock = workflow.slice(aliasJob);
   expect(aliasBlock).toContain("--tag release-candidate");
-  expect(aliasBlock).toContain("candidate/tarballs/opum-ai-quest-${alias}.tgz");
-  expect(aliasBlock).toContain('[ "$alias" != "$launcher" ]');
-  expect(aliasBlock).toContain("they stage together");
+  expect(aliasBlock).toContain('npmc stage publish "${alias_path}"');
 });

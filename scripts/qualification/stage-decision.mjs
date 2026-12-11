@@ -30,6 +30,13 @@
 // "not live", and that opens the stage path on an unknown state. They refuse
 // here, naming the error, instead.
 //
+// `--without-staged-list` runs only the token-free half: the 0.0.0 stub check
+// and the liveness read, with an EMPTY staged list. release-verify.yml's
+// secret-free prepare job uses it, because `npm stage list` needs the stage
+// token that only the credential job holds; that job repeats the staged-list
+// refusal inline against the very bytes it downloads (OTSK-630 PR 2, the same
+// split stage-plan.mjs makes).
+//
 // Exit codes: 0 stage it, 3 already live so skip it, 1 refuse, 2 usage.
 
 import { execFile as execFileCallback } from "node:child_process";
@@ -153,13 +160,23 @@ export async function decideStage({
   return 0;
 }
 
+/** The token-free staged-list half: nothing is claimed to be staged. */
+export const noStagedList = async () => ({ supported: true, entries: [] });
+
 async function main(argv) {
   const spec = argv.find((arg) => !arg.startsWith("--"));
   if (!spec) {
-    console.error("usage: stage-decision.mjs <name>@<version>");
+    console.error(
+      "usage: stage-decision.mjs <name>@<version> [--without-staged-list]",
+    );
     return 2;
   }
-  return decideStage({ spec });
+  return decideStage({
+    spec,
+    ...(argv.includes("--without-staged-list")
+      ? { listStages: noStagedList }
+      : {}),
+  });
 }
 
 if (

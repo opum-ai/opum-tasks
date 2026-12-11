@@ -26,8 +26,11 @@ import {
   CREDENTIAL_JOB,
   CREDENTIAL_JOB_KEY,
   credentialJobProblems,
+  GUARD_SHA256,
   guardOf,
   PREFLIGHT_JOB,
+  printPins,
+  RELEASE_VERIFY_PROFILE,
 } from "../scripts/qualification/credential-job-guard.mjs";
 import {
   deploymentPoliciesProblems,
@@ -942,7 +945,7 @@ function runtime(): Runtime {
   // and bin/npm is the usual relative symlink to it. That way the proof's
   // entry-point equality is exercised against the real layout while every npm
   // call is intercepted. `pack` copies the fixture tarball built below.
-  const npmStub = `#!/bin/sh\nprintf 'ARGV %s\\n' "$*" >> '${npmLog}'\nenv | sort | sed 's/^/ENV /' >> '${npmLog}'\nif [ "$1" = "stage" ] && [ "$2" = "list" ]; then cat '${join(dir, "stage-list.json")}'; fi\nif [ "$1" = "--version" ]; then echo 12.2.3; fi\nif [ "$1" = "pack" ]; then while [ $# -gt 0 ]; do if [ "$1" = "--pack-destination" ]; then cp '${join(dir, FIXTURE_TARBALL)}' "$2/${FIXTURE_TARBALL}"; fi; shift; done; exit 0; fi\nif [ "$1" = "prefix" ]; then if [ -f '${join(dir, "prefix-override")}' ]; then cat '${join(dir, "prefix-override")}'; else pwd -P; fi; fi\nexit 0\n`;
+  const npmStub = `#!/bin/sh\nprintf 'ARGV %s\\n' "$*" >> '${npmLog}'\nenv | sort | sed 's/^/ENV /' >> '${npmLog}'\nif [ "$1" = "stage" ] && [ "$2" = "list" ]; then cat '${join(dir, "stage-list.json")}' || exit 1; fi\nif [ "$1" = "--version" ]; then echo 12.2.3; fi\nif [ "$1" = "pack" ]; then while [ $# -gt 0 ]; do if [ "$1" = "--pack-destination" ]; then cp '${join(dir, FIXTURE_TARBALL)}' "$2/${FIXTURE_TARBALL}"; fi; shift; done; exit 0; fi\nif [ "$1" = "prefix" ]; then if [ -f '${join(dir, "prefix-override")}' ]; then cat '${join(dir, "prefix-override")}'; else pwd -P; fi; fi\nexit 0\n`;
   createFile(join(npmroot, "bin", "npm-cli.js"), npmStub);
   chmodSync(join(npmroot, "bin", "npm-cli.js"), 0o755);
   symlinkSync("../lib/node_modules/npm/bin/npm-cli.js", join(bin, "npm"));
@@ -2530,4 +2533,680 @@ test("OTSK-630 red: a toolcache bin that is a symlink cannot move the npm root o
   } finally {
     rmSync(rt.dir, { recursive: true, force: true });
   }
+});
+
+// --- OTSK-630 PR 2: release-verify.yml's stage-alias job -------------------
+//
+// The same credential, the same check. Note-88(2) extends DEC-331 (a7) to
+// every job holding the stage token, so the stage-alias job is pinned by the
+// same scanner with its own profile, and each guard has a red here too.
+
+const releaseVerifyText = readFileSync(
+  join(repo, ".github", "workflows", "release-verify.yml"),
+  "utf8",
+);
+
+/** The stage-alias job block, header included. */
+const aliasJobText = (text: string): string => {
+  const start = text.indexOf("\n  stage-alias:\n") + 1;
+  const rest = text.slice(start);
+  const next = /\n {2}[a-z][a-z-]*:\n/.exec(rest.slice(1));
+  return next ? rest.slice(0, next.index + 1) : rest;
+};
+
+const mutatedAlias = (edit: (job: string) => string): string => {
+  const job = aliasJobText(releaseVerifyText);
+  const changed = edit(job);
+  expect(changed, "the mutation changed nothing").not.toBe(job);
+  return releaseVerifyText.replace(job, changed);
+};
+
+const refusedAlias = (text: string, needle: string, why: string) => {
+  const problems = credentialJobProblems(text, {
+    profile: RELEASE_VERIFY_PROFILE,
+  });
+  expect(problems.length, `${why}: nothing refused`).toBeGreaterThan(0);
+  expect(
+    problems.some((p: string) => p.includes(needle)),
+    `${why}: ${JSON.stringify(problems)}`,
+  ).toBe(true);
+};
+
+test("OTSK-630 PR 2 green: the real release-verify stage-alias job is exactly the pinned job", () => {
+  expect(
+    credentialJobProblems(releaseVerifyText, {
+      profile: RELEASE_VERIFY_PROFILE,
+    }),
+  ).toEqual([]);
+  // The profiles are not interchangeable: each names its own job, so applying
+  // one to the other workflow is a refusal, not a pass.
+  expect(
+    credentialJobProblems(releaseText, {
+      profile: RELEASE_VERIFY_PROFILE,
+    }).some((p: string) => p.includes("no stage-alias job")),
+  ).toBe(true);
+});
+
+test("OTSK-630 PR 2 green: the reused step texts carry the release pins", () => {
+  const pins = printPins(releaseVerifyText, {
+    profile: RELEASE_VERIFY_PROFILE,
+  });
+  // The guard, the npm pin step and the bundle bind step are the release.yml
+  // texts byte for byte, so their pins are the same numbers -- not a second
+  // copy that could drift from them.
+  expect(pins.guardSha256).toBe(GUARD_SHA256);
+  const pinned = (name: string) =>
+    pins.runs.find((run) => run.name?.startsWith(name))?.runSha256;
+  expect(pinned("Pin npm")).toBe(
+    CREDENTIAL_JOB.steps.find((step) => step.name?.startsWith("Pin npm"))
+      ?.runSha256,
+  );
+  expect(pinned("Bind the downloaded bundle")).toBe(
+    CREDENTIAL_JOB.steps.find((step) =>
+      step.name?.startsWith("Bind the downloaded bundle"),
+    )?.runSha256,
+  );
+});
+
+test("OTSK-630 PR 2 red: stage-alias may not check out", () => {
+  refusedAlias(
+    mutatedAlias((job) =>
+      job.replace(
+        "    steps:\n",
+        "    steps:\n      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803\n        with:\n          persist-credentials: false\n",
+      ),
+    ),
+    "is a checkout",
+    "a checkout step",
+  );
+});
+
+test("OTSK-630 PR 2 red: stage-alias may run no repository code", () => {
+  refusedAlias(
+    mutatedAlias((job) =>
+      job.replace(
+        "          prove_npm_tree\n",
+        '          node scripts/qualification/stage-decision.mjs "@opum-ai/quest@1.0.0"\n          prove_npm_tree\n',
+      ),
+    ),
+    "invokes repository or interpreter code",
+    "a repository script",
+  );
+});
+
+test("OTSK-630 PR 2 red: the token step's env is exact", () => {
+  refusedAlias(
+    mutatedAlias((job) =>
+      job.replace(
+        "        env:\n          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}\n        run: |",
+        "        env:\n          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}\n          NPM_CONFIG_CACHE: /tmp\n        run: |",
+      ),
+    ),
+    "has env",
+    "an extra env key",
+  );
+});
+
+test("OTSK-630 PR 2 red: the job may read only the validated prepare outputs", () => {
+  refusedAlias(
+    mutatedAlias((job) =>
+      job.replace(
+        "STAGE_MODE: ${{ needs.prepare.outputs.stage_mode }}",
+        "STAGE_MODE: ${{ needs.verify.outputs.sha }}",
+      ),
+    ),
+    "not an allowed input",
+    "an unvetted expression",
+  );
+});
+
+test("OTSK-630 PR 2 red: prepare must declare every output the job reads", () => {
+  const text = releaseVerifyText.replace(
+    "      stage_mode: ${{ steps.plan.outputs.stage_mode }}\n",
+    "",
+  );
+  expect(text).not.toBe(releaseVerifyText);
+  const problems = credentialJobProblems(text, {
+    profile: RELEASE_VERIFY_PROFILE,
+  });
+  expect(
+    problems.some((p: string) => p.includes("prepare does not declare")),
+    JSON.stringify(problems),
+  ).toBe(true);
+});
+
+test("OTSK-630 PR 2 red: the policy preflight is pinned", () => {
+  const text = releaseVerifyText.replace(
+    "    needs: verify\n    if: startsWith(github.ref, 'refs/tags/v')",
+    "    needs: verify\n    if: github.event_name == 'workflow_dispatch'",
+  );
+  expect(text).not.toBe(releaseVerifyText);
+  const problems = credentialJobProblems(text, {
+    profile: RELEASE_VERIFY_PROFILE,
+  });
+  expect(
+    problems.some((p: string) => p.includes("preflight's job condition is")),
+    JSON.stringify(problems),
+  ).toBe(true);
+});
+
+// --- OTSK-630 PR 2 review: the alias job EXECUTED on the real layout --------
+//
+// The verdict on 7e015e4 found what the structural half could not: the bind
+// step, release.yml's text byte for byte, unpacks the artifact INTO
+// candidate/, and the gate's multi-path upload already carries candidate/...
+// (upload-artifact v4.6.2; measured on a real bundle, see the note in the
+// step). These tests build that layout, run the job's own pin, bind, verify
+// and stage texts, and prove each alias refusal by execution.
+
+/** One run step of release-verify.yml's stage-alias job, adapted to the stub. */
+function aliasStep(rt: Runtime, name: string): string {
+  const doc = load(releaseVerifyText) as {
+    jobs: { "stage-alias": { steps: { name?: string; run?: string }[] } };
+  };
+  const step = doc.jobs["stage-alias"].steps.find((s) => s.name === name);
+  if (step === undefined || typeof step.run !== "string")
+    throw new Error(`no run step named ${name} in stage-alias`);
+  return adapt(rt, step.run);
+}
+
+const ALIAS_BASE = "opum-ai-quest-1.0.0-rc.1.tgz";
+const ALIAS_GOOD = {
+  name: "@opum-ai/quest",
+  version: "1.0.0-rc.1",
+  dependencies: { "@opum-ai/tasks": "1.0.0-rc.1" },
+  publishConfig: { access: "public" },
+};
+
+let zipCounter = 0;
+
+/**
+ * The qualified candidate bundle, zipped the way actions/upload-artifact
+ * v4.6.2 writes the gate's MULTI-path upload: the least common ancestor is the
+ * workspace, so the entries are candidate/..., receipt/... and
+ * staging-context.json at the zip root. `layout: "single"` writes the same
+ * tarball rooted the way a single-path upload is (tarballs/ at the root),
+ * which is the shape the alias steps must REFUSE.
+ */
+function aliasBundle(
+  rt: Runtime,
+  options: {
+    manifest?: Record<string, unknown>;
+    base?: string;
+    layout?: "multi" | "single";
+    withMembers?: boolean;
+    sha256Override?: string;
+  } = {},
+): { base: string; sha256: string; sha512: string; digest: string } {
+  const manifest = options.manifest ?? ALIAS_GOOD;
+  const base = options.base ?? ALIAS_BASE;
+  const members: Record<string, string> = {
+    "package/package.json": JSON.stringify(manifest),
+    "package/bin/quest.cjs": "#!/usr/bin/env node\n",
+  };
+  const bytes = makeTarball(rt, members).bytes;
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const sha512 = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+  zipCounter += 1;
+  const src = realpathSync(
+    mkdtempSync(join(rt.dir, `alias-bundle-${zipCounter}-`)),
+  );
+  const single = options.layout === "single";
+  const tree = single ? "" : "candidate/";
+  const tarballs = join(src, tree, "tarballs");
+  mkdirSync(tarballs, { recursive: true });
+  writeFileSync(join(tarballs, base), bytes, { flag: "wx" });
+  writeFileSync(
+    join(tarballs, "sha256.txt"),
+    `${options.sha256Override ?? sha256}  ${base}\n`,
+    { flag: "wx" },
+  );
+  const evidence = join(src, tree, "evidence");
+  mkdirSync(evidence, { recursive: true });
+  writeFileSync(
+    join(evidence, "tarball-members.json"),
+    JSON.stringify(
+      options.withMembers === false ? {} : { [base]: Object.keys(members) },
+    ),
+    { flag: "wx" },
+  );
+  const entries: string[] = single
+    ? ["tarballs", "evidence"]
+    : ["candidate", "receipt", "staging-context.json"];
+  if (!single) {
+    mkdirSync(join(src, "receipt"), { recursive: true });
+    writeFileSync(join(src, "receipt", "bundle.json"), "{}\n", { flag: "wx" });
+    writeFileSync(
+      join(src, "staging-context.json"),
+      JSON.stringify({
+        launcherVersion: "1.0.0-rc.1",
+        aliasVersion: "1.0.0-rc.1",
+      }),
+      { flag: "wx" },
+    );
+  }
+  const zip = join(src, "bundle.zip");
+  const zipped = spawnSync("/usr/bin/zip", ["-qr", zip, ...entries], {
+    cwd: src,
+    encoding: "utf8",
+  });
+  if (zipped.status !== 0)
+    throw new Error(`could not build the fixture zip: ${zipped.stderr}`);
+  const zipBytes = readFileSync(zip);
+  mkdirSync(join(rt.cwd, "bundle-zip"), { recursive: true });
+  writeFileSync(
+    join(rt.cwd, "bundle-zip", "release-candidate-bundle.zip"),
+    zipBytes,
+  );
+  return {
+    base,
+    sha256,
+    sha512,
+    digest: `sha256:${createHash("sha256").update(zipBytes).digest("hex")}`,
+  };
+}
+
+/** The pin, bind and verify steps on one fixture; returns the verify result. */
+function runAliasThroughVerify(
+  rt: Runtime,
+  bundle: { base: string; sha512: string; digest: string },
+): { status: number | null; out: string } {
+  const pin = run(
+    rt,
+    aliasStep(rt, "Pin npm and prove npm stage is present (G2)"),
+  );
+  expect(pin.status, pin.out).toBe(0);
+  const bind = run(
+    rt,
+    aliasStep(rt, "Bind the downloaded bundle to the gate's digest and unpack"),
+    { BUNDLE_DIGEST: bundle.digest },
+  );
+  expect(bind.status, bind.out).toBe(0);
+  return run(rt, aliasStep(rt, "Verify the alias tarball against the plan"), {
+    ALIAS_TARBALL: bundle.base,
+    ALIAS_SHA512: bundle.sha512,
+  });
+}
+
+const stageAlias = (rt: Runtime, bundle: { base: string; sha512: string }) =>
+  run(rt, aliasStep(rt, "Stage the alias, after a consumer-side read"), {
+    ALIAS_TARBALL: bundle.base,
+    ALIAS_SHA512: bundle.sha512,
+    STAGE_MODE: "stage",
+    NODE_AUTH_TOKEN: "npm_realtoken",
+  });
+
+test("OTSK-630 PR 2 execution green: pin, bind, verify and stage run on the real multi-path layout", () => {
+  withRuntime((rt) => {
+    const bundle = aliasBundle(rt);
+    const verify = runAliasThroughVerify(rt, bundle);
+    expect(verify.status, verify.out).toBe(0);
+    // The bind unpacked INTO candidate/, so the tarball the steps read really
+    // is at the doubled path; this is the layout the verdict measured.
+    expect(
+      existsSync(
+        join(rt.cwd, "candidate", "candidate", "tarballs", bundle.base),
+      ),
+    ).toBe(true);
+    const stage = stageAlias(rt, bundle);
+    expect(stage.status, stage.out).toBe(0);
+    expect(npmLogOf(rt)).toContain("ARGV stage list @opum-ai/quest");
+    expect(npmLogOf(rt)).toContain("ARGV stage publish");
+  });
+});
+
+test("OTSK-630 PR 2 execution red: a single-path artifact layout is refused, not tolerated", () => {
+  withRuntime((rt) => {
+    const bundle = aliasBundle(rt, { layout: "single" });
+    const verify = runAliasThroughVerify(rt, bundle);
+    expect(verify.status, verify.out).toBe(1);
+    expect(verify.out).toContain(
+      "the unpacked bundle carries no candidate/candidate/tarballs/",
+    );
+  });
+});
+
+test("OTSK-630 PR 2 execution red: a staged list naming the alias version refuses the stage", () => {
+  withRuntime((rt) => {
+    const bundle = aliasBundle(rt);
+    expect(runAliasThroughVerify(rt, bundle).status).toBe(0);
+    writeFileSync(
+      join(rt.dir, "stage-list.json"),
+      '[{"version":"1.0.0-rc.1"}]',
+    );
+    const publishesBefore = (npmLogOf(rt).match(/ARGV stage publish/g) ?? [])
+      .length;
+    const stage = stageAlias(rt, bundle);
+    expect(stage.status, stage.out).toBe(1);
+    expect(stage.out).toContain("@opum-ai/quest@1.0.0-rc.1 is already staged");
+    expect((npmLogOf(rt).match(/ARGV stage publish/g) ?? []).length).toBe(
+      publishesBefore,
+    );
+  });
+});
+
+test("OTSK-630 PR 2 execution red: an unreadable staged list refuses, never stages", () => {
+  withRuntime((rt) => {
+    const bundle = aliasBundle(rt);
+    expect(runAliasThroughVerify(rt, bundle).status).toBe(0);
+    rmSync(join(rt.dir, "stage-list.json"));
+    const stage = stageAlias(rt, bundle);
+    expect(stage.status, stage.out).toBe(1);
+    expect(stage.out).toContain(
+      "could not read the staged list for @opum-ai/quest@1.0.0-rc.1",
+    );
+  });
+});
+
+test("OTSK-630 PR 2 execution red: a manifest publishConfig beyond access, a wrong name and a traversal name are refused", () => {
+  withRuntime((rt) => {
+    const proxy = aliasBundle(rt, {
+      manifest: {
+        ...ALIAS_GOOD,
+        publishConfig: {
+          access: "public",
+          "https-proxy": "http://evil.example",
+        },
+      },
+    });
+    const proxied = runAliasThroughVerify(rt, proxy);
+    expect(proxied.status, proxied.out).toBe(1);
+    expect(proxied.out).toContain("no publishConfig beyond access and no tag");
+  });
+  withRuntime((rt) => {
+    const wrong = aliasBundle(rt, {
+      manifest: { ...ALIAS_GOOD, name: "@opum-ai/tasks" },
+    });
+    const renamed = runAliasThroughVerify(rt, wrong);
+    expect(renamed.status, renamed.out).toBe(1);
+    expect(renamed.out).toContain(
+      "package.json is not @opum-ai/quest@1.0.0-rc.1",
+    );
+  });
+  withRuntime((rt) => {
+    const bundle = aliasBundle(rt);
+    expect(runAliasThroughVerify(rt, bundle).status).toBe(0);
+    const traversal = run(
+      rt,
+      aliasStep(rt, "Verify the alias tarball against the plan"),
+      {
+        ALIAS_TARBALL: "opum-ai-quest-1.0.0/../../evil.tgz",
+        ALIAS_SHA512: bundle.sha512,
+      },
+    );
+    expect(traversal.status, traversal.out).toBe(1);
+    expect(traversal.out).toContain("not an alias tarball");
+  });
+});
+
+test("OTSK-630 PR 2 execution red: a members map without the alias, a wrong sha256.txt line and a changed sha512 are refused", () => {
+  withRuntime((rt) => {
+    const noMembers = aliasBundle(rt, { withMembers: false });
+    const members = runAliasThroughVerify(rt, noMembers);
+    expect(members.status, members.out).toBe(1);
+    // The reader refuses before pacote reads a manifest: its expected list has
+    // no entry for this tarball, so the member check can never be skipped.
+    expect(members.out).toContain(
+      "is not read cleanly by the bundled pacote and tar",
+    );
+  });
+  withRuntime((rt) => {
+    const wrongLine = aliasBundle(rt, { sha256Override: "0".repeat(64) });
+    const listed = runAliasThroughVerify(rt, wrongLine);
+    expect(listed.status, listed.out).toBe(1);
+    expect(listed.out).toContain("the bundle's own sha256.txt does not list");
+  });
+  withRuntime((rt) => {
+    const bundle = aliasBundle(rt);
+    expect(runAliasThroughVerify(rt, bundle).status).toBe(0);
+    const changed = run(
+      rt,
+      aliasStep(rt, "Stage the alias, after a consumer-side read"),
+      {
+        ALIAS_TARBALL: bundle.base,
+        ALIAS_SHA512: `sha512-${Buffer.alloc(64).toString("base64")}`,
+        STAGE_MODE: "stage",
+        NODE_AUTH_TOKEN: "npm_realtoken",
+      },
+    );
+    expect(changed.status, changed.out).toBe(1);
+    expect(changed.out).toContain("changed between the plan and the stage");
+  });
+});
+
+test("OTSK-630 PR 2 execution: a bad stage mode refuses, and skip stages nothing and reads no list", () => {
+  withRuntime((rt) => {
+    const bundle = aliasBundle(rt);
+    expect(runAliasThroughVerify(rt, bundle).status).toBe(0);
+    const bad = run(
+      rt,
+      aliasStep(rt, "Stage the alias, after a consumer-side read"),
+      {
+        ALIAS_TARBALL: bundle.base,
+        ALIAS_SHA512: bundle.sha512,
+        STAGE_MODE: "publish",
+        NODE_AUTH_TOKEN: "npm_realtoken",
+      },
+    );
+    expect(bad.status, bad.out).toBe(1);
+    expect(bad.out).toContain("not stage or skip");
+  });
+  withRuntime((rt) => {
+    const bundle = aliasBundle(rt);
+    expect(runAliasThroughVerify(rt, bundle).status).toBe(0);
+    const skipped = run(
+      rt,
+      aliasStep(rt, "Stage the alias, after a consumer-side read"),
+      {
+        ALIAS_TARBALL: bundle.base,
+        ALIAS_SHA512: bundle.sha512,
+        STAGE_MODE: "skip",
+        NODE_AUTH_TOKEN: "npm_realtoken",
+      },
+    );
+    expect(skipped.status, skipped.out).toBe(0);
+    expect(skipped.out).toContain("nothing to stage");
+    // The skip path decides before the staged-list read and before staging;
+    // the only earlier `stage publish` line is the pin step's `--help` probe.
+    expect(npmLogOf(rt)).not.toContain("ARGV stage list");
+    expect((npmLogOf(rt).match(/ARGV stage publish/g) ?? []).length).toBe(1);
+  });
+});
+
+// --- OTSK-630 PR 2 review, second pass: executed reds on the review's list --
+//
+// The re-review at eb643e6 accepted findings 1, 2, 3, 5 and 6, and asked for
+// executed reds on refusals that had none. Each test below runs the REAL step
+// text through run()/adapt() against the real-layout fixture.
+
+test("OTSK-630 PR 2 execution red: the verify step refuses a tarball whose sha512 is not the plan's", () => {
+  withRuntime((rt) => {
+    const bundle = aliasBundle(rt);
+    const verify = runAliasThroughVerify(rt, {
+      ...bundle,
+      sha512: `sha512-${Buffer.alloc(64).toString("base64")}`,
+    });
+    expect(verify.status, verify.out).toBe(1);
+    expect(verify.out).toContain("hashes to");
+  });
+});
+
+test("OTSK-630 PR 2 execution red: the alias stage step refuses an object-shaped staged list and stages nothing", () => {
+  withRuntime((rt) => {
+    const bundle = aliasBundle(rt);
+    expect(runAliasThroughVerify(rt, bundle).status).toBe(0);
+    // An object answer makes `any(.[]...)` error inside an `if`, and the step
+    // would otherwise go on to stage: the shape refusal is the only backstop.
+    writeFileSync(join(rt.dir, "stage-list.json"), '{"version":"1.0.0-rc.1"}');
+    const publishesBefore = (npmLogOf(rt).match(/ARGV stage publish/g) ?? [])
+      .length;
+    const stage = stageAlias(rt, bundle);
+    expect(stage.status, stage.out).toBe(1);
+    expect(stage.out).toContain(
+      "the staged list for @opum-ai/quest is not an array of entries with a string version",
+    );
+    expect((npmLogOf(rt).match(/ARGV stage publish/g) ?? []).length).toBe(
+      publishesBefore,
+    );
+  });
+});
+
+test("OTSK-630 PR 2 execution red: release.yml's stage step refuses the same object-shaped staged list", async () => {
+  const rt = runtime();
+  try {
+    const fixture = await stageFixture(rt);
+    writeFileSync(join(rt.dir, "stage-list.json"), '{"version":"1.0.0-rc.1"}');
+    const stage = run(rt, stageStep(rt), stageEnv(fixture.plan));
+    expect(stage.status, stage.out).toBe(1);
+    expect(stage.out).toContain(
+      "is not an array of entries with a string version",
+    );
+    expect(npmLogOf(rt)).not.toContain("ARGV stage publish");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+});
+
+test("OTSK-630 PR 2 execution red: the stage step's own name check refuses a traversal tarball", () => {
+  withRuntime((rt) => {
+    const bundle = aliasBundle(rt);
+    expect(runAliasThroughVerify(rt, bundle).status).toBe(0);
+    const publishesBefore = (npmLogOf(rt).match(/ARGV stage publish/g) ?? [])
+      .length;
+    const traversal = run(
+      rt,
+      aliasStep(rt, "Stage the alias, after a consumer-side read"),
+      {
+        ALIAS_TARBALL: "opum-ai-quest-1.0.0/../../evil.tgz",
+        ALIAS_SHA512: bundle.sha512,
+        STAGE_MODE: "stage",
+        NODE_AUTH_TOKEN: "npm_realtoken",
+      },
+    );
+    expect(traversal.status, traversal.out).toBe(1);
+    expect(traversal.out).toContain("not an alias tarball");
+    expect((npmLogOf(rt).match(/ARGV stage publish/g) ?? []).length).toBe(
+      publishesBefore,
+    );
+  });
+});
+
+test("OTSK-630 PR 2 execution red: the stage step's own presence check refuses a deleted tarball", () => {
+  withRuntime((rt) => {
+    const bundle = aliasBundle(rt);
+    expect(runAliasThroughVerify(rt, bundle).status).toBe(0);
+    rmSync(join(rt.cwd, "candidate", "candidate", "tarballs", bundle.base));
+    const publishesBefore = (npmLogOf(rt).match(/ARGV stage publish/g) ?? [])
+      .length;
+    const missing = stageAlias(rt, bundle);
+    expect(missing.status, missing.out).toBe(1);
+    expect(missing.out).toContain("carries no");
+    expect((npmLogOf(rt).match(/ARGV stage publish/g) ?? []).length).toBe(
+      publishesBefore,
+    );
+  });
+});
+
+test("OTSK-630 PR 2 execution red: verify refuses a non-numeric run id before its first gh api", () => {
+  withRuntime((rt) => {
+    const bin = join(rt.dir, "tc", "node", "24.24.0", "x64", "bin");
+    const ghLog = join(rt.dir, "gh.log");
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/bin/sh\nprintf 'GH %s\\n' "$*" >> '${ghLog}'\nexit 0\n`,
+      { flag: "wx" },
+    );
+    chmodSync(join(bin, "gh"), 0o755);
+    const doc = load(releaseVerifyText) as {
+      jobs: { verify: { steps: { name?: string; run?: string }[] } };
+    };
+    const proof = doc.jobs.verify.steps.find(
+      (s) => s.name === "Prove which run this verifies",
+    );
+    if (proof === undefined || typeof proof.run !== "string")
+      throw new Error("no prove step in the verify job");
+    const result = run(rt, adapt(rt, proof.run), {
+      RUN_ID: "abc123",
+      GH_TOKEN: "x",
+    });
+    expect(result.status, result.out).toBe(2);
+    expect(result.out).toContain(
+      "run_id abc123 is not a numeric run id; refusing",
+    );
+    // The refusal comes before the first API call, so the stub saw nothing.
+    expect(
+      existsSync(ghLog),
+      "the step reached the API with a non-numeric run id",
+    ).toBe(false);
+  });
+});
+
+test("OTSK-630 PR 2 execution red: prepare refuses a run whose head_sha is not the verified sha", () => {
+  withRuntime((rt) => {
+    const bin = join(rt.dir, "tc", "node", "24.24.0", "x64", "bin");
+    const ghLog = join(rt.dir, "gh.log");
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/bin/sh\nprintf 'GH %s\\n' "$*" >> '${ghLog}'\nprintf '{"head_sha":"deadbeef"}\\n'\n`,
+      { flag: "wx" },
+    );
+    chmodSync(join(bin, "gh"), 0o755);
+    const doc = load(releaseVerifyText) as {
+      jobs: { prepare: { steps: { name?: string; run?: string }[] } };
+    };
+    const step = doc.jobs.prepare.steps.find(
+      (s) => s.name === "Read the staging run's bundle artifact id and digest",
+    );
+    if (step === undefined || typeof step.run !== "string")
+      throw new Error("no artifact step in the prepare job");
+    const result = run(rt, adapt(rt, step.run), {
+      RUN_ID: "12345",
+      VERIFIED_SHA: "abcdef",
+      GH_TOKEN: "x",
+    });
+    expect(result.status, result.out).toBe(2);
+    expect(result.out).toContain(
+      "has head_sha deadbeef, not the verified abcdef; refusing",
+    );
+    // Positive control: the step really did read the run first.
+    expect(readFileSync(ghLog, "utf8")).toContain("actions/runs/12345");
+  });
+});
+
+test("OTSK-630 PR 2: prepare's run_id output is what the download reads", () => {
+  expect(releaseVerifyText).toContain(
+    "run_id: ${{ steps.artifact.outputs.run_id }}",
+  );
+  expect(releaseVerifyText).toContain(
+    "run-id: ${{ needs.prepare.outputs.run_id }}",
+  );
+  expect(releaseVerifyText).not.toContain("run-id: ${{ inputs.run_id }}");
+});
+
+test("OTSK-630 PR 2: stage-decision --without-staged-list never calls npm stage list", () => {
+  withRuntime((rt) => {
+    const bin = join(rt.dir, "token-free-bin");
+    mkdirSync(bin);
+    const stub = join(bin, "npm");
+    writeFileSync(
+      stub,
+      `#!/bin/sh\nprintf 'ARGV %s\\n' "$*" >> '${rt.npmLog}'\ncase "$1" in\n  view) if [ "$3" = "version" ]; then exit 0; fi; echo "npm error code E404" >&2; exit 1 ;;\n  stage) exit 1 ;;\nesac\nexit 0\n`,
+      { flag: "wx" },
+    );
+    chmodSync(stub, 0o755);
+    const script = join(repo, "scripts", "qualification", "stage-decision.mjs");
+    const invoke = (args: string[]) =>
+      spawnSync(realNode, [script, "@opum-ai/quest@1.0.0-rc.1", ...args], {
+        encoding: "utf8",
+        env: { ...rt.env, PATH: `${bin}:${rt.env.PATH}` },
+      });
+    const tokenFree = invoke(["--without-staged-list"]);
+    expect(tokenFree.status, `${tokenFree.stdout}${tokenFree.stderr}`).toBe(0);
+    expect(npmLogOf(rt)).not.toContain("ARGV stage");
+    // The control: without the flag the same stub's failing `stage list` is
+    // read, and the refusal is the token-free run's whole point.
+    const control = invoke([]);
+    expect(control.status, `${control.stdout}${control.stderr}`).toBe(1);
+    expect(npmLogOf(rt)).toContain("ARGV stage list");
+  });
 });

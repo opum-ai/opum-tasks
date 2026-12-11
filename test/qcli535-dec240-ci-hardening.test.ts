@@ -104,7 +104,10 @@ test("DEC-240 (2): every actions/checkout step sets persist-credentials: false",
   // 16 since OTSK-630: the credential job checks nothing out, and the three
   // secret-free jobs it replaced it with (preflight, plan, record) each check
   // out the proven sha (14 - 1 + 3).
-  expect(checkouts).toBe(16);
+  // 17 since OTSK-630 PR 2: release-verify's stage-alias checks nothing out
+  // either, and the two secret-free jobs it needs (prepare, preflight) each
+  // check out the proven sha (16 - 1 + 2).
+  expect(checkouts).toBe(17);
 });
 
 test("DEC-240 (4): no step output is interpolated inside a run: body", async () => {

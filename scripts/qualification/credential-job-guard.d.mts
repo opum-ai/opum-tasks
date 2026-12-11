@@ -25,6 +25,30 @@ export interface JobPin {
 
 export const CREDENTIAL_JOB: JobPin & { environment: string };
 export const PREFLIGHT_JOB: JobPin;
+export const STAGE_ALIAS_JOB: JobPin & { environment: string };
+export const VERIFY_PREFLIGHT_JOB: JobPin;
+
+/** What differs between two credential jobs; everything else is shared. */
+export interface CredentialProfile {
+  name: string;
+  credentialJobKey: string;
+  pins: JobPin & { environment?: string };
+  guardSha256: string;
+  preflightJobKey: string;
+  preflightPins: JobPin;
+  outputFeeds: readonly string[];
+  inputs: readonly {
+    name: string;
+    type: string;
+    default?: unknown;
+    required: boolean;
+  }[];
+  expressions: ReadonlySet<string>;
+}
+
+export const RELEASE_PROFILE: CredentialProfile;
+export const RELEASE_VERIFY_PROFILE: CredentialProfile;
+export const PROFILES: Readonly<Record<string, CredentialProfile>>;
 
 export function parseWorkflow(text: string): {
   document: unknown;
@@ -38,13 +62,17 @@ export function preflightProblems(job: unknown, pins?: JobPin): string[];
 export function credentialJobProblems(
   text: string,
   options?: {
+    profile?: CredentialProfile;
     pins?: unknown;
     guardSha256?: string;
     preflightPins?: JobPin;
   },
 ): string[];
 
-export function printPins(text: string): {
+export function printPins(
+  text: string,
+  options?: { profile?: CredentialProfile },
+): {
   guardSha256: string;
   nodeScriptSha256: string[];
   runs: { name: string; runSha256: string }[];

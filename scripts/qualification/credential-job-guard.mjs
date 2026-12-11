@@ -205,6 +205,162 @@ const ALLOWED_EXPRESSIONS = new Set([
   "needs.plan.outputs.stage_plan",
 ]);
 
+/**
+ * A credential-job profile: everything that differs between the two workflows
+ * that hold a registry credential (release.yml's `publish` and
+ * release-verify.yml's `stage-alias`) and nothing that does not. One check,
+ * run once per profile, is what makes a second credential job safe to add: a
+ * copy of the checker would have been a second thing to keep in step.
+ */
+export const RELEASE_PROFILE = Object.freeze({
+  name: "release",
+  credentialJobKey: "publish",
+  pins: CREDENTIAL_JOB,
+  guardSha256: GUARD_SHA256,
+  preflightJobKey: "preflight",
+  preflightPins: PREFLIGHT_JOB,
+  /** Feeder jobs whose declared outputs the credential job reads. */
+  outputFeeds: ["plan"],
+  /** The dispatch inputs, exactly, with the spec each must carry. */
+  inputs: [
+    { name: "publish", type: "boolean", default: false, required: true },
+  ],
+  expressions: ALLOWED_EXPRESSIONS,
+});
+
+/**
+ * release-verify.yml's stage-alias job (OTSK-630 PR 2, note-88(2)). It holds the
+ * same stage credential, so it is held to the same shape with no checkout: the
+ * pin, bind and token steps and the runtime guard are the release.yml texts
+ * byte for byte, and only the two alias steps are its own.
+ */
+export const STAGE_ALIAS_JOB = Object.freeze({
+  keys: [
+    "environment",
+    "if",
+    "name",
+    "needs",
+    "permissions",
+    "runs-on",
+    "steps",
+  ],
+  runsOn: "ubuntu-24.04",
+  environment: "npm-release",
+  needs: ["prepare", "preflight"],
+  if: "startsWith(github.ref, 'refs/tags/v')",
+  permissions: { contents: "read", actions: "read", "id-token": "write" },
+  steps: [
+    {
+      uses: SETUP_NODE,
+      with: {
+        "node-version": "24.24.0",
+        "registry-url": "https://registry.npmjs.org",
+        "package-manager-cache": false,
+      },
+    },
+    {
+      name: "Pin npm and prove npm stage is present (G2)",
+      runSha256:
+        "0fb10510a87f0fa9560cd2cd77cd88cd530e31c590e746145d4796c794f31c4f",
+    },
+    {
+      uses: DOWNLOAD_ARTIFACT,
+      with: {
+        "artifact-ids": "${{ needs.prepare.outputs.bundle_artifact_id }}",
+        "github-token": "${{ secrets.GITHUB_TOKEN }}",
+        repository: "${{ github.repository }}",
+        "run-id": "${{ needs.prepare.outputs.run_id }}",
+        path: "bundle-zip",
+        "skip-decompress": true,
+        "digest-mismatch": "error",
+      },
+    },
+    {
+      name: "Bind the downloaded bundle to the gate's digest and unpack",
+      env: { BUNDLE_DIGEST: "${{ needs.prepare.outputs.bundle_digest }}" },
+      runSha256:
+        "85df8946bf9aa5172c3882ff4c405ae0d8e29839b42f9db5340cbd1b0d5b66c5",
+    },
+    {
+      name: "Require the npm-release stage token",
+      env: { NODE_AUTH_TOKEN: "${{ secrets.NPM_STAGE_TOKEN }}" },
+      runSha256:
+        "bf02b7dc07959b4ab3176af30c88d5edf315670654bcb347dc8c9f226d13c0dd",
+    },
+    {
+      name: "Verify the alias tarball against the plan",
+      env: {
+        ALIAS_TARBALL: "${{ needs.prepare.outputs.alias_tarball }}",
+        ALIAS_SHA512: "${{ needs.prepare.outputs.alias_sha512 }}",
+      },
+      runSha256:
+        "f207fc727996b2ad2c02bfa5e022768885e2b16918756516b80f156738046379",
+    },
+    {
+      name: "Stage the alias, after a consumer-side read",
+      env: {
+        NODE_AUTH_TOKEN: "${{ secrets.NPM_STAGE_TOKEN }}",
+        ALIAS_TARBALL: "${{ needs.prepare.outputs.alias_tarball }}",
+        ALIAS_SHA512: "${{ needs.prepare.outputs.alias_sha512 }}",
+        STAGE_MODE: "${{ needs.prepare.outputs.stage_mode }}",
+      },
+      runSha256:
+        "c1ea34e1f44bf535ea8f6fe698014957162c672065c88b29068d27434b882984",
+    },
+  ],
+});
+
+/** The same policy preflight, fed by verify instead of gate. */
+export const VERIFY_PREFLIGHT_JOB = Object.freeze({
+  keys: ["if", "name", "needs", "permissions", "runs-on", "steps"],
+  runsOn: "ubuntu-24.04",
+  needs: "verify",
+  if: "startsWith(github.ref, 'refs/tags/v')",
+  permissions: { contents: "read" },
+  steps: [
+    {
+      uses: CHECKOUT,
+      with: {
+        ref: "${{ needs.verify.outputs.sha }}",
+        "persist-credentials": false,
+      },
+    },
+    { uses: SETUP_NODE, with: { "node-version": 24 } },
+    {
+      name: "Preflight -- npm-release has exactly the pinned deployment policy (OTSK-615, DEC-331 a7)",
+      env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" },
+      runSha256:
+        "e14041c6d12542eb57e80477c0b9b41238599c36683b4f00a58d8a87f575db39",
+    },
+  ],
+});
+
+export const RELEASE_VERIFY_PROFILE = Object.freeze({
+  name: "release-verify",
+  credentialJobKey: "stage-alias",
+  pins: STAGE_ALIAS_JOB,
+  guardSha256: GUARD_SHA256,
+  preflightJobKey: "preflight",
+  preflightPins: VERIFY_PREFLIGHT_JOB,
+  outputFeeds: ["prepare"],
+  inputs: [
+    { name: "launcher_rc", type: "number", required: true },
+    { name: "run_id", type: "string", required: true },
+  ],
+  expressions: new Set([
+    "secrets.GITHUB_TOKEN",
+    "github.repository",
+    "inputs.run_id",
+    "secrets.NPM_STAGE_TOKEN",
+    "needs.prepare.outputs.bundle_artifact_id",
+    "needs.prepare.outputs.bundle_digest",
+    "needs.prepare.outputs.run_id",
+    "needs.prepare.outputs.alias_tarball",
+    "needs.prepare.outputs.alias_sha512",
+    "needs.prepare.outputs.stage_mode",
+  ]),
+});
+
 const isObject = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -348,22 +504,20 @@ const expressionsOf = (value) =>
   [...String(value).matchAll(/\$\{\{\s*([\s\S]*?)\s*\}\}/g)].map((m) => m[1]);
 
 /** Problems with one workflow's credential job; empty means it is the pinned job. */
-export function credentialJobProblems(
-  text,
-  {
-    pins = CREDENTIAL_JOB,
-    guardSha256 = GUARD_SHA256,
-    preflightPins = PREFLIGHT_JOB,
-  } = {},
-) {
+export function credentialJobProblems(text, options = {}) {
+  const profile = options.profile ?? RELEASE_PROFILE;
+  const pins = options.pins ?? profile.pins;
+  const guardSha256 = options.guardSha256 ?? profile.guardSha256;
+  const preflightPins = options.preflightPins ?? profile.preflightPins;
+  const credentialJobKey = profile.credentialJobKey;
   const { document, problems } = parseWorkflow(text);
   if (document === null) return problems;
   if (!isObject(document?.jobs))
     return [...problems, "the workflow has no jobs"];
   const jobs = document.jobs;
-  const job = jobs[CREDENTIAL_JOB_KEY];
+  const job = jobs[credentialJobKey];
   if (!isObject(job))
-    return [...problems, `the workflow has no ${CREDENTIAL_JOB_KEY} job`];
+    return [...problems, `the workflow has no ${credentialJobKey} job`];
 
   // --- the job's own shape ------------------------------------------------
   if (!same(sortedKeys(job), pins.keys))
@@ -417,7 +571,7 @@ export function credentialJobProblems(
       "the workflow sets workflow-level env; it reaches the credential job's steps without appearing in the pinned job",
     );
   for (const [key, other] of Object.entries(jobs)) {
-    if (key === CREDENTIAL_JOB_KEY) continue;
+    if (key === credentialJobKey) continue;
     const perms = other?.permissions;
     if (perms !== undefined && !isObject(perms))
       problems.push(
@@ -442,12 +596,12 @@ export function credentialJobProblems(
     if (!isObject(jobs[needed]))
       problems.push(`needs names ${needed}, which is not a job`);
   }
-  for (const feeder of ["preflight", "plan"]) {
+  for (const feeder of [profile.preflightJobKey, ...profile.outputFeeds]) {
     const body = JSON.stringify(jobs[feeder] ?? {});
     if (jobs[feeder] === undefined) continue;
     if (/\bcontainer\b/.test(Object.keys(jobs[feeder]).join(" ")))
       problems.push(`${feeder} runs in a container`);
-    if (feeder === "preflight") {
+    if (feeder === profile.preflightJobKey) {
       // The NAME is part of the check: a preflight that validates a different
       // environment leaves the credential job's own environment unverified.
       const read = [...body.matchAll(/environments\/([A-Za-z0-9_.-]+)/g)].map(
@@ -457,10 +611,13 @@ export function credentialJobProblems(
         problems.push(
           `preflight reads the environments ${JSON.stringify(read)}, not exactly ${JSON.stringify(pins.environment)} twice (the credential job deploys to ${pins.environment})`,
         );
-      problems.push(...preflightProblems(jobs.preflight, preflightPins));
+      problems.push(...preflightProblems(jobs[feeder], preflightPins));
     }
-    if (feeder === "plan" && !isObject(jobs.plan?.outputs))
-      problems.push("plan declares no outputs");
+    if (
+      profile.outputFeeds.includes(feeder) &&
+      !isObject(jobs[feeder]?.outputs)
+    )
+      problems.push(`${feeder} declares no outputs`);
   }
 
   // The dispatch input decides dry run vs real stage. A default of true would
@@ -480,21 +637,24 @@ export function credentialJobProblems(
     problems.push(
       `workflow_dispatch carries ${JSON.stringify(sortedKeys(triggers?.workflow_dispatch ?? {}))}, not exactly ["inputs"]`,
     );
+  const expectedInputs = profile.inputs.map((input) => input.name).sort();
   const inputNames = sortedKeys(triggers?.workflow_dispatch?.inputs ?? {});
-  if (!same(inputNames, ["publish"]))
+  if (!same(inputNames, expectedInputs))
     problems.push(
-      `workflow_dispatch carries the inputs ${JSON.stringify(inputNames)}, not exactly ["publish"]`,
+      `workflow_dispatch carries the inputs ${JSON.stringify(inputNames)}, not exactly ${JSON.stringify(expectedInputs)}`,
     );
-  const publishInput = triggers?.workflow_dispatch?.inputs?.publish;
-  if (
-    !isObject(publishInput) ||
-    publishInput.type !== "boolean" ||
-    publishInput.default !== false ||
-    publishInput.required !== true
-  )
-    problems.push(
-      `the workflow_dispatch 'publish' input is ${JSON.stringify(publishInput)}, not a required boolean defaulting to false`,
-    );
+  for (const expected of profile.inputs) {
+    const input = triggers?.workflow_dispatch?.inputs?.[expected.name];
+    if (
+      !isObject(input) ||
+      input.type !== expected.type ||
+      input.default !== expected.default ||
+      input.required !== expected.required
+    )
+      problems.push(
+        `the workflow_dispatch '${expected.name}' input is ${JSON.stringify(input)}, not a required ${expected.type} defaulting to ${expected.default}`,
+      );
+  }
 
   // --- the steps ----------------------------------------------------------
   const steps = Array.isArray(job.steps) ? job.steps : [];
@@ -659,7 +819,7 @@ export function credentialJobProblems(
 
   // --- inputs arrive only through the allowed expressions -----------------
   for (const expr of expressionsOf(jobText.replace(/\\"/g, '"'))) {
-    if (!ALLOWED_EXPRESSIONS.has(expr))
+    if (!profile.expressions.has(expr))
       problems.push(
         `the credential job reads \${{ ${expr} }}, which is not an allowed input`,
       );
@@ -673,13 +833,13 @@ export function credentialJobProblems(
 }
 
 /** The digests the current workflow would need pinned; for a human to review. */
-export function printPins(text) {
+export function printPins(text, { profile = RELEASE_PROFILE } = {}) {
   const { document } = parseWorkflow(text);
-  const job = document.jobs[CREDENTIAL_JOB_KEY];
+  const job = document.jobs[profile.credentialJobKey];
   const runs = job.steps.filter((s) => typeof s.run === "string");
-  const preflightRuns = (document.jobs.preflight?.steps ?? []).filter(
-    (s) => typeof s.run === "string",
-  );
+  const preflightRuns = (
+    document.jobs[profile.preflightJobKey]?.steps ?? []
+  ).filter((s) => typeof s.run === "string");
   return {
     guardSha256: sha256(guardOf(runs[0].run)),
     nodeScriptSha256: runs
@@ -693,17 +853,39 @@ export function printPins(text) {
   };
 }
 
+/** Profiles by CLI name, so a second credential workflow is one flag away. */
+export const PROFILES = Object.freeze({
+  release: RELEASE_PROFILE,
+  "release-verify": RELEASE_VERIFY_PROFILE,
+});
+
+const DEFAULT_FILES = Object.freeze({
+  release: "release.yml",
+  "release-verify": "release-verify.yml",
+});
+
 async function main(argv) {
   const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const rest = [...argv];
+  const profileAt = rest.indexOf("--profile");
+  const profileName =
+    profileAt === -1 ? "release" : rest.splice(profileAt, 2)[1];
+  const profile = PROFILES[profileName];
+  if (profile === undefined) {
+    console.error(
+      `::error::unknown profile ${JSON.stringify(profileName)}; known: ${JSON.stringify(Object.keys(PROFILES))}`,
+    );
+    return 2;
+  }
   const file =
-    argv.find((a) => !a.startsWith("--")) ??
-    join(root, ".github", "workflows", "release.yml");
+    rest.find((a) => !a.startsWith("--")) ??
+    join(root, ".github", "workflows", DEFAULT_FILES[profileName]);
   const text = await readFile(file, "utf8");
-  if (argv.includes("--print-pins")) {
-    console.log(JSON.stringify(printPins(text), null, 2));
+  if (rest.includes("--print-pins")) {
+    console.log(JSON.stringify(printPins(text, { profile }), null, 2));
     return 0;
   }
-  const problems = credentialJobProblems(text);
+  const problems = credentialJobProblems(text, { profile });
   for (const problem of problems) console.error(`::error::${problem}`);
   if (problems.length === 0)
     console.log("the credential job is exactly the pinned job");
