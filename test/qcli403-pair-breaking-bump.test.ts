@@ -14,10 +14,10 @@ import {
  * QCLI-403 (opum-doc
  * docs/adr/gate-release-prep-on-a-breaking-changelog-entry-at-a-patch-bump.md,
  * Consequences). Lore and quest share one version, so a breaking heading in
- * lore-cli's notes for the paired version forces the PAIR past a patch bump,
- * even when quest's own notes carry none. The pair form reads lore's
- * CHANGELOG by ref and fails closed when it cannot. Every GitHub read is
- * injected, so these run offline.
+ * the peer's (Context's) notes for the paired version forces the PAIR past a
+ * patch bump, even when quest's own notes carry none. The pair form reads
+ * the peer's CHANGELOG by ref and fails closed when it cannot. Every GitHub
+ * read is injected, so these run offline.
  */
 
 const SHA = "a".repeat(40);
@@ -39,7 +39,7 @@ const QUEST_CLEAN = [
   "- Something.",
 ].join("\n");
 
-// lore-cli's format: Keep a Changelog brackets.
+// Context's (formerly lore-cli's) format: Keep a Changelog brackets.
 const LORE_BREAKING = [
   "# Changelog",
   "",
@@ -91,7 +91,7 @@ test("a breaking lore section refuses a patch bump of the pair and accepts a min
     expect(patch.problems).toHaveLength(1);
     expect(patch.problems[0]).toStartWith("lore (");
     expect(patch.problems[0]).toContain("1.4.0 -> 1.4.1 is a patch bump");
-    expect(patch.problems[0]).toContain(`${LORE.repository}@main (${SHA})`);
+    expect(patch.problems[0]).toContain(`${LORE.repository}@dev (${SHA})`);
 
     const minor = await checkPairBreakingBump({
       directory,
@@ -193,7 +193,7 @@ test("the reader resolves the ref to a commit first, then reads the file AT that
   });
   expect(failing).toEqual({
     text: null,
-    ref: "main",
+    ref: "dev",
     sha: null,
     error: "gh: Not Found (HTTP 404)",
   });
