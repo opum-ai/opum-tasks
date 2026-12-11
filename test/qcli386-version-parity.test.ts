@@ -18,11 +18,11 @@ import {
 const repo = join(import.meta.dir, "..");
 const answering = (stdout: string) => async () => ({ stdout });
 
-test("the peer is lore-cli's package.json on main", () => {
+test("the peer is opum-context's package.json on dev (OTSK-659)", () => {
   expect(PEER).toEqual({
-    repository: "opum-ai/lore-cli",
-    ref: "main",
-    packageName: "@opum-ai/lore",
+    repository: "opum-ai/opum-context",
+    ref: "dev",
+    packageName: "@opum-ai/context",
   });
 });
 
@@ -31,7 +31,7 @@ test("matching versions pass and say what was compared", async () => {
     version: "0.11.0",
     read: async () => ({
       version: "0.11.0",
-      source: "opum-ai/lore-cli@main:package.json",
+      source: "opum-ai/opum-context@dev:package.json",
     }),
   });
   expect(verdict.ok).toBe(true);
@@ -43,14 +43,14 @@ test("a mismatch refuses and names both versions and the ref read", () => {
     version: "0.11.0",
     peerRead: {
       version: "0.9.3",
-      source: "opum-ai/lore-cli@main:package.json",
+      source: "opum-ai/opum-context@dev:package.json",
     },
   });
   expect(verdict.ok).toBe(false);
   if (verdict.ok) return;
   expect(verdict.problem).toContain("quest is 0.11.0");
   expect(verdict.problem).toContain("lore is 0.9.3");
-  expect(verdict.problem).toContain("opum-ai/lore-cli@main");
+  expect(verdict.problem).toContain("opum-ai/opum-context@dev");
 });
 
 test("a read failure refuses rather than passes", async () => {
@@ -81,20 +81,20 @@ test("malformed JSON, another package, and a missing version all refuse", async 
   }
 });
 
-test("a well-formed lore manifest is read", async () => {
+test("a well-formed Context manifest is read", async () => {
   const read = await readPeerVersion({
     execFile: answering(
-      JSON.stringify({ name: "@opum-ai/lore", version: "0.11.0" }),
+      JSON.stringify({ name: "@opum-ai/context", version: "0.11.0" }),
     ),
   });
   expect(read).toEqual({
     version: "0.11.0",
-    source: "opum-ai/lore-cli@main:package.json",
+    source: "opum-ai/opum-context@dev:package.json",
   });
 });
 
 // QCLI-396: the read pins the host, so a GH_HOST in the environment cannot
-// redirect the peer read away from github.com (mirror of lore-cli's read).
+// redirect the peer read away from github.com (mirror of Context's read).
 
 /** A stub execFile that records the { file, args } the real call would pass. */
 function capturing() {
@@ -102,7 +102,7 @@ function capturing() {
   const execFile = async (file: string, args: readonly string[]) => {
     calls.push({ file, args: [...args] });
     return {
-      stdout: JSON.stringify({ name: "@opum-ai/lore", version: "0.11.0" }),
+      stdout: JSON.stringify({ name: "@opum-ai/context", version: "0.11.0" }),
     };
   };
   return { calls, execFile };
@@ -117,7 +117,7 @@ test("the peer read passes --hostname github.com, exactly peerReadArgs()", async
     "github.com",
     "-H",
     "Accept: application/vnd.github.raw",
-    "repos/opum-ai/lore-cli/contents/package.json?ref=main",
+    "repos/opum-ai/opum-context/contents/package.json?ref=dev",
   ];
   expect(calls).toHaveLength(1);
   expect(calls[0].file).toBe("gh");
