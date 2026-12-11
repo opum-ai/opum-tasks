@@ -266,6 +266,46 @@ test("the receipt records repository/ref/sha/run and a sha512-<base64> per tarba
   }
 });
 
+test("the receipt's workflow is the file path from GITHUB_WORKFLOW_REF; a display name refuses (DEC-317 a13 item 2)", async () => {
+  const { root, bundle } = await bundleFixture();
+  try {
+    const receipt = await generateReceipt({
+      bundle,
+      environment: ENV,
+      write: false,
+    });
+    expect(receipt.workflow).toBe(".github/workflows/release.yml");
+
+    // GITHUB_WORKFLOW is the display name ("Release"), not the contract value.
+    await expect(
+      generateReceipt({
+        bundle,
+        environment: {
+          ...ENV,
+          GITHUB_WORKFLOW_REF: undefined,
+          GITHUB_WORKFLOW: "Release",
+        },
+        write: false,
+      }),
+    ).rejects.toThrow("does not name a workflow file");
+
+    // A ref that is not a workflow file refuses too, rather than being used.
+    await expect(
+      generateReceipt({
+        bundle,
+        environment: {
+          ...ENV,
+          GITHUB_WORKFLOW_REF:
+            "opum-ai/opum-tasks/release.yml@refs/heads/release/1.0.0-rc",
+        },
+        write: false,
+      }),
+    ).rejects.toThrow("does not name a workflow file");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("a tarball whose bytes changed after the receipt was written refuses", async () => {
   const { root, bundle, files } = await bundleFixture();
   try {

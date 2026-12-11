@@ -160,12 +160,22 @@ export async function generateReceipt({
   return receipt;
 }
 
-/** The workflow file, from GITHUB_WORKFLOW_REF (`owner/repo/.github/...@ref`). */
+/**
+ * The workflow FILE PATH, from GITHUB_WORKFLOW_REF
+ * (`owner/repo/.github/workflows/<file>@ref`). DEC-317 (a13) item 2: the
+ * contract value is the path, identical across the three modules — never
+ * GITHUB_WORKFLOW, which is the display name ("Release"). A missing or
+ * non-workflow value refuses rather than being defaulted.
+ */
 export function workflowFile(environment = process.env) {
   const reference = environment.GITHUB_WORKFLOW_REF ?? "";
   const at = reference.indexOf("/.github/");
-  if (at !== -1) return reference.slice(at + 1).split("@")[0];
-  return environment.GITHUB_WORKFLOW ?? "release.yml";
+  const path = at === -1 ? "" : reference.slice(at + 1).split("@")[0];
+  if (!/^\.github\/workflows\/[^/@]+\.ya?ml$/.test(path))
+    throw new Error(
+      `receipt: GITHUB_WORKFLOW_REF ${JSON.stringify(reference)} does not name a workflow file; the contract wants .github/workflows/<file> (not GITHUB_WORKFLOW, the display name)`,
+    );
+  return path;
 }
 
 /**
