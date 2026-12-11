@@ -13,7 +13,8 @@
 // `--pair` also reads the peer's CHANGELOG (opum-ai/opum-context) by ref
 // through the GitHub API and applies the same rule to its notes for the same
 // version (QCLI-403). It fails closed: a peer CHANGELOG that cannot be read,
-// or reads with no version section, refuses rather than passing on nothing.
+// or offers neither a section for the version nor a NON-EMPTY Unreleased
+// section, refuses rather than passing on nothing (OTSK-660).
 // (History: the peer was opum-ai/lore-cli before the 2026-12 rebrand, and that
 // frozen repository ran the mirror of this against quest-cli.)
 //
@@ -98,6 +99,14 @@ function sections(changelog) {
   }));
 }
 
+/** True when a section body carries a line that is neither blank nor a heading. */
+function hasNotes(body) {
+  return body.split("\n").some((line) => {
+    const text = line.trim();
+    return text !== "" && !/^#{2,6}\s/.test(text);
+  });
+}
+
 /**
  * Problems with releasing `version` given `changelog`, plus what was read,
  * so a caller can tell a clean answer from one that read nothing.
@@ -125,6 +134,13 @@ export function breakingBumpProblems(
     if (!notes)
       problems.push(
         `${name} has neither a "## ${version}" section nor a "## Unreleased" section to hold ${version}'s notes`,
+      );
+    // OTSK-660: an Unreleased section that holds no note is not notes. A gate
+    // whose clean answer authorises a release must refuse when it read
+    // nothing, and name what it looked for (OPAG-268).
+    else if (!hasNotes(notes.body))
+      problems.push(
+        `${name} has no "## ${version}" section and its "${source}" section is empty, so nothing was read for ${version}`,
       );
   }
   const breaking = notes ? BREAKING_HEADING.test(notes.body) : false;

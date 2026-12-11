@@ -143,21 +143,18 @@ jobs:
       # It was introduced for the 0.15.0 pair, which was tagged on both sides and
       # never published (DEC-204 (2)).
       #
-      # FOR 1.0.0 THE PIN IS A PULL-REQUEST HEAD, DELIBERATELY. The pair lands
-      # Tasks first, so this checkout declares 1.0.0 while npm has no 1.0.0 to
-      # install; the fallback is the published path here, not a stopgap. The
-      # value is the head of Context's 1.0.0 bump PR (opum-ai/opum-context#77),
-      # whose package.json was read at that exact ref and reads 1.0.0. Note the
+      # FOR 1.0.0 THE PIN IS A COMMIT ON CONTEXT'S DEV, DELIBERATELY. The pair
+      # lands Tasks first, so this checkout declares 1.0.0 while npm has no
+      # 1.0.0 to install; the fallback is the published path here, not a
+      # stopgap. OTSK-655: the value is Context's dev squash for
+      # opum-ai/opum-context#77 (landed 2026-12-11T23:12:10Z), whose
+      # package.json was read at that exact ref and reads 1.0.0. Note the
       # repository: Context moved to opum-ai/opum-context in the rebrand, and
       # the install name stays @opum-ai/lore because that is its alias package.
-      # Two consequences. The assertion step below fails loudly if the ref does
-      # not carry this checkout's version. And the commit must STAY REACHABLE
-      # until lore 1.0.0 is on npm: a squash merge does not put it in Context's
-      # dev history, so deleting that branch makes `git cat-file -e` below fail
-      # and turns this required context red (the QCLI-550 shape). Repin it to
-      # Context's dev squash SHA once Context lands, and to the npm install once
-      # 1.0.0 publishes.
-      LORE_SOURCE_REF: 5da7d35bb0c90000a79dc2c6c6df1fdbb1ebfee1
+      # The assertion step below fails loudly if the ref does not carry this
+      # checkout's version. The commit is in Context's dev history, so it stays
+      # reachable; repin to the npm install once 1.0.0 publishes.
+      LORE_SOURCE_REF: 1fa072e4134ba20a5217b2357e666b1302fbeb34
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
