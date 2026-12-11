@@ -129,6 +129,7 @@ export async function buildCandidateBundle({
   out,
   releaseRef = false,
   fromCommitted = false,
+  candidate = false,
   directory = root,
   rcNumber = 1,
 } = {}) {
@@ -142,7 +143,12 @@ export async function buildCandidateBundle({
   // X-rc.N and reaches `latest` by a fresh publish of X, so the bundle packs it
   // twice. package.json on the branch stays at X; the rc version exists only in
   // the staged launcher.
-  const rcVersion = launcherRcVersion(version, rcNumber);
+  //
+  // DEC-317 (a13) Q1 (opum-doc, 2026-12-11): the QUALIFYING CANDIDATE packs at
+  // exactly X. Its bytes must be the bytes that ship, and N identifies it only
+  // through the run id. So `candidate` mode never writes an rc into a package;
+  // plumbing runs that stage still use the rc form.
+  const rcVersion = candidate ? version : launcherRcVersion(version, rcNumber);
 
   // Every platform, or none. A five-platform bundle would produce a coverage
   // failure downstream that reads like a product defect rather than a build
@@ -533,19 +539,25 @@ async function main(argv) {
   // dispatched branch head. It is a caller's explicit statement, never
   // inferred, and it shares the tag path's provenance rule.
   const fromCommitted = argv.includes("--from-committed");
+  // DEC-317 (a13) Q1: the qualifying candidate packs at exactly X; N never
+  // reaches a package. `--candidate` is the pack-only mode's statement of that.
+  const candidate = argv.includes("--candidate");
   const version = JSON.parse(
     await readFile(join(root, "package.json"), "utf8"),
   ).version;
-  const rcNumber = await resolveRcNumber({
-    version,
-    explicit: flag("--launcher-rc"),
-    releaseRef: tagRef || fromCommitted,
-  });
+  const rcNumber = candidate
+    ? 1
+    : await resolveRcNumber({
+        version,
+        explicit: flag("--launcher-rc"),
+        releaseRef: tagRef || fromCommitted,
+      });
   const built = await buildCandidateBundle({
     commit,
     out,
     releaseRef: tagRef,
     fromCommitted,
+    candidate,
     rcNumber,
   });
   console.log(

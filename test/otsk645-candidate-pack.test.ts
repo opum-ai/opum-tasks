@@ -40,6 +40,7 @@ type Job = {
   environment?: unknown;
   needs?: string | string[];
   steps?: Array<{
+    name?: string;
     uses?: string;
     env?: Record<string, string>;
     with?: Record<string, unknown>;
@@ -152,6 +153,14 @@ test("release.yml has the pack-only mode, and no stage or credential path is rea
       ),
     ),
   ).toBe(true);
+
+  // DEC-317 (a13) Q1: the candidate packs at exactly X; N is never a package
+  // version, so the step must not pass an rc.
+  const packStep = (doc.jobs.pack.steps ?? []).find(
+    (step) => step.name === "Pack the candidate tarballs",
+  );
+  expect(packStep?.run).toContain("--candidate");
+  expect(packStep?.run).not.toContain("--launcher-rc");
 
   // AC4: the OTSK-630 credential-job scanner still reports zero problems.
   expect(credentialJobProblems(text)).toEqual([]);

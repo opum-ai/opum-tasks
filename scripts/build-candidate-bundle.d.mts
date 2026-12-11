@@ -20,6 +20,12 @@ export function buildCandidateBundle(options: {
    * and is never inferred: only the release workflow's `pack` job passes it.
    */
   fromCommitted?: boolean;
+  /**
+   * DEC-317 (a13) Q1: pack the launcher and alias at exactly X. The qualifying
+   * candidate's bytes must be the bytes that ship, and N identifies it only
+   * through the run id, never through a package version.
+   */
+  candidate?: boolean;
   directory?: string;
   /** The staged launcher is X-rc.<rcNumber> (QCLI-399). Defaults to 1. */
   rcNumber?: number;

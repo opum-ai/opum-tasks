@@ -117,7 +117,8 @@ jobs:
       # Packs the committed artifacts at the dispatched commit. `--from-committed`
       # is the pack-only provenance statement: these are the bytes the branch
       # commits, not a rebuild, and the builder refuses the run if they differ
-      # from that commit.
+      # from that commit. `--candidate` (DEC-317 (a13) Q1) packs at exactly X:
+      # N identifies the candidate through the run id and receipt only.
       - name: Pack the candidate tarballs
         env:
           RC: ${{ inputs.rc }}
@@ -129,8 +130,9 @@ jobs:
           node scripts/build-candidate-bundle.mjs \
             --commit "$GITHUB_SHA" \
             --out candidate \
-            --launcher-rc "$RC" \
+            --candidate \
             --from-committed
+          echo "candidate N=$RC (run ${GITHUB_RUN_ID}, attempt ${GITHUB_RUN_ATTEMPT}); packages carry X, not X-rc.N" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Write and verify the candidate receipt
         run: node scripts/candidate-receipt.mjs --bundle candidate --out candidate-receipt.json

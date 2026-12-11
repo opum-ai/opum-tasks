@@ -2,7 +2,14 @@ import { afterAll, expect, test } from "bun:test";
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { promisify } from "node:util";
 
 const execFile = promisify(execFileCallback);
@@ -347,6 +354,39 @@ test("the packed root carries re-derived digests, and the working tree is left u
     expect(await readFile(join(directory, "package.json"), "utf8")).toBe(
       before,
     );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await rm(out, { recursive: true, force: true });
+  }
+});
+
+test("DEC-317 (a13) Q1: candidate mode packs the launcher and alias at exactly X", async () => {
+  // The qualifying candidate's bytes must be the bytes that ship, so N never
+  // appears in a package version; it identifies the run through the receipt.
+  const directory = await fixture();
+  const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+  try {
+    const commit = await commitFixture(directory);
+    const built = await buildCandidateBundle({
+      commit,
+      out,
+      directory,
+      fromCommitted: true,
+      candidate: true,
+    });
+    expect(built.rcVersion).toBe("9.9.9");
+    const metadata = JSON.parse(
+      await readFile(join(out, "evidence", "package-metadata.json"), "utf8"),
+    );
+    expect(metadata.launcher.stagedVersion).toBe("9.9.9");
+    expect(metadata.launcher.stagedTarball).toBe("opum-ai-tasks-9.9.9.tgz");
+    expect(metadata.alias.stagedVersion).toBe("9.9.9");
+    expect(metadata.alias.stagedTarball).toBe("opum-ai-quest-9.9.9.tgz");
+    const files = (await readdir(join(out, "tarballs"))).filter((name) =>
+      name.endsWith(".tgz"),
+    );
+    expect(files).toHaveLength(8);
+    expect(files.every((name) => name.includes("-9.9.9.tgz"))).toBe(true);
   } finally {
     await rm(directory, { recursive: true, force: true });
     await rm(out, { recursive: true, force: true });
