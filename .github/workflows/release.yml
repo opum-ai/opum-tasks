@@ -31,6 +31,14 @@ name: Release
 # `record` does the post-stage bookkeeping. The credential job's shape is
 # pinned by scripts/qualification/credential-job-guard.mjs and executed by
 # test/otsk630-credential-job.test.ts.
+#
+# DEC-317 (a13): THE PACK-ONLY MODE. A dispatch from a named BRANCH ref (no
+# tag) runs only the `pack` job: it packs the commit's tarballs and uploads
+# `candidate-tarballs` and `candidate-receipt` (scripts/candidate-receipt.mjs).
+# Every stage job keeps its `startsWith(github.ref, 'refs/tags/v')` gate, so no
+# stage, publish, registry write, environment or credential step is reachable
+# from a branch dispatch, and the tag gate plus the opum-e2e receipt read stay
+# on the stage path. N is the `rc` input and is never committed.
 on:
   workflow_dispatch:
     inputs:
@@ -38,6 +46,11 @@ on:
         description: "Actually stage. Leave false for a dry run."
         type: boolean
         default: false
+        required: true
+      rc:
+        description: "N in the candidate launcher's version X-rc.N. Used by the pack-only mode (a branch dispatch); a positive integer, never committed. A re-pack is a new candidate at N+1 and voids the earlier qualification."
+        type: string
+        default: "1"
         required: true
 
 permissions:
@@ -52,6 +65,95 @@ permissions:
 # concurrency group to solve. Leave this workflow's triggers as the only
 # guard against overlapping runs.
 jobs:
+  # DEC-317 (a13): THE PACK-ONLY MODE. Reachable only from a branch dispatch.
+  # No environment, no secret, no id-token, no npm token, no registry write:
+  # it packs the dispatched commit's committed artifacts and records them.
+  pack:
+    name: pack candidate (branch dispatch -- no credential, no stage path)
+    if: startsWith(github.ref, 'refs/heads/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Refuse a branch dispatch that asks to publish
+        env:
+          PUBLISH_INPUT: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          if [ "$PUBLISH_INPUT" = "true" ]; then
+            echo "::error::publish=true on a branch dispatch. The pack-only mode never stages; dispatch the release tag to stage."
+            exit 2
+          fi
+
+      - name: Prove the ref is a named branch and the commit is 40-hex
+        id: source
+        run: |
+          set -euo pipefail
+          [ "${GITHUB_REF_TYPE}" = "branch" ] || {
+            echo "::error::the pack-only mode requires a branch ref, got ${GITHUB_REF_TYPE:-nothing} ${GITHUB_REF:-nothing}"
+            exit 2
+          }
+          case "$GITHUB_REF" in
+            refs/heads/*) ;;
+            *) echo "::error::the pack-only mode requires refs/heads/*, got $GITHUB_REF"; exit 2 ;;
+          esac
+          case "$GITHUB_SHA" in
+            *[!0-9a-f]*|"") echo "::error::GITHUB_SHA is not a 40-hex commit id: $GITHUB_SHA"; exit 2 ;;
+          esac
+          [ "${#GITHUB_SHA}" -eq 40 ] || {
+            echo "::error::GITHUB_SHA is not a 40-hex commit id: $GITHUB_SHA"
+            exit 2
+          }
+          echo "ref=$GITHUB_REF" >> "$GITHUB_OUTPUT"
+          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 24
+
+      # Packs the committed artifacts at the dispatched commit. `--from-committed`
+      # is the pack-only provenance statement: these are the bytes the branch
+      # commits, not a rebuild, and the builder refuses the run if they differ
+      # from that commit.
+      - name: Pack the candidate tarballs
+        env:
+          RC: ${{ inputs.rc }}
+        run: |
+          set -euo pipefail
+          case "$RC" in
+            *[!0-9]*|""|0*) echo "::error::rc must be a positive integer with no leading zero, got '$RC'"; exit 2 ;;
+          esac
+          node scripts/build-candidate-bundle.mjs \
+            --commit "$GITHUB_SHA" \
+            --out candidate \
+            --launcher-rc "$RC" \
+            --from-committed
+
+      - name: Write and verify the candidate receipt
+        run: node scripts/candidate-receipt.mjs --bundle candidate --out candidate-receipt.json
+
+      - name: Repeat the receipt in the run summary
+        run: cat candidate-receipt.json >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: candidate-tarballs
+          path: candidate/tarballs
+          if-no-files-found: error
+          # DEC-317 (a13) item 2: retained well past the 45-day floor. Past
+          # expiry the only recovery is a new candidate at N+1, which voids the
+          # earlier qualification.
+          retention-days: 90
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: candidate-receipt
+          path: candidate-receipt.json
+          if-no-files-found: error
+          retention-days: 90
+
   gate:
     name: gate (ref proof, receipts, bundle binding -- no credential)
     if: startsWith(github.ref, 'refs/tags/v')

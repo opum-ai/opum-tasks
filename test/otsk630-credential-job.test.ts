@@ -684,7 +684,7 @@ test("OTSK-630 red: the trigger is exactly workflow_dispatch", () => {
       "        required: true\n",
       "        required: true\n      other:\n        type: string\n",
     ),
-    'not exactly ["publish"]',
+    'not exactly ["publish","rc"]',
     "a second input",
   );
 });

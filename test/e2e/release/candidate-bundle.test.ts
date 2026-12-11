@@ -353,6 +353,56 @@ test("the packed root carries re-derived digests, and the working tree is left u
   }
 });
 
+test("DEC-317 (a13): fromCommitted packs the committed artifacts at a branch head and refuses a rebuilt one", async () => {
+  // The pack-only release mode packs what a dispatched branch commits. It
+  // shares the tag path's provenance rule: a committed set is the bytes the
+  // commit carries (allowed), and a rebuilt set is not (refused). It is the
+  // explicit caller statement, so the off-a-release-ref mirror refusal below
+  // does not apply to it.
+  const directory = await fixture();
+  const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+  try {
+    const commit = await commitFixture(directory);
+    const built = await buildCandidateBundle({
+      commit,
+      out,
+      directory,
+      fromCommitted: true,
+    });
+    expect(built.artifactProvenance).toBe("committed");
+    expect(built.rcVersion).toBe("9.9.9-rc.1");
+
+    // Rebuild one platform's binary, updating its own manifest digest so the
+    // provenance comparison is what refuses — not the manifest check.
+    const binary = join(
+      directory,
+      "npm",
+      "tasks-linux-x64",
+      "bin",
+      "opum-tasks",
+    );
+    const bytes = "a rebuild that is not the committed blob";
+    await writeFile(binary, bytes);
+    const manifestPath = join(
+      directory,
+      "npm",
+      "tasks-linux-x64",
+      "package.json",
+    );
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+    await writeFile(
+      manifestPath,
+      JSON.stringify({ ...manifest, taskBinarySha256: sha256(bytes) }),
+    );
+    await expect(
+      buildCandidateBundle({ commit, out, directory, fromCommitted: true }),
+    ).rejects.toThrow(/rebuilt artifacts.*linux-x64/s);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await rm(out, { recursive: true, force: true });
+  }
+});
+
 test("a pack failure during bundle assembly leaves the root package.json untouched", async () => {
   // QCLI-420: the mutation window (re-derived digests, then a version swap per
   // launcher) used to restore package.json only on the success path, so a throw

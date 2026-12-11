@@ -221,9 +221,14 @@ export const RELEASE_PROFILE = Object.freeze({
   preflightPins: PREFLIGHT_JOB,
   /** Feeder jobs whose declared outputs the credential job reads. */
   outputFeeds: ["plan"],
-  /** The dispatch inputs, exactly, with the spec each must carry. */
+  /**
+   * The dispatch inputs, exactly, with the spec each must carry. `rc` is the
+   * pack-only candidate's N (DEC-317 (a13)); it reaches no step of the
+   * credential job, and adding it must not be a second way to reach the stage.
+   */
   inputs: [
     { name: "publish", type: "boolean", default: false, required: true },
+    { name: "rc", type: "string", default: "1", required: true },
   ],
   expressions: ALLOWED_EXPRESSIONS,
 });

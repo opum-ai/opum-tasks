@@ -26,6 +26,13 @@
 // are an earlier release's and cannot be stamped as this source's. A partial
 // set still builds, labeled "rebuilt" with rebuiltPlatforms naming the
 // difference.
+//
+// DEC-317 (a13) adds the PACK-ONLY release mode: `--from-committed` packs the
+// committed artifacts at a human-dispatched branch head, which is the same
+// provenance statement a tag makes (the bytes named are the bytes the commit
+// carries). It is explicit and CI-only; the release workflow's `pack` job is
+// its one caller, and scripts/candidate-receipt.mjs records the sha512 of every
+// file it produced.
 
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -121,6 +128,7 @@ export async function buildCandidateBundle({
   commit,
   out,
   releaseRef = false,
+  fromCommitted = false,
   directory = root,
   rcNumber = 1,
 } = {}) {
@@ -227,8 +235,11 @@ export async function buildCandidateBundle({
     }
   }
   // On a release ref this is fatal: the artifacts published are the committed
-  // ones, so a bundle of rebuilds describes something else entirely.
-  if (rebuilt.length && releaseRef)
+  // ones, so a bundle of rebuilds describes something else entirely. The
+  // pack-only mode (`fromCommitted`, DEC-317 (a13)) packs the committed
+  // artifacts at a dispatched BRANCH head, which is the same provenance rule:
+  // the bytes it names must be the bytes the commit carries.
+  if (rebuilt.length && (releaseRef || fromCommitted))
     throw new Error(
       `refusing to build a release bundle from rebuilt artifacts; these are not the bytes committed at ${commit.slice(0, 7)}: ${rebuilt.join(", ")}`,
     );
@@ -243,7 +254,13 @@ export async function buildCandidateBundle({
   // reported PASS. A dispatch build takes its platform packages from the
   // platform matrix, which is what makes them "rebuilt"; the bytes that
   // publish are bundled on the release tag.
-  if (!rebuilt.length && !releaseRef)
+  //
+  // The pack-only mode (`fromCommitted`) is the deliberate exception: it is a
+  // human-dispatched CI run on a named branch, and the candidate it packs is
+  // exactly what that branch commits. `--from-committed` says the caller has
+  // made that statement; it never applies to a laptop run, which is the shape
+  // the 2026-09-29 defect had.
+  if (!rebuilt.length && !releaseRef && !fromCommitted)
     throw new Error(
       `refusing to build a candidate bundle off a release ref from committed platform artifacts: nothing was rebuilt, so these are bytes the tree already carried and nothing here ties them to ${commit.slice(0, 7)}. A dispatch build takes its platform packages from the platform matrix (labeled "rebuilt"); run on the release tag to bundle the bytes that publish.`,
     );
@@ -511,19 +528,24 @@ async function main(argv) {
     process.env.GITHUB_SHA ??
     (await execFile("git", ["rev-parse", "HEAD"], { cwd: root })).stdout.trim();
   const out = resolve(flag("--out") ?? join(root, "candidate"));
-  const releaseRef = (process.env.GITHUB_REF ?? "").startsWith("refs/tags/v");
+  const tagRef = (process.env.GITHUB_REF ?? "").startsWith("refs/tags/v");
+  // DEC-317 (a13): the pack-only mode packs the committed artifacts at a
+  // dispatched branch head. It is a caller's explicit statement, never
+  // inferred, and it shares the tag path's provenance rule.
+  const fromCommitted = argv.includes("--from-committed");
   const version = JSON.parse(
     await readFile(join(root, "package.json"), "utf8"),
   ).version;
   const rcNumber = await resolveRcNumber({
     version,
     explicit: flag("--launcher-rc"),
-    releaseRef,
+    releaseRef: tagRef || fromCommitted,
   });
   const built = await buildCandidateBundle({
     commit,
     out,
-    releaseRef,
+    releaseRef: tagRef,
+    fromCommitted,
     rcNumber,
   });
   console.log(
