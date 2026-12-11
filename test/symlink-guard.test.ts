@@ -445,7 +445,7 @@ test.skipIf(process.platform === "win32")(
     //                                              kernel for an interior `..`)
     // The same holds for s/x/../b. A lexical resolve names "<base>/b" for both,
     // so an implementation that normalizes the target fails the kernel assertion
-    // below on EVERY platform -- which is why this test carries no platform skip.
+    // below on every POSIX platform -- win32 is skipped for the reason above.
     const directory = realpathSync(temporary());
     const real = join(directory, "real");
     const base = join(directory, "base");
