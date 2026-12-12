@@ -14,8 +14,9 @@ export interface ReceiptTarball {
 export interface CandidateReceipt {
   readonly repository: string;
   readonly workflow: string;
-  readonly run_id: string;
-  readonly run_attempt: string;
+  /** Numbers, matching Core's and Context's landed receipts. */
+  readonly run_id: number;
+  readonly run_attempt: number;
   readonly ref: string;
   readonly sha: string;
   /** The dispatch input N (DEC-317 (a13) item 2); never a package version. */

@@ -162,16 +162,19 @@ test("release.yml has the pack-only mode, and no stage or credential path is rea
   expect(packStep?.run).toContain("--candidate");
   expect(packStep?.run).not.toContain("--launcher-rc");
 
-  // B3: a secret ANYWHERE in the pack job is refused, including an env VALUE,
-  // and the branch gate is exact (an `|| true` must not slip past).
-  expect(JSON.stringify(doc.jobs.pack)).not.toMatch(/secrets\./);
+  // B3: a secret ANYWHERE in the pack job is refused, in every access form
+  // (dot, bracket, and a bare `secrets` passed to toJSON), and the branch
+  // gate is exact (an `|| true` must not slip past).
+  expect(JSON.stringify(doc.jobs.pack)).not.toMatch(/\bsecrets\b/);
   expect(doc.jobs.pack.if).toBe("startsWith(github.ref, 'refs/heads/')");
-  expect(
-    JSON.stringify({
-      ...doc.jobs.pack,
-      steps: [{ env: { R: "${{ secrets.E2E_RECEIPT_READ_TOKEN }}" } }],
-    }),
-  ).toMatch(/secrets\./);
+  for (const mutant of [
+    { env: { R: "${{ secrets.E2E_RECEIPT_READ_TOKEN }}" } },
+    { env: { R: "${{ secrets['E2E_RECEIPT_READ_TOKEN'] }}" } },
+    { run: "echo ${{ toJSON(secrets) }}" },
+  ])
+    expect(JSON.stringify({ ...doc.jobs.pack, steps: [mutant] })).toMatch(
+      /\bsecrets\b/,
+    );
   expect(
     packIsolationProblems({
       ...doc.jobs.pack,
@@ -215,16 +218,17 @@ const PLATFORMS = [
   "win32-x64",
 ];
 
-async function bundleFixture({ rcLauncher = false } = {}) {
+async function bundleFixture({ rcLauncher = false, rcAlias = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), "otsk645-"));
   const bundle = join(root, "candidate");
   await mkdir(join(bundle, "tarballs"), { recursive: true });
   await mkdir(join(bundle, "evidence"), { recursive: true });
   // DEC-317 (a13) Q1: a candidate carries X everywhere; an rc is a different
-  // artifact (the `rcLauncher` variant is the red case).
+  // artifact (the rcLauncher/rcAlias variants are the red cases).
   const launcherVersion = rcLauncher ? "1.0.0-rc.3" : "1.0.0";
+  const aliasVersion = rcAlias ? "1.0.0-rc.3" : "1.0.0";
   const launcher = `opum-ai-tasks-${launcherVersion}.tgz`;
-  const alias = `opum-ai-quest-${launcherVersion}.tgz`;
+  const alias = `opum-ai-quest-${aliasVersion}.tgz`;
   const packages = PLATFORMS.map((platform) => ({
     name: `@opum-ai/tasks-${platform}`,
     tarball: `opum-ai-tasks-${platform}-1.0.0.tgz`,
@@ -243,7 +247,7 @@ async function bundleFixture({ rcLauncher = false } = {}) {
       },
       alias: {
         name: "@opum-ai/quest",
-        stagedVersion: launcherVersion,
+        stagedVersion: aliasVersion,
         stagedTarball: alias,
       },
     }),
@@ -275,8 +279,8 @@ test("the receipt records repository/ref/sha/run and a sha512-<base64> per tarba
     expect(receipt).toMatchObject({
       repository: "opum-ai/opum-tasks",
       workflow: ".github/workflows/release.yml",
-      run_id: "1234567",
-      run_attempt: "2",
+      run_id: 1234567,
+      run_attempt: 2,
       ref: "refs/heads/release/1.0.0-rc",
       sha: SHA,
       rc: 3,
@@ -431,14 +435,37 @@ test("rc is the dispatch input N: a missing, zero, or leading-zero value refuses
 });
 
 test("a candidate that carries an rc anywhere refuses (B2, Q1)", async () => {
-  const { root, bundle } = await bundleFixture({ rcLauncher: true });
+  const launcher = await bundleFixture({ rcLauncher: true });
   try {
     await expect(
-      generateReceipt({ bundle, environment: ENV, write: false }),
+      generateReceipt({
+        bundle: launcher.bundle,
+        environment: ENV,
+        write: false,
+      }),
     ).rejects.toThrow("carries X, never an rc");
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(launcher.root, { recursive: true, force: true });
   }
+  // Alias-only rc: the alias check stands on its own, not via the launcher.
+  const alias = await bundleFixture({ rcAlias: true });
+  try {
+    await expect(
+      generateReceipt({ bundle: alias.bundle, environment: ENV, write: false }),
+    ).rejects.toThrow("carries X, never an rc");
+  } finally {
+    await rm(alias.root, { recursive: true, force: true });
+  }
+});
+
+test("the candidate digest-equality guard is present, so deleting it goes red (N2)", async () => {
+  const source = await readFile(
+    join(import.meta.dir, "..", "scripts", "build-candidate-bundle.mjs"),
+    "utf8",
+  );
+  expect(source).toMatch(
+    /candidate\s*&&\s*\(\s*rcRow\.digest !== finalRow\.digest\s*\|\|\s*aliasRcRow\.digest !== aliasFinalRow\.digest\s*\)/,
+  );
 });
 
 test("workflowFile anchors to this repository and refuses a foreign owner or an extra segment (N1)", async () => {

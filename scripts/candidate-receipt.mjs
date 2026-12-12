@@ -161,8 +161,8 @@ export async function generateReceipt({
   const receipt = {
     repository,
     workflow: workflowFile(environment),
-    run_id: runId,
-    run_attempt: runAttempt,
+    run_id: Number(runId),
+    run_attempt: Number(runAttempt),
     ref,
     sha,
     rc: Number(n),
