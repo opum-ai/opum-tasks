@@ -66,14 +66,19 @@ permissions:
 # guard against overlapping runs.
 jobs:
   # DEC-317 (a13): THE PACK-ONLY MODE. Reachable only from a branch dispatch.
-  # No environment, no secret, no id-token, no npm token, no registry write:
-  # it packs the dispatched commit's committed artifacts and records them.
+  # No environment, no secret, no npm token, no registry write: it packs the
+  # dispatched commit's committed artifacts, attests them, and records them.
+  # DEC-317 (a13) Q2 A: the id-token and attestations scopes exist ONLY for the
+  # SHA-pinned attest-build-provenance step, so the bytes are signed by a run
+  # that actually ran at S. No repository code receives either token.
   pack:
     name: pack candidate (branch dispatch -- no credential, no stage path)
     if: startsWith(github.ref, 'refs/heads/')
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      id-token: write
+      attestations: write
     steps:
       - name: Refuse a branch dispatch that asks to publish
         env:
@@ -134,10 +139,17 @@ jobs:
             --from-committed
           echo "candidate N=$RC (run ${GITHUB_RUN_ID}, attempt ${GITHUB_RUN_ATTEMPT}); packages carry X, not X-rc.N" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Attest the packed bytes (signed build provenance at this run's SHA)
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: candidate/tarballs/*.tgz
+
       - name: Write and verify the candidate receipt
         env:
           RC: ${{ inputs.rc }}
-        run: node scripts/candidate-receipt.mjs --bundle candidate --out candidate-receipt.json --rc "$RC"
+          ATTESTATION_ID: ${{ steps.attest.outputs.attestation-id }}
+        run: node scripts/candidate-receipt.mjs --bundle candidate --out candidate-receipt.json --rc "$RC" --attestation-id "$ATTESTATION_ID"
 
       - name: Repeat the receipt in the run summary
         run: cat candidate-receipt.json >> "$GITHUB_STEP_SUMMARY"

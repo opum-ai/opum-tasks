@@ -8,6 +8,14 @@
 // BASH_ENV / GITHUB_PATH written through the job's own files. So the job is
 // pinned to an exact shape and this file is what says what that shape is.
 //
+// DEC-317 (a13) Q2 A adds ONE later exception, and this file pins it exactly:
+// the `pack` job may hold id-token and attestations, with no environment and
+// one SHA-pinned attest-build-provenance step, so the bytes are signed by the
+// run that really ran at S. That job holds no secret and its token signs the
+// bytes it itself produces, so the (a7) concern (the stage token reachable
+// through repository code) is untouched. Every other job, and any wider scope
+// on `pack`, is refused as before.
+//
 // It reads the PARSED workflow (js-yaml, CORE_SCHEMA so `<<` is a plain key and
 // is refused as one; duplicate keys make the parser throw and that is a refusal
 // too), never substrings of the file for a structural question. Three things
@@ -39,6 +47,23 @@ import * as yaml from "js-yaml";
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
 export const CREDENTIAL_JOB_KEY = "publish";
+
+/**
+ * DEC-317 (a13) Q2 A: the pack job attests the bytes it packs, in the run that
+ * really ran at S. That is the ONE later ruling that grants id-token outside
+ * the credential job, and this is the exact shape it grants it in: no
+ * environment, no secret, the three scopes below and nothing else, and exactly
+ * one SHA-pinned attest-build-provenance step over the candidate tarballs.
+ * Anything wider is refused as before.
+ */
+export const ATTESTATION_JOB_KEY = "pack";
+const ATTESTATION_PERMISSIONS = {
+  contents: "read",
+  "id-token": "write",
+  attestations: "write",
+};
+const ATTEST_BUILD_PROVENANCE =
+  "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8";
 
 const SETUP_NODE =
   "actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903";
@@ -582,10 +607,19 @@ export function credentialJobProblems(text, options = {}) {
       problems.push(
         `job ${key} sets permissions as ${JSON.stringify(perms)}, not a mapping; the scalar forms grant every scope, id-token included`,
       );
-    if (isObject(perms) && perms["id-token"] !== undefined)
-      problems.push(
-        `job ${key} sets id-token; it may sit only on the credential job`,
-      );
+    if (isObject(perms) && perms["id-token"] !== undefined) {
+      const attestedJob =
+        key === ATTESTATION_JOB_KEY &&
+        JSON.stringify(perms) === JSON.stringify(ATTESTATION_PERMISSIONS) &&
+        other?.environment === undefined &&
+        (other?.steps ?? []).filter(
+          (step) => step?.uses === ATTEST_BUILD_PROVENANCE,
+        ).length === 1;
+      if (!attestedJob)
+        problems.push(
+          `job ${key} sets id-token; it may sit only on the credential job or on the attested candidate pack (DEC-317 (a13) Q2 A: no environment, permissions exactly ${JSON.stringify(ATTESTATION_PERMISSIONS)}, one ${ATTEST_BUILD_PROVENANCE} step)`,
+        );
+    }
     if (other?.environment !== undefined)
       problems.push(
         `job ${key} names an environment; only the credential job may`,

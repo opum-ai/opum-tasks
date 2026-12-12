@@ -75,6 +75,8 @@ import { gunzipSync } from "node:zlib";
 import { REQUIRED_PLATFORMS } from "./qualification/native-execution-receipt.mjs";
 
 const COMMIT_HEX = /^[0-9a-f]{40}$/;
+/** A GitHub artifact-attestation id: an opaque string, numeric today. */
+const ATTESTATION_ID = /^[A-Za-z0-9._:-]{1,200}$/u;
 
 export const RECEIPT_NAME = "candidate-receipt.json";
 export const TARBALLS_ARTIFACT = "candidate-tarballs";
@@ -488,6 +490,7 @@ export async function generateReceipt({
   environment = process.env,
   write = true,
   rc,
+  attestationId,
 } = {}) {
   const metadata = JSON.parse(
     await readFile(join(bundle, "evidence", "package-metadata.json"), "utf8"),
@@ -498,6 +501,15 @@ export async function generateReceipt({
   if (typeof n !== "string" || !/^[1-9]\d*$/.test(n))
     throw new Error(
       `receipt: rc (N) must be a positive integer with no leading zero, got ${JSON.stringify(n)}`,
+    );
+  // DEC-317 (a13) Q2 A: the CANDIDATE run attests the bytes it packs with
+  // attest-build-provenance, at S, and the receipt carries the attestation id
+  // (Core's key, `attestation_id`, one per row). The release run verifies the
+  // stored bytes against that attestation as well as against the sha512.
+  const attestation = attestationId ?? environment.ATTESTATION_ID;
+  if (typeof attestation !== "string" || !ATTESTATION_ID.test(attestation))
+    throw new Error(
+      `receipt: the attestation id ${JSON.stringify(attestation)} is not a GitHub attestation id; the candidate must attest the bytes it packs`,
     );
   const sha = environment.GITHUB_SHA ?? "";
   if (!COMMIT_HEX.test(sha))
@@ -536,7 +548,11 @@ export async function generateReceipt({
       row.name,
       row.version,
     );
-    tarballs.push({ ...row, integrity: sha512Integrity(bytes) });
+    tarballs.push({
+      ...row,
+      integrity: sha512Integrity(bytes),
+      attestation_id: attestation,
+    });
   }
 
   // Nothing may be uploaded that the receipt does not name: an extra tarball
@@ -627,6 +643,19 @@ export async function verifyReceipt({ bundle, receipt }) {
       );
   if (new Set(names).size !== names.length)
     problems.push("receipt binds the same package name twice");
+  // DEC-317 (a13) Q2 A: the attestation ids are part of the binding. One
+  // candidate carries ONE attestation set (Core's rule), so every row must
+  // carry the same valid id; a receipt with none, a blank one, or two ids
+  // refuses before a single byte is trusted.
+  const attestations = [...new Set(rows.map((row) => row.attestation_id))];
+  if (
+    attestations.length !== 1 ||
+    typeof attestations[0] !== "string" ||
+    !ATTESTATION_ID.test(attestations[0])
+  )
+    problems.push(
+      `receipt binds attestation ids ${JSON.stringify(attestations)}, not exactly one GitHub attestation id`,
+    );
   // OTSK-667 (second review, consumer half of the version pin): receiptTarballs
   // forces every row to X, but --verify must reach the same verdict from the
   // receipt alone. One release-shaped version across all eight rows, so an rc
@@ -747,6 +776,7 @@ async function main(argv) {
     bundle,
     write: false,
     rc: flag("--rc"),
+    attestationId: flag("--attestation-id"),
   });
   await writeFile(out, `${JSON.stringify(receipt, null, 2)}\n`);
   // Re-read what was written, not the object in memory: the artifact is the

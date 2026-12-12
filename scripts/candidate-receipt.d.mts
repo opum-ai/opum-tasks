@@ -15,6 +15,8 @@ export interface ReceiptTarball {
   readonly version: string;
   readonly filename: string;
   readonly integrity: string;
+  /** The candidate run's signed build-provenance attestation (DEC-317 Q2). */
+  readonly attestation_id: string;
 }
 
 export interface CandidateReceipt {
@@ -60,6 +62,7 @@ export function generateReceipt(options?: {
   environment?: Record<string, string | undefined>;
   write?: boolean;
   rc?: string;
+  attestationId?: string;
 }): Promise<CandidateReceipt>;
 
 /** Re-reads a written receipt and re-hashes every file it names. */

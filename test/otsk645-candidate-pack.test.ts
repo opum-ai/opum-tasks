@@ -122,6 +122,18 @@ function secretProblems(jobs: Record<string, Job>): string[] {
     .map(([name]) => name);
 }
 
+/**
+ * The pack job's scopes are EXACTLY what packing plus the one attestation step
+ * needs. DEC-317 (a13) Q2 A adds id-token and attestations for the SHA-pinned
+ * attest-build-provenance step only; anything else, or any environment, is a
+ * credential path a branch dispatch could reach.
+ */
+const PACK_PERMISSIONS = {
+  contents: "read",
+  "id-token": "write",
+  attestations: "write",
+};
+
 function packIsolationProblems(job: Job): string[] {
   const problems: string[] = [];
   if (job.if !== "startsWith(github.ref, 'refs/heads/')")
@@ -129,19 +141,21 @@ function packIsolationProblems(job: Job): string[] {
   if (job.environment !== undefined)
     problems.push("pack: names an environment");
   const permissions = job.permissions ?? {};
-  if (JSON.stringify(permissions) !== JSON.stringify({ contents: "read" }))
+  if (JSON.stringify(permissions) !== JSON.stringify(PACK_PERMISSIONS))
     problems.push(
-      `pack: permissions are ${JSON.stringify(permissions)}, not contents: read`,
+      `pack: permissions are ${JSON.stringify(permissions)}, not ${JSON.stringify(PACK_PERMISSIONS)}`,
     );
   if (job.needs !== undefined) problems.push("pack: needs another job");
+  // The only non-toolchain action a branch dispatch may reach is the
+  // attestation step; it holds no secret and the token it uses is the
+  // provenance signer, not a registry credential.
+  const allowedActions =
+    /^actions\/(checkout|setup-node|upload-artifact|attest-build-provenance)@/;
   for (const step of job.steps ?? []) {
     for (const key of Object.keys(step.env ?? {}))
       if (/TOKEN|SECRET|CREDENTIAL/.test(key))
         problems.push(`pack: step env ${key} looks like a credential`);
-    if (
-      step.uses &&
-      !/^actions\/(checkout|setup-node|upload-artifact)@/.test(step.uses)
-    )
+    if (step.uses && !allowedActions.test(step.uses))
       problems.push(
         `pack: step uses ${step.uses}, not an allowed packing action`,
       );
@@ -184,10 +198,26 @@ test("release.yml has the pack-only mode, and no stage or credential path is rea
   expect(
     packIsolationProblems({
       ...doc.jobs.pack,
-      permissions: { contents: "read", "id-token": "write" },
+      permissions: { contents: "read" },
     }),
   ).toContain(
-    'pack: permissions are {"contents":"read","id-token":"write"}, not contents: read',
+    `pack: permissions are {"contents":"read"}, not ${JSON.stringify(PACK_PERMISSIONS)}`,
+  );
+  // The attestation scope exists for one step, and one step only: removing the
+  // step while keeping the scope is a wider token than the job needs.
+  const attestSteps = (doc.jobs.pack.steps ?? []).filter((step) =>
+    step.uses?.startsWith("actions/attest-build-provenance@"),
+  );
+  expect(attestSteps).toHaveLength(1);
+  expect(attestSteps[0]?.with?.["subject-path"]).toBe(
+    "candidate/tarballs/*.tgz",
+  );
+  const receiptStep = (doc.jobs.pack.steps ?? []).find(
+    (step) => step.name === "Write and verify the candidate receipt",
+  );
+  expect(receiptStep?.run).toContain('--attestation-id "$ATTESTATION_ID"');
+  expect(receiptStep?.env?.ATTESTATION_ID).toBe(
+    "${{ steps.attest.outputs.attestation-id }}",
   );
   expect(packIsolationProblems({ ...doc.jobs.pack, if: "always()" })).toContain(
     "pack: if is not the branch gate",
@@ -306,6 +336,7 @@ const ENV = {
   GITHUB_RUN_ID: "1234567",
   GITHUB_RUN_ATTEMPT: "2",
   RC: "3",
+  ATTESTATION_ID: "1234567",
   GITHUB_REPOSITORY: "opum-ai/opum-tasks",
   GITHUB_WORKFLOW_REF:
     "opum-ai/opum-tasks/.github/workflows/release.yml@refs/heads/release/1.0.0-rc",
@@ -1461,6 +1492,48 @@ test("the receipt binds exactly the eight pinned names; a renamed or extra packa
       metadataFixture({ packages: [packages()[0], ...packages()] }),
     ),
   ).toThrow(/appears twice/);
+});
+
+test("every row carries the candidate run's one attestation id, and a missing, blank or split id refuses (DEC-317 Q2 A)", async () => {
+  const { root, bundle } = await bundleFixture();
+  try {
+    const receipt = await generateReceipt({
+      bundle,
+      environment: ENV,
+      write: false,
+    });
+    for (const row of receipt.tarballs)
+      expect(row.attestation_id).toBe("1234567");
+    // The explicit option (the workflow's --attestation-id) wins over the env.
+    const explicit = await generateReceipt({
+      bundle,
+      environment: { ...ENV, ATTESTATION_ID: undefined },
+      write: false,
+      attestationId: "999",
+    });
+    for (const row of explicit.tarballs) expect(row.attestation_id).toBe("999");
+    for (const bad of [undefined, "", "has space", "x".repeat(201)]) {
+      const environment: Record<string, string | undefined> = { ...ENV };
+      if (bad === undefined) delete environment.ATTESTATION_ID;
+      else environment.ATTESTATION_ID = bad;
+      await expect(
+        generateReceipt({ bundle, environment, write: false }),
+      ).rejects.toThrow(/attestation id/);
+    }
+    // verifyReceipt is the consumer half: none, or two ids, refuses.
+    const missing = JSON.parse(JSON.stringify(receipt));
+    for (const row of missing.tarballs) delete row.attestation_id;
+    await expect(verifyReceipt({ bundle, receipt: missing })).rejects.toThrow(
+      /attestation ids/,
+    );
+    const split = JSON.parse(JSON.stringify(receipt));
+    split.tarballs[1].attestation_id = "7654321";
+    await expect(verifyReceipt({ bundle, receipt: split })).rejects.toThrow(
+      /attestation ids/,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("the receipt records repository/ref/sha/run and a sha512-<base64> per tarball, verified in-run", async () => {

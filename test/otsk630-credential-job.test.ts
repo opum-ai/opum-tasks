@@ -457,6 +457,38 @@ test("OTSK-630 red: id-token: write sits only on the credential job", () => {
   );
 });
 
+test("OTSK-630 red: the attested candidate pack is the exact only other id-token holder (DEC-317 Q2 A)", () => {
+  // The clean file passes: the pack job holds id-token for one attested step.
+  expect(credentialJobProblems(releaseText)).toEqual([]);
+  // A fourth scope on the pack job is wider than the ruling grants.
+  refused(
+    releaseText.replace(
+      "      attestations: write\n",
+      "      attestations: write\n      actions: write\n",
+    ),
+    "id-token",
+    "a widened pack scope",
+  );
+  // The scope without its attestation step is a bare token grant.
+  refused(
+    releaseText.replace(
+      /      - name: Attest the packed bytes[\s\S]*?candidate\/tarballs\/\*\.tgz\n/,
+      "",
+    ),
+    "id-token",
+    "id-token without its attestation step",
+  );
+  // The attested pack may not name an environment.
+  refused(
+    releaseText.replace(
+      "      id-token: write\n      attestations: write\n",
+      "      id-token: write\n      attestations: write\n    environment: npm-release\n",
+    ),
+    "names an environment",
+    "an environment on the pack job",
+  );
+});
+
 test("OTSK-630 red: the scalar `permissions` spelling, workflow defaults/env, the preflight environment name and the dispatch default are all refused", () => {
   // `write-all` is a scalar spelling that grants every scope, id-token
   // included; the object-only checks used to skip it entirely.
