@@ -155,8 +155,11 @@ async function readBoundTarball(bundle, filename, name, version) {
 /**
  * The tarballs this bundle packs, with the name and version each carries.
  * `candidate/evidence/package-metadata.json` is the bundle builder's own
- * record (it is covered by the bundle's digest), so the receipt derives from
- * it rather than re-reading npm manifests.
+ * record (it is covered by the bundle's digest), and it names the ROWS. The
+ * name and version on each row are then checked against the packed tarball's
+ * own `package/package.json` in generateReceipt and verifyReceipt (OTSK-667),
+ * so a metadata claim that disagrees with the bytes refuses instead of being
+ * copied into the receipt as if the bytes had said it.
  */
 export function receiptTarballs(metadata) {
   const tarballs = [];
