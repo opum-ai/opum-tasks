@@ -135,7 +135,9 @@ jobs:
           echo "candidate N=$RC (run ${GITHUB_RUN_ID}, attempt ${GITHUB_RUN_ATTEMPT}); packages carry X, not X-rc.N" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Write and verify the candidate receipt
-        run: node scripts/candidate-receipt.mjs --bundle candidate --out candidate-receipt.json
+        env:
+          RC: ${{ inputs.rc }}
+        run: node scripts/candidate-receipt.mjs --bundle candidate --out candidate-receipt.json --rc "$RC"
 
       - name: Repeat the receipt in the run summary
         run: cat candidate-receipt.json >> "$GITHUB_STEP_SUMMARY"
@@ -143,7 +145,9 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: candidate-tarballs
-          path: candidate/tarballs
+          # Only the tarballs the receipt names; an unexpected entry in the
+          # artifact is not uploaded (OTSK-645 review N3).
+          path: candidate/tarballs/*.tgz
           if-no-files-found: error
           # DEC-317 (a13) item 2: retained well past the 45-day floor. Past
           # expiry the only recovery is a new candidate at N+1, which voids the

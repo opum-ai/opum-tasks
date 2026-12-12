@@ -18,6 +18,8 @@ export interface CandidateReceipt {
   readonly run_attempt: string;
   readonly ref: string;
   readonly sha: string;
+  /** The dispatch input N (DEC-317 (a13) item 2); never a package version. */
+  readonly rc: number;
   readonly tarballs: readonly ReceiptTarball[];
 }
 
@@ -36,6 +38,7 @@ export function generateReceipt(options?: {
   bundle: string;
   environment?: Record<string, string | undefined>;
   write?: boolean;
+  rc?: string;
 }): Promise<CandidateReceipt>;
 
 /** Re-reads a written receipt and re-hashes every file it names. */

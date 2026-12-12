@@ -393,6 +393,26 @@ test("DEC-317 (a13) Q1: candidate mode packs the launcher and alias at exactly X
   }
 }, 60000);
 
+test("DEC-317 (a13) Q1: candidate mode refuses a release ref", async () => {
+  const directory = await fixture();
+  const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+  try {
+    const commit = await commitFixture(directory);
+    await expect(
+      buildCandidateBundle({
+        commit,
+        out,
+        directory,
+        candidate: true,
+        releaseRef: true,
+      }),
+    ).rejects.toThrow("refusing candidate mode on a release ref");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await rm(out, { recursive: true, force: true });
+  }
+});
+
 test("DEC-317 (a13): fromCommitted packs the committed artifacts at a branch head and refuses a rebuilt one", async () => {
   // The pack-only release mode packs what a dispatched branch commits. It
   // shares the tag path's provenance rule: a committed set is the bytes the

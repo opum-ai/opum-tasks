@@ -60,7 +60,7 @@ function stageGateProblems(jobs: Record<string, Job>): string[] {
 
 function packIsolationProblems(job: Job): string[] {
   const problems: string[] = [];
-  if (!String(job.if ?? "").includes("startsWith(github.ref, 'refs/heads/')"))
+  if (job.if !== "startsWith(github.ref, 'refs/heads/')")
     problems.push("pack: if is not the branch gate");
   if (job.environment !== undefined)
     problems.push("pack: names an environment");
@@ -162,6 +162,34 @@ test("release.yml has the pack-only mode, and no stage or credential path is rea
   expect(packStep?.run).toContain("--candidate");
   expect(packStep?.run).not.toContain("--launcher-rc");
 
+  // B3: a secret ANYWHERE in the pack job is refused, including an env VALUE,
+  // and the branch gate is exact (an `|| true` must not slip past).
+  expect(JSON.stringify(doc.jobs.pack)).not.toMatch(/secrets\./);
+  expect(doc.jobs.pack.if).toBe("startsWith(github.ref, 'refs/heads/')");
+  expect(
+    JSON.stringify({
+      ...doc.jobs.pack,
+      steps: [{ env: { R: "${{ secrets.E2E_RECEIPT_READ_TOKEN }}" } }],
+    }),
+  ).toMatch(/secrets\./);
+  expect(
+    packIsolationProblems({
+      ...doc.jobs.pack,
+      if: "startsWith(github.ref, 'refs/heads/') || true",
+    }),
+  ).toContain("pack: if is not the branch gate");
+
+  // N4: the stage jobs keep EXACT tag gates, and the branch refusal exits 2.
+  expect(doc.jobs.gate.if).toBe("startsWith(github.ref, 'refs/tags/v')");
+  expect(doc.jobs.plan.if).toBe("startsWith(github.ref, 'refs/tags/v')");
+  expect(doc.jobs.record.if).toBe(
+    "startsWith(github.ref, 'refs/tags/v') && inputs.publish == true",
+  );
+  const refuseStep = (doc.jobs.pack.steps ?? []).find(
+    (step) => step.name === "Refuse a branch dispatch that asks to publish",
+  );
+  expect(refuseStep?.run).toContain("exit 2");
+
   // AC4: the OTSK-630 credential-job scanner still reports zero problems.
   expect(credentialJobProblems(text)).toEqual([]);
 });
@@ -172,6 +200,7 @@ const ENV = {
   GITHUB_REF: "refs/heads/release/1.0.0-rc",
   GITHUB_RUN_ID: "1234567",
   GITHUB_RUN_ATTEMPT: "2",
+  RC: "3",
   GITHUB_REPOSITORY: "opum-ai/opum-tasks",
   GITHUB_WORKFLOW_REF:
     "opum-ai/opum-tasks/.github/workflows/release.yml@refs/heads/release/1.0.0-rc",
@@ -186,14 +215,16 @@ const PLATFORMS = [
   "win32-x64",
 ];
 
-async function bundleFixture() {
+async function bundleFixture({ rcLauncher = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), "otsk645-"));
   const bundle = join(root, "candidate");
   await mkdir(join(bundle, "tarballs"), { recursive: true });
   await mkdir(join(bundle, "evidence"), { recursive: true });
-  const rc = "1.0.0-rc.3";
-  const launcher = "opum-ai-tasks-1.0.0-rc.3.tgz";
-  const alias = "opum-ai-quest-1.0.0-rc.3.tgz";
+  // DEC-317 (a13) Q1: a candidate carries X everywhere; an rc is a different
+  // artifact (the `rcLauncher` variant is the red case).
+  const launcherVersion = rcLauncher ? "1.0.0-rc.3" : "1.0.0";
+  const launcher = `opum-ai-tasks-${launcherVersion}.tgz`;
+  const alias = `opum-ai-quest-${launcherVersion}.tgz`;
   const packages = PLATFORMS.map((platform) => ({
     name: `@opum-ai/tasks-${platform}`,
     tarball: `opum-ai-tasks-${platform}-1.0.0.tgz`,
@@ -207,12 +238,12 @@ async function bundleFixture() {
       packages,
       launcher: {
         name: "@opum-ai/tasks",
-        stagedVersion: rc,
+        stagedVersion: launcherVersion,
         stagedTarball: launcher,
       },
       alias: {
         name: "@opum-ai/quest",
-        stagedVersion: rc,
+        stagedVersion: launcherVersion,
         stagedTarball: alias,
       },
     }),
@@ -220,7 +251,7 @@ async function bundleFixture() {
   const files = [launcher, alias, ...packages.map((row) => row.tarball)];
   for (const [index, file] of files.entries())
     await writeFile(join(bundle, "tarballs", file), `tarball ${index}\n`);
-  return { root, bundle, files, rc };
+  return { root, bundle, files };
 }
 
 test("the receipt records repository/ref/sha/run and a sha512-<base64> per tarball, verified in-run", async () => {
@@ -238,6 +269,7 @@ test("the receipt records repository/ref/sha/run and a sha512-<base64> per tarba
       "run_attempt",
       "ref",
       "sha",
+      "rc",
       "tarballs",
     ]);
     expect(receipt).toMatchObject({
@@ -247,6 +279,7 @@ test("the receipt records repository/ref/sha/run and a sha512-<base64> per tarba
       run_attempt: "2",
       ref: "refs/heads/release/1.0.0-rc",
       sha: SHA,
+      rc: 3,
     });
     expect(receipt.tarballs).toHaveLength(files.length);
     expect(receipt.tarballs.map((row) => row.filename).sort()).toEqual(
@@ -259,12 +292,12 @@ test("the receipt records repository/ref/sha/run and a sha512-<base64> per tarba
       expect(row.integrity).toBe(actual);
       expect(row.integrity).toStartWith("sha512-");
       expect(row.name).toStartWith("@opum-ai/");
-      expect(row.version).toMatch(/^1\.0\.0(-rc\.3)?$/);
+      expect(row.version).toBe("1.0.0");
     }
     const launcher = receipt.tarballs.find(
       (row) => row.name === "@opum-ai/tasks",
     );
-    expect(launcher?.version).toBe("1.0.0-rc.3");
+    expect(launcher?.version).toBe("1.0.0");
     const platform = receipt.tarballs.find(
       (row) => row.name === "@opum-ai/tasks-linux-x64",
     );
@@ -367,6 +400,62 @@ test("a receipt from a tag ref or a non-commit sha refuses", async () => {
         write: false,
       }),
     ).rejects.toThrow("not a 40-hex commit id");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("rc is the dispatch input N: a missing, zero, or leading-zero value refuses (B1)", async () => {
+  const { root, bundle } = await bundleFixture();
+  try {
+    for (const rc of ["0", "01", "1.0", ""]) {
+      await expect(
+        generateReceipt({
+          bundle,
+          environment: { ...ENV, RC: rc },
+          write: false,
+        }),
+      ).rejects.toThrow("rc (N)");
+    }
+    const withoutRc: Record<string, string> = { ...ENV };
+    delete withoutRc.RC;
+    await expect(
+      generateReceipt({ bundle, environment: withoutRc, write: false }),
+    ).rejects.toThrow("rc (N)");
+    await expect(
+      generateReceipt({ bundle, environment: ENV, write: false, rc: "3" }),
+    ).resolves.toMatchObject({ rc: 3 });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a candidate that carries an rc anywhere refuses (B2, Q1)", async () => {
+  const { root, bundle } = await bundleFixture({ rcLauncher: true });
+  try {
+    await expect(
+      generateReceipt({ bundle, environment: ENV, write: false }),
+    ).rejects.toThrow("carries X, never an rc");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("workflowFile anchors to this repository and refuses a foreign owner or an extra segment (N1)", async () => {
+  const { root, bundle } = await bundleFixture();
+  try {
+    expect(workflowFile(ENV)).toBe(".github/workflows/release.yml");
+    for (const ref of [
+      "someone/else/.github/workflows/release.yml@refs/heads/x",
+      "opum-ai/opum-tasks/sub/.github/workflows/release.yml@refs/heads/x",
+    ])
+      await expect(
+        generateReceipt({
+          bundle,
+          environment: { ...ENV, GITHUB_WORKFLOW_REF: ref },
+          write: false,
+        }),
+      ).rejects.toThrow("does not name a workflow file in");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

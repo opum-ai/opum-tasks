@@ -149,6 +149,10 @@ export async function buildCandidateBundle({
   // through the run id. So `candidate` mode never writes an rc into a package;
   // plumbing runs that stage still use the rc form.
   const rcVersion = candidate ? version : launcherRcVersion(version, rcNumber);
+  if (candidate && releaseRef)
+    throw new Error(
+      "refusing candidate mode on a release ref: a qualifying candidate is packed from a branch ref, and a release ref packs the stage path's rc launcher",
+    );
 
   // Every platform, or none. A five-platform bundle would produce a coverage
   // failure downstream that reads like a product defect rather than a build
@@ -371,6 +375,17 @@ export async function buildCandidateBundle({
     await writeFile(rootPackagePath, originalRootPackage);
     await writeFile(aliasPackagePath, originalAliasPackage);
   }
+  // Candidate mode packs both copies at X, so their bytes must be identical;
+  // a difference means the version substitution changed something else and the
+  // candidate would not be the bytes that ship.
+  if (
+    candidate &&
+    (rcRow.digest !== finalRow.digest ||
+      aliasRcRow.digest !== aliasFinalRow.digest)
+  )
+    throw new Error(
+      `candidate mode packed different bytes for the ${version} launcher or alias: ${rcRow.filename} ${rcRow.digest} vs ${finalRow.filename} ${finalRow.digest}; ${aliasRcRow.filename} ${aliasRcRow.digest} vs ${aliasFinalRow.filename} ${aliasFinalRow.digest}`,
+    );
   // The substitution check proves an X-rc.N launcher and an X launcher differ
   // ONLY by the version. Candidate mode (DEC-317 (a13) Q1) packs both at X, so
   // there is no substitution to prove and the check's rc-shape rule does not
@@ -429,6 +444,10 @@ export async function buildCandidateBundle({
     join(final, "sha256.txt"),
     `${finalRow.digest}  ${finalRow.filename}\n${aliasFinalRow.digest}  ${aliasFinalRow.filename}\n`,
   );
+  // OTSK-645 review N5: candidate mode has no staged version to substitute.
+  const equivalenceNote = candidate
+    ? "the staged and final archives carry the same version (candidate mode)"
+    : "identical after substituting the staged version for the final one";
   await writeFile(
     join(out, "evidence", "package-metadata.json"),
     `${JSON.stringify(
@@ -449,8 +468,7 @@ export async function buildCandidateBundle({
           finalVersion: version,
           finalTarball: `final/${finalRow.filename}`,
           finalSha256: finalRow.digest,
-          equivalence:
-            "identical after substituting the staged version for the final one",
+          equivalence: equivalenceNote,
         },
         // OTSK-594 / DEC-317 (a1) clause 1: the alias stages and promotes the
         // way the launcher does, at the same versions.
@@ -461,8 +479,7 @@ export async function buildCandidateBundle({
           finalVersion: version,
           finalTarball: `final/${aliasFinalRow.filename}`,
           finalSha256: aliasFinalRow.digest,
-          equivalence:
-            "identical after substituting the staged version for the final one",
+          equivalence: equivalenceNote,
         },
       },
       null,

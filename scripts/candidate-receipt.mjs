@@ -40,17 +40,24 @@ function sha512Integrity(bytes) {
  */
 export function receiptTarballs(metadata) {
   const tarballs = [];
+  const releaseVersion = metadata.version;
+  if (
+    typeof releaseVersion !== "string" ||
+    !/^\d+\.\d+\.\d+$/.test(releaseVersion)
+  )
+    throw new Error(
+      `receipt: the bundle version ${JSON.stringify(releaseVersion)} is not a release version`,
+    );
   const add = (name, version, filename) => {
     if (typeof name !== "string" || !name.startsWith("@opum-ai/"))
       throw new Error(
         `receipt: package name ${JSON.stringify(name)} is not @opum-ai/*`,
       );
-    if (
-      typeof version !== "string" ||
-      !/^\d+\.\d+\.\d+(-rc\.\d+)?$/.test(version)
-    )
+    // DEC-317 (a13) Q1: every package in a qualifying candidate carries X.
+    // An rc anywhere is a different artifact, not this candidate.
+    if (version !== releaseVersion)
       throw new Error(
-        `receipt: ${name} version ${JSON.stringify(version)} is not a release version`,
+        `receipt: ${name} version ${JSON.stringify(version)} is not the release version ${releaseVersion}; a candidate carries X, never an rc`,
       );
     if (
       typeof filename !== "string" ||
@@ -93,10 +100,18 @@ export async function generateReceipt({
   bundle,
   environment = process.env,
   write = true,
+  rc,
 } = {}) {
   const metadata = JSON.parse(
     await readFile(join(bundle, "evidence", "package-metadata.json"), "utf8"),
   );
+  // DEC-317 (a13) item 2: N appears in the run AND the receipt. It is the
+  // dispatch input, validated here and never a package version.
+  const n = rc ?? environment.RC;
+  if (typeof n !== "string" || !/^[1-9]\d*$/.test(n))
+    throw new Error(
+      `receipt: rc (N) must be a positive integer with no leading zero, got ${JSON.stringify(n)}`,
+    );
   const sha = environment.GITHUB_SHA ?? "";
   if (!COMMIT_HEX.test(sha))
     throw new Error(
@@ -150,6 +165,7 @@ export async function generateReceipt({
     run_attempt: runAttempt,
     ref,
     sha,
+    rc: Number(n),
     tarballs,
   };
   if (write)
@@ -169,13 +185,20 @@ export async function generateReceipt({
  */
 export function workflowFile(environment = process.env) {
   const reference = environment.GITHUB_WORKFLOW_REF ?? "";
-  const at = reference.indexOf("/.github/");
-  const path = at === -1 ? "" : reference.slice(at + 1).split("@")[0];
-  if (!/^\.github\/workflows\/[^/@]+\.ya?ml$/.test(path))
+  const repository = environment.GITHUB_REPOSITORY ?? "";
+  // Anchored to THIS repository: a foreign owner, or a path with an extra
+  // segment before .github, is a different workflow and refuses.
+  const prefix = `${repository}/.github/workflows/`;
+  if (!/^[^/]+\/[^/]+$/.test(repository) || !reference.startsWith(prefix))
     throw new Error(
-      `receipt: GITHUB_WORKFLOW_REF ${JSON.stringify(reference)} does not name a workflow file; the contract wants .github/workflows/<file> (not GITHUB_WORKFLOW, the display name)`,
+      `receipt: GITHUB_WORKFLOW_REF ${JSON.stringify(reference)} does not name a workflow file in ${JSON.stringify(repository)}; the contract wants <owner>/<repo>/.github/workflows/<file>@<ref> (not GITHUB_WORKFLOW, the display name)`,
     );
-  return path;
+  const file = reference.slice(prefix.length).split("@")[0];
+  if (!/^[^/@]+\.ya?ml$/.test(file))
+    throw new Error(
+      `receipt: GITHUB_WORKFLOW_REF ${JSON.stringify(reference)} does not name a workflow file at ${prefix}<file>@<ref>`,
+    );
+  return `.github/workflows/${file}`;
 }
 
 /**
@@ -233,7 +256,11 @@ async function main(argv) {
     return;
   }
   const out = resolve(flag("--out") ?? join(bundle, "..", RECEIPT_NAME));
-  const receipt = await generateReceipt({ bundle, write: false });
+  const receipt = await generateReceipt({
+    bundle,
+    write: false,
+    rc: flag("--rc"),
+  });
   await writeFile(out, `${JSON.stringify(receipt, null, 2)}\n`);
   // Re-read what was written, not the object in memory: the artifact is the
   // file, and a mismatch refuses the run.
