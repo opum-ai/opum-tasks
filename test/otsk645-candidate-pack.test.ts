@@ -1739,7 +1739,7 @@ const path = require("path");
 const tar = require(path.join(process.argv[2], "node_modules", "tar"));
 const tarVersion = require(path.join(process.argv[2], "node_modules", "tar", "package.json")).version;
 const strict = process.argv[3] === "strict";
-const runtime = { nodeVersion: process.version, execPath: process.execPath, tarVersion };
+const runtime = { nodeVersion: process.version, execPath: process.execPath, tarVersion, bun: process.versions.bun };
 const warnings = [], entries = [];
 tar.t({ file: process.argv[1], strict, onentry: (e) => entries.push({ path: e.path, size: e.size }), onwarn: (code, message) => warnings.push({ code, message }) })
   .then(() => console.log(JSON.stringify({ ok: true, warnings, entries, ...runtime })))
@@ -1755,6 +1755,8 @@ type OracleResult = {
   nodeVersion: string;
   execPath: string;
   tarVersion: string;
+  /** Defined only under Bun; undefined proves the probe ran on Node. */
+  bun?: string;
 };
 
 /** Run node-tar from the pinned npm tree over `bytes`; strict rejects on any warning. */
@@ -1811,13 +1813,11 @@ test("node-tar reads the real packs and every accepted fixture exactly as the re
       console.log(
         `node-tar oracle: ${seen.nodeVersion} at ${seen.execPath}, node-tar ${seen.tarVersion} from npm ${NPM_VERSION}`,
       );
+      expect(seen.bun).toBeUndefined();
       expect(realpathSync(seen.execPath)).toBe(realpathSync(REAL_NODE));
       expect(seen.tarVersion).toBe("7.5.22");
       const major = Number(seen.nodeVersion.slice(1).split(".")[0]);
-      expect(
-        Number.isSafeInteger(major) && major >= 18,
-        `the oracle ran under Node ${seen.nodeVersion}`,
-      ).toBe(true);
+      expect(major, `the oracle ran under Node ${seen.nodeVersion}`).toBe(24);
     }
     expect(seen.ok, `${label}: ${JSON.stringify(seen)}`).toBe(true);
     expect(seen.warnings, label).toEqual([]);
@@ -1832,11 +1832,18 @@ test("strict mode rejects a warning: a hidden shape fails the oracle when strict
   const c = HIDDEN_CASES.find((item) => item.label === "hidden-linkname");
   if (c === undefined)
     throw new Error("HIDDEN_CASES has no hidden-linkname case");
-  // The same bytes the lenient pass accepts (with a warning) must not resolve
-  // in strict mode, which is what makes "a warning rejects" a real assertion.
-  const seen = await runOracle(c.bytes, installed, true);
-  expect(seen.ok, `${c.label}: ${JSON.stringify(seen)}`).toBe(false);
-  expect(seen.error).toBeTruthy();
+  // The same bytes pass LENIENTLY with the warning the attack depends on, and
+  // must not resolve in strict mode: that is what makes "a warning rejects" a
+  // real assertion rather than a claim about the bytes.
+  const lenient = await runOracle(c.bytes, installed, false);
+  expect(lenient.ok, `${c.label}: ${JSON.stringify(lenient)}`).toBe(true);
+  expect(
+    lenient.warnings.some((warning) => warning.code === "TAR_ENTRY_INVALID"),
+    `${c.label}: ${JSON.stringify(lenient)}`,
+  ).toBe(true);
+  const strict = await runOracle(c.bytes, installed, true);
+  expect(strict.ok, `${c.label}: ${JSON.stringify(strict)}`).toBe(false);
+  expect(strict.error).toMatch(/linkpath forbidden/);
 }, 120000);
 
 test("the string-prefix guard is a true bypass: node-tar composes a NUL-then-newline prefix as a different path", async () => {
@@ -1963,6 +1970,7 @@ async function bundleFixture({
       },
     }),
   );
+  const digests: string[] = [];
   for (const row of ROWS) {
     const manifest = manifestFor(row);
     const bytes = real
@@ -1975,7 +1983,16 @@ async function bundleFixture({
           endBlocks(),
         );
     await writeFile(join(bundle, "tarballs", row.filename), bytes);
+    digests.push(
+      `${createHash("sha256").update(bytes).digest("hex")}  ${row.filename}`,
+    );
   }
+  // The real builder writes sha256.txt beside the tarballs, so every fixture
+  // bundle carries it exactly as a producer's tarballs directory would.
+  await writeFile(
+    join(bundle, "tarballs", "sha256.txt"),
+    `${digests.join("\n")}\n`,
+  );
   return { root, bundle };
 }
 
@@ -2194,12 +2211,21 @@ test("a VALID tarball with the same name and version but different bytes reaches
 test("an unlisted file in the artifact refuses rather than shipping unbound", async () => {
   const { root, bundle } = await bundleFixture();
   try {
+    // ACCEPT control: the eight named tarballs plus the builder's sha256.txt,
+    // and nothing else, pass generateReceipt and verifyReceipt.
+    const receipt = await generateReceipt({
+      bundle,
+      environment: ENV,
+      write: false,
+    });
+    expect(receipt.tarballs).toHaveLength(8);
+    await expect(verifyReceipt({ bundle, receipt })).resolves.toBeDefined();
     await writeFile(join(bundle, "tarballs", "opum-ai-tasks-9.9.9.tgz"), "x\n");
     await expect(
       generateReceipt({ bundle, environment: ENV, write: false }),
     ).rejects.toThrow("candidate/tarballs holds");
     // N5: every directory entry is compared, so a file that is not a tarball
-    // refuses too rather than shipping unbound beside the receipt.
+    // refuses too rather than sitting beside the receipt.
     await rm(join(bundle, "tarballs", "opum-ai-tasks-9.9.9.tgz"));
     await writeFile(join(bundle, "tarballs", "NOTES.txt"), "x\n");
     await expect(

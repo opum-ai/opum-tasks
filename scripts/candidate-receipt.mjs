@@ -23,8 +23,9 @@
 // OTSK-667 (second review, "the strict reader and npm can read DIFFERENT
 // manifests"): a strict reader is only worth anything if it sees what npm
 // sees, so npm's own reading is the requirement, measured against node-tar as
-// shipped with the release path's pinned npm 12.2.3 (node-tar 7.5.22) and read
-// in its source, not assumed:
+// shipped with the verify path's pinned npm 12.2.3 (node-tar 7.5.22; `npm pack`
+// itself runs under the pack job's Node 24 bundled npm) and read in its source,
+// not assumed:
 //
 //   - pacote extracts with `strip: 1`, so ANY first path component is dropped
 //     and a later member with the same stripped path OVERWRITES an earlier one.
@@ -213,8 +214,7 @@ function cstring(block, offset, length) {
 
 /**
  * The full member path, composed exactly as node-tar's Header.decode does
- * (tar@7.5.22 as shipped with the pinned npm 12.2.3): a non-zero byte at
- * prefix offset 130 (block byte 475) makes it read the whole 155-byte prefix
+ * (tar@7.5.22 as shipped with the verify path's pinned npm 12.2.3): a non-zero byte at prefix offset 130 (block byte 475) makes it read the whole 155-byte prefix
  * and join it UNCONDITIONALLY, even when the C string is empty; otherwise it
  * reads 130 bytes and joins only a non-empty prefix. Mirroring that quirk
  * matters: the rejected shape is a header whose prefix starts with NUL but
@@ -678,15 +678,17 @@ export async function generateReceipt({
     tarballs.push({ ...row, integrity: sha512Integrity(bytes) });
   }
 
-  // Nothing may be uploaded that the receipt does not name: an extra file in
-  // the artifact is a candidate a consumer could install (a tarball) or ship
-  // unbound (anything else), so EVERY directory entry is compared, not only
-  // `.tgz` ones.
+  // The producer's tarball directory is exactly the receipt's `.tgz` rows plus
+  // the builder's own `sha256.txt` (scripts/build-candidate-bundle.mjs writes it
+  // beside them and the release gate reads it). Nothing else belongs there: the
+  // `candidate-tarballs` artifact uploads only `*.tgz`, so an entry besides
+  // `sha256.txt` is not part of the bundle this receipt describes.
   const present = (await readdir(join(bundle, "tarballs"))).sort();
   const named = tarballs.map((row) => row.filename).sort();
-  if (JSON.stringify(present) !== JSON.stringify(named))
+  const allowed = [...named, "sha256.txt"].sort();
+  if (JSON.stringify(present) !== JSON.stringify(allowed))
     throw new Error(
-      `receipt: candidate/tarballs holds ${JSON.stringify(present)} but the receipt names ${JSON.stringify(named)}`,
+      `receipt: candidate/tarballs holds ${JSON.stringify(present)} but the receipt names ${JSON.stringify(named)} plus sha256.txt`,
     );
 
   const receipt = {
@@ -834,9 +836,10 @@ export async function verifyReceipt({ bundle, receipt }) {
   }
   if (rows.length === 0)
     problems.push("receipt names no tarballs, so it binds nothing");
-  // The consumer-side half of generateReceipt's "nothing unbound ships": an
-  // extra file beside the receipt is installable (a `.tgz`) or ships unbound
-  // (anything else), so every directory entry must be one the receipt names.
+  // The consumer-side half of generateReceipt's directory check: the bundle
+  // holds the receipt's `.tgz` rows plus the builder's `sha256.txt` and nothing
+  // else. The release verify path reads that file, so it is part of the bundle,
+  // not an unbound extra.
   let present;
   try {
     present = (await readdir(join(bundle, "tarballs"))).sort();
@@ -847,9 +850,10 @@ export async function verifyReceipt({ bundle, receipt }) {
   }
   if (present !== undefined) {
     const named = rows.map((row) => row.filename).sort();
-    if (JSON.stringify(present) !== JSON.stringify(named))
+    const allowed = [...named, "sha256.txt"].sort();
+    if (JSON.stringify(present) !== JSON.stringify(allowed))
       problems.push(
-        `the bundle holds ${JSON.stringify(present)} but the receipt names ${JSON.stringify(named)}`,
+        `the bundle holds ${JSON.stringify(present)} but the receipt names ${JSON.stringify(named)} plus sha256.txt`,
       );
   }
   if (problems.length)
