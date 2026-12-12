@@ -1,11 +1,17 @@
-// DRAFT for OTSK-665 (DEC-317 (a13) Q2, a17, a18). Not wired into any workflow
-// and not yet reviewed; it pins the transferable verification half only.
+// OTSK-665 (DEC-317 (a13) Q2, a17, a18): the stage-from-candidate verification
+// half, the declaration cross-check, and the attestation predicate. The
+// verification half is not wired into a workflow yet.
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
+import {
+  CANDIDATE_STAGE_STEP_NAME,
+  declarationProblems,
+  STAGE_JOB_NAME,
+} from "../scripts/check-candidate-declaration.mjs";
 import {
   candidateRunProblems,
   candidateStagingProblems,
@@ -17,6 +23,7 @@ import {
 const S = "a".repeat(40);
 const M = "b".repeat(40);
 const X = "1.0.0";
+const ROOT = join(import.meta.dir, "..");
 
 type Member = { name: string; body?: string };
 type ExpectedRow = ReturnType<typeof expectedTarballs>[number];
@@ -275,4 +282,96 @@ test("S must be reachable from M, and M from a fresh origin/main, each refused s
   expect(
     reachableProblems("short", M, () => ({ status: 0 })).join("\n"),
   ).toMatch(/40 lowercase hex/);
+});
+
+test("the declaration is cross-checked against the staging run's own jobs payload, both directions", () => {
+  const jobs = (conclusion: string) => ({
+    jobs: [
+      {
+        name: STAGE_JOB_NAME,
+        steps: [{ name: CANDIDATE_STAGE_STEP_NAME, conclusion }],
+      },
+    ],
+  });
+  // Clean cases: a declared candidate with a successful stage step, and none
+  // with the step skipped.
+  expect(
+    declarationProblems(jobs("success"), { candidateRunId: "4242" }),
+  ).toEqual({ problems: [], declared: true });
+  expect(declarationProblems(jobs("skipped"), { candidateRunId: "" })).toEqual({
+    problems: [],
+    declared: false,
+  });
+  // Red, direction one: declared, but the run did not stage a stored candidate.
+  expect(
+    declarationProblems(jobs("skipped"), {
+      candidateRunId: "4242",
+    }).problems.join("\n"),
+  ).toMatch(/concluded "skipped", not success/);
+  // Red, direction two: the run staged a stored candidate, but none was
+  // declared, so tagging M would hide S.
+  expect(
+    declarationProblems(jobs("success"), {
+      candidateRunId: "",
+    }).problems.join("\n"),
+  ).toMatch(/but no candidate_run_id was declared/);
+  // A renamed or missing step cannot be cross-checked at all.
+  for (const candidateRunId of ["", "4242"]) {
+    expect(
+      declarationProblems(
+        { jobs: [{ name: STAGE_JOB_NAME, steps: [] }] },
+        { candidateRunId },
+      ).problems.join("\n"),
+    ).toMatch(/cannot be cross-checked/);
+    expect(
+      declarationProblems({ jobs: [] }, { candidateRunId }).problems.join("\n"),
+    ).toMatch(/expected exactly one/);
+  }
+  for (const bad of ["0", "x", "4242\n"])
+    expect(
+      declarationProblems(jobs("success"), { candidateRunId: bad }).problems
+        .length,
+      bad,
+    ).toBeGreaterThan(0);
+  for (const unreadable of [null, [], "x", { jobs: "x" }])
+    expect(
+      declarationProblems(unreadable, { candidateRunId: "" }).problems.length,
+    ).toBeGreaterThan(0);
+});
+
+test("the attestation's runInvocationURI is read from gh's real output shape (a committed fixture)", () => {
+  type AttestationResult = {
+    verificationResult?: {
+      signature?: { certificate?: { runInvocationURI?: string } };
+    };
+  };
+  // A real `gh attestation verify --format json` payload (github/cli's run),
+  // committed as the shape the workflow's jq predicate reads.
+  const fixture = JSON.parse(
+    readFileSync(
+      join(ROOT, "test/fixtures/gh-attestation-verify.json"),
+      "utf8",
+    ),
+  ) as AttestationResult[];
+  const uri = (results: AttestationResult[]) =>
+    results.map(
+      (result) =>
+        result.verificationResult?.signature?.certificate?.runInvocationURI,
+    );
+  const real = uri(fixture)[0];
+  // The shape gh emits: a parsed certificate summary carrying the URI.
+  expect(typeof real).toBe("string");
+  expect(real).toMatch(
+    /^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/[1-9][0-9]*\/attempts\/[1-9][0-9]*$/,
+  );
+  // The workflow's exact predicate: any result's URI equals the expected one.
+  const matches = (expected: string) =>
+    fixture.length >= 1 && uri(fixture).includes(expected);
+  expect(matches(real as string)).toBe(true);
+  expect(
+    matches((real as string).replace(/runs\/[1-9][0-9]*/, "runs/99999999999")),
+  ).toBe(false);
+  expect(
+    matches((real as string).replace(/attempts\/[1-9][0-9]*$/, "attempts/10")),
+  ).toBe(false);
 });
