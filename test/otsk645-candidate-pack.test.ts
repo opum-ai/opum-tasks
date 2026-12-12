@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import {
   copyFile,
   mkdir,
@@ -800,6 +801,23 @@ const READER_CASES: ReaderCase[] = [
     ),
     reason: /non-NUL byte after its first NUL/,
   },
+  // N1: a true bypass for the string-prefix guard. node-tar's decString drops
+  // the NUL and only the non-newline run after it, so "package\0\n/sub" decodes
+  // as "package\n/sub": node-tar reads the manifest at a DIFFERENT path, while
+  // a reader that stopped at the first NUL would read "package/package.json".
+  {
+    label: "prefix-nul-newline",
+    guard: "string-prefix",
+    bytes: packed(
+      tarEntry({
+        name: "package.json",
+        prefix: "package\0\n/sub",
+        body: MANIFEST(),
+      }),
+      endBlocks(),
+    ),
+    reason: /non-NUL byte after its first NUL/,
+  },
   {
     label: "bad-checksum",
     guard: "checksum",
@@ -956,6 +974,18 @@ const READER_CASES: ReaderCase[] = [
     bytes: packed(
       manifestEntry(),
       fileEntry("package/package.json/x"),
+      endBlocks(),
+    ),
+    reason: /nested under package\/package\.json/,
+  },
+  {
+    // N3: the nesting check folds case, so an alias that a case-insensitive
+    // filesystem resolves onto the manifest is refused too.
+    label: "manifest-nested-case",
+    guard: "manifest-nested",
+    bytes: packed(
+      manifestEntry(),
+      fileEntry("package/PACKAGE.JSON/x"),
       endBlocks(),
     ),
     reason: /nested under package\/package\.json/,
@@ -1297,7 +1327,10 @@ const MUTATIONS: Array<{ guard: string; outcomes: Record<string, Outcome> }> = [
   { guard: "string-gname", outcomes: { "gname-tail": accepts } },
   {
     guard: "string-prefix",
-    outcomes: { "prefix-junk": fallback(/empty path segment/) },
+    outcomes: {
+      "prefix-junk": fallback(/empty path segment/),
+      "prefix-nul-newline": accepts,
+    },
   },
   {
     guard: "printable",
@@ -1322,7 +1355,10 @@ const MUTATIONS: Array<{ guard: string; outcomes: Record<string, Outcome> }> = [
   },
   { guard: "backslash", outcomes: { backslash: accepts } },
   { guard: "segment-trailing", outcomes: { "trailing-dot": accepts } },
-  { guard: "manifest-nested", outcomes: { "manifest-nested": accepts } },
+  {
+    guard: "manifest-nested",
+    outcomes: { "manifest-nested": accepts, "manifest-nested-case": accepts },
+  },
   {
     guard: "duplicate-name",
     outcomes: {
@@ -1586,41 +1622,57 @@ test("a real npm pack whose basename exceeds the 100-byte name field carries a p
   }
 }, 60000);
 
-test("a real npm pack of a path over 100 bytes whose basename fits uses the ustar prefix, and is accepted", async () => {
-  const root = await mkdtemp(join(tmpdir(), "otsk645-prefix-"));
-  try {
-    const directory = join(root, "long-prefix");
-    const nested = "d".repeat(96);
-    await mkdir(join(directory, "sub", nested), { recursive: true });
-    await writeFile(
-      join(directory, "package.json"),
-      `${JSON.stringify({ name: "long-prefix-probe", version: VERSION })}\n`,
-    );
-    // The package-relative path is 109 bytes, but its basename is 8, so
-    // node-tar splits it into a ustar prefix plus name and emits NO pax.
-    await writeFile(join(directory, "sub", nested, "short.js"), "x\n");
-    const into = join(root, "out");
-    await mkdir(into, { recursive: true });
-    const bytes = await npmPack(
-      directory,
-      into,
-      `long-prefix-probe-${VERSION}.tgz`,
-    );
-
-    // Both halves measured: no pax, and a real prefixed member the reader must
-    // compose rather than refuse.
-    const headers = rawHeaders(bytes);
-    expect(headers.some((header) => header.typeflag === "x")).toBe(false);
-    expect(
-      headers.some((header) => header.prefix !== ""),
-      "the real pack carries a ustar prefix",
-    ).toBe(true);
-    const manifest = readPackedManifest(bytes, "long-prefix");
-    expect(manifest.name).toBe("long-prefix-probe");
-    expect(manifest.version).toBe(VERSION);
-  } finally {
-    await rm(root, { recursive: true, force: true });
+let longPrefixPack: Promise<Buffer> | null = null;
+/**
+ * A REAL `npm pack` whose package-relative path exceeds the 100-byte name
+ * field while its basename fits, so npm emits a ustar prefix and NO pax.
+ * Cached: the oracle reads the same bytes, so the accept control and the
+ * oracle proof cover one measured artifact rather than two.
+ */
+function packedLongPrefix(): Promise<Buffer> {
+  if (longPrefixPack === null) {
+    longPrefixPack = (async () => {
+      const root = await mkdtemp(join(tmpdir(), "otsk645-prefix-"));
+      try {
+        const directory = join(root, "long-prefix");
+        const nested = "d".repeat(96);
+        await mkdir(join(directory, "sub", nested), { recursive: true });
+        await writeFile(
+          join(directory, "package.json"),
+          `${JSON.stringify({ name: "long-prefix-probe", version: VERSION })}\n`,
+        );
+        // The package-relative path is 109 bytes, but its basename is 8, so
+        // node-tar splits it into a ustar prefix plus name and emits NO pax.
+        await writeFile(join(directory, "sub", nested, "short.js"), "x\n");
+        const into = join(root, "out");
+        await mkdir(into, { recursive: true });
+        return await npmPack(
+          directory,
+          into,
+          `long-prefix-probe-${VERSION}.tgz`,
+        );
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    })();
   }
+  return longPrefixPack;
+}
+
+test("a real npm pack of a path over 100 bytes whose basename fits uses the ustar prefix, and is accepted", async () => {
+  const bytes = await packedLongPrefix();
+
+  // Both halves measured: no pax, and a real prefixed member the reader must
+  // compose rather than refuse.
+  const headers = rawHeaders(bytes);
+  expect(headers.some((header) => header.typeflag === "x")).toBe(false);
+  expect(
+    headers.some((header) => header.prefix !== ""),
+    "the real pack carries a ustar prefix",
+  ).toBe(true);
+  const manifest = readPackedManifest(bytes, "long-prefix");
+  expect(manifest.name).toBe("long-prefix-probe");
+  expect(manifest.version).toBe(VERSION);
 }, 60000);
 
 // --- the node-tar ORACLE: what npm's reader actually sees --------------------------------------
@@ -1684,11 +1736,13 @@ afterAll(async () => {
 const ORACLE_PROBE = `
 const path = require("path");
 const tar = require(path.join(process.argv[2], "node_modules", "tar"));
+const tarVersion = require(path.join(process.argv[2], "node_modules", "tar", "package.json")).version;
 const strict = process.argv[3] === "strict";
+const runtime = { nodeVersion: process.version, execPath: process.execPath, tarVersion };
 const warnings = [], entries = [];
 tar.t({ file: process.argv[1], strict, onentry: (e) => entries.push({ path: e.path, size: e.size }), onwarn: (code, message) => warnings.push({ code, message }) })
-  .then(() => console.log(JSON.stringify({ ok: true, warnings, entries })))
-  .catch((e) => console.log(JSON.stringify({ ok: false, warnings, entries, error: String((e && e.message) || e) })));
+  .then(() => console.log(JSON.stringify({ ok: true, warnings, entries, ...runtime })))
+  .catch((e) => console.log(JSON.stringify({ ok: false, warnings, entries, ...runtime, error: String((e && e.message) || e) })));
 `;
 
 type OracleResult = {
@@ -1696,6 +1750,10 @@ type OracleResult = {
   warnings: Array<{ code: string; message: string }>;
   entries: Array<{ path: string; size: number }>;
   error?: string;
+  /** Reported by the probe itself, so the proof names the runtime it ran under. */
+  nodeVersion: string;
+  execPath: string;
+  tarVersion: string;
 };
 
 /** Run node-tar from the pinned npm tree over `bytes`; strict rejects on any warning. */
@@ -1731,29 +1789,79 @@ async function runOracle(
   }
 }
 
-test("node-tar reads the real pack and every accepted fixture exactly as the reader does, with zero warnings", async () => {
+test("node-tar reads the real packs and every accepted fixture exactly as the reader does, with zero warnings", async () => {
   const installed = await ensureNpmRoot();
-  // Printed and asserted: a test log naming the versions it resolved, so a
-  // silent upgrade of either reader cannot pass as the same proof.
-  console.log(
-    `node-tar oracle: node ${process.version}, node-tar ${TAR_VERSION} bundled in npm ${NPM_VERSION}`,
-  );
-  expect(process.version).toMatch(/^v\d+\./u);
-  expect(TAR_VERSION).toBe("7.5.22");
   expect(REAL_NODE).not.toBe("");
   const fixtures: Array<[string, Buffer]> = [
     ...ACCEPTED,
     ["real npm pack", await packedLauncher()],
+    ["real npm pack with a ustar prefix", await packedLongPrefix()],
   ];
+  let runtimeProved = false;
   for (const [label, bytes] of fixtures) {
     const reader = readPackedEntries(bytes, label);
     const seen = await runOracle(bytes, installed, true);
+    if (!runtimeProved) {
+      runtimeProved = true;
+      // The probe reports the runtime, execPath and tar version it ACTUALLY
+      // loaded. Assert those, not Bun's emulated process.version and not a
+      // constant compared to itself, so an unpinned PATH `node` is named and a
+      // different tar cannot pass as the same proof.
+      console.log(
+        `node-tar oracle: ${seen.nodeVersion} at ${seen.execPath}, node-tar ${seen.tarVersion} from npm ${NPM_VERSION}`,
+      );
+      expect(realpathSync(seen.execPath)).toBe(realpathSync(REAL_NODE));
+      expect(seen.tarVersion).toBe("7.5.22");
+      const major = Number(seen.nodeVersion.slice(1).split(".")[0]);
+      expect(
+        Number.isSafeInteger(major) && major >= 18,
+        `the oracle ran under Node ${seen.nodeVersion}`,
+      ).toBe(true);
+    }
     expect(seen.ok, `${label}: ${JSON.stringify(seen)}`).toBe(true);
     expect(seen.warnings, label).toEqual([]);
     expect(seen.entries, label).toEqual(
       reader.entries.map((entry) => ({ path: entry.name, size: entry.size })),
     );
   }
+}, 120000);
+
+test("strict mode rejects a warning: a hidden shape fails the oracle when strict", async () => {
+  const installed = await ensureNpmRoot();
+  const c = HIDDEN_CASES.find((item) => item.label === "hidden-linkname");
+  if (c === undefined)
+    throw new Error("HIDDEN_CASES has no hidden-linkname case");
+  // The same bytes the lenient pass accepts (with a warning) must not resolve
+  // in strict mode, which is what makes "a warning rejects" a real assertion.
+  const seen = await runOracle(c.bytes, installed, true);
+  expect(seen.ok, `${c.label}: ${JSON.stringify(seen)}`).toBe(false);
+  expect(seen.error).toBeTruthy();
+}, 120000);
+
+test("the string-prefix guard is a true bypass: node-tar composes a NUL-then-newline prefix as a different path", async () => {
+  const installed = await ensureNpmRoot();
+  const bytes = packed(
+    tarEntry({
+      name: "package.json",
+      prefix: "package\0\n/sub",
+      body: MANIFEST(),
+    }),
+    endBlocks(),
+  );
+  expect(() => readPackedManifest(bytes, "prefix-nul-newline")).toThrow(
+    /non-NUL byte after its first NUL/,
+  );
+  // Lenient: node-tar decodes the prefix as "package\n/sub", so it never sees
+  // the manifest at the path this reader would compose without its guard.
+  const seen = await runOracle(bytes, installed, false);
+  expect(
+    seen.entries.some((entry) => entry.path === "package/package.json"),
+    JSON.stringify(seen),
+  ).toBe(false);
+  expect(
+    seen.entries.some((entry) => entry.path === "package\n/sub/package.json"),
+    JSON.stringify(seen),
+  ).toBe(true);
 }, 120000);
 
 test("each hidden-manifest shape is refused by the reader, and node-tar proves it would extract the hidden manifest", async () => {
@@ -1874,6 +1982,10 @@ test("the receipt binds exactly the eight pinned names; a renamed or extra packa
   expect(receiptTarballs(metadataFixture()).map((row) => row.name)).toEqual([
     ...CANDIDATE_NAMES,
   ]);
+  // N6: a release-shaped version with a leading zero is not X.
+  expect(() => receiptTarballs(metadataFixture({ version: "01.0.0" }))).toThrow(
+    /is not a release version/,
+  );
   // A renamed launcher or alias is refused by name, not copied into a receipt.
   expect(() =>
     receiptTarballs(
@@ -2078,10 +2190,17 @@ test("a VALID tarball with the same name and version but different bytes reaches
   }
 });
 
-test("an unlisted tarball in the artifact refuses rather than shipping unbound", async () => {
+test("an unlisted file in the artifact refuses rather than shipping unbound", async () => {
   const { root, bundle } = await bundleFixture();
   try {
     await writeFile(join(bundle, "tarballs", "opum-ai-tasks-9.9.9.tgz"), "x\n");
+    await expect(
+      generateReceipt({ bundle, environment: ENV, write: false }),
+    ).rejects.toThrow("candidate/tarballs holds");
+    // N5: every directory entry is compared, so a file that is not a tarball
+    // refuses too rather than shipping unbound beside the receipt.
+    await rm(join(bundle, "tarballs", "opum-ai-tasks-9.9.9.tgz"));
+    await writeFile(join(bundle, "tarballs", "NOTES.txt"), "x\n");
     await expect(
       generateReceipt({ bundle, environment: ENV, write: false }),
     ).rejects.toThrow("candidate/tarballs holds");
@@ -2309,9 +2428,22 @@ test("verifyReceipt refuses a receipt that is not the pinned eight, even when ev
     await expect(verifyReceipt({ bundle, receipt: mixed })).rejects.toThrow(
       /exactly one release version X/,
     );
+    // N6: a release-shaped version with a leading zero is not the X contract
+    // (1.0.0 never 01.0.0), so the tightened per-part regex refuses it.
+    const leadingZero = JSON.parse(JSON.stringify(receipt));
+    for (const row of leadingZero.tarballs) row.version = "01.0.0";
+    await expect(
+      verifyReceipt({ bundle, receipt: leadingZero }),
+    ).rejects.toThrow(/exactly one release version X/);
     // The consumer-side counterpart of "nothing unbound ships": an extra .tgz
-    // beside a receipt that names exactly the pinned eight refuses.
+    // beside a receipt that names exactly the pinned eight refuses, and (N5)
+    // so does any other extra directory entry because every entry is compared.
     await writeFile(join(bundle, "tarballs", "opum-ai-tasks-9.9.9.tgz"), "x\n");
+    await expect(verifyReceipt({ bundle, receipt })).rejects.toThrow(
+      /the bundle holds/,
+    );
+    await rm(join(bundle, "tarballs", "opum-ai-tasks-9.9.9.tgz"));
+    await writeFile(join(bundle, "tarballs", "NOTES.txt"), "x\n");
     await expect(verifyReceipt({ bundle, receipt })).rejects.toThrow(
       /the bundle holds/,
     );

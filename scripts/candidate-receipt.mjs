@@ -23,7 +23,8 @@
 // OTSK-667 (second review, "the strict reader and npm can read DIFFERENT
 // manifests"): a strict reader is only worth anything if it sees what npm
 // sees, so npm's own reading is the requirement, measured against node-tar as
-// shipped with npm 10.9.8 and read in its source, not assumed:
+// shipped with the release path's pinned npm 12.2.3 (node-tar 7.5.22) and read
+// in its source, not assumed:
 //
 //   - pacote extracts with `strip: 1`, so ANY first path component is dropped
 //     and a later member with the same stripped path OVERWRITES an earlier one.
@@ -212,13 +213,13 @@ function cstring(block, offset, length) {
 
 /**
  * The full member path, composed exactly as node-tar's Header.decode does
- * (tar@7 as shipped with npm 10.9.8): a non-zero byte at prefix offset 130
- * (block byte 475) makes it read the whole 155-byte prefix and join it
- * UNCONDITIONALLY, even when the C string is empty; otherwise it reads 130
- * bytes and joins only a non-empty prefix. Mirroring that quirk matters: the
- * rejected shape is a header whose prefix starts with NUL but carries junk at
- * offset 130, which npm reads as `/package/package.json` while a reader that
- * ignores it reads `package/package.json`.
+ * (tar@7.5.22 as shipped with the pinned npm 12.2.3): a non-zero byte at
+ * prefix offset 130 (block byte 475) makes it read the whole 155-byte prefix
+ * and join it UNCONDITIONALLY, even when the C string is empty; otherwise it
+ * reads 130 bytes and joins only a non-empty prefix. Mirroring that quirk
+ * matters: the rejected shape is a header whose prefix starts with NUL but
+ * carries junk at offset 130, which npm reads as `/package/package.json` while
+ * a reader that ignores it reads `package/package.json`.
  */
 function memberName(header) {
   const name = cstring(header, 0, 100);
@@ -455,13 +456,13 @@ export function readPackedEntries(bytes, filename = "tarball") {
     );
     // GUARD:segment-trailing
     if (segmentTrailing) fail(REASON.segmentTrailing(name));
-    const manifestNested = name.startsWith("package/package.json/");
-    // GUARD:manifest-nested
-    if (manifestNested) fail(REASON.manifestNested(name));
     // Two names equal case-insensitively collide on APFS/NTFS; npm extracts
     // both and the last one wins, so the entry list must be unique when
     // lowercased (printable ASCII above makes that fold the platform's fold).
     const lowered = name.toLowerCase();
+    const manifestNested = lowered.startsWith("package/package.json/");
+    // GUARD:manifest-nested
+    if (manifestNested) fail(REASON.manifestNested(name));
     const duplicate = seenNames.has(lowered);
     // GUARD:duplicate-name
     if (duplicate) fail(REASON.duplicateName(name));
@@ -533,7 +534,7 @@ export function receiptTarballs(metadata) {
   const releaseVersion = metadata.version;
   if (
     typeof releaseVersion !== "string" ||
-    !/^\d+\.\d+\.\d+$/.test(releaseVersion)
+    !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(releaseVersion)
   )
     throw new Error(
       `receipt: the bundle version ${JSON.stringify(releaseVersion)} is not a release version`,
@@ -677,12 +678,11 @@ export async function generateReceipt({
     tarballs.push({ ...row, integrity: sha512Integrity(bytes) });
   }
 
-  // Nothing may be uploaded that the receipt does not name: an extra tarball
-  // in the artifact is a candidate a consumer could install without the
-  // receipt binding it.
-  const present = (await readdir(join(bundle, "tarballs")))
-    .filter((name) => name.endsWith(".tgz"))
-    .sort();
+  // Nothing may be uploaded that the receipt does not name: an extra file in
+  // the artifact is a candidate a consumer could install (a tarball) or ship
+  // unbound (anything else), so EVERY directory entry is compared, not only
+  // `.tgz` ones.
+  const present = (await readdir(join(bundle, "tarballs"))).sort();
   const named = tarballs.map((row) => row.filename).sort();
   if (JSON.stringify(present) !== JSON.stringify(named))
     throw new Error(
@@ -775,7 +775,7 @@ export async function verifyReceipt({ bundle, receipt }) {
   if (
     versions.length !== 1 ||
     typeof version !== "string" ||
-    !/^\d+\.\d+\.\d+$/u.test(version)
+    !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u.test(version)
   )
     problems.push(
       `receipt binds versions ${JSON.stringify(versions)}, not exactly one release version X`,
@@ -835,13 +835,11 @@ export async function verifyReceipt({ bundle, receipt }) {
   if (rows.length === 0)
     problems.push("receipt names no tarballs, so it binds nothing");
   // The consumer-side half of generateReceipt's "nothing unbound ships": an
-  // extra .tgz beside the receipt is installable without being bound by it, so
-  // the bundle must hold exactly the files the receipt names.
+  // extra file beside the receipt is installable (a `.tgz`) or ships unbound
+  // (anything else), so every directory entry must be one the receipt names.
   let present;
   try {
-    present = (await readdir(join(bundle, "tarballs")))
-      .filter((name) => name.endsWith(".tgz"))
-      .sort();
+    present = (await readdir(join(bundle, "tarballs"))).sort();
   } catch (error) {
     problems.push(
       `cannot read ${join(bundle, "tarballs")} (${error instanceof Error ? error.message : String(error)})`,

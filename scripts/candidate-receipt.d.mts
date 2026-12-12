@@ -39,13 +39,18 @@ export function receiptTarballs(metadata: {
 }): readonly Omit<ReceiptTarball, "integrity">[];
 
 /**
- * The parsed `package/package.json` of a gzipped npm tarball (OTSK-667). Strict
- * ustar read under the rules in the module header: `ustar\0` + version `00`,
- * a valid header checksum, regular files only, one `package/` first path
- * component with no empty, `.`, `..` or backslash segment, a strict-octal
- * size, exactly one manifest, and two zero blocks with nothing non-zero after
- * the first. Throws on every shape where this reader and npm's own reading
- * could differ.
+ * The parsed `package/package.json` of a gzipped npm tarball (OTSK-667), read
+ * under the rules in the module header. Every member needs a byte-canonical
+ * ustar header: `ustar\0` + version `00`, a checksum valid within its own
+ * 8-byte field, canonical octal numeric fields (SIZE and CHECKSUM carry
+ * digits; the metadata fields a real npm pack leaves empty may be all NUL), an
+ * all-NUL linkname, and name/prefix/uname/gname all NUL after their first NUL.
+ * Only regular files are accepted; a non-empty ustar prefix is composed as
+ * node-tar does (byte 475 decides the width and the join), and a path must be
+ * under one `package/` first component with no empty, `.`, `..` or backslash
+ * segment. A BOM-led manifest is refused. Exactly one manifest, two zero
+ * blocks, and nothing non-zero after the first. Throws on every shape where
+ * this reader and npm's own reading could differ.
  */
 export function readPackedManifest(
   bytes: Uint8Array,
