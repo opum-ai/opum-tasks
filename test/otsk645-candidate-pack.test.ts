@@ -1,16 +1,29 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gzipSync } from "node:zlib";
+import { pathToFileURL } from "node:url";
+import { gzipSync, gunzipSync } from "node:zlib";
 
 import * as yaml from "js-yaml";
 
 import {
+  ALIAS_NAME,
+  CANDIDATE_NAMES,
   generateReceipt,
+  LAUNCHER_NAME,
+  PLATFORM_NAMES,
   readPackedManifest,
+  receiptTarballs,
   verifyReceipt,
   workflowFile,
 } from "../scripts/candidate-receipt.mjs";
@@ -31,6 +44,13 @@ import { spawnTarget } from "../scripts/qualification/spawn-target.mjs";
  * manifest that disagrees with the row refuses; the accept side is proved on a
  * real `npm pack`. The no-secrets scan is derived over every job a candidate
  * dispatch can run, not hardcoded to `pack`.
+ *
+ * OTSK-667 (second review: "the strict reader and npm can read DIFFERENT
+ * manifests"). Every shape where the reader and npm's own reading could
+ * disagree is a crafted, real gzipped tarball in READER_CASES, refused for its
+ * own reason; the benign shape beside it is an accept control. Each one-line
+ * guard is then dropped from the reader's source in turn, and a PREDICTED
+ * SUBSET of cases is proved red while the rest keep their refusal.
  */
 
 const RELEASE = join(
@@ -57,11 +77,26 @@ type Job = {
 
 const TAG_GATE = "startsWith(github.ref, 'refs/tags/v')";
 
+/**
+ * OTSK-667 B2, second review: a job's `if` is tag-gated only when the
+ * release-tag predicate is one whole `&&` conjunct. A substring check read
+ * `TAG_GATE || startsWith(github.ref, 'refs/heads/')` as gated, so a branch
+ * dispatch could reach the job it hides; `!TAG_GATE` was read as gated too.
+ * Splitting on `&&` and requiring an exact conjunct makes both fail closed:
+ * an unexplained expression is branch-reachable and therefore scanned.
+ */
+function isTagGated(expression: string | undefined): boolean {
+  return String(expression ?? "")
+    .split("&&")
+    .map((conjunct) => conjunct.trim())
+    .includes(TAG_GATE);
+}
+
 function stageGateProblems(jobs: Record<string, Job>): string[] {
   const problems: string[] = [];
   for (const [name, job] of Object.entries(jobs)) {
     if (name === "pack") continue;
-    if (!String(job.if ?? "").includes(TAG_GATE))
+    if (!isTagGated(job.if))
       problems.push(`${name}: not gated to a release tag`);
   }
   return problems;
@@ -78,9 +113,7 @@ function stageGateProblems(jobs: Record<string, Job>): string[] {
 function candidateReachableJobs(
   jobs: Record<string, Job>,
 ): Array<[string, Job]> {
-  return Object.entries(jobs).filter(
-    ([, job]) => !String(job.if ?? "").includes(TAG_GATE),
-  );
+  return Object.entries(jobs).filter(([, job]) => !isTagGated(job.if));
 }
 
 function secretProblems(jobs: Record<string, Job>): string[] {
@@ -166,6 +199,26 @@ test("release.yml has the pack-only mode, and no stage or credential path is rea
     }),
   ).toContain("publish: not gated to a release tag");
 
+  // OTSK-667 second review: the tag gate is an exact `&&` conjunct, not a
+  // substring. `TAG_GATE || <branch ref>` used to read as gated (a branch
+  // dispatch reaching a secret), and `!TAG_GATE` read as gated too.
+  expect(isTagGated(`${TAG_GATE} && inputs.publish == true`)).toBe(true);
+  for (const escaped of [
+    `${TAG_GATE} || startsWith(github.ref, 'refs/heads/')`,
+    `${TAG_GATE} || always()`,
+    `!${TAG_GATE}`,
+    `(${TAG_GATE})`,
+  ]) {
+    expect(isTagGated(escaped), escaped).toBe(false);
+    expect(
+      candidateReachableJobs({ helper: { if: escaped } }).map(([name]) => name),
+      escaped,
+    ).toEqual(["helper"]);
+    expect(stageGateProblems({ helper: { if: escaped } }), escaped).toEqual([
+      "helper: not gated to a release tag",
+    ]);
+  }
+
   // The artifact names, the retention floor and the run summary are the
   // contract's, not the workflow's convenience.
   const uploads = (doc.jobs.pack.steps ?? []).filter((step) =>
@@ -233,6 +286,7 @@ test("release.yml has the pack-only mode, and no stage or credential path is rea
   ).toContain("pack: if is not the branch gate");
 
   // N4: the stage jobs keep EXACT tag gates, and the branch refusal exits 2.
+  expect(isTagGated(doc.jobs.gate.if)).toBe(true);
   expect(doc.jobs.gate.if).toBe(TAG_GATE);
   expect(doc.jobs.plan.if).toBe(TAG_GATE);
   expect(doc.jobs.record.if).toBe(`${TAG_GATE} && inputs.publish == true`);
@@ -259,84 +313,1009 @@ const ENV = {
 
 const VERSION = "1.0.0";
 
-const PLATFORMS = [
-  "darwin-arm64",
-  "darwin-x64",
-  "linux-arm64",
-  "linux-x64",
-  "win32-arm64",
-  "win32-x64",
-];
-
 type Row = { name: string; filename: string };
 
+/** `npm pack`'s archive name for `<name>@<version>`. */
+const tarballName = (name: string, version: string) =>
+  `${name.replace(/^@/, "").replace("/", "-")}-${version}.tgz`;
+
 const LAUNCHER: Row = {
-  name: "@opum-ai/tasks",
-  filename: `opum-ai-tasks-${VERSION}.tgz`,
+  name: LAUNCHER_NAME,
+  filename: tarballName(LAUNCHER_NAME, VERSION),
 };
 const ALIAS: Row = {
-  name: "@opum-ai/quest",
-  filename: `opum-ai-quest-${VERSION}.tgz`,
+  name: ALIAS_NAME,
+  filename: tarballName(ALIAS_NAME, VERSION),
 };
-const PLATFORM_ROWS: Row[] = PLATFORMS.map((platform) => ({
-  name: `@opum-ai/tasks-${platform}`,
-  filename: `opum-ai-tasks-${platform}-${VERSION}.tgz`,
+const PLATFORM_ROWS: Row[] = PLATFORM_NAMES.map((name) => ({
+  name,
+  filename: tarballName(name, VERSION),
 }));
 const ROWS: Row[] = [LAUNCHER, ALIAS, ...PLATFORM_ROWS];
 
+// --- tar fixtures -----------------------------------------------------------------------------
+
 type Member = {
   name: string;
-  body?: string;
+  body?: string | Buffer;
   typeflag?: string;
   prefix?: string;
+  /** A linkpath, which node-tar forbids on a regular file and skips it for. */
+  linkpath?: string;
+  magic?: string;
+  version?: string;
+  /** A raw 12-byte size field, to craft a non-octal or space-padded one. */
   sizeField?: string;
+  /** Encode the size as GNU base-256 instead of octal. */
+  base256Size?: boolean;
+  /** Store a checksum one greater than the correct one. */
+  corruptChecksum?: boolean;
+  /** A raw 8-byte checksum field (non-octal, or a chosen value). */
+  checksumText?: string;
+  /**
+   * Write the correct sum as EIGHT octal digits with no NUL/space terminator,
+   * the shape node-tar's 12-byte checksum read turns into a different number.
+   */
+  checksumOctal8?: boolean;
+  /** A non-zero byte at prefix offset 130 (block byte 475), node-tar's long-prefix flag. */
+  prefixJunk?: boolean;
 };
 
-/** A real (gzipped, valid ustar) tarball from the given members. */
-function tarBytes(members: Member[], { trailer = true } = {}): Buffer {
-  const blocks: Buffer[] = [];
-  for (const member of members) {
-    const content = Buffer.from(member.body ?? "", "utf8");
-    const header = Buffer.alloc(512);
-    header.write(member.name, 0, 100, "utf8");
-    header.write("0000644\0", 100);
-    header.write("0000000\0", 108);
-    header.write("0000000\0", 116);
-    header.write(
-      member.sizeField ?? `${content.length.toString(8).padStart(11, "0")}\0`,
-      124,
-      12,
-      "utf8",
-    );
-    header.write("00000000000\0", 136);
-    header.write("        ", 148);
-    header.write(member.typeflag ?? "0", 156, 1, "utf8");
-    header.write("ustar\0", 257);
-    header.write("00", 263);
-    header.write(member.prefix ?? "", 345, 155, "utf8");
+function headerFor(member: Member, size: number): Buffer {
+  const header = Buffer.alloc(512);
+  header.write(member.name, 0, 100, "utf8");
+  header.write("0000644\0", 100);
+  header.write("0000000\0", 108);
+  header.write("0000000\0", 116);
+  if (member.base256Size) {
+    header.write("00000000000\0", 124);
+    header[124] = 0x80;
+    header[135] = size & 0xff;
+  } else if (member.sizeField !== undefined) {
+    header.write(member.sizeField, 124, 12, "utf8");
+  } else {
+    header.write(`${size.toString(8).padStart(11, "0")}\0`, 124, 12, "utf8");
+  }
+  header.write("00000000000\0", 136);
+  header.write("        ", 148);
+  header.write(member.typeflag ?? "0", 156, 1, "utf8");
+  header.write(member.linkpath ?? "", 157, 100, "utf8");
+  header.write(member.magic ?? "ustar\0", 257);
+  header.write(member.version ?? "00", 263);
+  header.write(member.prefix ?? "", 345, 155, "utf8");
+  if (member.prefixJunk) header[475] = 1;
+  if (member.checksumText !== undefined) {
+    header.write(member.checksumText, 148, 8, "utf8");
+  } else {
     let sum = 0;
     for (const byte of header) sum += byte;
-    header.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, 8, "utf8");
-    blocks.push(
-      header,
-      content,
-      Buffer.alloc((512 - (content.length % 512)) % 512),
-    );
+    if (member.corruptChecksum) sum += 1;
+    // `sum` includes the 8 spaces at 148..155, and the checksum field is the
+    // sum with those bytes read as spaces, so either encoding is correct.
+    if (member.checksumOctal8)
+      header.write(sum.toString(8).padStart(8, "0"), 148, 8, "ascii");
+    else header.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, 8, "utf8");
   }
-  if (trailer) blocks.push(Buffer.alloc(1024));
-  return Buffer.concat(blocks);
+  return header;
 }
 
-const tarGz = (members: Member[]): Buffer => gzipSync(tarBytes(members));
+/** A real member: a valid header and its body, padded to whole blocks. */
+function tarEntry(member: Member): Buffer {
+  const body = Buffer.from(member.body ?? "");
+  const padded = Buffer.alloc(Math.ceil(body.length / 512) * 512);
+  body.copy(padded);
+  return Buffer.concat([headerFor(member, body.length), padded]);
+}
 
-/** A tarball whose one manifest names `name@version`. */
-const manifestTarball = (name: string, version: string): Buffer =>
-  tarGz([
-    {
-      name: "package/package.json",
-      body: `${JSON.stringify({ name, version })}\n`,
+const zeroBlock = () => Buffer.alloc(512);
+const endBlocks = () => Buffer.alloc(1024);
+/** Gzip concatenated blocks: every crafted case is a real gzipped tar. */
+const packed = (...parts: Buffer[]) => gzipSync(Buffer.concat(parts));
+
+const MANIFEST = (over: Record<string, unknown> = {}) =>
+  Buffer.from(
+    JSON.stringify({ name: LAUNCHER_NAME, version: VERSION, ...over }),
+  );
+const manifestEntry = (manifest: Buffer = MANIFEST()) =>
+  tarEntry({ name: "package/package.json", body: manifest });
+const fileEntry = (name = "package/index.js") =>
+  tarEntry({ name, body: Buffer.from("x") });
+
+const validRaw = () =>
+  Buffer.concat([manifestEntry(), fileEntry(), endBlocks()]);
+const validArchive = () => gzipSync(validRaw());
+
+/** The npm-reading attacks, each an otherwise-valid real gzipped tarball. */
+
+/**
+ * Attack 3 (bad checksum): a member whose header checksum fails and whose
+ * declared 1024-byte body is a valid `package/package.json` header plus an rc
+ * manifest. node-tar warns (`TAR_ENTRY_INVALID`) and resumes 512 bytes later,
+ * so npm parses that embedded header and installs the rc manifest; a reader
+ * that trusted the declared size would skip straight past it.
+ */
+function junkBodyWithEmbeddedManifest(): Buffer {
+  const header = headerFor(
+    { name: "package/package.json" },
+    MANIFEST({ version: `${VERSION}-rc.3` }).length,
+  );
+  const body = Buffer.alloc(512);
+  MANIFEST({ version: `${VERSION}-rc.3` }).copy(body);
+  return Buffer.concat([header, body]);
+}
+
+const junkWithBadChecksum = () =>
+  tarEntry({
+    name: "package/junk.bin",
+    body: junkBodyWithEmbeddedManifest(),
+    corruptChecksum: true,
+  });
+const junkWithGoodChecksum = () =>
+  tarEntry({ name: "package/junk.bin", body: junkBodyWithEmbeddedManifest() });
+
+type ReaderCase = {
+  label: string;
+  bytes: Buffer;
+  reason: RegExp;
+  guard: string;
+};
+
+/**
+ * Every ambiguous shape the strict reader refuses, each otherwise a valid
+ * archive so the tag is the ONE guard that refuses it (the typeflag cases
+ * share one guard by design, and the two data-after-end cases share one).
+ */
+const READER_CASES: ReaderCase[] = [
+  {
+    label: "gzip",
+    guard: "gzip",
+    bytes: Buffer.from("this is not a gzip tarball"),
+    reason: /not a gzipped archive/,
+  },
+  {
+    label: "empty",
+    guard: "empty",
+    bytes: gzipSync(Buffer.alloc(0)),
+    reason: /decompresses to no bytes/,
+  },
+  {
+    label: "whole-blocks",
+    guard: "whole-blocks",
+    bytes: gzipSync(Buffer.concat([validRaw(), Buffer.from("abc")])),
+    reason: /whole 512-byte blocks/,
+  },
+  // Attack 1: a SECOND first path component. pacote extracts with strip: 1 and
+  // the LAST entry wins, so `x/package.json` installs over the manifest.
+  {
+    label: "second-first-component",
+    guard: "first-component",
+    bytes: packed(
+      manifestEntry(),
+      tarEntry({
+        name: "x/package.json",
+        body: MANIFEST({ version: `${VERSION}-rc.3` }),
+      }),
+      endBlocks(),
+    ),
+    reason: /first component/,
+  },
+  // Attack 2: data after the FIRST end-of-archive block. node-tar ends only at
+  // the SECOND zero block, so it reads the rc manifest that follows one zero
+  // block; the strict reader refuses at the first zero block.
+  {
+    label: "data-after-first-zero",
+    guard: "data-after-end",
+    bytes: packed(
+      manifestEntry(),
+      zeroBlock(),
+      manifestEntry(MANIFEST({ version: `${VERSION}-rc.3` })),
+      endBlocks(),
+    ),
+    reason: /after the first end-of-archive block/,
+  },
+  // The same shape with a non-manifest member, so dropping the guard ACCEPTS
+  // the archive: the refusal is the placement alone, not the member's name.
+  {
+    label: "data-after-first-zero-file",
+    guard: "data-after-end",
+    bytes: packed(
+      manifestEntry(),
+      zeroBlock(),
+      fileEntry("package/evil.js"),
+      endBlocks(),
+    ),
+    reason: /after the first end-of-archive block/,
+  },
+  // Attack 3: a bad-checksum header (see junkWithBadChecksum).
+  {
+    label: "bad-checksum",
+    guard: "checksum",
+    bytes: packed(manifestEntry(), junkWithBadChecksum(), endBlocks()),
+    reason: /fails its checksum/,
+  },
+  {
+    label: "checksum-width",
+    // The checksum field is EIGHT octal digits with no NUL/space terminator, so
+    // node-tar's 12-byte read continues into the typeflag and doubles the
+    // number eight times; npm then warns and skips the header, parsing this
+    // body as a full manifest stream (the rc decoy inside it) while a reader
+    // that reads only 8 bytes accepts the header and skips to the X manifest.
+    guard: "checksum",
+    bytes: packed(
+      tarEntry({
+        name: "package/junk.bin",
+        body: Buffer.concat([
+          tarEntry({
+            name: "package/package.json",
+            body: MANIFEST({ version: `${VERSION}-rc.3` }),
+          }),
+          endBlocks(),
+        ]),
+        checksumOctal8: true,
+      }),
+      manifestEntry(),
+      endBlocks(),
+    ),
+    reason: /fails its checksum/,
+  },
+  {
+    label: "checksum-non-octal",
+    // The checksum field is parsed by the same strict-octal helper as the
+    // size, so this shares the octal-digits guard rather than owning one.
+    guard: "octal-digits",
+    bytes: packed(
+      manifestEntry(),
+      tarEntry({
+        name: "package/c.js",
+        body: Buffer.from("x"),
+        checksumText: "abcdefgh",
+      }),
+      endBlocks(),
+    ),
+    reason: /not octal/,
+  },
+  {
+    label: "ustar",
+    guard: "ustar",
+    bytes: packed(
+      manifestEntry(),
+      tarEntry({
+        name: "package/gnu.js",
+        body: Buffer.from("x"),
+        magic: "ustar ",
+        version: " \0",
+      }),
+      endBlocks(),
+    ),
+    reason: /not a POSIX ustar header/,
+  },
+  {
+    label: "pax",
+    guard: "typeflag",
+    bytes: packed(
+      manifestEntry(),
+      tarEntry({
+        name: "package/pax",
+        body: Buffer.from("pax body"),
+        typeflag: "x",
+      }),
+      endBlocks(),
+    ),
+    reason: /pax extended header/,
+  },
+  {
+    label: "gnu-longname",
+    guard: "typeflag",
+    bytes: packed(
+      manifestEntry(),
+      tarEntry({
+        name: "package/long",
+        body: Buffer.from("name"),
+        typeflag: "L",
+      }),
+      endBlocks(),
+    ),
+    reason: /GNU long name header/,
+  },
+  {
+    label: "directory",
+    guard: "typeflag",
+    bytes: packed(
+      manifestEntry(),
+      tarEntry({ name: "package/dir", typeflag: "5" }),
+      endBlocks(),
+    ),
+    reason: /a directory/,
+  },
+  {
+    label: "symlink",
+    guard: "typeflag",
+    bytes: packed(
+      manifestEntry(),
+      tarEntry({
+        name: "package/link",
+        body: Buffer.from("target"),
+        typeflag: "2",
+      }),
+      endBlocks(),
+    ),
+    reason: /only regular files/,
+  },
+  {
+    label: "linkpath",
+    // node-tar only warns when a regular file carries a linkpath, and SKIPS
+    // the entry. On the manifest itself that means npm finds no manifest at
+    // all; a reader that counted it would bind bytes npm cannot install.
+    guard: "linkpath",
+    bytes: packed(
+      tarEntry({
+        name: "package/package.json",
+        body: MANIFEST({ version: `${VERSION}-rc.3` }),
+        linkpath: "target",
+      }),
+      endBlocks(),
+    ),
+    reason: /carries a linkpath/,
+  },
+  {
+    label: "empty-segment",
+    guard: "empty-segment",
+    bytes: packed(manifestEntry(), fileEntry("package//evil.js"), endBlocks()),
+    reason: /empty path segment/,
+  },
+  {
+    label: "dot-segment",
+    guard: "dot-segment",
+    bytes: packed(
+      manifestEntry(),
+      fileEntry("package/../evil.js"),
+      endBlocks(),
+    ),
+    reason: /has a "\." or "\.\." path segment/,
+  },
+  {
+    label: "first-component",
+    guard: "first-component",
+    bytes: packed(manifestEntry(), fileEntry("other/evil.js"), endBlocks()),
+    reason: /single package\/ first component/,
+  },
+  {
+    label: "backslash",
+    guard: "backslash",
+    bytes: packed(manifestEntry(), fileEntry("package/a\\b.js"), endBlocks()),
+    reason: /contains a backslash/,
+  },
+  // Names that are not byte-equal to the manifest but land on it: a case
+  // variant, the Unicode fold APFS/HFS+ uses that JavaScript's toLowerCase
+  // does not model (U+017F LONG S upper-cases to "S"), and a trailing dot,
+  // which Windows trims. darwin and win32 are both published platforms, so
+  // pacote's extraction writes the variant OVER package/package.json.
+  {
+    label: "manifest-case",
+    guard: "manifest-case",
+    bytes: packed(
+      manifestEntry(),
+      tarEntry({
+        name: "package/Package.json",
+        body: MANIFEST({ version: `${VERSION}-rc.3` }),
+      }),
+      endBlocks(),
+    ),
+    reason: /folds onto package\/package\.json/,
+  },
+  {
+    label: "manifest-long-s",
+    guard: "manifest-case",
+    bytes: packed(
+      manifestEntry(),
+      tarEntry({
+        name: "package/package.jſon",
+        body: MANIFEST({ version: `${VERSION}-rc.3` }),
+      }),
+      endBlocks(),
+    ),
+    reason: /folds onto package\/package\.json/,
+  },
+  {
+    label: "manifest-trailing-dot",
+    guard: "manifest-case",
+    bytes: packed(
+      manifestEntry(),
+      tarEntry({
+        name: "package/package.json.",
+        body: MANIFEST({ version: `${VERSION}-rc.3` }),
+      }),
+      endBlocks(),
+    ),
+    reason: /folds onto package\/package\.json/,
+  },
+  {
+    label: "manifest-nested",
+    // npm would have to create package.json as a directory for this member,
+    // and the manifest entry then fails to extract (EISDIR / ENOTEMPTY).
+    guard: "manifest-nested",
+    bytes: packed(
+      manifestEntry(),
+      fileEntry("package/package.json/x"),
+      endBlocks(),
+    ),
+    reason: /nested under package\/package\.json/,
+  },
+  {
+    label: "prefix-junk",
+    // node-tar composes the prefix UNCONDITIONALLY when block byte 475 is
+    // non-zero, reading this as `/package/package.json`, so the stripped
+    // manifest never reaches <dir>/package.json.
+    guard: "empty-segment",
+    bytes: packed(
+      tarEntry({
+        name: "package/package.json",
+        body: MANIFEST(),
+        prefixJunk: true,
+      }),
+      endBlocks(),
+    ),
+    reason: /empty path segment/,
+  },
+  {
+    label: "truncated",
+    guard: "truncated",
+    bytes: packed(
+      manifestEntry(),
+      headerFor({ name: "package/big.js" }, 4096),
+      endBlocks(),
+    ),
+    reason: /runs past the end of the archive/,
+  },
+  {
+    label: "non-octal-size",
+    guard: "octal-digits",
+    bytes: packed(
+      manifestEntry(),
+      tarEntry({
+        name: "package/big.js",
+        body: Buffer.from("x"),
+        sizeField: "00000000 09\0",
+      }),
+      endBlocks(),
+    ),
+    reason: /not octal/,
+  },
+  {
+    label: "base256-size",
+    guard: "octal-base256",
+    bytes: packed(
+      manifestEntry(),
+      tarEntry({
+        name: "package/big.js",
+        body: Buffer.from("12345"),
+        base256Size: true,
+      }),
+      endBlocks(),
+    ),
+    reason: /base-256/,
+  },
+  {
+    label: "one-zero-block",
+    guard: "two-end-blocks",
+    bytes: packed(manifestEntry(), fileEntry(), zeroBlock()),
+    reason: /ends with 1 zero block/,
+  },
+  {
+    label: "two-package-json",
+    guard: "one-manifest",
+    bytes: packed(manifestEntry(), manifestEntry(), endBlocks()),
+    reason: /holds 2 package\/package\.json entries|does not carry exactly one/,
+  },
+  {
+    label: "zero-package-json",
+    guard: "one-manifest",
+    bytes: packed(fileEntry(), endBlocks()),
+    reason: /does not carry exactly one/,
+  },
+  {
+    label: "manifest-not-json",
+    guard: "manifest-json",
+    bytes: packed(
+      tarEntry({ name: "package/package.json", body: Buffer.from("not json") }),
+      endBlocks(),
+    ),
+    reason: /not valid JSON/,
+  },
+  {
+    label: "manifest-not-object",
+    guard: "manifest-object",
+    bytes: packed(
+      tarEntry({ name: "package/package.json", body: Buffer.from("[]") }),
+      endBlocks(),
+    ),
+    reason: /not a JSON object/,
+  },
+  {
+    label: "manifest-no-name",
+    guard: "manifest-name-field",
+    bytes: packed(
+      tarEntry({
+        name: "package/package.json",
+        body: Buffer.from(JSON.stringify({ version: VERSION })),
+      }),
+      endBlocks(),
+    ),
+    reason: /no non-empty name/,
+  },
+  {
+    label: "manifest-no-version",
+    guard: "manifest-version-field",
+    bytes: packed(
+      tarEntry({
+        name: "package/package.json",
+        body: Buffer.from(JSON.stringify({ name: LAUNCHER_NAME })),
+      }),
+      endBlocks(),
+    ),
+    reason: /no non-empty version/,
+  },
+];
+
+test("the strict reader accepts the benign shapes and refuses every npm-ambiguous one for its own reason", () => {
+  // Accept controls, each the benign counterpart of a refusal above: a crafted
+  // npm-pack shape, a NUL typeflag, a ustar prefix that composes to the same
+  // path npm reads, and the SAME junk member with a valid checksum (so the
+  // bad-checksum refusal is the checksum, not the archive).
+  for (const [label, bytes] of [
+    ["crafted", validArchive()],
+    [
+      "NUL typeflag",
+      packed(
+        manifestEntry(),
+        tarEntry({
+          name: "package/nul.js",
+          body: Buffer.from("x"),
+          typeflag: "\0",
+        }),
+        endBlocks(),
+      ),
+    ],
+    [
+      "ustar prefix",
+      packed(
+        tarEntry({ name: "package.json", prefix: "package", body: MANIFEST() }),
+        fileEntry(),
+        endBlocks(),
+      ),
+    ],
+    [
+      "junk member with a good checksum",
+      packed(manifestEntry(), junkWithGoodChecksum(), endBlocks()),
+    ],
+    [
+      // npm parses package.json through json-parse-even-better-errors, which
+      // strips one leading BOM; a real tarball with a BOM manifest must pass.
+      "BOM manifest",
+      packed(
+        tarEntry({
+          name: "package/package.json",
+          body: `﻿${JSON.stringify({ name: LAUNCHER_NAME, version: VERSION })}`,
+        }),
+        endBlocks(),
+      ),
+    ],
+  ] as const) {
+    expect(readPackedManifest(bytes, label).name, label).toBe(LAUNCHER_NAME);
+  }
+  for (const c of READER_CASES)
+    expect(() => readPackedManifest(c.bytes, c.label), c.label).toThrow(
+      c.reason,
+    );
+});
+
+// --- each guard is load-bearing: drop it from the source and prove a predicted subset red ------
+
+const readerSource = await readFile(
+  join(import.meta.dir, "..", "scripts", "candidate-receipt.mjs"),
+  "utf8",
+);
+
+/** Remove the one-line guard below `// GUARD:<id>` and return the mutant. */
+function dropGuard(source: string, guard: string): string {
+  // Match the whole marker line: `empty` is a prefix of `empty-segment`, so a
+  // bare indexOf would drop the wrong guard.
+  const marker = `// GUARD:${guard}\n`;
+  const at = source.indexOf(marker);
+  if (at === -1)
+    throw new Error(`the reader source has no ${marker.trim()} marker line`);
+  const guardEnd = source.indexOf("\n", at + marker.length);
+  if (guardEnd === -1)
+    throw new Error(`the ${marker.trim()} marker has no guard line`);
+  return source.slice(0, at + marker.length) + source.slice(guardEnd + 1);
+}
+
+let mutantCount = 0;
+type ReaderModule = {
+  readPackedManifest: (bytes: Uint8Array, filename?: string) => unknown;
+};
+async function importMutant(guard: string): Promise<ReaderModule> {
+  // Written beside the source, not in os.tmpdir(): the module imports
+  // `./qualification/native-execution-receipt.mjs`, which a copy elsewhere
+  // cannot resolve. Removed in the finally, so the tree is left clean.
+  const file = join(
+    import.meta.dir,
+    "..",
+    "scripts",
+    `candidate-receipt.mutant-${process.pid}-${mutantCount}.mjs`,
+  );
+  mutantCount += 1;
+  await writeFile(file, dropGuard(readerSource, guard));
+  try {
+    return (await import(pathToFileURL(file).href)) as ReaderModule;
+  } finally {
+    await rm(file, { force: true });
+  }
+}
+
+/**
+ * What a case does when ITS guard is dropped. `accepts` proves a DECISION
+ * guard: without it the crafted archive is taken. `fallback` proves a MESSAGE
+ * guard: without it the archive is still refused, but through the named
+ * fallback, because the guard's job is to name the refusal more precisely.
+ * `crashes` is used only for the gzip guard, whose removal makes the function
+ * dereference the absent decompression rather than refuse anything.
+ */
+type Outcome =
+  | { kind: "accepts" }
+  | { kind: "fallback"; reason: RegExp }
+  | { kind: "crashes" };
+
+const accepts: Outcome = { kind: "accepts" };
+const crashes: Outcome = { kind: "crashes" };
+const fallback = (reason: RegExp): Outcome => ({ kind: "fallback", reason });
+
+/**
+ * One entry per guard, each naming every case it refuses. The set is asserted
+ * equal to the source's marker set, so a new guard cannot ship unproven, and
+ * every ReaderCase's `guard` is asserted to appear here with that case named.
+ */
+const MUTATIONS: Array<{ guard: string; outcomes: Record<string, Outcome> }> = [
+  { guard: "gzip", outcomes: { gzip: crashes } },
+  { guard: "empty", outcomes: { empty: fallback(/ends with 0 zero block/) } },
+  { guard: "whole-blocks", outcomes: { "whole-blocks": accepts } },
+  {
+    guard: "data-after-end",
+    outcomes: {
+      "data-after-first-zero": fallback(/does not carry exactly one/),
+      "data-after-first-zero-file": accepts,
     },
+  },
+  {
+    guard: "checksum",
+    outcomes: { "bad-checksum": accepts, "checksum-width": accepts },
+  },
+  {
+    guard: "octal-base256",
+    outcomes: { "base256-size": fallback(/not octal/) },
+  },
+  {
+    guard: "octal-digits",
+    outcomes: {
+      "non-octal-size": fallback(/fails its checksum|not a POSIX ustar/),
+      "checksum-non-octal": fallback(/fails its checksum/),
+    },
+  },
+  { guard: "ustar", outcomes: { ustar: accepts } },
+  { guard: "linkpath", outcomes: { linkpath: accepts } },
+  {
+    guard: "typeflag",
+    outcomes: {
+      pax: accepts,
+      "gnu-longname": accepts,
+      directory: accepts,
+      symlink: accepts,
+    },
+  },
+  {
+    guard: "empty-segment",
+    outcomes: {
+      "empty-segment": accepts,
+      "prefix-junk": fallback(/single package\/ first component/),
+    },
+  },
+  { guard: "dot-segment", outcomes: { "dot-segment": accepts } },
+  {
+    guard: "first-component",
+    outcomes: { "first-component": accepts, "second-first-component": accepts },
+  },
+  { guard: "backslash", outcomes: { backslash: accepts } },
+  {
+    guard: "manifest-case",
+    outcomes: {
+      "manifest-case": accepts,
+      "manifest-long-s": accepts,
+      "manifest-trailing-dot": accepts,
+    },
+  },
+  { guard: "manifest-nested", outcomes: { "manifest-nested": accepts } },
+  {
+    guard: "truncated",
+    outcomes: { truncated: fallback(/ends with 0 zero block/) },
+  },
+  { guard: "two-end-blocks", outcomes: { "one-zero-block": accepts } },
+  {
+    guard: "one-manifest",
+    outcomes: { "two-package-json": accepts, "zero-package-json": accepts },
+  },
+  {
+    guard: "manifest-json",
+    outcomes: { "manifest-not-json": fallback(/not a JSON object/) },
+  },
+  {
+    guard: "manifest-object",
+    outcomes: { "manifest-not-object": fallback(/no non-empty name/) },
+  },
+  {
+    guard: "manifest-name-field",
+    outcomes: { "manifest-no-name": accepts },
+  },
+  {
+    guard: "manifest-version-field",
+    outcomes: { "manifest-no-version": accepts },
+  },
+];
+
+test("dropping each guard either accepts its case or changes the named refusal, and no guard escapes the matrix", async () => {
+  // Coverage: the matrix and the source's markers are the same set, and every
+  // crafted case names a guard that actually predicts it.
+  const markers = [...readerSource.matchAll(/^\s*\/\/ GUARD:(\S+)\s*$/gmu)].map(
+    (match) => match[1],
+  );
+  expect(new Set(markers)).toEqual(new Set(MUTATIONS.map((m) => m.guard)));
+  const byGuard = new Map(MUTATIONS.map((m) => [m.guard, m.outcomes]));
+  for (const c of READER_CASES) {
+    const outcomes = byGuard.get(c.guard);
+    expect(outcomes, `${c.label} names guard ${c.guard}`).toBeDefined();
+    expect(
+      Object.keys(outcomes ?? {}),
+      `${c.label} is predicted under its own guard`,
+    ).toContain(c.label);
+  }
+
+  // Clean controls: with every guard in place, each case refuses for its own
+  // reason and the benign archive is accepted.
+  for (const c of READER_CASES)
+    expect(() => readPackedManifest(c.bytes, c.label), c.label).toThrow(
+      c.reason,
+    );
+  expect(() => readPackedManifest(validArchive())).not.toThrow();
+
+  for (const { guard, outcomes } of MUTATIONS) {
+    const mutant = await importMutant(guard);
+    for (const c of READER_CASES) {
+      let refused = false;
+      let message = "";
+      let returned = false;
+      try {
+        mutant.readPackedManifest(c.bytes, c.label);
+        returned = true;
+      } catch (caught) {
+        refused = true;
+        message = caught instanceof Error ? caught.message : String(caught);
+      }
+      const outcome = outcomes[c.label];
+      if (outcome === undefined) {
+        // Not this guard's case: it must still refuse for its own reason.
+        expect(refused, `${guard} mutant must not touch ${c.label}`).toBe(true);
+        expect(
+          message,
+          `${guard} mutant must leave ${c.label} as it was`,
+        ).toMatch(c.reason);
+        continue;
+      }
+      if (outcome.kind === "accepts")
+        expect(returned, `${guard} mutant should accept ${c.label}`).toBe(true);
+      else if (outcome.kind === "crashes") {
+        // A refused-with-a-different-error case, e.g. a TypeError from the
+        // absent decompression; it must not be our refusals, which all carry
+        // the `${filename}: ` prefix.
+        expect(refused, `${guard} mutant should not run cleanly`).toBe(true);
+        expect(
+          message.startsWith(`${c.label}: `),
+          `${guard} mutant should fail before any refusal, not refuse ${c.label} cleanly`,
+        ).toBe(false);
+      } else {
+        expect(refused, `${guard} mutant should still refuse ${c.label}`).toBe(
+          true,
+        );
+        expect(
+          message,
+          `${guard} mutant should refuse ${c.label} through its fallback`,
+        ).toMatch(outcome.reason);
+      }
+    }
+  }
+});
+
+// --- real npm pack: the accept case, and the pax shape refused deliberately --------------------
+
+/** Walk the raw headers of a gzipped tarball, for test evidence only. */
+function rawHeaders(bytes: Buffer) {
+  const tar = gunzipSync(bytes);
+  const headers: Array<{
+    name: string;
+    prefix: string;
+    typeflag: string;
+    size: number;
+  }> = [];
+  const cstring = (block: Buffer, at: number, length: number) => {
+    const raw = block.subarray(at, at + length);
+    const end = raw.indexOf(0);
+    return raw.subarray(0, end === -1 ? length : end).toString("utf8");
+  };
+  let offset = 0;
+  while (offset + 512 <= tar.length) {
+    const header = tar.subarray(offset, offset + 512);
+    if (header.every((byte) => byte === 0)) {
+      offset += 512;
+      continue;
+    }
+    const size = Number.parseInt(cstring(header, 124, 12).trim(), 8) || 0;
+    headers.push({
+      name: cstring(header, 0, 100),
+      prefix: cstring(header, 345, 155),
+      typeflag: String.fromCharCode(header[156]),
+      size,
+    });
+    offset += 512 + Math.ceil(size / 512) * 512;
+  }
+  return headers;
+}
+
+async function npmPack(
+  directory: string,
+  into: string,
+  expected: string,
+): Promise<Buffer> {
+  const target = spawnTarget("npm", [
+    "pack",
+    "--ignore-scripts",
+    "--pack-destination",
+    into,
+    "--json",
   ]);
+  const result = spawnSync(target.executable, target.argv, {
+    cwd: directory,
+    encoding: "utf8",
+    windowsVerbatimArguments: target.verbatim,
+    env: {
+      ...process.env,
+      npm_config_cache: join(into, "..", "npm-cache"),
+      npm_config_update_notifier: "false",
+    },
+  });
+  if (result.status !== 0)
+    throw new Error(
+      `npm pack failed in ${directory}: ${result.stderr || result.stdout}`,
+    );
+  return readFile(join(into, expected));
+}
+
+test("a REAL npm pack of this repository's launcher is accepted, every member under the 100-byte name field (OTSK-667)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "otsk645-launcher-"));
+  try {
+    const directory = join(root, "launcher");
+    await mkdir(join(directory, "bin"), { recursive: true });
+    // The repository's own manifest and its declared `files`, so this is the
+    // archive the bundle builder packs, not a stand-in for it.
+    for (const relative of [
+      "package.json",
+      "bin/opum-tasks.cjs",
+      "README.md",
+      "LICENSE",
+    ]) {
+      await copyFile(
+        join(import.meta.dir, "..", relative),
+        join(directory, relative),
+      );
+    }
+    const into = join(root, "out");
+    await mkdir(into, { recursive: true });
+    const bytes = await npmPack(
+      directory,
+      into,
+      tarballName(LAUNCHER_NAME, VERSION),
+    );
+
+    // The positive control: this IS the shape read below -- no pax, no GNU
+    // long name, no prefix, every name inside the 100-byte ustar field.
+    const headers = rawHeaders(bytes);
+    expect(headers.length).toBeGreaterThan(0);
+    expect(headers.map((header) => header.typeflag).sort()).toEqual(
+      headers.map(() => "0"),
+    );
+    for (const header of headers) {
+      expect(header.prefix).toBe("");
+      expect(Buffer.byteLength(header.name, "utf8")).toBeLessThanOrEqual(100);
+    }
+    expect(headers.map((header) => header.name)).toContain(
+      "package/bin/opum-tasks.cjs",
+    );
+
+    const manifest = readPackedManifest(bytes, "launcher");
+    expect(manifest.name).toBe(LAUNCHER_NAME);
+    expect(manifest.version).toBe(VERSION);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60000);
+
+test("a real npm pack whose basename exceeds the 100-byte name field carries a pax header and is refused deliberately", async () => {
+  const root = await mkdtemp(join(tmpdir(), "otsk645-pax-"));
+  try {
+    const directory = join(root, "long-path");
+    await mkdir(join(directory, "sub"), { recursive: true });
+    await writeFile(
+      join(directory, "package.json"),
+      `${JSON.stringify({ name: "long-path-probe", version: VERSION })}\n`,
+    );
+    // A 123-byte basename cannot fit the 100-byte name field, so npm's writer
+    // emits a pax extended header (measured 2026-12-12).
+    await writeFile(join(directory, "sub", `${"a".repeat(120)}.js`), "x\n");
+    const into = join(root, "out");
+    await mkdir(into, { recursive: true });
+    const bytes = await npmPack(
+      directory,
+      into,
+      `long-path-probe-${VERSION}.tgz`,
+    );
+
+    // The premise is measured, not assumed: the real pack carries a pax header.
+    expect(rawHeaders(bytes).some((header) => header.typeflag === "x")).toBe(
+      true,
+    );
+    expect(() => readPackedManifest(bytes, "long-path")).toThrow(
+      /pax extended header/,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60000);
+
+test("a real npm pack of a path over 100 bytes whose basename fits uses the ustar prefix, and is accepted", async () => {
+  const root = await mkdtemp(join(tmpdir(), "otsk645-prefix-"));
+  try {
+    const directory = join(root, "long-prefix");
+    const nested = "d".repeat(96);
+    await mkdir(join(directory, "sub", nested), { recursive: true });
+    await writeFile(
+      join(directory, "package.json"),
+      `${JSON.stringify({ name: "long-prefix-probe", version: VERSION })}\n`,
+    );
+    // The package-relative path is 109 bytes, but its basename is 8, so
+    // node-tar splits it into a ustar prefix plus name and emits NO pax.
+    await writeFile(join(directory, "sub", nested, "short.js"), "x\n");
+    const into = join(root, "out");
+    await mkdir(into, { recursive: true });
+    const bytes = await npmPack(
+      directory,
+      into,
+      `long-prefix-probe-${VERSION}.tgz`,
+    );
+
+    // Both halves measured: no pax, and a real prefixed member the reader must
+    // compose rather than refuse.
+    const headers = rawHeaders(bytes);
+    expect(headers.some((header) => header.typeflag === "x")).toBe(false);
+    expect(
+      headers.some((header) => header.prefix !== ""),
+      "the real pack carries a ustar prefix",
+    ).toBe(true);
+    const manifest = readPackedManifest(bytes, "long-prefix");
+    expect(manifest.name).toBe("long-prefix-probe");
+    expect(manifest.version).toBe(VERSION);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60000);
+
+// --- the receipt -------------------------------------------------------------------------------
 
 /** Packs a tiny real package with `npm pack` and returns the archive bytes. */
 async function realPack(name: string, version: string, root: string) {
@@ -349,30 +1328,31 @@ async function realPack(name: string, version: string, root: string) {
   await writeFile(join(dir, "index.js"), "module.exports = 1;\n");
   const out = join(root, "real-pack-out");
   await mkdir(out, { recursive: true });
-  const target = spawnTarget("npm", [
-    "pack",
-    "--ignore-scripts",
-    "--pack-destination",
-    out,
-    "--json",
-  ]);
-  const result = spawnSync(target.executable, target.argv, {
-    cwd: dir,
-    encoding: "utf8",
-    windowsVerbatimArguments: target.verbatim,
-    env: {
-      ...process.env,
-      npm_config_cache: join(root, "npm-cache"),
-      npm_config_update_notifier: "false",
+  return npmPack(dir, out, tarballName(name, version));
+}
+
+/** The bundle metadata a real builder writes, with typed refusals injected. */
+function metadataFixture(overrides: Record<string, unknown> = {}) {
+  return {
+    sourceCommit: SHA,
+    version: VERSION,
+    artifactProvenance: "committed",
+    packages: PLATFORM_ROWS.map((row) => ({
+      name: row.name,
+      tarball: row.filename,
+    })),
+    launcher: {
+      name: LAUNCHER.name,
+      stagedVersion: VERSION,
+      stagedTarball: LAUNCHER.filename,
     },
-  });
-  if (result.status !== 0)
-    throw new Error(
-      `npm pack failed for ${name}@${version}: ${result.stderr || result.stdout}`,
-    );
-  return readFile(
-    join(out, name.replace(/^@/, "").replace("/", "-") + `-${version}.tgz`),
-  );
+    alias: {
+      name: ALIAS.name,
+      stagedVersion: VERSION,
+      stagedTarball: ALIAS.filename,
+    },
+    ...overrides,
+  } as Parameters<typeof receiptTarballs>[0];
 }
 
 async function bundleFixture({
@@ -418,11 +1398,70 @@ async function bundleFixture({
     const manifest = manifestFor(row);
     const bytes = real
       ? await realPack(manifest.name, manifest.version, root)
-      : manifestTarball(manifest.name, manifest.version);
+      : packed(
+          tarEntry({
+            name: "package/package.json",
+            body: `${JSON.stringify({ name: manifest.name, version: manifest.version })}\n`,
+          }),
+          endBlocks(),
+        );
     await writeFile(join(bundle, "tarballs", row.filename), bytes);
   }
   return { root, bundle };
 }
+
+test("the receipt binds exactly the eight pinned names; a renamed or extra package refuses (OTSK-667 second review)", () => {
+  expect(receiptTarballs(metadataFixture()).map((row) => row.name)).toEqual([
+    ...CANDIDATE_NAMES,
+  ]);
+  // A renamed launcher or alias is refused by name, not copied into a receipt.
+  expect(() =>
+    receiptTarballs(
+      metadataFixture({
+        launcher: {
+          name: "@opum-ai/tasks-evil",
+          stagedVersion: VERSION,
+          stagedTarball: tarballName("@opum-ai/tasks-evil", VERSION),
+        },
+      }),
+    ),
+  ).toThrow(/row for @opum-ai\/tasks names/);
+  expect(() =>
+    receiptTarballs(
+      metadataFixture({
+        alias: {
+          name: LAUNCHER_NAME,
+          stagedVersion: VERSION,
+          stagedTarball: tarballName(LAUNCHER_NAME, VERSION),
+        },
+      }),
+    ),
+  ).toThrow(/row for @opum-ai\/quest names/);
+  // A ninth package, a missing platform, and a duplicated platform each refuse.
+  const packages = () =>
+    PLATFORM_ROWS.map((row) => ({ name: row.name, tarball: row.filename }));
+  expect(() =>
+    receiptTarballs(
+      metadataFixture({
+        packages: [
+          ...packages(),
+          {
+            name: "@opum-ai/tasks-extra",
+            tarball: tarballName("@opum-ai/tasks-extra", VERSION),
+          },
+        ],
+      }),
+    ),
+  ).toThrow(/not one of the six platform packages/);
+  expect(() =>
+    receiptTarballs(metadataFixture({ packages: packages().slice(1) })),
+  ).toThrow(`does not name the platform package ${PLATFORM_NAMES[0]}`);
+  expect(() =>
+    receiptTarballs(
+      metadataFixture({ packages: [packages()[0], ...packages()] }),
+    ),
+  ).toThrow(/appears twice/);
+});
 
 test("the receipt records repository/ref/sha/run and a sha512-<base64> per tarball, verified in-run", async () => {
   const { root, bundle } = await bundleFixture();
@@ -464,12 +1503,10 @@ test("the receipt records repository/ref/sha/run and a sha512-<base64> per tarba
       expect(row.name).toStartWith("@opum-ai/");
       expect(row.version).toBe(VERSION);
     }
-    const launcher = receipt.tarballs.find(
-      (row) => row.name === "@opum-ai/tasks",
-    );
+    const launcher = receipt.tarballs.find((row) => row.name === LAUNCHER_NAME);
     expect(launcher?.version).toBe(VERSION);
     const platform = receipt.tarballs.find(
-      (row) => row.name === "@opum-ai/tasks-linux-x64",
+      (row) => row.name === PLATFORM_NAMES[2],
     );
     expect(platform?.version).toBe(VERSION);
 
@@ -560,13 +1597,14 @@ test("a VALID tarball with the same name and version but different bytes reaches
     const target = PLATFORM_ROWS[0]!;
     // Same manifest (so name and version agree), different member bytes: the
     // only disagreement left is the digest.
-    const replacement = tarGz([
-      {
+    const replacement = packed(
+      tarEntry({
         name: "package/package.json",
         body: `${JSON.stringify({ name: target.name, version: VERSION })}\n`,
-      },
-      { name: "package/index.js", body: "different bytes\n" },
-    ]);
+      }),
+      tarEntry({ name: "package/index.js", body: "different bytes\n" }),
+      endBlocks(),
+    );
     expect(readPackedManifest(replacement, target.filename)).toMatchObject({
       name: target.name,
       version: VERSION,
@@ -707,7 +1745,11 @@ test("an rc manifest inside an X-named tarball refuses, and an alias-only mismat
   });
   try {
     await expect(
-      generateReceipt({ bundle: alias.bundle, environment: ENV, write: false }),
+      generateReceipt({
+        bundle: alias.bundle,
+        environment: ENV,
+        write: false,
+      }),
     ).rejects.toThrow(/opum-ai-quest-1\.0\.0\.tgz carries/);
   } finally {
     await rm(alias.root, { recursive: true, force: true });
@@ -762,54 +1804,60 @@ test("verifyReceipt refuses a row whose name or version the bytes do not carry, 
   }
 });
 
-test("the tar reader is strict: typeflag, ustar prefix, octal size, duplicate manifest, no manifest, not gzip, truncated (OTSK-667 b)", () => {
-  const manifest = `${JSON.stringify({ name: LAUNCHER.name, version: VERSION })}\n`;
-  const cases: Array<[string, Buffer, RegExp]> = [
-    [
-      "typeflag",
-      tarGz([{ name: "package/package.json", body: manifest, typeflag: "5" }]),
-      /typeflag/,
-    ],
-    [
-      "prefix",
-      tarGz([{ name: "package.json", body: manifest, prefix: "package" }]),
-      /ustar prefix/,
-    ],
-    [
-      "strict octal",
-      tarGz([
-        {
-          name: "package/package.json",
-          body: manifest,
-          sizeField: "00000000 09\0",
-        },
-      ]),
-      /strict octal/,
-    ],
-    [
-      "duplicate manifest",
-      tarGz([
-        { name: "package/package.json", body: manifest },
-        { name: "package/package.json", body: manifest },
-      ]),
-      /more than one package\/package\.json/,
-    ],
-    [
-      "no manifest",
-      tarGz([{ name: "package/index.js", body: "x" }]),
-      /does not carry exactly one package\/package\.json/,
-    ],
-    ["not gzip", Buffer.from("not a tarball"), /not a gzipped archive/],
-  ];
-  for (const [label, bytes, message] of cases)
-    expect(() => readPackedManifest(bytes, label), label).toThrow(message);
-  // A valid gzip whose tar body is cut short of the size its header declares.
-  const truncated = gzipSync(
-    tarBytes([{ name: "package/package.json", body: manifest }], {
-      trailer: false,
-    }).subarray(0, 512),
-  );
-  expect(() => readPackedManifest(truncated, "truncated")).toThrow(/truncated/);
+test("verifyReceipt refuses a receipt that is not the pinned eight, even when every file it names matches (OTSK-667 second review)", async () => {
+  const { root, bundle } = await bundleFixture();
+  try {
+    const receipt = await generateReceipt({
+      bundle,
+      environment: ENV,
+      write: false,
+    });
+    const dropped = JSON.parse(JSON.stringify(receipt));
+    dropped.tarballs = dropped.tarballs.filter(
+      (row: Row) => row.name !== PLATFORM_NAMES[0],
+    );
+    await expect(verifyReceipt({ bundle, receipt: dropped })).rejects.toThrow(
+      /not the 8 a candidate binds/,
+    );
+    const renamed = JSON.parse(JSON.stringify(receipt));
+    renamed.tarballs[2].name = "@opum-ai/tasks-evil";
+    await expect(verifyReceipt({ bundle, receipt: renamed })).rejects.toThrow(
+      /receipt does not bind/,
+    );
+    // Two rows swap names and keep their filenames: the set is still the
+    // pinned eight, so the filename convention (npm names name@version's
+    // archive) is what refuses each row.
+    const swapped = JSON.parse(JSON.stringify(receipt));
+    const [firstName, secondName] = [
+      swapped.tarballs[2].name,
+      swapped.tarballs[3].name,
+    ];
+    swapped.tarballs[2].name = secondName;
+    swapped.tarballs[3].name = firstName;
+    await expect(verifyReceipt({ bundle, receipt: swapped })).rejects.toThrow(
+      /must be named/,
+    );
+    // The version pin, derived from the receipt alone: an rc row and a mixed
+    // set both refuse, because a candidate binds exactly one release version X.
+    const rc = JSON.parse(JSON.stringify(receipt));
+    for (const row of rc.tarballs) row.version = `${VERSION}-rc.3`;
+    await expect(verifyReceipt({ bundle, receipt: rc })).rejects.toThrow(
+      /exactly one release version X/,
+    );
+    const mixed = JSON.parse(JSON.stringify(receipt));
+    mixed.tarballs[2].version = "0.9.9";
+    await expect(verifyReceipt({ bundle, receipt: mixed })).rejects.toThrow(
+      /exactly one release version X/,
+    );
+    // The consumer-side counterpart of "nothing unbound ships": an extra .tgz
+    // beside a receipt that names exactly the pinned eight refuses.
+    await writeFile(join(bundle, "tarballs", "opum-ai-tasks-9.9.9.tgz"), "x\n");
+    await expect(verifyReceipt({ bundle, receipt })).rejects.toThrow(
+      /the bundle holds/,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("the candidate digest-equality guard is present, so deleting it goes red (N2)", async () => {
