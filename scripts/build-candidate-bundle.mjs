@@ -371,27 +371,33 @@ export async function buildCandidateBundle({
     await writeFile(rootPackagePath, originalRootPackage);
     await writeFile(aliasPackagePath, originalAliasPackage);
   }
-  const equivalence = await checkLauncherEquivalence({
-    rcTarball: join(tarballs, rcRow.filename),
-    finalTarball: join(final, finalRow.filename),
-    rcVersion,
-    version,
-  });
-  if (!equivalence.ok)
-    throw new Error(
-      `the ${version} launcher is not the ${rcVersion} launcher with only its version substituted (Article 3 clause 5):\n  ${equivalence.problems.join("\n  ")}`,
-    );
-  const aliasEquivalence = await checkLauncherEquivalence({
-    rcTarball: join(tarballs, aliasRcRow.filename),
-    finalTarball: join(final, aliasFinalRow.filename),
-    rcVersion,
-    version,
-    role: "alias",
-  });
-  if (!aliasEquivalence.ok)
-    throw new Error(
-      `the ${version} alias is not the ${rcVersion} alias with only its version substituted (Article 3 clause 5):\n  ${aliasEquivalence.problems.join("\n  ")}`,
-    );
+  // The substitution check proves an X-rc.N launcher and an X launcher differ
+  // ONLY by the version. Candidate mode (DEC-317 (a13) Q1) packs both at X, so
+  // there is no substitution to prove and the check's rc-shape rule does not
+  // apply; the two archives are the same version by construction.
+  if (rcVersion !== version) {
+    const equivalence = await checkLauncherEquivalence({
+      rcTarball: join(tarballs, rcRow.filename),
+      finalTarball: join(final, finalRow.filename),
+      rcVersion,
+      version,
+    });
+    if (!equivalence.ok)
+      throw new Error(
+        `the ${version} launcher is not the ${rcVersion} launcher with only its version substituted (Article 3 clause 5):\n  ${equivalence.problems.join("\n  ")}`,
+      );
+    const aliasEquivalence = await checkLauncherEquivalence({
+      rcTarball: join(tarballs, aliasRcRow.filename),
+      finalTarball: join(final, aliasFinalRow.filename),
+      rcVersion,
+      version,
+      role: "alias",
+    });
+    if (!aliasEquivalence.ok)
+      throw new Error(
+        `the ${version} alias is not the ${rcVersion} alias with only its version substituted (Article 3 clause 5):\n  ${aliasEquivalence.problems.join("\n  ")}`,
+      );
+  }
   digests.push(rcRow);
   digests.push(aliasRcRow);
 

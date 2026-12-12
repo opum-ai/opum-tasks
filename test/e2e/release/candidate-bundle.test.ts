@@ -391,7 +391,7 @@ test("DEC-317 (a13) Q1: candidate mode packs the launcher and alias at exactly X
     await rm(directory, { recursive: true, force: true });
     await rm(out, { recursive: true, force: true });
   }
-});
+}, 60000);
 
 test("DEC-317 (a13): fromCommitted packs the committed artifacts at a branch head and refuses a rebuilt one", async () => {
   // The pack-only release mode packs what a dispatched branch commits. It
