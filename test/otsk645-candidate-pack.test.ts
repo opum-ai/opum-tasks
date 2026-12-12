@@ -1319,6 +1319,7 @@ const MUTATIONS: Array<{ guard: string; outcomes: Record<string, Outcome> }> = [
       "name-nul-newline": accepts,
       "uname-tail": accepts,
       "gname-tail": accepts,
+      "prefix-nul-newline": accepts,
       "prefix-junk": fallback(/empty path segment/),
     },
   },
@@ -1851,17 +1852,17 @@ test("the string-prefix guard is a true bypass: node-tar composes a NUL-then-new
   expect(() => readPackedManifest(bytes, "prefix-nul-newline")).toThrow(
     /non-NUL byte after its first NUL/,
   );
-  // Lenient: node-tar decodes the prefix as "package\n/sub", so it never sees
-  // the manifest at the path this reader would compose without its guard.
+  // Lenient: node-tar's decString drops the NUL and only the non-newline run
+  // after it, so it composes a path that STARTS with "package\n/sub" and keeps
+  // the rest of the prefix field's NUL padding. It never sees the manifest at
+  // the "package/package.json" this reader would compose without its guard.
   const seen = await runOracle(bytes, installed, false);
-  expect(
-    seen.entries.some((entry) => entry.path === "package/package.json"),
-    JSON.stringify(seen),
-  ).toBe(false);
-  expect(
-    seen.entries.some((entry) => entry.path === "package\n/sub/package.json"),
-    JSON.stringify(seen),
-  ).toBe(true);
+  const entry = seen.entries.find((item) =>
+    item.path.endsWith("/package.json"),
+  );
+  expect(entry, JSON.stringify(seen)).toBeDefined();
+  expect(entry?.path.startsWith("package\n/sub"), entry?.path).toBe(true);
+  expect(entry?.path).not.toBe("package/package.json");
 }, 120000);
 
 test("each hidden-manifest shape is refused by the reader, and node-tar proves it would extract the hidden manifest", async () => {
