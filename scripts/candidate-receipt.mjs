@@ -13,6 +13,13 @@
 // rather than shipping a receipt a consumer cannot trust. verifyReceipt() is
 // the same check exposed for a separate workflow step.
 //
+// OTSK-667 (opum-context#80 review B1): the name and version on every row are
+// read from the PACKED tarball's own `package/package.json`, never derived from
+// the bundle metadata and compared back to it. The metadata is a producer's
+// claim; the bytes are the artifact. A tarball whose manifest names another
+// package, or carries an rc version inside an X-named file, is a different
+// artifact and refuses.
+//
 //   node scripts/candidate-receipt.mjs --bundle candidate --out candidate-receipt.json
 //   node scripts/candidate-receipt.mjs --bundle candidate --verify candidate-receipt.json
 
@@ -21,6 +28,7 @@ import { realpathSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
 
 const COMMIT_HEX = /^[0-9a-f]{40}$/;
 
@@ -30,6 +38,118 @@ export const RECEIPT_ARTIFACT = "candidate-receipt";
 
 function sha512Integrity(bytes) {
   return `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+}
+
+const TAR_BLOCK = 512;
+
+/** A tar header field: the bytes up to the first NUL (or the whole field). */
+function tarField(block, start, length) {
+  const slice = block.subarray(start, start + length);
+  const nul = slice.indexOf(0);
+  return slice.subarray(0, nul === -1 ? length : nul).toString("utf8");
+}
+
+/**
+ * The parsed `package/package.json` of a gzipped npm tarball (OTSK-667).
+ *
+ * A minimal ustar reader is enough: `npm pack` writes the manifest as a short
+ * ustar member. It is strict on purpose, because a lenient reader turns its own
+ * leniency into a false accept:
+ *
+ * - every member must carry the `ustar` magic, typeflag '0' (or NUL), and an
+ *   EMPTY ustar prefix. A non-empty prefix would make `prefix + "/" + name`
+ *   a different path, so a second `package/package.json` could hide there;
+ *   refusing every non-empty prefix closes that rather than reconstructing it.
+ * - the size field must be strict octal (1-11 digits, optional trailing
+ *   spaces). `Number.parseInt(x, 8)` accepts a leading space, sign, `0x` and
+ *   trailing junk, so it is not used to validate the field.
+ * - exactly one `package/package.json` must be present; a duplicate refuses.
+ *
+ * A truncated archive, a non-gzip file, an unknown typeflag, a prefixed member,
+ * a non-octal size, no manifest, or more than one manifest all throw.
+ */
+export function readPackedManifest(bytes, filename = "tarball") {
+  let tar;
+  try {
+    tar = gunzipSync(bytes);
+  } catch (error) {
+    throw new Error(
+      `${filename}: not a gzipped archive (${error instanceof Error ? error.message : String(error)})`,
+    );
+  }
+  let offset = 0;
+  let manifest;
+  let found = 0;
+  while (offset + TAR_BLOCK <= tar.length) {
+    const header = tar.subarray(offset, offset + TAR_BLOCK);
+    if (header.every((byte) => byte === 0)) break;
+    if (header.subarray(257, 262).toString("latin1") !== "ustar")
+      throw new Error(`${filename}: a member header is not a ustar header`);
+    const typeflag = header[156];
+    if (typeflag !== 0x30 && typeflag !== 0x00)
+      throw new Error(
+        `${filename}: a member has typeflag ${JSON.stringify(String.fromCharCode(typeflag))}, not a regular file (0 or NUL)`,
+      );
+    const prefix = tarField(header, 345, 155);
+    if (prefix !== "")
+      throw new Error(
+        `${filename}: a member carries a ustar prefix ${JSON.stringify(prefix)}; a prefixed path is not a plain package member`,
+      );
+    const name = tarField(header, 0, 100);
+    const sizeText = tarField(header, 124, 12).replace(/ +$/, "");
+    if (!/^[0-7]{1,11}$/.test(sizeText))
+      throw new Error(
+        `${filename}: the member ${JSON.stringify(name)} has a size field that is not strict octal (${JSON.stringify(sizeText)})`,
+      );
+    const size = Number.parseInt(sizeText, 8);
+    const start = offset + TAR_BLOCK;
+    const end = start + size;
+    if (end > tar.length)
+      throw new Error(
+        `${filename}: the archive is truncated at ${JSON.stringify(name)}`,
+      );
+    if (name === "package/package.json") {
+      found += 1;
+      if (found > 1)
+        throw new Error(
+          `${filename}: the archive carries more than one package/package.json`,
+        );
+      try {
+        manifest = JSON.parse(tar.subarray(start, end).toString("utf8"));
+      } catch (error) {
+        throw new Error(
+          `${filename}: package/package.json is not JSON (${error instanceof Error ? error.message : String(error)})`,
+        );
+      }
+    }
+    offset = start + Math.ceil(size / TAR_BLOCK) * TAR_BLOCK;
+  }
+  if (found !== 1)
+    throw new Error(
+      `${filename}: the archive does not carry exactly one package/package.json (found ${found})`,
+    );
+  if (
+    manifest === null ||
+    typeof manifest !== "object" ||
+    Array.isArray(manifest)
+  )
+    throw new Error(`${filename}: package/package.json is not an object`);
+  return manifest;
+}
+
+/**
+ * Reads the tarball and refuses unless its own manifest names the package and
+ * version the receipt row claims. Returns the bytes so the caller hashes what
+ * it just parsed.
+ */
+async function readBoundTarball(bundle, filename, name, version) {
+  const bytes = await readFile(join(bundle, "tarballs", filename));
+  const manifest = readPackedManifest(bytes, filename);
+  if (manifest.name !== name || manifest.version !== version)
+    throw new Error(
+      `${filename} carries ${JSON.stringify(manifest.name)}@${JSON.stringify(manifest.version)}, not ${JSON.stringify(name)}@${JSON.stringify(version)}; the receipt names a package/version its own bytes do not`,
+    );
+  return bytes;
 }
 
 /**
@@ -67,6 +187,14 @@ export function receiptTarballs(metadata) {
       throw new Error(
         `receipt: ${name} filename ${JSON.stringify(filename)} is not a tarball basename`,
       );
+    // `npm pack` names the archive from name@version; a receipt row whose
+    // filename is not that name is a row whose file cannot be the one npm
+    // packed for it (OTSK-667).
+    const expectedFilename = `${name.replace(/^@/, "").replace("/", "-")}-${version}.tgz`;
+    if (filename !== expectedFilename)
+      throw new Error(
+        `receipt: ${name}@${version} must be named ${expectedFilename}, not ${JSON.stringify(filename)}`,
+      );
     tarballs.push({ name, version, filename });
   };
   add(
@@ -86,10 +214,6 @@ export function receiptTarballs(metadata) {
   if (new Set(filenames).size !== filenames.length)
     throw new Error("receipt: a tarball filename appears twice");
   return tarballs;
-}
-
-async function integrityOf(bundle, filename) {
-  return sha512Integrity(await readFile(join(bundle, "tarballs", filename)));
 }
 
 /**
@@ -140,10 +264,16 @@ export async function generateReceipt({
 
   const tarballs = [];
   for (const row of receiptTarballs(metadata)) {
-    tarballs.push({
-      ...row,
-      integrity: await integrityOf(bundle, row.filename),
-    });
+    // OTSK-667: the name and version in the receipt come from these bytes, not
+    // from the metadata that named the row. Six platform rows used to pass
+    // metadata.version to a check against metadata.version.
+    const bytes = await readBoundTarball(
+      bundle,
+      row.filename,
+      row.name,
+      row.version,
+    );
+    tarballs.push({ ...row, integrity: sha512Integrity(bytes) });
   }
 
   // Nothing may be uploaded that the receipt does not name: an extra tarball
@@ -211,21 +341,45 @@ export async function verifyReceipt({ bundle, receipt }) {
     if (
       typeof row.filename !== "string" ||
       basename(row.filename) !== row.filename
-    )
+    ) {
       problems.push(
         `receipt names a path, not a tarball filename: ${JSON.stringify(row.filename)}`,
       );
-    else if (!/^sha512-[A-Za-z0-9+/]+=*$/.test(row.integrity ?? ""))
+      continue;
+    }
+    if (!/^sha512-[A-Za-z0-9+/]+=*$/.test(row.integrity ?? "")) {
       problems.push(
         `${row.filename}: integrity ${JSON.stringify(row.integrity)} is not sha512-<base64>`,
       );
-    else {
-      const actual = await integrityOf(bundle, row.filename);
-      if (actual !== row.integrity)
-        problems.push(
-          `${row.filename}: receipt says ${row.integrity} but the file hashes to ${actual}`,
-        );
+      continue;
     }
+    let bytes;
+    try {
+      bytes = await readFile(join(bundle, "tarballs", row.filename));
+    } catch (error) {
+      problems.push(
+        `${row.filename}: cannot be read (${error instanceof Error ? error.message : String(error)})`,
+      );
+      continue;
+    }
+    // OTSK-667: re-read the manifest too, so a receipt whose row names another
+    // package/version than the bytes carry refuses even when its digest agrees.
+    let manifest;
+    try {
+      manifest = readPackedManifest(bytes, row.filename);
+    } catch (error) {
+      problems.push(error instanceof Error ? error.message : String(error));
+      continue;
+    }
+    if (manifest.name !== row.name || manifest.version !== row.version)
+      problems.push(
+        `${row.filename}: carries ${JSON.stringify(manifest.name)}@${JSON.stringify(manifest.version)}, not ${JSON.stringify(row.name)}@${JSON.stringify(row.version)}`,
+      );
+    const actual = sha512Integrity(bytes);
+    if (actual !== row.integrity)
+      problems.push(
+        `${row.filename}: receipt says ${row.integrity} but the file hashes to ${actual}`,
+      );
   }
   if ((receipt.tarballs ?? []).length === 0)
     problems.push("receipt names no tarballs, so it binds nothing");

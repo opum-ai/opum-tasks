@@ -32,6 +32,16 @@ export function receiptTarballs(metadata: {
   alias?: { name?: string; stagedVersion?: string; stagedTarball?: string };
 }): readonly Omit<ReceiptTarball, "integrity">[];
 
+/**
+ * The parsed `package/package.json` of a gzipped npm tarball (OTSK-667). Strict
+ * ustar: `ustar` magic, typeflag '0' or NUL, an empty prefix, a strict-octal
+ * size, and exactly one manifest.
+ */
+export function readPackedManifest(
+  bytes: Uint8Array,
+  filename?: string,
+): { name?: unknown; version?: unknown; [key: string]: unknown };
+
 /** The workflow file, from GITHUB_WORKFLOW_REF (`owner/repo/.github/...@ref`). */
 export function workflowFile(environment?: Record<string, string | undefined>): string;
 
