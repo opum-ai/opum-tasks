@@ -52,6 +52,15 @@ export function readPackedManifest(
   filename?: string,
 ): { name?: unknown; version?: unknown; [key: string]: unknown };
 
+/** The strict reader's full result: the manifest and every member it accepted. */
+export function readPackedEntries(
+  bytes: Uint8Array,
+  filename?: string,
+): {
+  manifest: { name?: unknown; version?: unknown; [key: string]: unknown };
+  entries: readonly { name: string; size: number }[];
+};
+
 /** The workflow file, from GITHUB_WORKFLOW_REF (`owner/repo/.github/...@ref`). */
 export function workflowFile(environment?: Record<string, string | undefined>): string;
 

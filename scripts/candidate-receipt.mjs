@@ -44,8 +44,9 @@
 //
 // Only the shape a real `npm pack --ignore-scripts` emits is accepted: gzip,
 // POSIX ustar, regular files only (no directory, pax or GNU long-name entries),
-// one `package/` first path component, no `.`, `..`, empty or backslash
-// segments, exactly one `package/package.json`, two zero blocks and nothing but
+// one `package/` first path component, printable-ASCII names with no `.`, `..`,
+// empty or backslash segments and no case-insensitive or trailing-dot/space
+// aliases, exactly one `package/package.json`, two zero blocks and nothing but
 // zero padding after them. A path that does not fit the 100-byte name field is
 // carried in the ustar prefix when its basename fits there, which is what
 // node-tar does and what this reader composes; node-tar emits a pax extended
@@ -53,6 +54,40 @@
 // exceeds 255, and such a tarball is refused deliberately rather than
 // half-understood. This repository's own launcher packs every file inside the
 // name field (proved on a real pack in test/otsk645-candidate-pack.test.ts).
+//
+// BYTE-CANONICAL HEADERS (OTSK-667, third review). node-tar can invalidate a
+// header from fields this reader never uses (mode, uid, gid, mtime, devmaj,
+// devmin, linkname, and atime/ctime) or decode them differently (a 12-byte
+// checksum read, a UTF-8 decode under a trim()), then warn, skip 512 bytes and
+// parse the entry's BODY as the next header. That smuggles a second, hidden
+// `package/package.json` past a reader that only compares the manifest it
+// found. So every numeric field is checked at the BYTE level: ASCII octal
+// digits, a space or NUL terminator inside the field's own width, then only
+// space or NUL; a high-bit or garbage byte refuses. Size and checksum must
+// carry digits; the metadata fields real `npm pack` leaves empty (uid, gid,
+// atime, ctime) may be all NUL, which node-tar decodes to undefined. String
+// fields must be all NUL after their first NUL, and the linkname must be all
+// NUL. test/otsk645-candidate-pack.test.ts proves each rule with a crafted
+// hidden-manifest tarball AND with a differential oracle over node-tar itself.
+//
+// THREE PLACES THIS READER USED TO MIRROR node-tar, resolved under the rule
+// "refuse an ambiguous shape rather than imitate it":
+//
+//   - the 12-byte checksum read (B2a) is GONE: the checksum is validated
+//     within its own 8 bytes, so an 8-digit field with no terminator refuses
+//     instead of being a different number here and at npm;
+//   - the byte-475 prefix join is KEPT, because the node-tar oracle proves the
+//     two readers agree on it over every accepted fixture: the crafted "ustar
+//     prefix", the "155-byte prefix with byte 475 set", and a real `npm pack`
+//     whose package-relative path exceeds 100 bytes (its basename fits, so
+//     npm emits a prefix and no pax). A prefix whose bytes after the first
+//     NUL are not NUL, or a non-zero byte at 475 with an empty prefix, still
+//     refuses;
+//   - the BOM strip is GONE: `json-parse-even-better-errors` does strip a
+//     leading BOM, but the oracle compares ENTRY lists, not manifest JSON, so
+//     it cannot prove that mirror agrees with npm's manifest reading. A
+//     manifest that leads with a BOM is refused, exactly as opum-core's and
+//     opum-context's approved readers refuse it.
 //
 // Each refusal is a one-line guard marked by a `// GUARD:<id>` line above it,
 // so the tests can drop one guard at a time from this source, import the
@@ -102,6 +137,8 @@ function sha512Integrity(bytes) {
 }
 
 const TAR_BLOCK = 512;
+const NUL = 0x00;
+const SPACE = 0x20;
 /** The regular-file typeflags: ASCII '0' (what npm pack emits) and NUL. */
 const TYPE_FILE = 0x30;
 const TYPE_FILE_NUL = 0x00;
@@ -145,13 +182,14 @@ const REASON = {
     `the member ${JSON.stringify(name)} is not under the single package/ first component npm pack emits`,
   backslash: (name) =>
     `the member ${JSON.stringify(name)} contains a backslash, which another platform reads as a path separator`,
-  manifestCase: (name) =>
-    `the member ${JSON.stringify(name)} folds onto package/package.json, and a case-insensitive or case-folding filesystem would extract it over the manifest`,
+  printable: (name) =>
+    `the member ${JSON.stringify(name)} is not printable ASCII; a non-ASCII byte makes node-tar's decode and this reader disagree`,
+  segmentTrailing: (name) =>
+    `the member ${JSON.stringify(name)} has a segment ending in "." or " ", which aliases another name on macOS or Windows`,
+  duplicateName: (name) =>
+    `the member ${JSON.stringify(name)} duplicates another entry case-insensitively, and the last one wins in npm`,
   manifestNested: (name) =>
     `the member ${JSON.stringify(name)} is nested under package/package.json, which npm would have to create as a directory`,
-  base256: (label) => `the ${label} is GNU base-256, not POSIX octal`,
-  notOctal: (label, field) =>
-    `the ${label} is ${JSON.stringify(field)}, not octal`,
   truncated: (name, size) =>
     `the member ${JSON.stringify(name)} declares ${size} bytes, which runs past the end of the archive`,
   zeroBlocks: (count) =>
@@ -199,16 +237,19 @@ function unsignedChecksum(block) {
 }
 
 /**
- * The manifest entry's JSON, or a refusal: an object naming a package. npm
- * parses package.json through json-parse-even-better-errors, which strips one
- * leading BOM, so a real tarball whose manifest begins with U+FEFF is accepted
- * by npm and must be accepted here too.
+ * The manifest entry's JSON, or a refusal: an object naming a package. The
+ * manifest must parse as the bytes npm sees. npm reads package.json through
+ * json-parse-even-better-errors, which strips one leading BOM, but this reader
+ * REFUSES a BOM-led manifest rather than mirroring that: the node-tar oracle
+ * proves agreement on entry lists, not on manifest JSON, so there is no proof
+ * the mirror agrees with npm's manifest reading. opum-core's and opum-context's
+ * approved readers refuse it too.
  */
 function parseManifest(data, fail) {
   let parsed;
   let parseError;
   try {
-    parsed = JSON.parse(data.toString("utf8").replace(/^﻿/u, ""));
+    parsed = JSON.parse(data.toString("utf8"));
   } catch (error) {
     parseError = error;
   }
@@ -229,11 +270,13 @@ function parseManifest(data, fail) {
 }
 
 /**
- * The parsed `package/package.json` of a gzipped npm tarball (OTSK-667), read
- * under the strict rules in this file's header. Throws on every shape where
- * this reader and npm's own reading could differ.
+ * The parsed members of a gzipped npm tarball (OTSK-667), read under the strict
+ * rules in this file's header: `entries` (name and declared size, in archive
+ * order) and the one `manifest`. Throws on every shape where this reader and
+ * npm's own reading could differ. The entry list exists so the node-tar
+ * differential oracle can compare what each reader actually sees.
  */
-export function readPackedManifest(bytes, filename = "tarball") {
+export function readPackedEntries(bytes, filename = "tarball") {
   const fail = (reason) => {
     throw new Error(`${filename}: ${reason}`);
   };
@@ -253,22 +296,69 @@ export function readPackedManifest(bytes, filename = "tarball") {
   // GUARD:whole-blocks
   if (ragged) fail(REASON.ragged(tar.length));
 
-  const octal = (block, at, width, label) => {
-    const raw = block.subarray(at, at + width);
-    const base256 = (raw[0] & 0x80) !== 0;
-    // GUARD:octal-base256
-    if (base256) fail(REASON.base256(label));
-    const field = raw.toString("latin1").replace(/\0.*$/u, "").trim();
-    const notOctal = field !== "" && !/^[0-7]+$/u.test(field);
-    // GUARD:octal-digits
-    if (notOctal) fail(REASON.notOctal(label, field));
-    return field === "" ? 0 : Number.parseInt(field, 8);
+  /**
+   * A byte-canonical numeric field: ASCII octal digits, then a space or NUL
+   * terminator inside the field's own width, then only space or NUL. node-tar
+   * decodes each of these with parseInt over a NUL-trimmed slice, so a field
+   * that is not this shape can be a different number there, or can throw and
+   * make node-tar skip 512 bytes and parse the entry BODY as the next header.
+   * Nothing here decodes and trims: the checks are on the bytes, so a U+00A0 or
+   * a high-bit byte cannot be reinterpreted.
+   *
+   * An all-NUL field is undefined in node-tar and is allowed for the metadata
+   * fields a real `npm pack --ignore-scripts` leaves empty (uid, gid, atime,
+   * ctime); size and checksum must carry digits.
+   */
+  const numeric = (block, at, width, label, required = false) => {
+    const field = block.subarray(at, at + width);
+    const allNul = field.every((byte) => byte === NUL);
+    const missing = allNul && required;
+    // GUARD:number-null
+    if (missing) fail(`${label} is all NUL, but a value is required`);
+    if (allNul) return undefined;
+    let end = 0;
+    while (end < width && field[end] >= 0x30 && field[end] <= 0x37) end += 1;
+    const unterminated = end === width;
+    const terminatorReason = `${label} has no space or NUL terminator within ${width} bytes`;
+    // GUARD:number-terminator
+    if (unterminated) fail(terminatorReason);
+    const badTerminator = field[end] !== SPACE && field[end] !== NUL;
+    const octalReason = `${label} holds a non-octal byte where a terminator must be`;
+    // GUARD:number-octal
+    if (badTerminator) fail(octalReason);
+    const noDigits = end === 0;
+    // GUARD:number-digits
+    if (noDigits) fail(`${label} has no octal digit`);
+    let badTail = false;
+    for (let index = end + 1; index < width; index += 1)
+      if (field[index] !== SPACE && field[index] !== NUL) badTail = true;
+    const tailReason = `${label} has a non-terminator byte after its terminator`;
+    // GUARD:number-tail
+    if (badTail) fail(tailReason);
+    return Number.parseInt(field.subarray(0, end).toString("latin1"), 8);
+  };
+
+  /**
+   * A string field whose bytes after the first NUL must all be NUL. node-tar's
+   * decString drops a NUL and the run after it up to a newline, so a NUL then
+   * a newline leaves the later bytes in the path.
+   */
+  const text = (block, at, width, label) => {
+    const end = block.subarray(at, at + width).indexOf(NUL);
+    if (end === -1) return;
+    let tail = false;
+    for (let index = end + 1; index < width; index += 1)
+      if (block[at + index] !== NUL) tail = true;
+    // GUARD:string-tail
+    if (tail) fail(`${label} has a non-NUL byte after its first NUL`);
   };
 
   let offset = 0;
   let manifest;
   let manifestEntries = 0;
   let zeroBlocks = 0;
+  const seenNames = new Set();
+  const entries = [];
   while (offset + TAR_BLOCK <= tar.length) {
     const header = tar.subarray(offset, offset + TAR_BLOCK);
     if (header.every((byte) => byte === 0)) {
@@ -278,12 +368,11 @@ export function readPackedManifest(bytes, filename = "tarball") {
     }
     // GUARD:data-after-end
     if (zeroBlocks > 0) fail(REASON.afterEnd(offset));
-    // node-tar reads the checksum over 12 bytes (decNumber(buf, 148, 12)),
-    // stopping at the first NUL. An 8-byte field with no terminator runs into
-    // the typeflag there, so the same bytes are a different number to npm; the
-    // read must have the same width or a crafted header passes here and fails
-    // there (and npm then skips the header and parses the body as one).
-    const stored = octal(header, 148, 12, "checksum field");
+    // The checksum is validated within its OWN 8 bytes. node-tar reads 12
+    // (header.js decNumber(buf, 148, 12)), so an 8-digit field with no
+    // terminator is a different number there and it drops the header; the
+    // canonical rule refuses that shape instead of reproducing the wider read.
+    const stored = numeric(header, 148, 8, "the checksum field", true);
     const computed = unsignedChecksum(header);
     const checksumReason = REASON.checksum(offset, stored, computed);
     // GUARD:checksum
@@ -299,10 +388,53 @@ export function readPackedManifest(bytes, filename = "tarball") {
     const typeName = TYPE_NAMES.get(typeflag) ?? `typeflag ${typeflag}`;
     // GUARD:typeflag
     if (!regular) fail(REASON.typeflag(name, typeName));
-    const linkpath = cstring(header, 157, 100);
-    const hasLinkpath = linkpath !== "";
-    // GUARD:linkpath
-    if (hasLinkpath) fail(REASON.linkpath(name, linkpath));
+    const label = (what) => `the member ${JSON.stringify(name)} ${what}`;
+    // Every field node-tar decodes, and can throw on (a high-bit byte that is
+    // not a legal base-256 value, or garbage where a terminator belongs): a
+    // thrown header makes it skip 512 bytes and parse the entry body as the
+    // next header, so these are checks a strict reader must make even though it
+    // never uses the values.
+    // GUARD:number-mode
+    numeric(header, 100, 8, label("mode"));
+    // GUARD:number-uid
+    numeric(header, 108, 8, label("uid"));
+    // GUARD:number-gid
+    numeric(header, 116, 8, label("gid"));
+    // GUARD:number-mtime
+    numeric(header, 136, 12, label("mtime"));
+    // GUARD:number-devmaj
+    numeric(header, 329, 8, label("devmaj"));
+    // GUARD:number-devmin
+    numeric(header, 337, 8, label("devmin"));
+    // Byte 475 non-zero is node-tar's long-prefix branch; otherwise it reads a
+    // 130-byte prefix and then decodes atime and ctime.
+    const longPrefix = header[475] !== 0;
+    if (!longPrefix) {
+      // GUARD:number-atime
+      numeric(header, 476, 12, label("atime"));
+      // GUARD:number-ctime
+      numeric(header, 488, 12, label("ctime"));
+    }
+    // A non-empty linkname makes node-tar warn "linkpath forbidden" and drop a
+    // regular-file entry entirely.
+    const linkname = header.subarray(157, 257);
+    const hasLinkname = linkname.some((byte) => byte !== NUL);
+    // GUARD:linkname
+    if (hasLinkname) fail(REASON.linkpath(name, cstring(header, 157, 100)));
+    // GUARD:string-name
+    text(header, 0, 100, label("name field"));
+    // GUARD:string-uname
+    text(header, 265, 32, label("uname"));
+    // GUARD:string-gname
+    text(header, 297, 32, label("gname"));
+    // GUARD:string-prefix
+    text(header, 345, longPrefix ? 155 : 130, label("prefix"));
+    // N1: a name that is not printable ASCII can be re-encoded or case-folded
+    // by a platform's filesystem, and node-tar decodes UTF-8 where this reader
+    // would not; refusing non-ASCII names closes the whole class.
+    const printable = /^[\x20-\x7e]+$/u.test(name);
+    // GUARD:printable
+    if (!printable) fail(REASON.printable(name));
     const segments = name.split("/");
     const emptySegment = segments.some((segment) => segment === "");
     // GUARD:empty-segment
@@ -318,26 +450,23 @@ export function readPackedManifest(bytes, filename = "tarball") {
     const backslash = name.includes("\\");
     // GUARD:backslash
     if (backslash) fail(REASON.backslash(name));
-    // Two names can land on package/package.json without being byte-equal to
-    // it: case variants on APFS/NTFS, the folds those filesystems use that
-    // JavaScript's toLowerCase does not model (U+017F folds to "s"), Windows
-    // trimming a trailing dot or space, and NFKC-compatible forms. Folding
-    // upper-then-lower, normalizing, and trimming the trailing dots and spaces
-    // covers every fold in use; anything that then equals the manifest path is
-    // a name npm's extraction would write over the manifest.
-    const folded = name
-      .normalize("NFKC")
-      .toUpperCase()
-      .toLowerCase()
-      .replace(/[. ]+$/u, "");
-    const manifestCase =
-      name !== "package/package.json" && folded === "package/package.json";
-    // GUARD:manifest-case
-    if (manifestCase) fail(REASON.manifestCase(name));
+    const segmentTrailing = segments.some(
+      (segment) => segment.endsWith(".") || segment.endsWith(" "),
+    );
+    // GUARD:segment-trailing
+    if (segmentTrailing) fail(REASON.segmentTrailing(name));
     const manifestNested = name.startsWith("package/package.json/");
     // GUARD:manifest-nested
     if (manifestNested) fail(REASON.manifestNested(name));
-    const size = octal(header, 124, 12, `size of ${JSON.stringify(name)}`);
+    // Two names equal case-insensitively collide on APFS/NTFS; npm extracts
+    // both and the last one wins, so the entry list must be unique when
+    // lowercased (printable ASCII above makes that fold the platform's fold).
+    const lowered = name.toLowerCase();
+    const duplicate = seenNames.has(lowered);
+    // GUARD:duplicate-name
+    if (duplicate) fail(REASON.duplicateName(name));
+    seenNames.add(lowered);
+    const size = numeric(header, 124, 12, label("size"), true);
     const start = offset + TAR_BLOCK;
     const end = start + size;
     const truncated = end > tar.length;
@@ -347,6 +476,7 @@ export function readPackedManifest(bytes, filename = "tarball") {
       manifest = parseManifest(tar.subarray(start, end), fail);
       manifestEntries += 1;
     }
+    entries.push({ name, size });
     offset = start + Math.ceil(size / TAR_BLOCK) * TAR_BLOCK;
   }
   const noEnd = zeroBlocks < 2;
@@ -355,7 +485,15 @@ export function readPackedManifest(bytes, filename = "tarball") {
   const wrongCount = manifestEntries !== 1;
   // GUARD:one-manifest
   if (wrongCount) fail(REASON.manifestCount(manifestEntries));
-  return manifest;
+  return { manifest, entries };
+}
+
+/**
+ * The parsed `package/package.json` of a gzipped npm tarball (OTSK-667). Throws
+ * on every shape where this reader and npm's own reading could differ.
+ */
+export function readPackedManifest(bytes, filename = "tarball") {
+  return readPackedEntries(bytes, filename).manifest;
 }
 
 /**
