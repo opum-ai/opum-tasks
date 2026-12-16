@@ -24,11 +24,18 @@ test("stdoutTail handles the empty, exactly-limit and limit+1 windows", () => {
     stdoutTail: exact,
     stdoutLinesOmitted: 0,
   });
-  // limit+1 chars with "\n" just before the window: the window starts right
-  // after that newline, so the whole window is kept and one line is dropped.
-  const leading = `\n${"x".repeat(STDOUT_TAIL_CHARS)}`;
+  // limit+1 chars with "\n" at both ends: the only usable boundary is the
+  // newline just before the window, so the tail keeps the window minus that
+  // first newline. The old slice(-limit) logic returned "" for this.
+  const leading = `\n${"x".repeat(STDOUT_TAIL_CHARS - 1)}\n`;
   expect(stdoutTail(leading)).toEqual({
-    stdoutTail: "x".repeat(STDOUT_TAIL_CHARS),
+    stdoutTail: `${"x".repeat(STDOUT_TAIL_CHARS - 1)}\n`,
+    stdoutLinesOmitted: 1,
+  });
+  // A limit+1 window that is all newlines (N1).
+  const newlines = "\n".repeat(STDOUT_TAIL_CHARS + 1);
+  expect(stdoutTail(newlines)).toEqual({
+    stdoutTail: "\n".repeat(STDOUT_TAIL_CHARS),
     stdoutLinesOmitted: 1,
   });
 });
@@ -54,6 +61,13 @@ test("stdoutTail treats CRLF line endings as line boundaries", () => {
   const lines = Array.from({ length: 500 }, (_, index) => `line ${index}\r\n`);
   const text = lines.join("");
   expect(text.length).toBeGreaterThan(STDOUT_TAIL_CHARS);
+  // 500 lines total, window 4000 chars = exactly the last 400 lines: the
+  // window starts on a line boundary, and the newline just before it (start-1)
+  // is the one `cut` must find.
+  expect(stdoutTail(text)).toEqual({
+    stdoutTail: lines.slice(100).join(""),
+    stdoutLinesOmitted: 100,
+  });
   const { stdoutTail: tail, stdoutLinesOmitted } = stdoutTail(text);
   expect(tail.length).toBeLessThanOrEqual(STDOUT_TAIL_CHARS);
   expect(tail.startsWith("line ")).toBe(true);
