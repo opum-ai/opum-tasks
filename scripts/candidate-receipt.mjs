@@ -153,9 +153,17 @@ const TAR_BLOCK = 512;
  * MEASURED 2026-12-16 from the latest real packed artifact in this repository:
  * the `quest-candidate-bundle` artifact (id 16174783139) of Prepublication
  * qualification run 48076057926 (workflow_dispatch, 2026-12-08, head
- * ad22212a78fea66c91a2f6c97553439e605d47f4, version 0.15.1). No release.yml
- * dispatch has run in opum-tasks yet. Uncompressed size is the gunzip output,
- * the quantity the ceiling bounds:
+ * ad22212a78fea66c91a2f6c97553439e605d47f4). Its package-metadata.json
+ * records version 0.15.1 and artifactProvenance "rebuilt": the matrix built
+ * these six platform binaries for that run; no release.yml dispatch has run in
+ * opum-tasks yet. That is NOT the bytes release.yml:130-134 packs -- the
+ * committed npm/tasks-<platform>/bin/opum-tasks{,.exe} binaries at the release
+ * commit (package.json 1.0.0) -- so cross-checked at this head on 2026-12-16:
+ * the six committed binaries are darwin-arm64 63250674, darwin-x64 70349072,
+ * linux-arm64 82299176, linux-x64 82335200, win32-arm64 78601728 and win32-x64
+ * 87109632 bytes, each within 29 KB of its measured row (largest difference
+ * +28402 bytes), largest 83.07 MiB, still <= 128 MiB. Uncompressed size is the
+ * gunzip output, the quantity the ceiling bounds:
  *
  *   platform      tgz bytes   uncompressed bytes   MiB     sha256 of the .tgz
  *   win32-x64     40710838    87085568             83.05   766b19937206941b257cc3d8325a388fa561c4fafd3e5f684ff7566323026a49

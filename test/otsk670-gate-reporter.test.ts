@@ -36,6 +36,22 @@ test("a passing gate records its command and full stdout tail, and returns stdou
   ]);
 });
 
+test("a gate child sees OPUM_TASKS_AGENT_PLUGINS=off even when the parent sets another value", async () => {
+  const previous = process.env.OPUM_TASKS_AGENT_PLUGINS;
+  process.env.OPUM_TASKS_AGENT_PLUGINS = "on";
+  try {
+    const reporter = createGateReporter({ root: import.meta.dir });
+    const stdout = await reporter.command("env", process.execPath, [
+      "-e",
+      "process.stdout.write(String(process.env.OPUM_TASKS_AGENT_PLUGINS))",
+    ]);
+    expect(stdout).toBe("off");
+  } finally {
+    if (previous === undefined) delete process.env.OPUM_TASKS_AGENT_PLUGINS;
+    else process.env.OPUM_TASKS_AGENT_PLUGINS = previous;
+  }
+});
+
 test("a passing gate with long stdout records the bounded tail and the omitted line count", async () => {
   const reporter = createGateReporter({ root: import.meta.dir });
   const lines = Array.from(

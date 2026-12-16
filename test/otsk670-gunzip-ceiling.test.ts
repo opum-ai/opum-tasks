@@ -23,8 +23,17 @@ import { REQUIRED_PLATFORMS } from "../scripts/qualification/native-execution-re
  */
 
 const MIB = 2 ** 20;
-/** Half the 256 MiB ceiling: a measurement above this leaves less than 2x headroom. */
+/**
+ * Deliberate tripwire, not derived from GUNZIP_MAX_BYTES: half the documented
+ * 256 MiB ceiling, written as a literal so that raising the ceiling cannot
+ * silently move the headroom limit with it. If the ceiling is ever raised on
+ * purpose, update this constant and the measurement in the same change.
+ */
 const TWO_X_LIMIT_BYTES = 128 * MIB;
+
+/** Comments stripped first: prose ABOUT the regexes is not a call site. */
+const executableSource = (source: string) =>
+  source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 
 test("OTSK-670: every required release platform, win32 included, carries a recorded measured size", () => {
   const platforms = [...REQUIRED_PLATFORMS].sort();
@@ -53,11 +62,15 @@ test("OTSK-670: the largest measured platform tarball keeps 2x headroom under th
 });
 
 test("OTSK-670: readPackedEntries passes the exported GUNZIP_MAX_BYTES as its only maxOutputLength", async () => {
-  const source = await readFile(
-    join(import.meta.dir, "..", "scripts", "candidate-receipt.mjs"),
-    "utf8",
+  const source = executableSource(
+    await readFile(
+      join(import.meta.dir, "..", "scripts", "candidate-receipt.mjs"),
+      "utf8",
+    ),
   );
-  const sites = [...source.matchAll(/maxOutputLength:\s*([A-Za-z0-9_]+)/g)];
-  expect(sites).toHaveLength(1);
-  expect(sites[0]?.[1]).toBe("GUNZIP_MAX_BYTES");
+  expect([...source.matchAll(/\bgunzipSync\(/g)]).toHaveLength(1);
+  expect(source).toContain(
+    "gunzipSync(bytes, { maxOutputLength: GUNZIP_MAX_BYTES })",
+  );
+  expect([...source.matchAll(/maxOutputLength:/g)]).toHaveLength(1);
 });
