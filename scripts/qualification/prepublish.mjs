@@ -15,6 +15,7 @@ import { REGISTRY_PINS } from "./registry-visibility.mjs";
 // so a test cannot reach the helper through here without running a full
 // candidate qualification.
 import { spawnTarget } from "./spawn-target.mjs";
+import { stdoutTail } from "./stdout-tail.mjs";
 
 const execFile = promisify(execFileCallback);
 
@@ -46,7 +47,12 @@ async function command(name, file, args, options = {}) {
       ...(verbatim ? { windowsVerbatimArguments: true } : {}),
       ...options,
     });
-    record(name, "passed", { command: [executable, ...argv].join(" ") });
+    record(name, "passed", {
+      command: [executable, ...argv].join(" "),
+      // OTSK-667: a passing gate's stdout is what proves what ran; keep a
+      // bounded tail of it in the report the CI job log prints.
+      ...stdoutTail(result.stdout),
+    });
     return result.stdout;
   } catch (error) {
     record(name, "failed", {
