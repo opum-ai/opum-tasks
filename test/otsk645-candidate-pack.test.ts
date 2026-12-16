@@ -635,6 +635,12 @@ const READER_CASES: ReaderCase[] = [
     reason: /not a gzipped archive/,
   },
   {
+    label: "gzip-bomb",
+    guard: "gzip-bomb",
+    bytes: gzipSync(Buffer.alloc(256 * 2 ** 20 + 1)),
+    reason: /refusing a gzip bomb/,
+  },
+  {
     label: "empty",
     guard: "empty",
     bytes: gzipSync(Buffer.alloc(0)),
@@ -1239,6 +1245,10 @@ const fallback = (reason: RegExp): Outcome => ({ kind: "fallback", reason });
  */
 const MUTATIONS: Array<{ guard: string; outcomes: Record<string, Outcome> }> = [
   { guard: "gzip", outcomes: { gzip: crashes } },
+  {
+    guard: "gzip-bomb",
+    outcomes: { "gzip-bomb": fallback(/not a gzipped archive/) },
+  },
   { guard: "empty", outcomes: { empty: fallback(/ends with 0 zero block/) } },
   { guard: "whole-blocks", outcomes: { "whole-blocks": accepts } },
   {
@@ -2252,6 +2262,39 @@ test("an unlisted file in the artifact refuses rather than shipping unbound", as
     await expect(
       generateReceipt({ bundle, environment: ENV, write: false }),
     ).rejects.toThrow("candidate/tarballs holds");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("verifyReceipt accepts the stored artifact without sha256.txt, and nothing else (B2)", async () => {
+  const { root, bundle } = await bundleFixture();
+  try {
+    const receipt = await generateReceipt({
+      bundle,
+      environment: ENV,
+      write: false,
+    });
+    // release.yml's candidate-tarballs artifact uploads candidate/tarballs/*.tgz
+    // only, so the documented `--verify` step on the stored artifact sees the
+    // receipt's eight rows and no builder sha256.txt. generateReceipt still
+    // requires the builder's file; verifyReceipt accepts either shape.
+    await rm(join(bundle, "tarballs", "sha256.txt"));
+    await expect(
+      generateReceipt({ bundle, environment: ENV, write: false }),
+    ).rejects.toThrow("candidate/tarballs holds");
+    await expect(verifyReceipt({ bundle, receipt })).resolves.toBeDefined();
+    // Nothing else is allowed beside the receipt's rows: an extra tarball or
+    // any other file still refuses.
+    await writeFile(join(bundle, "tarballs", "opum-ai-tasks-9.9.9.tgz"), "x\n");
+    await expect(verifyReceipt({ bundle, receipt })).rejects.toThrow(
+      /the bundle holds/,
+    );
+    await rm(join(bundle, "tarballs", "opum-ai-tasks-9.9.9.tgz"));
+    await writeFile(join(bundle, "tarballs", "NOTES.txt"), "x\n");
+    await expect(verifyReceipt({ bundle, receipt })).rejects.toThrow(
+      /the bundle holds/,
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }

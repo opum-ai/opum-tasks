@@ -23,9 +23,9 @@
 // OTSK-667 (second review, "the strict reader and npm can read DIFFERENT
 // manifests"): a strict reader is only worth anything if it sees what npm
 // sees, so npm's own reading is the requirement, measured against node-tar as
-// shipped with the verify path's pinned npm 12.2.3 (node-tar 7.5.22; `npm pack`
-// itself runs under the pack job's Node 24 bundled npm) and read in its source,
-// not assumed:
+// shipped with the release/verify path's pinned npm 12.2.3 (node-tar 7.5.22;
+// `npm pack` itself runs under the pack job's Node 24 bundled npm) and read in
+// its source, not assumed:
 //
 //   - pacote extracts with `strip: 1`, so ANY first path component is dropped
 //     and a later member with the same stripped path OVERWRITES an earlier one.
@@ -139,6 +139,9 @@ function sha512Integrity(bytes) {
 }
 
 const TAR_BLOCK = 512;
+/** The decompression ceiling: a real pack is ~100 KB, a gzip bomb is not. */
+const GUNZIP_MAX_BYTES = 256 * 2 ** 20;
+const BUFFER_TOO_LARGE = "ERR_BUFFER_TOO_LARGE";
 const NUL = 0x00;
 const SPACE = 0x20;
 /** The regular-file typeflags: ASCII '0' (what npm pack emits) and NUL. */
@@ -164,6 +167,8 @@ const errorText = (error) =>
  */
 const REASON = {
   notGzip: (error) => `not a gzipped archive (${errorText(error)})`,
+  gzipBomb: (bytes) =>
+    `the gzip archive expands past the ${bytes}-byte decompression limit; refusing a gzip bomb`,
   empty: () => "the archive decompresses to no bytes",
   ragged: (bytes) => `the archive is ${bytes} bytes, not whole 512-byte blocks`,
   afterEnd: (offset) =>
@@ -214,12 +219,14 @@ function cstring(block, offset, length) {
 
 /**
  * The full member path, composed exactly as node-tar's Header.decode does
- * (tar@7.5.22 as shipped with the verify path's pinned npm 12.2.3): a non-zero byte at prefix offset 130 (block byte 475) makes it read the whole 155-byte prefix
- * and join it UNCONDITIONALLY, even when the C string is empty; otherwise it
- * reads 130 bytes and joins only a non-empty prefix. Mirroring that quirk
- * matters: the rejected shape is a header whose prefix starts with NUL but
- * carries junk at offset 130, which npm reads as `/package/package.json` while
- * a reader that ignores it reads `package/package.json`.
+ * (tar@7.5.22 as shipped with the release/verify path's pinned npm 12.2.3):
+ * a non-zero byte at prefix offset 130 (block byte 475) makes it read the
+ * whole 155-byte prefix and join it UNCONDITIONALLY, even when the C string
+ * is empty; otherwise it reads 130 bytes and joins only a non-empty prefix.
+ * Mirroring that quirk matters: the rejected shape is a header whose prefix
+ * starts with NUL but carries junk at offset 130, which npm reads as
+ * `/package/package.json` while a reader that ignores it reads
+ * `package/package.json`.
  */
 function memberName(header) {
   const name = cstring(header, 0, 100);
@@ -284,10 +291,13 @@ export function readPackedEntries(bytes, filename = "tarball") {
   let tar;
   let gzipError;
   try {
-    tar = gunzipSync(bytes);
+    tar = gunzipSync(bytes, { maxOutputLength: GUNZIP_MAX_BYTES });
   } catch (error) {
     gzipError = error;
   }
+  const gzipBomb = gzipError?.code === BUFFER_TOO_LARGE;
+  // GUARD:gzip-bomb
+  if (gzipBomb) fail(REASON.gzipBomb(GUNZIP_MAX_BYTES));
   // GUARD:gzip
   if (gzipError) fail(REASON.notGzip(gzipError));
   const noBytes = tar.length === 0;
@@ -836,10 +846,12 @@ export async function verifyReceipt({ bundle, receipt }) {
   }
   if (rows.length === 0)
     problems.push("receipt names no tarballs, so it binds nothing");
-  // The consumer-side half of generateReceipt's directory check: the bundle
-  // holds the receipt's `.tgz` rows plus the builder's `sha256.txt` and nothing
-  // else. The release verify path reads that file, so it is part of the bundle,
-  // not an unbound extra.
+  // The consumer-side half of generateReceipt's directory check. A full
+  // producer bundle holds the receipt's `.tgz` rows plus the builder's
+  // `sha256.txt`; the stored `candidate-tarballs` artifact uploads only
+  // `candidate/tarballs/*.tgz` (release.yml), so a consumer running `--verify`
+  // against that artifact sees the receipt's rows alone. Both shapes are
+  // accepted, and nothing else is: an extra tarball or any other file refuses.
   let present;
   try {
     present = (await readdir(join(bundle, "tarballs"))).sort();
@@ -850,10 +862,13 @@ export async function verifyReceipt({ bundle, receipt }) {
   }
   if (present !== undefined) {
     const named = rows.map((row) => row.filename).sort();
-    const allowed = [...named, "sha256.txt"].sort();
-    if (JSON.stringify(present) !== JSON.stringify(allowed))
+    const withBuilderDigests = [...named, "sha256.txt"].sort();
+    const holdsReceiptRows = JSON.stringify(present) === JSON.stringify(named);
+    const holdsProducerBundle =
+      JSON.stringify(present) === JSON.stringify(withBuilderDigests);
+    if (!holdsReceiptRows && !holdsProducerBundle)
       problems.push(
-        `the bundle holds ${JSON.stringify(present)} but the receipt names ${JSON.stringify(named)} plus sha256.txt`,
+        `the bundle holds ${JSON.stringify(present)} but the receipt names ${JSON.stringify(named)}, with or without sha256.txt`,
       );
   }
   if (problems.length)
