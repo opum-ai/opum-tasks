@@ -12,7 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync, gunzipSync } from "node:zlib";
 
 import * as yaml from "js-yaml";
@@ -1734,17 +1734,12 @@ afterAll(async () => {
     await rm(oracleRoot, { recursive: true, force: true });
 });
 
-const ORACLE_PROBE = `
-const path = require("path");
-const tar = require(path.join(process.argv[2], "node_modules", "tar"));
-const tarVersion = require(path.join(process.argv[2], "node_modules", "tar", "package.json")).version;
-const strict = process.argv[3] === "strict";
-const runtime = { nodeVersion: process.version, execPath: process.execPath, tarVersion, bun: process.versions.bun };
-const warnings = [], entries = [];
-tar.t({ file: process.argv[1], strict, onentry: (e) => entries.push({ path: e.path, size: e.size }), onwarn: (code, message) => warnings.push({ code, message }) })
-  .then(() => console.log(JSON.stringify({ ok: true, warnings, entries, ...runtime })))
-  .catch((e) => console.log(JSON.stringify({ ok: false, warnings, entries, ...runtime, error: String((e && e.message) || e) })));
-`;
+// The oracle is a separate script run by the probed Node, never tar imported
+// into the `bun test` process: a verdict read through Bun's tar is not a
+// verdict about the Node that npm actually uses.
+const ORACLE_PROBE = fileURLToPath(
+  new URL("./fixtures/otsk645-tar-oracle.cjs", import.meta.url),
+);
 
 type OracleResult = {
   ok: boolean;
@@ -1771,22 +1766,32 @@ async function runOracle(
     await writeFile(file, bytes);
     const run = spawnSync(
       REAL_NODE,
-      [
-        "-e",
-        ORACLE_PROBE,
-        "--",
-        file,
-        installed,
-        strict ? "strict" : "lenient",
-      ],
+      [ORACLE_PROBE, file, installed, strict ? "strict" : "lenient"],
       { encoding: "utf8", env: { ...process.env, HOME: dir } },
     );
     const last = (run.stdout || "").trim().split("\n").pop() ?? "";
+    let parsed: OracleResult;
     try {
-      return JSON.parse(last) as OracleResult;
+      parsed = JSON.parse(last) as OracleResult;
     } catch {
       throw new Error(`the node-tar oracle failed: ${run.stdout}${run.stderr}`);
     }
+    // The probe reports the runtime it ACTUALLY loaded, and EVERY call is
+    // asserted against it: a run under Bun (process.versions.bun set), or one
+    // that resolved a different tar or a different Node, is not this proof.
+    expect(
+      parsed.bun,
+      `the node-tar oracle ran under Bun: ${JSON.stringify(parsed)}`,
+    ).toBeUndefined();
+    expect(
+      parsed.tarVersion,
+      `the node-tar oracle loaded node-tar ${parsed.tarVersion}, not ${TAR_VERSION}`,
+    ).toBe(TAR_VERSION);
+    expect(
+      realpathSync(parsed.execPath),
+      `the node-tar oracle ran under ${parsed.execPath}, not ${REAL_NODE}`,
+    ).toBe(realpathSync(REAL_NODE));
+    return parsed;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -1807,15 +1812,12 @@ test("node-tar reads the real packs and every accepted fixture exactly as the re
     if (!runtimeProved) {
       runtimeProved = true;
       // The probe reports the runtime, execPath and tar version it ACTUALLY
-      // loaded. Assert those, not Bun's emulated process.version and not a
-      // constant compared to itself, so an unpinned PATH `node` is named and a
-      // different tar cannot pass as the same proof.
+      // loaded; runOracle asserts those on every call, not Bun's emulated
+      // process.version and not a constant compared to itself. Here name the
+      // runtime once in the log and pin the Node major.
       console.log(
         `node-tar oracle: ${seen.nodeVersion} at ${seen.execPath}, node-tar ${seen.tarVersion} from npm ${NPM_VERSION}`,
       );
-      expect(seen.bun).toBeUndefined();
-      expect(realpathSync(seen.execPath)).toBe(realpathSync(REAL_NODE));
-      expect(seen.tarVersion).toBe("7.5.22");
       const major = Number(seen.nodeVersion.slice(1).split(".")[0]);
       // CI's source-gates job sets up Node 24, so assert that exact major there.
       // Locally the host's default node varies, so assert only the engines floor
