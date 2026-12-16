@@ -10,6 +10,13 @@ export const ALIAS_NAME: string;
 export const PLATFORM_NAMES: readonly string[];
 export const CANDIDATE_NAMES: readonly string[];
 
+/** The 256 MiB gunzip output ceiling in readPackedEntries (OTSK-670). */
+export const GUNZIP_MAX_BYTES: number;
+/** Measured uncompressed sizes of the six platform tarballs from the latest candidate bundle (OTSK-670). */
+export const PLATFORM_TARBALL_UNCOMPRESSED_BYTES: Readonly<Record<string, number>>;
+/** The largest measured platform tarball size, the headroom guard's input (OTSK-670). */
+export const LARGEST_PLATFORM_TARBALL_UNCOMPRESSED_BYTES: number;
+
 export interface ReceiptTarball {
   readonly name: string;
   readonly version: string;

@@ -139,8 +139,58 @@ function sha512Integrity(bytes) {
 }
 
 const TAR_BLOCK = 512;
-/** The decompression ceiling: a real pack is ~100 KB, a gzip bomb is not. */
-const GUNZIP_MAX_BYTES = 256 * 2 ** 20;
+
+/**
+ * OTSK-670 (M1): the gunzip output ceiling and the measured platform tarballs
+ * it is guarded against.
+ *
+ * `readPackedEntries` caps the decompressed output at 256 MiB so a gzip bomb
+ * is a refusal, not memory exhaustion (OTSK-667). The launcher and alias packs
+ * are ~100 KB; each platform pack carries a Bun --compile binary (60-95 MB per
+ * build-candidate-bundle.mjs:229; measured below at 60.29-83.05 MiB, win32
+ * included), so the ceiling sits above that, not near 100 KB.
+ *
+ * MEASURED 2026-12-16 from the latest real packed artifact in this repository:
+ * the `quest-candidate-bundle` artifact (id 16174783139) of Prepublication
+ * qualification run 48076057926 (workflow_dispatch, 2026-12-08, head
+ * ad22212a78fea66c91a2f6c97553439e605d47f4, version 0.15.1). No release.yml
+ * dispatch has run in opum-tasks yet. Uncompressed size is the gunzip output,
+ * the quantity the ceiling bounds:
+ *
+ *   platform      tgz bytes   uncompressed bytes   MiB     sha256 of the .tgz
+ *   win32-x64     40710838    87085568             83.05   766b19937206941b257cc3d8325a388fa561c4fafd3e5f684ff7566323026a49
+ *   linux-x64     37344906    82311168             78.50   c408efdb445ba0d20bd18d2a86bb28199c780f890644a2792474da6d0f82b1f4
+ *   linux-arm64   37858411    82304000             78.49   46736dd3e49a567339d555b14e8d37b1c4b3d5da3a3acfd61eae93def9e78a57
+ *   win32-arm64   37590399    78577664             74.94   65475de3f8de34b2ad8bb75805f153752b69bc6a4b5165db8f4dd4c0c32e9daf
+ *   darwin-x64    28956398    70321152             67.06   c8a81fc7ff81b5d20542f0ccf1ce692afc5793b23306d381db35499c43e5e9e3
+ *   darwin-arm64  26722760    63222272             60.29   6c73f932f0aeaf8006432882b42232a0e54e4f1b3b9e9013578d4d6f5f597a6b
+ *
+ * The largest is win32-x64 at 87,085,568 bytes (83.05 MiB), 3.08x under the
+ * 256 MiB ceiling; 2x it is 174,171,136 bytes (166.10 MiB), and 128 MiB (half
+ * the ceiling) is the headroom limit. The guard in
+ * test/otsk670-gunzip-ceiling.test.ts fails when the recorded largest is
+ * within 2x of the ceiling (above 128 MiB) or when the ceiling is below 2x the
+ * measurement. Re-measure from a new candidate or release artifact when the
+ * compiled binary grows; never widen the guard to pass.
+ */
+export const GUNZIP_MAX_BYTES = 256 * 2 ** 20;
+
+/**
+ * The measured uncompressed sizes (gunzip output bytes) of the six platform
+ * tarballs from the 2026-12-08 candidate bundle named above, keyed by
+ * platform (win32 included).
+ */
+export const PLATFORM_TARBALL_UNCOMPRESSED_BYTES = Object.freeze({
+  "darwin-arm64": 63_222_272,
+  "darwin-x64": 70_321_152,
+  "linux-arm64": 82_304_000,
+  "linux-x64": 82_311_168,
+  "win32-arm64": 78_577_664,
+  "win32-x64": 87_085_568,
+});
+
+/** The largest measured platform tarball (win32-x64, 87,085,568 bytes); the headroom guard's input. */
+export const LARGEST_PLATFORM_TARBALL_UNCOMPRESSED_BYTES = 87_085_568;
 const BUFFER_TOO_LARGE = "ERR_BUFFER_TOO_LARGE";
 const NUL = 0x00;
 const SPACE = 0x20;
