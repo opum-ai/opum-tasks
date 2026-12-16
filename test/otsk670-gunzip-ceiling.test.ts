@@ -68,7 +68,9 @@ test("OTSK-670: readPackedEntries passes the exported GUNZIP_MAX_BYTES as its on
       "utf8",
     ),
   );
-  expect([...source.matchAll(/\bgunzipSync\(/g)]).toHaveLength(1);
+  // Exactly two: the import and the one call. A third would be an alias that
+  // could change the ceiling without touching the asserted call (OTSK-672 n2).
+  expect([...source.matchAll(/\bgunzipSync\b/g)]).toHaveLength(2);
   expect(source).toContain(
     "gunzipSync(bytes, { maxOutputLength: GUNZIP_MAX_BYTES })",
   );
