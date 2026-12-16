@@ -140,9 +140,15 @@ test("win32 leaves a non-npm executable alone", () => {
   });
 });
 
-/** Comments stripped first: prose ABOUT the unsafe option is not the option. */
+/**
+ * Comments stripped first: prose ABOUT the unsafe option is not the option.
+ * The block-comment strip is anchored to line starts: an unanchored strip eats
+ * from a `/*` inside a string in credential-job-guard.mjs (:764) through the
+ * next block-comment closer (its docblock near :840), hiding real code from
+ * the scan (OTSK-672 B1).
+ */
 const executableSource = (source: string) =>
-  source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  source.replace(/^\s*\/\*[\s\S]*?\*\//gm, "").replace(/^\s*\/\/.*$/gm, "");
 
 /**
  * Every scripts/qualification *.mjs source, comments stripped. gate-reporter.mjs
@@ -180,6 +186,19 @@ test("the fix did not take the shell-option form, which is the unsafe one", asyn
       code.includes("windowsVerbatimArguments"),
     ),
   ).toBe(true);
+  // Positive control: comment stripping must not eat real code. The `/*` in
+  // credential-job-guard.mjs's PATH string (:764) starts a range ending at its
+  // docblock near :840; an unanchored strip swallowed that range. Both tokens
+  // below occur only inside it (NPMC_ALLOWED also has a definition at :59 that
+  // survives, so the bare name is not a control), and would hide a shell
+  // option there (OTSK-672 B1).
+  const credentialGuard = sources.get("credential-job-guard.mjs");
+  expect(credentialGuard, "read credential-job-guard.mjs").toBeDefined();
+  for (const token of ["npmroot=", "NPMC_ALLOWED.includes(verb)"])
+    expect(
+      credentialGuard?.includes(token),
+      `${token} from credential-job-guard.mjs:765-839 survives stripping`,
+    ).toBe(true);
   for (const [file, code] of sources) {
     // `\b` before the key and optional quotes around it, so a quoted key
     // ("shell": true) is caught and `nutshell:` is not.
