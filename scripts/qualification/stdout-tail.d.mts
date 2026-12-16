@@ -3,8 +3,10 @@
 export const STDOUT_TAIL_CHARS: number;
 
 /**
- * The last `limit` characters of `stdout` (starting at a line boundary) and
- * the number of lines dropped before it.
+ * The last `limit` characters of `stdout` (starting at a line boundary when
+ * the window contains one) and the number of lines dropped before it. When
+ * no usable boundary exists the fallback cuts mid-line and counts the partial
+ * line as omitted.
  */
 export function stdoutTail(
   stdout: string | undefined | null,

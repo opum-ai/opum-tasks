@@ -8,12 +8,60 @@ import {
 } from "../scripts/qualification/stdout-tail.mjs";
 
 test("stdoutTail returns a short stdout whole and drops no lines", () => {
-  const text =
-    "node-tar oracle runtime gate: CI, asserting Node major 24 (saw v24.22.3)\n";
+  // A neutral fixture: a failing run prints this source, so it must not hold
+  // the evidence string the landing check greps for (N3).
+  const text = "first gate line\nsecond gate line\n";
   expect(stdoutTail(text)).toEqual({
     stdoutTail: text,
     stdoutLinesOmitted: 0,
   });
+});
+
+test("stdoutTail handles the empty, exactly-limit and limit+1 windows", () => {
+  expect(stdoutTail("")).toEqual({ stdoutTail: "", stdoutLinesOmitted: 0 });
+  const exact = "x".repeat(STDOUT_TAIL_CHARS);
+  expect(stdoutTail(exact)).toEqual({
+    stdoutTail: exact,
+    stdoutLinesOmitted: 0,
+  });
+  // limit+1 chars with "\n" just before the window: the window starts right
+  // after that newline, so the whole window is kept and one line is dropped.
+  const leading = `\n${"x".repeat(STDOUT_TAIL_CHARS)}`;
+  expect(stdoutTail(leading)).toEqual({
+    stdoutTail: "x".repeat(STDOUT_TAIL_CHARS),
+    stdoutLinesOmitted: 1,
+  });
+});
+
+test("stdoutTail keeps an overlong line that ends in a newline", () => {
+  const text = `a\n${"x".repeat(STDOUT_TAIL_CHARS + 500)}\n`;
+  expect(stdoutTail(text)).toEqual({
+    stdoutTail: `${"x".repeat(STDOUT_TAIL_CHARS - 1)}\n`,
+    stdoutLinesOmitted: 2,
+  });
+});
+
+test("stdoutTail falls back mid-line for an overlong line with no trailing newline", () => {
+  const text = `a\n${"x".repeat(STDOUT_TAIL_CHARS + 500)}`;
+  expect(stdoutTail(text)).toEqual({
+    stdoutTail: "x".repeat(STDOUT_TAIL_CHARS),
+    // "a" plus the partial overlong line: the fallback counts it as omitted.
+    stdoutLinesOmitted: 2,
+  });
+});
+
+test("stdoutTail treats CRLF line endings as line boundaries", () => {
+  const lines = Array.from({ length: 500 }, (_, index) => `line ${index}\r\n`);
+  const text = lines.join("");
+  expect(text.length).toBeGreaterThan(STDOUT_TAIL_CHARS);
+  const { stdoutTail: tail, stdoutLinesOmitted } = stdoutTail(text);
+  expect(tail.length).toBeLessThanOrEqual(STDOUT_TAIL_CHARS);
+  expect(tail.startsWith("line ")).toBe(true);
+  expect(tail.endsWith("\r\n")).toBe(true);
+  const omitted = text.slice(0, text.length - tail.length);
+  expect(omitted.endsWith("\n")).toBe(true);
+  expect(stdoutLinesOmitted).toBe(omitted.split("\n").length - 1);
+  expect(stdoutLinesOmitted).toBeGreaterThan(0);
 });
 
 test("stdoutTail keeps the last bounded chars at a line boundary and counts the lines dropped", () => {
