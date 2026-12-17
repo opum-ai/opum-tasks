@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 
 import {
   STDOUT_TAIL_CHARS,
@@ -97,17 +95,6 @@ test("stdoutTail keeps the last bounded chars at a line boundary and counts the 
   expect(stdoutLinesOmitted).toBeGreaterThan(0);
 });
 
-test("a passing gate's report carries its stdout tail (OTSK-667)", async () => {
-  const source = await readFile(
-    join(import.meta.dir, "..", "scripts", "qualification", "prepublish.mjs"),
-    "utf8",
-  );
-  // The passed record spreads the bounded tail onto the gate's report entry;
-  // without it the job log shows only the command and a passing gate's stdout
-  // (the node-tar oracle runtime line) never reaches the reader.
-  expect(source).toMatch(
-    /record\(name, "passed", \{\s*command: \[executable, \.\.\.argv\]\.join\(" "\),\s*(?:\/\/[^\n]*\n\s*)*\.\.\.stdoutTail\(result\.stdout\),\s*\}\);/,
-  );
-  // Failure detail is unchanged: it still records the full stdout/stderr.
-  expect(source).toContain('stdout: String(error.stdout ?? "").trim(),');
-});
+// OTSK-670 (N1): the passing-gate report entry this file used to pin by source
+// regex is now asserted behaviourally in test/otsk670-gate-reporter.test.ts,
+// through the side-effect-free gate-reporter module that holds command/record.

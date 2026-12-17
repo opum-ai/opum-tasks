@@ -15,11 +15,11 @@ function countLines(prefix) {
 
 /**
  * The last `limit` characters of `stdout`, starting at the first line start
- * at or after `text.length - limit`; if none exists before the final
- * character, keeps the last `limit` characters, cutting mid-line, and counts
- * the partial line as omitted. Also returns the number of lines dropped
- * before the tail. A stdout that already fits comes back whole with nothing
- * dropped.
+ * at or after `text.length - limit`; if there is none, or the only one is past
+ * the end of the text, keeps the last `limit` characters, cutting mid-line,
+ * and counts the partial line as omitted. Also returns the number of lines
+ * dropped before the tail. A stdout that already fits comes back whole with
+ * nothing dropped.
  */
 export function stdoutTail(stdout, limit = STDOUT_TAIL_CHARS) {
   const text = String(stdout ?? "");
