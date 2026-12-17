@@ -140,55 +140,68 @@ test("win32 leaves a non-npm executable alone", () => {
   });
 });
 
-/** Comments stripped first: prose ABOUT the unsafe option is not the option. */
+/**
+ * Comments stripped first: prose ABOUT the unsafe option is not the option.
+ * The block-comment strip is anchored to line starts: an unanchored strip eats
+ * from a `/*` inside a string in credential-job-guard.mjs (:764) through the
+ * next block-comment closer (its docblock near :840), hiding real code from
+ * the scan (OTSK-672 B1).
+ */
 const executableSource = (source: string) =>
-  source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  source.replace(/^\s*\/\*[\s\S]*?\*\//gm, "").replace(/^\s*\/\/.*$/gm, "");
 
 /**
- * The qualification files that build the Windows spawn options. gate-reporter.mjs
- * took the execFile call out of prepublish.mjs (OTSK-670 N1), so the scan must
- * follow the options, not the file they used to live in.
+ * Every scripts/qualification *.mjs source, comments stripped. gate-reporter.mjs
+ * took the execFile call out of prepublish.mjs (OTSK-670 N1), and OTSK-672 n1
+ * narrows the gap further: scanning every qualification script means a new
+ * spawn options file cannot sit outside the guard.
  */
-const WINDOWS_SPAWN_FILES = [
-  "gate-reporter.mjs",
-  "prepublish.mjs",
-  "spawn-target.mjs",
-] as const;
-
-test("the fix did not take the shell-option form, which is the unsafe one", async () => {
-  // That form would pass the Windows legs for any path that happens to have
-  // no spaces, which is why it is worth refusing by name rather than trusting
-  // review to catch it every time. It must still be refused when a comment
-  // names it -- hence the strip above.
-  for (const file of WINDOWS_SPAWN_FILES) {
-    const code = executableSource(
-      await readFile(join(repo, "scripts", "qualification", file), "utf8"),
-    );
-    // `\b` before the key and optional quotes around it, so a quoted key
-    // ("shell": true) is caught and `nutshell:` is not.
-    expect(`${file}: ${/\bshell["']?\s*:/.test(code)}`).toBe(`${file}: false`);
-  }
-});
-
-test("the shell-option scan covers every qualification file that sets Windows spawn options", async () => {
-  // A file that passes `windowsVerbatimArguments` holds the execFile options;
-  // if it is not in WINDOWS_SPAWN_FILES the shell-option guard stops watching
-  // the very code it exists to protect (the gate-reporter.mjs gap, OTSK-670 B1).
+async function qualificationSources(): Promise<Map<string, string>> {
   const directory = join(repo, "scripts", "qualification");
   const files = (await readdir(directory, { withFileTypes: true }))
     .filter((entry) => entry.isFile() && entry.name.endsWith(".mjs"))
     .map((entry) => entry.name)
     .sort();
-  // A check that read no files must not pass.
-  expect(files.length).toBeGreaterThan(0);
-  const holders: string[] = [];
-  for (const file of files) {
-    const code = executableSource(
-      await readFile(join(directory, file), "utf8"),
+  const sources = new Map<string, string>();
+  for (const file of files)
+    sources.set(
+      file,
+      executableSource(await readFile(join(directory, file), "utf8")),
     );
-    if (code.includes("windowsVerbatimArguments")) holders.push(file);
+  return sources;
+}
+
+test("the fix did not take the shell-option form, which is the unsafe one", async () => {
+  // That form would pass the Windows legs for any path that happens to have
+  // no spaces, which is why it is worth refusing by name rather than trusting
+  // review to catch it every time. It must still be refused when a comment
+  // names it -- hence the strip in qualificationSources above.
+  const sources = await qualificationSources();
+  // A check that read no files must not pass.
+  expect(sources.size).toBeGreaterThan(0);
+  // Positive control: at least one qualification script still carries the
+  // Windows spawn options this scan exists to protect.
+  expect(
+    [...sources.values()].some((code) =>
+      code.includes("windowsVerbatimArguments"),
+    ),
+  ).toBe(true);
+  // Positive control: comment stripping must not eat real code. The `/*` in
+  // credential-job-guard.mjs's PATH string (:764) starts a range ending at its
+  // docblock near :840; an unanchored strip swallowed that range. Both tokens
+  // below occur only inside it (NPMC_ALLOWED also has a definition at :59 that
+  // survives, so the bare name is not a control), and would hide a shell
+  // option there (OTSK-672 B1).
+  const credentialGuard = sources.get("credential-job-guard.mjs");
+  expect(credentialGuard, "read credential-job-guard.mjs").toBeDefined();
+  for (const token of ["npmroot=", "NPMC_ALLOWED.includes(verb)"])
+    expect(
+      credentialGuard?.includes(token),
+      `${token} from credential-job-guard.mjs:765-839 survives stripping`,
+    ).toBe(true);
+  for (const [file, code] of sources) {
+    // `\b` before the key and optional quotes around it, so a quoted key
+    // ("shell": true) is caught and `nutshell:` is not.
+    expect(`${file}: ${/\bshell["']?\s*:/.test(code)}`).toBe(`${file}: false`);
   }
-  expect(holders.length).toBeGreaterThan(0);
-  for (const file of holders)
-    expect(WINDOWS_SPAWN_FILES as readonly string[]).toContain(file);
 });

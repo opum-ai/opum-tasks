@@ -31,9 +31,17 @@ const MIB = 2 ** 20;
  */
 const TWO_X_LIMIT_BYTES = 128 * MIB;
 
-/** Comments stripped first: prose ABOUT the regexes is not a call site. */
+/**
+ * Comments stripped first: prose ABOUT the regexes is not a call site. Anchor
+ * the block-comment strip to line starts, as in qcli426-windows-npm-spawn.test.ts:
+ * an unanchored strip starting at a `/*` inside a string would hide code
+ * through the next block-comment closer. Dormant in candidate-receipt.mjs,
+ * whose only `/*` not opening a block comment sits at :910 in a `//` line with
+ * no later closer, and the assertions below are its positive control for
+ * over-stripping (OTSK-672 B1).
+ */
 const executableSource = (source: string) =>
-  source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  source.replace(/^\s*\/\*[\s\S]*?\*\//gm, "").replace(/^\s*\/\/.*$/gm, "");
 
 test("OTSK-670: every required release platform, win32 included, carries a recorded measured size", () => {
   const platforms = [...REQUIRED_PLATFORMS].sort();
@@ -68,7 +76,9 @@ test("OTSK-670: readPackedEntries passes the exported GUNZIP_MAX_BYTES as its on
       "utf8",
     ),
   );
-  expect([...source.matchAll(/\bgunzipSync\(/g)]).toHaveLength(1);
+  // Exactly two: the import and the one call. A third would be an alias that
+  // could change the ceiling without touching the asserted call (OTSK-672 n2).
+  expect([...source.matchAll(/\bgunzipSync\b/g)]).toHaveLength(2);
   expect(source).toContain(
     "gunzipSync(bytes, { maxOutputLength: GUNZIP_MAX_BYTES })",
   );

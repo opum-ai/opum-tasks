@@ -1198,11 +1198,36 @@ function dropGuard(source: string, guard: string): string {
   return source.slice(0, at + marker.length) + source.slice(guardEnd + 1);
 }
 
+/** OTSK-672: the one case that costs a real 256 MiB gunzip per invocation. */
+const BOMB_LABEL = "gzip-bomb";
+
+/**
+ * The reader source through the end of the gzip-bomb guard statement -- the
+ * last code the gzip-bomb case reaches before it throws. Two readers whose
+ * source is identical through here take that same path on the bomb; only a
+ * difference before or at this guard can change its outcome (OTSK-672). That
+ * holds because the bomb throws inside `readPackedEntries` before any guard
+ * after this one can run, and `readPackedManifest`, the entry point the cases
+ * call, is a bare wrapper with no guard of its own. The manifest-* guards sit
+ * above the bomb guard in the file (`parseManifest`), so mutants dropping them
+ * differ here and conservatively take the real bomb.
+ */
+function throughBombGuard(source: string): string {
+  const marker = "// GUARD:gzip-bomb\n";
+  const at = source.indexOf(marker);
+  if (at === -1)
+    throw new Error(`the reader source has no ${marker.trim()} marker line`);
+  const end = source.indexOf("\n", at + marker.length);
+  if (end === -1)
+    throw new Error(`the ${marker.trim()} marker has no guard line`);
+  return source.slice(0, end);
+}
+
 let mutantCount = 0;
 type ReaderModule = {
   readPackedManifest: (bytes: Uint8Array, filename?: string) => unknown;
 };
-async function importMutant(guard: string): Promise<ReaderModule> {
+async function importMutant(source: string): Promise<ReaderModule> {
   // Written beside the source, not in os.tmpdir(): the module imports
   // `./qualification/native-execution-receipt.mjs`, which a copy elsewhere
   // cannot resolve. Removed in the finally, so the tree is left clean.
@@ -1213,7 +1238,7 @@ async function importMutant(guard: string): Promise<ReaderModule> {
     `candidate-receipt.mutant-${process.pid}-${mutantCount}.mjs`,
   );
   mutantCount += 1;
-  await writeFile(file, dropGuard(readerSource, guard));
+  await writeFile(file, source);
   try {
     return (await import(pathToFileURL(file).href)) as ReaderModule;
   } finally {
@@ -1404,6 +1429,32 @@ const MUTATIONS: Array<{ guard: string; outcomes: Record<string, Outcome> }> = [
   },
 ];
 
+/**
+ * OTSK-672 N2: the exact set of mutants that must still inflate the real
+ * 256 MiB gzip bomb. A 60s timeout cannot detect sharing silently breaking
+ * (the old one-per-mutant path was about 42 inflates and still about 5s), so
+ * the non-sharing set is asserted, not timed. The gzip-bomb mutant drops the
+ * guard itself; the four manifest-* guards sit above it in the source (in
+ * `parseManifest`), so dropping them changes `throughBombGuard`'s prefix and
+ * is conservatively not shared.
+ */
+const BOMB_PATH_MUTANTS = [
+  "gzip-bomb",
+  "manifest-json",
+  "manifest-object",
+  "manifest-name-field",
+  "manifest-version-field",
+] as const;
+
+/**
+ * OTSK-672: this test was killed by bun's default 5000ms timeout at 5061.59ms
+ * on CI (opum-ai/opum-tasks#84, source-gates job 153166247741) because the
+ * 256 MiB gzip-bomb case used to be inflated once per mutant. Sharing the
+ * clean bomb outcome (throughBombGuard above) leaves six 256 MiB inflates:
+ * the clean control, the gzip-bomb mutant, and the four manifest-* mutants
+ * (asserted against BOMB_PATH_MUTANTS below); the explicit 60s timeout is
+ * margin over the measured CI runtime, not a substitute for that sharing.
+ */
 test("dropping each guard either accepts its case or changes the named refusal, and no guard escapes the matrix", async () => {
   // Coverage: the matrix and the source's markers are the same set, and every
   // crafted case names a guard that actually predicts it.
@@ -1422,25 +1473,54 @@ test("dropping each guard either accepts its case or changes the named refusal, 
   }
 
   // Clean controls: with every guard in place, each case refuses for its own
-  // reason and the benign archive is accepted.
-  for (const c of ALL_CASES)
+  // reason and the benign archive is accepted. Capture the gzip-bomb refusal
+  // once: its outcome is shared with every mutant whose source through the
+  // gzip-bomb guard is unchanged (OTSK-672).
+  let cleanBombMessage: string | undefined;
+  for (const c of ALL_CASES) {
+    if (c.label === BOMB_LABEL) {
+      try {
+        readPackedManifest(c.bytes, c.label);
+      } catch (caught) {
+        cleanBombMessage =
+          caught instanceof Error ? caught.message : String(caught);
+      }
+      expect(cleanBombMessage, c.label).toMatch(c.reason);
+      continue;
+    }
     expect(() => readPackedManifest(c.bytes, c.label), c.label).toThrow(
       c.reason,
     );
+  }
+  expect(cleanBombMessage, BOMB_LABEL).toBeDefined();
   expect(() => readPackedManifest(validArchive())).not.toThrow();
 
+  const cleanBombSource = throughBombGuard(readerSource);
+  const bombPathMutants: string[] = [];
   for (const { guard, outcomes } of MUTATIONS) {
-    const mutant = await importMutant(guard);
+    const mutantSource = dropGuard(readerSource, guard);
+    const sharesBombPath = throughBombGuard(mutantSource) === cleanBombSource;
+    if (!sharesBombPath) bombPathMutants.push(guard);
+    const mutant = await importMutant(mutantSource);
     for (const c of ALL_CASES) {
       let refused = false;
       let message = "";
       let returned = false;
-      try {
-        mutant.readPackedManifest(c.bytes, c.label);
-        returned = true;
-      } catch (caught) {
+      if (sharesBombPath && c.label === BOMB_LABEL) {
+        // The mutant's code through the gzip-bomb guard is byte-identical to
+        // the clean reader, so the bomb throws at the same guard before any
+        // mutated line is reached; share the clean outcome instead of
+        // inflating 256 MiB again for every guard in the matrix.
         refused = true;
-        message = caught instanceof Error ? caught.message : String(caught);
+        message = cleanBombMessage ?? "";
+      } else {
+        try {
+          mutant.readPackedManifest(c.bytes, c.label);
+          returned = true;
+        } catch (caught) {
+          refused = true;
+          message = caught instanceof Error ? caught.message : String(caught);
+        }
       }
       const outcome = outcomes[c.label];
       if (outcome === undefined) {
@@ -1474,7 +1554,10 @@ test("dropping each guard either accepts its case or changes the named refusal, 
       }
     }
   }
-});
+  // OTSK-672 N2: sharing is a set invariant, not a timing one; assert the exact
+  // mutants that still take the real bomb.
+  expect(bombPathMutants.sort()).toEqual([...BOMB_PATH_MUTANTS].sort());
+}, 60_000);
 
 // --- real npm pack: the accept case, and the pax shape refused deliberately --------------------
 
