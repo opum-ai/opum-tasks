@@ -148,6 +148,20 @@ test("the file-list assertion names the file it did not expect", () => {
  * -- is not itself a spawn. The block-comment strip is anchored to line
  * starts: an unanchored strip eats from a `/*` inside a string through the
  * next block-comment closer and hides real code (OTSK-672 B1).
+ *
+ * Scope note (review N1): this pins the packer's import line, not the local
+ * modules' own exports. A top-level spawn, or a getter on REGISTRY_PINS /
+ * REQUIRED_PLATFORMS inside scripts/qualification/*.mjs, would run when the
+ * packer imports it and is invisible here. Neither module has a top-level
+ * spawn today (native-execution-receipt.mjs:584 only runs main when argv[1] is
+ * that file's real path).
+ *
+ * Known false positives (review N4) fail closed and must not be "fixed" by
+ * deleting a check: a printed "# Paste these into a shell" or a trailing
+ * `// shell-quoted` comment trips \bshell\b (only line-start comments are
+ * stripped); a bare `exec` inside a string still flags because only `.exec`
+ * is exempt; a bare `require`; and a printed `from '...'` is counted as an
+ * import source by IMPORT_SOURCE.
  */
 const repo = join(import.meta.dir, "..");
 const PACKER = join(repo, "scripts", "pack-first-publication-stubs.mjs");
@@ -160,9 +174,9 @@ const CHILD_PROCESS_IMPORT =
 const PROMISIFIED_EXECFILE =
   /const\s+execFile\s*=\s*promisify\(\s*execFileCallback\s*\)/;
 const ALLOWED_PACK_CALL =
-  /execFile\(\s*["']npm["'],\s*\[\s*["']pack["'],\s*["']--pack-destination["'],\s*destination,\s*["']--ignore-scripts["'],\s*["']--json["'],?\s*\]\s*,\s*(\{[^{}]*\})\s*,?\s*\)/s;
+  /execFile\(\s*["']npm["'],\s*\[\s*["']pack["'],\s*["']--pack-destination["'],\s*destination,\s*["']--ignore-scripts["'],\s*["']--json["'],?\s*\]\s*,\s*(\{[^{}]*\bcwd:\s*stub\.path\b[^{}]*\})\s*,?\s*\)/s;
 const FORBIDDEN_SPAWN =
-  /\b(?:spawn|spawnSync|execSync|execFileSync|fork)\b|(?<!\.)\bexec\b/g;
+  /\b(?:spawn|spawnSync|execSync|execFileSync|fork|execve)\b|(?<!\.)\bexec\b/g;
 const PUBLISH_LITERAL = /(?:"publish"|'publish'|`publish`)/g;
 const IMPORT_SOURCE =
   /\bfrom\s*["'`]([^"'`]+)["'`]|\bimport\s*["'`]([^"'`]+)["'`]/g;
@@ -246,10 +260,16 @@ function spawnPinProblems(source: string): string[] {
     problems.push(
       'the one execFile call must be execFile("npm", ["pack", "--pack-destination", destination, "--ignore-scripts", "--json"], { cwd: stub.path, ... })',
     );
-  else if (packCall[1].includes("..."))
-    problems.push(
-      "the execFile options object must not spread (...); a spread can carry a shell option",
-    );
+  else {
+    if (packCall[1].includes("..."))
+      problems.push(
+        "the execFile options object must not spread (...); a spread can carry a shell option",
+      );
+    if (/\benv\b/.test(packCall[1]))
+      problems.push(
+        "the execFile options object must not carry an env key (it can carry NODE_OPTIONS or PATH)",
+      );
+  }
   const shellMentions = count(/\bshell\b/g);
   if (shellMentions !== 0)
     problems.push(
@@ -436,6 +456,38 @@ test("OTSK-675: every added spawn surface, changed argv or extra publishArgs cal
       /must not spread/,
     ],
     [
+      "cwd removed from the options object",
+      source.replace(
+        "{ cwd: stub.path, maxBuffer: 8 * 1024 * 1024 }",
+        "{ maxBuffer: 8 * 1024 * 1024 }",
+      ),
+      /the one execFile call must be/,
+    ],
+    [
+      "a different cwd in the options object",
+      source.replace(
+        "{ cwd: stub.path, maxBuffer: 8 * 1024 * 1024 }",
+        "{ cwd: root, maxBuffer: 8 * 1024 * 1024 }",
+      ),
+      /the one execFile call must be/,
+    ],
+    [
+      "an env key in the options object",
+      source.replace(
+        "{ cwd: stub.path, maxBuffer: 8 * 1024 * 1024 }",
+        "{ cwd: stub.path, env: process.env }",
+      ),
+      /must not carry an env key/,
+    ],
+    [
+      "a shorthand env in the options object",
+      source.replace(
+        "{ cwd: stub.path, maxBuffer: 8 * 1024 * 1024 }",
+        "{ cwd: stub.path, env }",
+      ),
+      /must not carry an env key/,
+    ],
+    [
       "a third publishArgs( occurrence",
       source.replace(
         "publishArgs(entry.tarball)",
@@ -463,6 +515,11 @@ test("OTSK-675: every added spawn surface, changed argv or extra publishArgs cal
       source +
         '\nconst cp = createRequire(import.meta.url)("node:child_process");\n',
       /forbidden createRequire/,
+    ],
+    [
+      "a process.execve call",
+      `${source}\nprocess.execve("/usr/bin/npm", ["npm", "dist-tag", "add", "x@0.0.0", "latest"]);\n`,
+      /forbidden spawn surface: execve/,
     ],
     [
       "a dynamic destructure of child_process",
