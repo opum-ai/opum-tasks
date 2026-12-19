@@ -6,6 +6,7 @@ import {
   rollbackLines,
   recordDistTags,
 } from "../scripts/qualification/dist-tag-record.mjs";
+import { packageNames } from "../scripts/qualification/bundle-integrity.mjs";
 import { requestedLauncherProblems } from "../scripts/qualification/pair-receipt.mjs";
 import { requireLatest } from "../scripts/qualification/require-latest.mjs";
 import { RELEASE_PACKAGES } from "../scripts/promote-release.mjs";
@@ -62,12 +63,12 @@ const runBlockLines = (workflow: string): string[] => {
 
 const EXPRESSION = /\$\{\{\s*(inputs|github)\./;
 
-test("the workflow has exactly the gate, promote, alias and finalize jobs", async () => {
+test("the workflow has exactly the gate, plan, promote, alias and finalize jobs", async () => {
   const workflow = await readFile(promotePath, "utf8");
   const headers = [...workflow.matchAll(/^ {2}([a-z][a-z-]*):$/gm)].map(
     (match) => match[1],
   );
-  expect(headers).toEqual(["gate", "promote", "alias", "finalize"]);
+  expect(headers).toEqual(["gate", "plan", "promote", "alias", "finalize"]);
 });
 
 test("the gate job is credential-free and reads only the pair receipt", async () => {
@@ -100,7 +101,7 @@ test("the gate job is credential-free and reads only the pair receipt", async ()
 
 test("the E2E receipt token is read by the gate job and by no other", async () => {
   const workflow = await readFile(promotePath, "utf8");
-  for (const name of ["promote", "alias", "finalize"]) {
+  for (const name of ["plan", "promote", "alias", "finalize"]) {
     expect(job(workflow, name)).not.toContain("secrets.E2E_RECEIPT_READ_TOKEN");
   }
   const occurrences =
@@ -108,49 +109,89 @@ test("the E2E receipt token is read by the gate job and by no other", async () =
   expect(occurrences).toBe(1);
 });
 
-test("promote holds the environment, checks out the proven sha and records before it moves", async () => {
+test("OTSK-614 RULING 5: the credential-free plan job runs the repository scripts and emits the plan", async () => {
   const workflow = await readFile(promotePath, "utf8");
+  const plan = job(workflow, "plan");
+  expect(plan).toContain("if: inputs.phase != 'finalize'");
+  expect(plan).toContain("needs: gate");
+  expect(plan).not.toContain("environment:");
+  expect(plan).not.toContain("id-token");
+  expect(plan).not.toContain("NPM_STAGE_TOKEN");
+  // The three repository scripts live here, not in the npm-release jobs.
+  for (const script of [
+    "dist-tag-record.mjs",
+    "require-platform-visibility.mjs",
+    "stage-decision.mjs",
+  ])
+    expect(plan, script).toContain(script);
+  expect(plan).toContain("--name release-candidate-bundle");
+  expect(plan).toContain("staging-context.json");
+  expect(plan).toContain("stage_needed");
+  expect(plan).toContain("tarball_artifact_id");
+  expect(plan).toContain("tarball_sha512");
+  expect(plan).toContain("actions/upload-artifact@");
+
+  // RULING 5: the npm-release jobs run only npm -- no checkout, no repository
+  // script, no node expression over repository files.
+  for (const name of ["promote", "alias"]) {
+    const block = job(workflow, name);
+    expect(block, name).not.toContain("actions/checkout");
+    expect(block, name).not.toContain("node scripts/");
+    expect(block, name).not.toContain("node -p");
+    expect(block, name).not.toContain("dist-tag-record");
+    expect(block, name).not.toContain("stage-decision");
+    expect(block, name).not.toContain("require-platform-visibility");
+    expect(block, name).toContain("needs: [gate, plan]");
+    expect(block, name).toContain("actions/download-artifact@");
+    expect(block, name).toContain("merge-multiple: true");
+    expect(block, name).toContain("EXPECTED_SHA512");
+    expect(block, name).toContain("sha512-$(openssl dgst -sha512 -binary");
+  }
+});
+
+test("promote holds the environment, records before it moves and stages the plan tarball", async () => {
+  const workflow = await readFile(promotePath, "utf8");
+  const plan = job(workflow, "plan");
   const promote = job(workflow, "promote");
   expect(promote).toContain("if: inputs.phase == 'promote'");
-  expect(promote).toContain("needs: gate");
+  expect(promote).toContain("needs: [gate, plan]");
   expect(promote).toContain("environment: npm-release");
   expect(promote).toContain("id-token: write");
   expect(promote).toContain("NPM_STAGE_TOKEN");
-  expect(promote).toContain("ref: ${{ needs.gate.outputs.sha }}");
-  expect(promote).toContain("--name release-candidate-bundle");
-  // Q2: the record is written before the first tag moves, and nothing moves a
-  // tag back on its own failure.
-  const recordAt = promote.indexOf("dist-tag-record.mjs");
-  const firstMove = promote.indexOf("npm dist-tag add");
-  expect(recordAt).toBeGreaterThan(-1);
-  expect(firstMove).toBeGreaterThan(-1);
-  expect(recordAt).toBeLessThan(firstMove);
+  // Q2: the record is written by the credential-free plan job, which promote
+  // needs, before the first tag moves; nothing moves a tag back on failure.
+  expect(plan).toContain("dist-tag-record.mjs");
+  expect(promote).not.toContain("dist-tag-record");
   expect(promote).not.toContain("--rollback");
-  // The six platforms move by dist-tag; the launcher is staged at latest.
+  // The six platforms move by dist-tag; the launcher is staged at latest from
+  // the plan job's tarball artifact after the sha512 bind.
   expect(promote).toContain(
     "for target in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64; do",
   );
   expect(promote).toContain(
-    'npm stage publish "candidate/final/opum-ai-tasks-${VERSION}.tgz"',
+    'npm stage publish "staging-tarball/${TARBALL_BASENAME}"',
   );
+  expect(promote).toContain("needs.plan.outputs.tarball_artifact_id");
+  expect(promote).toContain("needs.plan.outputs.stage_needed");
 });
 
 test("alias waits for a consumer-side read before it stages, and stages at latest", async () => {
   const workflow = await readFile(promotePath, "utf8");
+  const plan = job(workflow, "plan");
   const alias = job(workflow, "alias");
   expect(alias).toContain("if: inputs.phase == 'alias'");
-  expect(alias).toContain("needs: gate");
+  expect(alias).toContain("needs: [gate, plan]");
   expect(alias).toContain("environment: npm-release");
-  expect(alias).toContain("ref: ${{ needs.gate.outputs.sha }}");
-  const read = alias.indexOf(
+  // The read lives in the credential-free plan job the alias job needs; the
+  // credential job then stages the plan's tarball artifact.
+  expect(plan).toContain(
     'node scripts/qualification/require-platform-visibility.mjs "${VERSION}" --module',
   );
-  const stage = alias.indexOf(
-    'npm stage publish "candidate/final/opum-ai-quest-${VERSION}.tgz"',
+  expect(alias).not.toContain("require-platform-visibility");
+  expect(alias).toContain(
+    'npm stage publish "staging-tarball/${TARBALL_BASENAME}"',
   );
-  expect(read).toBeGreaterThan(-1);
-  expect(stage).toBeGreaterThan(-1);
-  expect(read).toBeLessThan(stage);
+  expect(alias).toContain("needs.plan.outputs.tarball_artifact_id");
 });
 
 test("finalize cuts the release with contents: write and nothing that can publish", async () => {
@@ -169,6 +210,18 @@ test("finalize cuts the release with contents: write and nothing that can publis
   expect(finalize).toContain("bundle-integrity.mjs --bundle candidate");
   expect(finalize).not.toContain("--without-alias");
   expect(finalize).toContain("require-attestations.mjs");
+  // OTSK-614 RULING 4: the promoted (final) mode -- the source flags plus
+  // launcher@X, alias@X and the six platforms@X.
+  expect(finalize).toContain('--source-repo "${GITHUB_REPOSITORY}"');
+  expect(finalize).toContain('--source-commit "${PROVEN_SHA}"');
+  expect(finalize).toContain("PROVEN_SHA: ${{ steps.staging.outputs.sha }}");
+  expect(finalize).toContain('--release-version "${VERSION}"');
+  expect(finalize).toContain("--mode promoted");
+  const g3 = finalize.slice(finalize.indexOf("require-attestations.mjs"));
+  const promotedNames = [
+    ...g3.matchAll(/--require "(@opum-ai\/[^"@]+)@\$\{VERSION\}"/g),
+  ].map((match) => match[1] as string);
+  expect(promotedNames).toEqual(packageNames({ includeAlias: true }));
   // The X tarballs on latest must be the bundle's final/ files, not only the
   // staged rc that bundle-integrity reads.
   expect(finalize).toContain("verifyFinalLauncher");

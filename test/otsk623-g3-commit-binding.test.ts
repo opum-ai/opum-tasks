@@ -7,9 +7,11 @@ import { packageNames } from "../scripts/qualification/bundle-integrity.mjs";
 import {
   CONTROL_SOURCE_COMMIT,
   CONTROL_SOURCE_REPO,
+  PROMOTED_PACKAGE_COUNT,
   REQUIRED_PACKAGE_COUNT,
   checkAttestations,
   checkSlsaCommitBinding,
+  expectedPromotedSpecs,
   expectedRequiredSpecs,
   fetchRegistryJson,
   purlForSpec,
@@ -312,6 +314,125 @@ test("a version or launcher outside the release shapes refuses", () => {
   ]) {
     expect(expectedRequiredSpecs(options)).toBeNull();
   }
+});
+
+// --- OTSK-614 RULING 4: the promoted (final) mode ---------------------------
+
+// The eight packages a promoted release serves at X: launcher, alias, six
+// platforms -- every one at the release version, no rc.
+const PROMOTED = [
+  `@opum-ai/tasks@${VERSION}`,
+  `@opum-ai/quest@${VERSION}`,
+  ...PLATFORMS.map((platform) => `@opum-ai/tasks-${platform}@${VERSION}`),
+];
+
+test("RULING 4: the promoted expected set is launcher, alias and six platforms, all at X", () => {
+  expect(expectedPromotedSpecs({ version: VERSION })).toEqual(PROMOTED);
+  expect(expectedPromotedSpecs({ version: VERSION })).toHaveLength(
+    PROMOTED_PACKAGE_COUNT,
+  );
+  for (const bad of ["1.0", "v1.0.0", "", "1.0.0-rc.1"]) {
+    expect(expectedPromotedSpecs({ version: bad })).toBeNull();
+  }
+});
+
+test("RULING 4: the exact promoted set passes, and a set without the alias refuses", async () => {
+  const documents: Record<string, unknown> = { [LORE_URL]: loreDoc };
+  for (const spec of PROMOTED) documents[urlFor(spec)] = slsaDoc({ spec });
+  const errors: string[] = [];
+  const run = (required: string[], docs = documents) =>
+    checkAttestations({
+      required,
+      control: CONTROL_SPEC,
+      sourceRepo: SOURCE_REPO,
+      sourceCommit: SOURCE_COMMIT,
+      expectedSpecs: expectedPromotedSpecs({ version: VERSION }) as string[],
+      view: serveView(),
+      fetchJson: fetchFor(docs),
+      log: () => {},
+      error: (line: string) => errors.push(line),
+    });
+
+  expect(await run(PROMOTED)).toBe(0);
+  errors.length = 0;
+
+  // The staged seven (no alias) under the promoted expected set refuses: the
+  // release makes all eight live once promoted.
+  const withoutAlias = PROMOTED.filter(
+    (spec) => !spec.startsWith("@opum-ai/quest@"),
+  );
+  expect(await run(withoutAlias)).toBe(2);
+  expect(errors.join("\n")).toContain(
+    "the release makes 8 live (1 launcher + 1 alias + 6 platforms)",
+  );
+  errors.length = 0;
+
+  // One bad package among the eight refuses the whole promoted run.
+  const bad = PROMOTED[PROMOTED.length - 1] as string;
+  const badDocs = {
+    ...documents,
+    [urlFor(bad)]: slsaDoc({ spec: bad, commits: ["b".repeat(40)] }),
+  };
+  expect(await run(PROMOTED, badDocs)).toBe(1);
+  expect(errors.join("\n")).toContain(bad);
+});
+
+test("RULING 4: the CLI promotes with --mode promoted and refuses mixed inputs", () => {
+  const script = join(
+    repoRoot,
+    "scripts",
+    "qualification",
+    "require-attestations.mjs",
+  );
+  const base = (extra: string[]) =>
+    spawnSync(
+      process.execPath,
+      [
+        script,
+        "--source-repo",
+        SOURCE_REPO,
+        "--source-commit",
+        SOURCE_COMMIT,
+        "--control",
+        CONTROL_SPEC,
+        ...extra,
+      ],
+      {
+        encoding: "utf8",
+        env: { ...process.env, npm_config_registry: "http://127.0.0.1:9/" },
+      },
+    );
+
+  // Promoted mode takes the release version and no launcher rc.
+  const mixed = base([
+    "--mode",
+    "promoted",
+    "--release-version",
+    VERSION,
+    "--launcher-version",
+    LAUNCHER,
+    ...PROMOTED.flatMap((spec) => ["--require", spec]),
+  ]);
+  expect(mixed.status).toBe(2);
+  expect(mixed.stderr).toContain(
+    "--launcher-version is the staged mode's X-rc.N input",
+  );
+
+  // Seven requires under promoted mode refuse before any registry read.
+  const seven = base([
+    "--mode",
+    "promoted",
+    "--release-version",
+    VERSION,
+    ...PROMOTED.slice(1).flatMap((spec) => ["--require", spec]),
+  ]);
+  expect(seven.status).toBe(2);
+  expect(seven.stderr).toContain("the release makes 8 live");
+
+  // An unknown --mode is refused by name.
+  const bogus = base(["--mode", "final", "--release-version", VERSION]);
+  expect(bogus.status).toBe(2);
+  expect(bogus.stderr).toContain("--mode must be staged or promoted");
 });
 
 test("checkAttestations fails closed without the release set", async () => {

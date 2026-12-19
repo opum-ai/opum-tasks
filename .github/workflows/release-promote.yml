@@ -21,6 +21,15 @@ name: Release promote
 # in `gate`, and `promote`/`alias` read only NPM_STAGE_TOKEN and GITHUB_TOKEN.
 # `finalize` needs neither: it cuts the GitHub Release, so it holds
 # contents: write, and it holds no environment, no id-token and no npm token.
+#
+# OTSK-614 RULING 5 (Core's DEC-331 (a7) shape): `plan` is a credential-free
+# job that runs every repository script (dist-tag-record.mjs,
+# require-platform-visibility.mjs, stage-decision.mjs), asserts the launcher
+# rc, and emits the plan -- the stage decision, the tarball the credential job
+# stages and its sha512, and the promotion record artifact. `promote` and
+# `alias` hold the npm-release environment and run only npm: no checkout, no
+# repository script. They receive the tarball by artifact id and bind it to
+# the plan's sha512 before staging. There is no OTSK-630 exception.
 on:
   workflow_dispatch:
     inputs:
@@ -188,10 +197,134 @@ jobs:
           node scripts/qualification/pair-receipt.mjs --require \
             --version "$VERSION" --launcher-rc "$LAUNCHER_RC"
 
+  # OTSK-614 RULING 5 (DEC-331 (a7) shape): this credential-free job runs
+  # every repository script and emits the plan; the npm-release jobs below run
+  # only npm. It downloads the staged release-candidate-bundle from the release
+  # run, asserts the dispatch names the staged launcher, computes the promotion
+  # record (promote) or the consumer-side visibility read (alias), decides
+  # whether a stage is still needed, and uploads the one tarball the credential
+  # job stages together with its sha512.
+  plan:
+    name: plan (bundle download, launcher assertion, registry plan -- no credential)
+    if: inputs.phase != 'finalize'
+    needs: gate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      stage_needed: ${{ steps.decide.outputs.stage_needed }}
+      tarball_basename: ${{ steps.decide.outputs.tarball_basename }}
+      tarball_sha512: ${{ steps.hash.outputs.tarball_sha512 }}
+      tarball_artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 24
+      # The tarballs are the ones the staging run's qualification gates
+      # passed: a rebuild is not byte-reproducible (bun --compile), so nothing
+      # here builds. The artifact's retention is 30 days; past that the only
+      # way forward is a new release at the next rc.N.
+      - name: Download the staged bundle artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          if ! gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-candidate-bundle --dir .; then
+            echo "::error::could not download release-candidate-bundle from run ${RUN_ID}. Its retention is 30 days; a run older than that has expired, and nothing can reconstruct the staged bytes. Re-run the release from the tag at the next rc.N."
+            exit 1
+          fi
+      - name: Assert the dispatch names the staged launcher
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+          LAUNCHER_RC: ${{ inputs.launcher_rc }}
+        run: |
+          set -euo pipefail
+          launcher=$(node -p "require('./staging-context.json').launcherVersion")
+          [ "$launcher" = "${VERSION}-rc.${LAUNCHER_RC}" ] || {
+            echo "::error::launcher_rc ${LAUNCHER_RC} does not name the staged launcher ${launcher}; refusing"
+            exit 2
+          }
+      - name: Plan the promotion -- record, visibility read, stage decision
+        id: decide
+        env:
+          PHASE: ${{ inputs.phase }}
+          VERSION: ${{ needs.gate.outputs.version }}
+          LAUNCHER_RC: ${{ inputs.launcher_rc }}
+        run: |
+          set -euo pipefail
+          if [ "$PHASE" = "promote" ]; then
+            # DEC-331 item 4 and the ruling on Q2: the prior `latest` of every
+            # package is recorded BEFORE the first move, and the record is what
+            # a repair restores from. Nothing here moves a tag back on failure
+            # -- an automatic restore is a second mutator with its own bugs,
+            # and a wrong registry write is not repaired by unpublishing.
+            node scripts/qualification/dist-tag-record.mjs \
+              --record promotion-record.json --version "$VERSION" --launcher-rc "$LAUNCHER_RC"
+            spec="@opum-ai/tasks@${VERSION}"
+            tarball="candidate/final/opum-ai-tasks-${VERSION}.tgz"
+          else
+            # DEC-331 (a1)(2): the alias pins the module exactly, so it is not
+            # staged until the module at X RESOLVES for a consumer -- not until
+            # its write returned. An alias ahead of a visible module installs
+            # and leaves no `tasks` binary.
+            node scripts/qualification/require-platform-visibility.mjs "${VERSION}" --module
+            spec="@opum-ai/quest@${VERSION}"
+            tarball="candidate/final/opum-ai-quest-${VERSION}.tgz"
+          fi
+          [ -f "$tarball" ] || { echo "::error::the staged bundle carries no ${tarball}; refusing"; exit 2; }
+          set +e
+          decision=$(node scripts/qualification/stage-decision.mjs "$spec")
+          code=$?
+          set -e
+          stage_needed=true
+          if [ "$code" -eq 3 ]; then
+            echo "::notice::${spec} is already live; skipping its stage"
+            stage_needed=false
+          elif [ "$code" -ne 0 ]; then
+            exit "$code"
+          fi
+          echo "$decision"
+          echo "stage_needed=${stage_needed}" >> "$GITHUB_OUTPUT"
+          echo "tarball_path=${tarball}" >> "$GITHUB_OUTPUT"
+          echo "tarball_basename=$(basename "$tarball")" >> "$GITHUB_OUTPUT"
+      - name: Hash the tarball the credential job will stage
+        id: hash
+        if: steps.decide.outputs.stage_needed == 'true'
+        env:
+          TARBALL_PATH: ${{ steps.decide.outputs.tarball_path }}
+        run: |
+          set -euo pipefail
+          sha512="sha512-$(openssl dgst -sha512 -binary "$TARBALL_PATH" | openssl base64 -A)"
+          echo "tarball_sha512=${sha512}" >> "$GITHUB_OUTPUT"
+          echo "planned $(basename "$TARBALL_PATH") ${sha512}"
+      - name: Upload the tarball the credential job stages
+        id: upload
+        if: steps.decide.outputs.stage_needed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: promotion-tarball
+          path: ${{ steps.decide.outputs.tarball_path }}
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload the promotion record for a repair
+        if: inputs.phase == 'promote'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: promotion-record
+          path: promotion-record.json
+          if-no-files-found: error
+          retention-days: 30
+
   promote:
     name: promote (platforms dist-tag, launcher X stage)
     if: inputs.phase == 'promote'
-    needs: gate
+    needs: [gate, plan]
     runs-on: ubuntu-24.04
     environment: npm-release
     permissions:
@@ -209,10 +342,6 @@ jobs:
               exit 2
               ;;
           esac
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.gate.outputs.sha }}
-          persist-credentials: false
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
         with:
           node-version: 24
@@ -238,46 +367,28 @@ jobs:
               ;;
           esac
           echo "::notice::Stage token present. It can stage, deprecate and move dist-tags; it cannot publish a version live."
-      # The tarballs are the ones the staging run's qualification gates
-      # passed: a rebuild is not byte-reproducible (bun --compile), so nothing
-      # here builds. The artifact's retention is 30 days; past that the only
-      # way forward is a new release at the next rc.N.
-      - name: Download the staged tarball artifact
+      # RULING 5: the credential job receives the staged tarball by artifact id
+      # from the credential-free plan job and binds it to the plan's sha512
+      # before npm runs -- no checkout and no repository code here.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan.outputs.stage_needed == 'true'
+        with:
+          artifact-ids: ${{ needs.plan.outputs.tarball_artifact_id }}
+          path: staging-tarball
+          merge-multiple: true
+      - name: Bind the downloaded tarball to the plan's digest
+        if: needs.plan.outputs.stage_needed == 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RUN_ID: ${{ inputs.run_id }}
+          TARBALL_BASENAME: ${{ needs.plan.outputs.tarball_basename }}
+          EXPECTED_SHA512: ${{ needs.plan.outputs.tarball_sha512 }}
         run: |
           set -euo pipefail
-          if ! gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-candidate-bundle --dir .; then
-            echo "::error::could not download release-candidate-bundle from run ${RUN_ID}. Its retention is 30 days; a run older than that has expired, and nothing can reconstruct the staged bytes. Re-run the release from the tag at the next rc.N."
+          file="staging-tarball/${TARBALL_BASENAME}"
+          got="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
+          [ "$got" = "$EXPECTED_SHA512" ] || {
+            echo "::error::the downloaded ${TARBALL_BASENAME} hashes to ${got}, not the plan's ${EXPECTED_SHA512}; refusing. Nothing was staged."
             exit 1
-          fi
-      - name: Assert the dispatch names the staged launcher
-        env:
-          VERSION: ${{ needs.gate.outputs.version }}
-          LAUNCHER_RC: ${{ inputs.launcher_rc }}
-        run: |
-          set -euo pipefail
-          launcher=$(node -p "require('./staging-context.json').launcherVersion")
-          [ "$launcher" = "${VERSION}-rc.${LAUNCHER_RC}" ] || {
-            echo "::error::launcher_rc ${LAUNCHER_RC} does not name the staged launcher ${launcher}; refusing"
-            exit 2
           }
-
-      # DEC-331 item 4 and the ruling on Q2: the prior `latest` of every
-      # package is recorded BEFORE the first move, and the record is what a
-      # repair restores from. Nothing here moves a tag back on failure -- an
-      # automatic restore is a second mutator with its own bugs, and a wrong
-      # registry write is not repaired by unpublishing.
-      - name: Record the prior latest of all eight, before anything moves
-        env:
-          VERSION: ${{ needs.gate.outputs.version }}
-          LAUNCHER_RC: ${{ inputs.launcher_rc }}
-        run: |
-          set -euo pipefail
-          node scripts/qualification/dist-tag-record.mjs \
-            --record promotion-record.json --version "$VERSION" --launcher-rc "$LAUNCHER_RC"
-
       # The six platform packages are not published again: they are already
       # live at X under release-candidate, and promotion is the tag move.
       - name: Move the six platform dist-tags to this release
@@ -292,40 +403,27 @@ jobs:
               --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
             echo "::endgroup::"
           done
-
       # DEC-331 (a1)(1) with the QCLI-399 exception: the root launcher reaches
       # latest by a fresh publish of X, never by a tag move, because npm only
       # derives the packument readme on a publish onto latest. It STAGES here
-      # and is not live until the operator approves it.
+      # and is not live until the operator approves it. The stage decision was
+      # made by the credential-free plan job.
       - name: Stage the launcher X at latest
+        if: needs.plan.outputs.stage_needed == 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
           VERSION: ${{ needs.gate.outputs.version }}
+          TARBALL_BASENAME: ${{ needs.plan.outputs.tarball_basename }}
         run: |
           set -euo pipefail
           spec="@opum-ai/tasks@${VERSION}"
-          decision=$(node scripts/qualification/stage-decision.mjs "$spec") || {
-            code=$?
-            [ "$code" -eq 3 ] || exit "$code"
-            echo "::notice::${spec} is already live; skipping its stage"
-            exit 0
-          }
-          echo "$decision"
           echo "::group::${spec}"
-          npm stage publish "candidate/final/opum-ai-tasks-${VERSION}.tgz" --provenance --access public --ignore-scripts --tag latest \
+          npm stage publish "staging-tarball/${TARBALL_BASENAME}" --provenance --access public --ignore-scripts --tag latest \
             --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
           echo "::endgroup::"
-
-      - name: Upload the promotion record for a repair
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: promotion-record
-          path: promotion-record.json
-          if-no-files-found: error
-          retention-days: 30
-
-      # The rollback itself was printed by the record step above and is stored
-      # in the promotion-record artifact; this line is the next approval window.
+      # The rollback itself was printed by the plan job's record step and is
+      # stored in the promotion-record artifact; this line is the next approval
+      # window.
       - name: Print the alias dispatch
         env:
           VERSION: ${{ needs.gate.outputs.version }}
@@ -339,7 +437,7 @@ jobs:
   alias:
     name: alias (post-approval, npm-release)
     if: inputs.phase == 'alias'
-    needs: gate
+    needs: [gate, plan]
     runs-on: ubuntu-24.04
     environment: npm-release
     permissions:
@@ -357,10 +455,6 @@ jobs:
               exit 2
               ;;
           esac
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ needs.gate.outputs.sha }}
-          persist-credentials: false
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
         with:
           node-version: 24
@@ -385,55 +479,39 @@ jobs:
               exit 1
               ;;
           esac
-      - name: Download the staged tarball artifact
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan.outputs.stage_needed == 'true'
+        with:
+          artifact-ids: ${{ needs.plan.outputs.tarball_artifact_id }}
+          path: staging-tarball
+          merge-multiple: true
+      - name: Bind the downloaded tarball to the plan's digest
+        if: needs.plan.outputs.stage_needed == 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RUN_ID: ${{ inputs.run_id }}
+          TARBALL_BASENAME: ${{ needs.plan.outputs.tarball_basename }}
+          EXPECTED_SHA512: ${{ needs.plan.outputs.tarball_sha512 }}
         run: |
           set -euo pipefail
-          if ! gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-candidate-bundle --dir .; then
-            echo "::error::could not download release-candidate-bundle from run ${RUN_ID}; its 30-day retention may have expired."
+          file="staging-tarball/${TARBALL_BASENAME}"
+          got="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
+          [ "$got" = "$EXPECTED_SHA512" ] || {
+            echo "::error::the downloaded ${TARBALL_BASENAME} hashes to ${got}, not the plan's ${EXPECTED_SHA512}; refusing. Nothing was staged."
             exit 1
-          fi
-      - name: Assert the dispatch names the staged launcher
-        env:
-          VERSION: ${{ needs.gate.outputs.version }}
-          LAUNCHER_RC: ${{ inputs.launcher_rc }}
-        run: |
-          set -euo pipefail
-          launcher=$(node -p "require('./staging-context.json').launcherVersion")
-          [ "$launcher" = "${VERSION}-rc.${LAUNCHER_RC}" ] || {
-            echo "::error::launcher_rc ${LAUNCHER_RC} does not name the staged launcher ${launcher}; refusing"
-            exit 2
           }
-
-      # DEC-331 (a1)(2): the alias pins the module exactly, so it is not staged
-      # until the module at X RESOLVES for a consumer -- not until its write
-      # returned. An alias ahead of a visible module installs and leaves no
-      # `tasks` binary.
-      - name: Gate -- the module at X resolves for a consumer
-        env:
-          VERSION: ${{ needs.gate.outputs.version }}
-        run: |
-          set -euo pipefail
-          node scripts/qualification/require-platform-visibility.mjs "${VERSION}" --module
-
+      # DEC-331 (a1)(2): the alias is not staged until the module at X resolves
+      # for a consumer -- the credential-free plan job made that read before
+      # this job started. It also made the stage decision.
       - name: Stage the alias X at latest
+        if: needs.plan.outputs.stage_needed == 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
           VERSION: ${{ needs.gate.outputs.version }}
+          TARBALL_BASENAME: ${{ needs.plan.outputs.tarball_basename }}
         run: |
           set -euo pipefail
           spec="@opum-ai/quest@${VERSION}"
-          decision=$(node scripts/qualification/stage-decision.mjs "$spec") || {
-            code=$?
-            [ "$code" -eq 3 ] || exit "$code"
-            echo "::notice::${spec} is already live; skipping its stage"
-            exit 0
-          }
-          echo "$decision"
           echo "::group::${spec}"
-          npm stage publish "candidate/final/opum-ai-quest-${VERSION}.tgz" --provenance --access public --ignore-scripts --tag latest \
+          npm stage publish "staging-tarball/${TARBALL_BASENAME}" --provenance --access public --ignore-scripts --tag latest \
             --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
           echo "::endgroup::"
       - name: Print the finalize dispatch
@@ -444,7 +522,6 @@ jobs:
           set -euo pipefail
           echo "::notice::The alias is STAGED, not live. After the operator approves it on npmjs.com with a second 2FA, run:"
           echo "gh workflow run release-promote.yml --repo ${GITHUB_REPOSITORY} --ref ${GITHUB_REF_NAME} -f phase=finalize -f run_id=${RUN_ID} -f launcher_rc=${LAUNCHER_RC}"
-
   finalize:
     name: finalize (latest verification, attestations, GitHub Release)
     if: inputs.phase == 'finalize'
@@ -598,12 +675,20 @@ jobs:
               console.log(`${name}@${version} is the bundle final tarball, byte for byte`);
             }
           '
+      # OTSK-614 RULING 4: the promoted (final) mode -- the source flags every
+      # G3 check now needs (ODOC-664 / OTSK-623) plus launcher@X, alias@X and
+      # the six platforms@X, the eight packages `latest` now serves.
       - name: Verify attestations are present, with the 0.6.0 positive control (G3)
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          PROVEN_SHA: ${{ steps.staging.outputs.sha }}
         run: |
           set -euo pipefail
           node scripts/qualification/require-attestations.mjs \
+            --source-repo "${GITHUB_REPOSITORY}" \
+            --source-commit "${PROVEN_SHA}" \
+            --release-version "${VERSION}" \
+            --mode promoted \
             --control "@opum-ai/lore@0.6.0" \
             --require "@opum-ai/tasks@${VERSION}" \
             --require "@opum-ai/quest@${VERSION}" \
