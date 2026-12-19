@@ -25,6 +25,7 @@ export interface JobPin {
 
 export const CREDENTIAL_JOB: JobPin & { environment: string };
 export const PREFLIGHT_JOB: JobPin;
+export const ATTEST_JOB: JobPin & { name: string; outputs: Record<string, string> };
 export const STAGE_ALIAS_JOB: JobPin & { environment: string };
 export const VERIFY_PREFLIGHT_JOB: JobPin;
 
@@ -37,6 +38,8 @@ export interface CredentialProfile {
   preflightJobKey: string;
   preflightPins: JobPin;
   outputFeeds: readonly string[];
+  /** DEC-317 (a39) RULING 7: the only other job key allowed id-token, or null. */
+  attestJobKey: string | null;
   inputs: readonly {
     name: string;
     type: string;
@@ -57,6 +60,9 @@ export function parseWorkflow(text: string): {
 
 /** Problems with the preflight job; empty means it is the pinned job. */
 export function preflightProblems(job: unknown, pins?: JobPin): string[];
+
+/** Problems with the pinned attest job (DEC-317 (a39) RULING 7); empty means it is exactly it. */
+export function attestJobProblems(job: unknown, pins?: JobPin): string[];
 
 /** Problems with the credential job; empty means it is exactly the pinned job. */
 export function credentialJobProblems(

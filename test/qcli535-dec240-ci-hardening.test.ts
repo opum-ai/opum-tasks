@@ -109,7 +109,10 @@ test("DEC-240 (2): every actions/checkout step sets persist-credentials: false",
   // check out the proven sha (16 - 1 + 2).
   // 18 since OTSK-645: the pack-only job checks out the dispatched branch ref
   // (no token; the checkout sets persist-credentials: false below).
-  expect(checkouts).toBe(18);
+  // 19 since OTSK-680: the secret-free follow-on job that writes the
+  // attestation id into candidate-receipt checks out the dispatched branch ref
+  // (the attest job itself checks out nothing).
+  expect(checkouts).toBe(19);
 });
 
 test("DEC-240 (4): no step output is interpolated inside a run: body", async () => {

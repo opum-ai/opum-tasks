@@ -39,6 +39,14 @@ name: Release
 # stage, publish, registry write, environment or credential step is reachable
 # from a branch dispatch, and the tag gate plus the opum-e2e receipt read stay
 # on the stage path. N is the `rc` input and is never committed.
+#
+# DEC-317 (a39) RULING 7: THE CANDIDATE ATTESTATION. After `pack` on a branch
+# dispatch, a separate `attest` job downloads `candidate-tarballs` by artifact
+# id and runs only the SHA-pinned actions/attest-build-provenance, holding
+# `id-token: write` and `attestations: write`, with no checkout and no run
+# step. The secret-free `attest-receipt` job then writes the per-row
+# `attestation_id` into `candidate-receipt` in Core's key shape and re-uploads
+# it. Both jobs are pinned by scripts/qualification/credential-job-guard.mjs.
 on:
   workflow_dispatch:
     inputs:
@@ -74,6 +82,9 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    outputs:
+      candidate_tarballs_id: ${{ steps.upload_tarballs.outputs.artifact-id }}
+      candidate_receipt_id: ${{ steps.upload_receipt.outputs.artifact-id }}
     steps:
       - name: Refuse a branch dispatch that asks to publish
         env:
@@ -142,7 +153,8 @@ jobs:
       - name: Repeat the receipt in the run summary
         run: cat candidate-receipt.json >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - id: upload_tarballs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: candidate-tarballs
           # Only the tarballs the receipt names; an unexpected entry in the
@@ -153,11 +165,86 @@ jobs:
           # expiry the only recovery is a new candidate at N+1, which voids the
           # earlier qualification.
           retention-days: 90
+      - id: upload_receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: candidate-receipt
+          path: candidate-receipt.json
+          if-no-files-found: error
+          retention-days: 90
+
+  # DEC-317 (a39) RULING 7: the candidate attestation. A SEPARATE job that
+  # downloads candidate-tarballs by artifact id and runs ONLY the SHA-pinned
+  # actions/attest-build-provenance. It holds id-token and attestations: write
+  # (the ruling's explicit exception to OTSK-630 AC7) and checks out nothing
+  # and runs no step: the downloaded artifact is its only input and the
+  # attestation id its only output. One attestation covers all eight tarballs:
+  # actions/attest creates a single attestation with every subject matched by
+  # subject-path and exposes steps.attest.outputs.attestation-id.
+  attest:
+    name: attest candidate tarballs (branch dispatch -- id-token, no checkout, no run step)
+    needs: pack
+    if: startsWith(github.ref, 'refs/heads/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      attestation_id: ${{ steps.attest.outputs.attestation-id }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.pack.outputs.candidate_tarballs_id }}
+          path: candidate/tarballs
+      - id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: candidate/tarballs/*.tgz
+
+  # DEC-317 (a39) RULING 7: the secret-free follow-on job that writes the
+  # per-row attestation_id into candidate-receipt in Core's key shape. It runs
+  # the repository script and holds no secret, no environment and no id-token:
+  # it re-downloads the bytes it verifies and re-uploads the receipt under the
+  # same name (overwrite), with the same 90-day retention.
+  attest-receipt:
+    name: write the attestation id into candidate-receipt (branch dispatch -- no credential)
+    needs: [pack, attest]
+    if: startsWith(github.ref, 'refs/heads/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.pack.outputs.candidate_tarballs_id }}
+          path: candidate/tarballs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.pack.outputs.candidate_receipt_id }}
+          path: candidate-receipt
+      - name: Write the per-row attestation_id into candidate-receipt
+        env:
+          ATTESTATION_ID: ${{ needs.attest.outputs.attestation_id }}
+        run: |
+          set -euo pipefail
+          node scripts/candidate-receipt.mjs \
+            --bundle candidate \
+            --receipt candidate-receipt/candidate-receipt.json \
+            --attestation-id "$ATTESTATION_ID" \
+            --out candidate-receipt.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: candidate-receipt
           path: candidate-receipt.json
           if-no-files-found: error
+          overwrite: true
           retention-days: 90
 
   gate:
