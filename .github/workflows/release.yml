@@ -493,14 +493,38 @@ jobs:
       - name: Gate on release provenance
         run: node scripts/qualification/release-provenance.mjs --pre
 
+      # OTSK-660 N2 (from #75's Opus review): the two peer gates below must read
+      # the SAME Context commit. Resolve Context's dev branch to one 40-hex SHA
+      # here, print it, and pass it to both gates through the environment
+      # (OPUM_CONTEXT_SHA) -- never by interpolating a step output into run:.
+      # A read failure or anything that is not a 40-hex commit refuses.
+      - name: Resolve opum-ai/opum-context dev to one commit (OTSK-660 N2)
+        id: peer
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/opum-ai/opum-context/commits/dev" --jq '.sha // ""') || {
+            echo "::error::could not resolve opum-ai/opum-context dev to a commit; refusing"
+            exit 2
+          }
+          case "$sha" in
+            *[!0-9a-f]*|"") echo "::error::opum-ai/opum-context dev resolved to '${sha}', not a 40-hex commit; refusing"; exit 2 ;;
+          esac
+          [ "${#sha}" -eq 40 ] || { echo "::error::opum-ai/opum-context dev resolved to '${sha}', not a 40-hex commit; refusing"; exit 2; }
+          echo "opum-ai/opum-context dev resolves to ${sha}"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
       # QCLI-386, constitution Article 3.6: refuse unless the peer's (Context's)
-      # package.json on its dev names this same version. Context runs the
-      # mirror check. Public repository, so the job's own token reads it; any
-      # read failure refuses. (History: the peer was lore-cli@main before the
-      # 2026-12 rebrand; OTSK-659 re-pointed it.)
+      # package.json at the commit resolved above names this same version.
+      # Context runs the mirror check. Public repository, so the job's own token
+      # reads it; any read failure refuses. (History: the peer was lore-cli@main
+      # before the 2026-12 rebrand; OTSK-659 re-pointed it. OTSK-660 N2: both
+      # peer gates read the one SHA resolved above, passed via the environment.)
       - name: Gate on lore/quest version parity
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPUM_CONTEXT_SHA: ${{ steps.peer.outputs.sha }}
         run: node scripts/qualification/version-parity.mjs --require
 
       # OTSK-631, constitution Article 3.8 (ODOC-667): the alias packages travel
@@ -516,13 +540,14 @@ jobs:
       # QCLI-403: one version means one bump level. A `### ... (breaking)`
       # heading in EITHER CHANGELOG's notes for this version refuses a
       # patch-level bump of the pair. The peer's (opum-ai/opum-context)
-      # CHANGELOG is read by ref on its `dev` (OTSK-654), the same ref the
-      # parity gate above reads; an unreadable or sectionless CHANGELOG
+      # CHANGELOG is read at the same commit as the parity gate above
+      # (OTSK-654, OTSK-660 N2); an unreadable or sectionless CHANGELOG
       # refuses. Here rather than in source-gates, because a network read
       # would make that required context flaky.
       - name: Gate the pair's bump level on both CHANGELOGs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPUM_CONTEXT_SHA: ${{ steps.peer.outputs.sha }}
         run: node scripts/check-breaking-bump.mjs --pair
 
 

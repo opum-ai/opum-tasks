@@ -32,6 +32,17 @@ export function checkBreakingBump(options?: {
 
 export const LORE: { readonly repository: string; readonly ref: string };
 
+export const LORE_SHA_ENV: string;
+
+export function loreRefFromEnvironment(
+  environment?: Record<string, string | undefined>,
+): string | null;
+
+export function pairLoreRef(options?: {
+  flagRef?: string;
+  environment?: Record<string, string | undefined>;
+}): string;
+
 export interface LoreChangelogRead {
   readonly text: string | null;
   readonly ref: string;

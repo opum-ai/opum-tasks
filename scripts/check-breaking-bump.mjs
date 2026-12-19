@@ -35,6 +35,9 @@
 //   node scripts/check-breaking-bump.mjs --next 0.12.0 # release prep, before the bump
 //   node scripts/check-breaking-bump.mjs --pair        # also the peer's CHANGELOG on its dev
 //   node scripts/check-breaking-bump.mjs --pair --lore-ref dev --next 0.12.0
+//   OPUM_CONTEXT_SHA=<40-hex> node scripts/check-breaking-bump.mjs --pair
+//     # the same commit the version-parity gate read (OTSK-660 N2); --lore-ref wins
+//     # if both are given
 
 import { execFile as execFileCallback } from "node:child_process";
 import { realpathSync } from "node:fs";
@@ -59,6 +62,34 @@ export const LORE = Object.freeze({
   repository: "opum-ai/opum-context",
   ref: "dev",
 });
+
+/** The env var the release workflow passes the once-resolved peer commit in. */
+export const LORE_SHA_ENV = "OPUM_CONTEXT_SHA";
+
+/**
+ * The 40-hex commit the workflow resolved once and passed in LORE_SHA_ENV
+ * (OTSK-660 N2), or null when it is unset. A set value that is not a 40-hex
+ * commit SHA throws: a malformed pin is never silently ignored.
+ */
+export function loreRefFromEnvironment(environment = process.env) {
+  const sha = environment[LORE_SHA_ENV];
+  if (sha === undefined) return null;
+  if (typeof sha !== "string" || !/^[0-9a-f]{40}$/.test(sha))
+    throw new Error(
+      `${LORE_SHA_ENV} must be a 40-hex commit SHA, got ${JSON.stringify(sha)}`,
+    );
+  return sha;
+}
+
+/**
+ * The peer ref the pair check reads: an explicit --lore-ref wins, then the
+ * once-resolved commit in the environment (OTSK-660 N2), then LORE.ref (dev).
+ * A malformed environment value throws rather than falling back.
+ */
+export function pairLoreRef({ flagRef, environment = process.env } = {}) {
+  if (flagRef !== undefined) return flagRef;
+  return loreRefFromEnvironment(environment) ?? LORE.ref;
+}
 
 /** A `### ...` heading marked `(breaking)`, e.g. `### Changed (breaking)`. */
 export const BREAKING_HEADING = /^###\s.*\(breaking\)/im;
@@ -298,10 +329,14 @@ if (
   }
   const next = nextFlag.value;
   if (pair) {
-    const result = await checkPairBreakingBump({
-      next,
-      loreRef: refFlag.value ?? LORE.ref,
-    });
+    let loreRef;
+    try {
+      loreRef = pairLoreRef({ flagRef: refFlag.value });
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exit(2);
+    }
+    const result = await checkPairBreakingBump({ next, loreRef });
     if (result.problems.length) {
       console.error(
         "The pair's version bump does not match the CHANGELOGs:\n" +

@@ -21,6 +21,12 @@
 // package.json, or names another package refuses exactly like a mismatch.
 // There is no override flag; changing the rule means amending Article 3.
 //
+// OTSK-660 N2: the release workflow resolves Context's `dev` once to a 40-hex
+// commit and hands it down in OPUM_CONTEXT_SHA, so this gate and
+// check-breaking-bump.mjs --pair read the SAME commit instead of each
+// resolving `dev` separately. A value in that variable that is not a 40-hex
+// commit SHA refuses rather than being ignored or read as a branch.
+//
 //   node scripts/qualification/version-parity.mjs --require
 
 import { execFile as execFileCallback } from "node:child_process";
@@ -45,6 +51,25 @@ export const PEER = Object.freeze({
   ref: "dev",
   packageName: "@opum-ai/context",
 });
+
+/** The env var the release workflow passes the once-resolved peer commit in. */
+export const PEER_SHA_ENV = "OPUM_CONTEXT_SHA";
+
+/**
+ * The peer to read: PEER (`dev`), or its ref replaced by the 40-hex commit
+ * the workflow resolved once and passed in PEER_SHA_ENV (OTSK-660 N2). A set
+ * value that is not a 40-hex commit SHA throws: a malformed pin is never
+ * silently dropped.
+ */
+export function peerFromEnvironment(environment = process.env) {
+  const sha = environment[PEER_SHA_ENV];
+  if (sha === undefined) return PEER;
+  if (typeof sha !== "string" || !/^[0-9a-f]{40}$/.test(sha))
+    throw new Error(
+      `${PEER_SHA_ENV} must be a 40-hex commit SHA, got ${JSON.stringify(sha)}`,
+    );
+  return { ...PEER, ref: sha };
+}
 
 /** The one argv this reads the peer with. Exported so a test can pin it. */
 export function peerReadArgs(peer = PEER) {
@@ -122,7 +147,11 @@ async function main(argv) {
   const { version } = JSON.parse(
     await readFile(join(root, "package.json"), "utf8"),
   );
-  const verdict = await requireVersionParity({ version });
+  const peer = peerFromEnvironment();
+  const verdict = await requireVersionParity({
+    version,
+    read: () => readPeerVersion({ peer }),
+  });
   if (!verdict.ok) {
     console.error(`Refusing to publish: ${verdict.problem}`);
     process.exit(1);
