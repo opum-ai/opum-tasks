@@ -40,7 +40,7 @@ const MAIN = join(ROOT, "src/cli/main.ts");
 const ALIAS_BIN = join(ROOT, "npm/quest-alias/bin/quest.cjs");
 const ACTOR = ["--actor", "t", "--actor-kind", "human"];
 const FRESH_MESSAGE =
-  "Workspace is not initialized. Run quest init from a Git worktree.";
+  "Workspace is not initialized. Run `opum-tasks init` (or `opum tasks init`, or `quest init`) from a Git worktree.";
 const LEGACY_TASK =
   '{"$schema":"../../.quest/schemas/task.json","id":"T-1","title":"legacy"}\n';
 
@@ -201,7 +201,9 @@ test("a fresh worktree and a new-layout worktree keep the quest-init hint (posit
   const freshResult = cli(fresh, ["task", "list", "--json"]);
   expect(freshResult.exitCode).toBe(6);
   expect(JSON.parse(freshResult.stderr).message).toBe(FRESH_MESSAGE);
-  expect(JSON.parse(freshResult.stderr).message).toContain("quest init");
+  expect(JSON.parse(freshResult.stderr).message).toContain(
+    "`opum-tasks init` (or `opum tasks init`, or `quest init`)",
+  );
   // The alias package follows the same classification.
   const freshAlias = aliasRun(aliasBin, fresh, ["task", "list", "--json"]);
   expect(JSON.parse(freshAlias.stderr).message).toBe(FRESH_MESSAGE);

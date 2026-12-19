@@ -5297,7 +5297,7 @@ async function runQuestInvocation(
     if (error instanceof WorkspaceError && error.code === "not_git_worktree")
       return failure(
         "validation",
-        "No Git repository was found here. Run `git init` to create one, then re-run `opum tasks init` (or `quest init`).",
+        "No Git repository was found here. Run `git init` to create one, then re-run `opum-tasks init` (or `opum tasks init`, or `quest init`).",
         {
           hint: "Quest requires an existing Git worktree; it does not create one for you.",
         },
