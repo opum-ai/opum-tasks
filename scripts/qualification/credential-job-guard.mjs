@@ -203,6 +203,9 @@ export const ATTEST_JOB = Object.freeze({
       with: {
         "artifact-ids": "${{ needs.pack.outputs.candidate_tarballs_id }}",
         path: "candidate/tarballs",
+        // Review B1: a by-id download lands its files directly in `path` only
+        // with merge-multiple, never in a path/<artifact-name>/ subdirectory.
+        "merge-multiple": true,
       },
     },
     {
@@ -713,6 +716,16 @@ export function credentialJobProblems(text, options = {}) {
     problems.push(
       "id-token is set at workflow level; it may sit only on the credential job",
     );
+  // Review N3: `attestations: write` is allowlisted exactly like id-token --
+  // only the pinned attest job may hold it. A workflow-level grant would reach
+  // every job that does not set its own permissions.
+  if (
+    isObject(document.permissions) &&
+    document.permissions.attestations !== undefined
+  )
+    problems.push(
+      "attestations is set at workflow level; it may sit only on the pinned attest job",
+    );
   // Workflow-level `defaults` and `env` apply to the credential job's steps
   // without changing a byte of the pinned job, so they are refused outright.
   if (document.defaults !== undefined)
@@ -741,6 +754,16 @@ export function credentialJobProblems(text, options = {}) {
     )
       problems.push(
         `job ${key} sets id-token; it may sit only on the credential job${attestJobKey === null ? "" : ` and the pinned attest job (${attestJobKey})`}`,
+      );
+    // Review N3: the allowlist is symmetric for the other scope the attest
+    // job holds -- only the pinned attest job may set `attestations`.
+    if (
+      isObject(perms) &&
+      perms.attestations !== undefined &&
+      key !== attestJobKey
+    )
+      problems.push(
+        `job ${key} sets attestations; it may sit only on the pinned attest job${attestJobKey === null ? "" : ` (${attestJobKey})`}`,
       );
     if (other?.environment !== undefined)
       problems.push(

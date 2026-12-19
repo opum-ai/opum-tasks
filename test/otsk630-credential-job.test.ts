@@ -622,6 +622,36 @@ test("OTSK-680 red: id-token outside publish and the pinned attest job is still 
   );
 });
 
+test("OTSK-680 red: attestations: write is refused on any job but the pinned attest job (N3)", () => {
+  // attest-receipt is secret-free; granting it attestations is refused.
+  refused(
+    releaseText.replace(
+      /(  attest-receipt:[\s\S]*?permissions:\n {6}contents: read\n)/,
+      "$1      attestations: write\n",
+    ),
+    "sets attestations",
+    "attestations: write on attest-receipt",
+  );
+  // A workflow-level grant would reach jobs that set no permissions of their
+  // own; refused as for id-token.
+  refused(
+    releaseText.replace(
+      "permissions:\n  contents: read\n",
+      "permissions:\n  contents: read\n  attestations: write\n",
+    ),
+    "attestations is set at workflow level",
+    "attestations: write at the workflow level",
+  );
+  // Positive control: the pinned attest job really does hold the scope the
+  // refusal guards, so the two reds are not refusing a scope nothing sets.
+  const doc = load(releaseText) as {
+    jobs: Record<string, { permissions?: Record<string, unknown> }>;
+  };
+  expect(doc.jobs.attest?.permissions).toMatchObject({
+    attestations: "write",
+  });
+});
+
 test("OTSK-630 red: the scalar `permissions` spelling, workflow defaults/env, the preflight environment name and the dispatch default are all refused", () => {
   // `write-all` is a scalar spelling that grants every scope, id-token
   // included; the object-only checks used to skip it entirely.

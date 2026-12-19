@@ -115,6 +115,17 @@ test("OTSK-680 green: the attest job is exactly the pinned job and the only non-
   expect(attestStep?.with).toEqual({
     "subject-path": "candidate/tarballs/*.tgz",
   });
+  // Review B1: the by-id download merges directly into `path`, so the
+  // subject-path glob sees the eight .tgz files at candidate/tarballs/*.tgz
+  // rather than inside a path/<artifact-name>/ subdirectory.
+  const downloadStep = (jobs.attest?.steps ?? []).find((step) =>
+    step.uses?.startsWith("actions/download-artifact@"),
+  );
+  expect(downloadStep?.with).toEqual({
+    "artifact-ids": "${{ needs.pack.outputs.candidate_tarballs_id }}",
+    path: "candidate/tarballs",
+    "merge-multiple": true,
+  });
 });
 
 test("OTSK-680: attest-receipt is secret-free, downloads by artifact id and re-uploads candidate-receipt", async () => {
@@ -139,6 +150,8 @@ test("OTSK-680: attest-receipt is secret-free, downloads by artifact id and re-u
   for (const download of downloads) {
     expect(download.with?.["artifact-ids"]).toBeDefined();
     expect(download.with?.name).toBeUndefined();
+    // Review B1: both by-id downloads merge directly into `path`.
+    expect(download.with?.["merge-multiple"]).toBe(true);
   }
   expect(downloads.map((step) => step.with?.["artifact-ids"])).toEqual([
     "${{ needs.pack.outputs.candidate_tarballs_id }}",
