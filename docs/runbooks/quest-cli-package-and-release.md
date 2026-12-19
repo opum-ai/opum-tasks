@@ -252,17 +252,20 @@ Ruled in opum-doc
 **Because the pair shares one version, a breaking entry on EITHER side forces
 the pair to at least minor, including the side that did not change
 functionally (QCLI-403).** `bun run check:breaking-bump:pair` runs the same
-rule over lore-cli's notes for the same version. It reads lore-cli's
-`CHANGELOG.md` through the GitHub API at the commit its `main` resolves to,
-and it names that ref, that SHA and how many sections it read. Before you
-choose the number, run `node scripts/check-breaking-bump.mjs --pair
---lore-ref dev --next <x.y.z>`, because lore's unreleased notes are on `dev`.
-`release.yml` runs the `main` form right after the version-parity gate and
-before anything is published. It fails closed: a 404, an auth failure, a
-network error, or a CHANGELOG with no version section refuses, and never
-passes on nothing read. It stays out of the `breaking_bump` source gate on
-purpose, because a network read in the required `source-gates` context would
-make that context flaky. lore-cli runs the mirror check against quest-cli.
+rule over Context's notes for the same version. It reads
+`opum-ai/opum-context`'s `CHANGELOG.md` through the GitHub API at the commit
+its `dev` resolves to, and it names that ref, that SHA and how many sections
+it read. Before you choose the number, run `node
+scripts/check-breaking-bump.mjs --pair --lore-ref <ref> --next <x.y.z>`; the
+default ref is Context's `dev`, and a pair that has not landed there yet is
+read at the pull-request head that carries its notes. `release.yml` runs the
+`dev` form right after the version-parity gate and before anything is
+published. It fails closed: a 404, an auth failure, a network error, or a
+CHANGELOG with no version section refuses, and never passes on nothing read
+(OTSK-660 tracks the remaining gap: an empty `## Unreleased` currently
+passes). It stays out of the `breaking_bump` source gate on purpose, because a
+network read in the required `source-gates` context would make that context
+flaky. Context runs the mirror check against Tasks.
 
 ### Why strings first, then bytes
 
@@ -803,8 +806,8 @@ local route must run them itself, from the release commit's checkout:
 GITHUB_REF=refs/tags/v<version> node scripts/qualification/release-provenance.mjs --pre
 
 # Before publishing: a breaking CHANGELOG heading in EITHER repository forces at
-# least a minor bump of the pair. --pair reads lore-cli's CHANGELOG.md at its
-# main through `gh api`, so it needs an authenticated `gh`.
+# least a minor bump of the pair. --pair reads opum-ai/opum-context's
+# CHANGELOG.md at its dev through `gh api`, so it needs an authenticated `gh`.
 node scripts/check-breaking-bump.mjs --pair
 ```
 
@@ -1079,20 +1082,22 @@ be the last word on whether a consumer can install.
 
 Constitution Article 3 clause 6, QCLI-386. Before anything else, and in dry
 runs too, both publishers compare this checkout's `package.json` version with
-`@opum-ai/lore`'s `package.json` on `opum-ai/lore-cli`'s `main`, read through
-the GitHub contents API. They refuse on a mismatch, and on any failure to read
-the peer: a 404, a network error, something that is not lore's manifest, or a
-missing version. The local publisher does this inline. `release.yml` runs
-`node scripts/qualification/version-parity.mjs --require` before its first
-`npm publish`, and the same command answers the question on its own. lore-cli
-runs the mirror check against `quest-cli`.
+`@opum-ai/context`'s `package.json` on `opum-ai/opum-context`'s `dev`, read
+through the GitHub contents API. They refuse on a mismatch, and on any failure
+to read the peer: a 404, a network error, something that is not Context's
+manifest, or a missing version. The local publisher does this inline.
+`release.yml` runs `node scripts/qualification/version-parity.mjs --require`
+before its first `npm publish`, and the same command answers the question on
+its own. Context runs the mirror check against Tasks. (History: before the
+2026-12 rebrand the peer was `opum-ai/lore-cli` at `main`; OTSK-659 re-pointed
+the gate.)
 
-It reads `main`, not the registry or a tag, on purpose. With the registry,
+It reads `dev`, not the registry or a tag, on purpose. With the registry,
 whichever side stages first would see the other still on the old number, so
 neither could ever go first. A tag would force a tag order across the two
-repositories. So a paired release promotes both `dev` branches to `main` at
-the shared version before either side publishes. There is no override flag.
-Changing the rule means amending Article 3.
+repositories. Context's `main` is a seed commit with no release manifest, so
+`dev` is the branch the pair aligns on before either side publishes. There is
+no override flag. Changing the rule means amending Article 3.
 
 ## Stage, qualify, promote: `latest` moves last
 

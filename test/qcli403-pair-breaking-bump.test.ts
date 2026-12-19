@@ -14,10 +14,10 @@ import {
  * QCLI-403 (opum-doc
  * docs/adr/gate-release-prep-on-a-breaking-changelog-entry-at-a-patch-bump.md,
  * Consequences). Lore and quest share one version, so a breaking heading in
- * lore-cli's notes for the paired version forces the PAIR past a patch bump,
- * even when quest's own notes carry none. The pair form reads lore's
- * CHANGELOG by ref and fails closed when it cannot. Every GitHub read is
- * injected, so these run offline.
+ * the peer's (Context's) notes for the paired version forces the PAIR past a
+ * patch bump, even when quest's own notes carry none. The pair form reads
+ * the peer's CHANGELOG by ref and fails closed when it cannot. Every GitHub
+ * read is injected, so these run offline.
  */
 
 const SHA = "a".repeat(40);
@@ -39,7 +39,7 @@ const QUEST_CLEAN = [
   "- Something.",
 ].join("\n");
 
-// lore-cli's format: Keep a Changelog brackets.
+// Context's (formerly lore-cli's) format: Keep a Changelog brackets.
 const LORE_BREAKING = [
   "# Changelog",
   "",

@@ -31,6 +31,22 @@ name: Release
 # `record` does the post-stage bookkeeping. The credential job's shape is
 # pinned by scripts/qualification/credential-job-guard.mjs and executed by
 # test/otsk630-credential-job.test.ts.
+#
+# DEC-317 (a13): THE PACK-ONLY MODE. A dispatch from a named BRANCH ref (no
+# tag) runs only the `pack` job: it packs the commit's tarballs and uploads
+# `candidate-tarballs` and `candidate-receipt` (scripts/candidate-receipt.mjs).
+# Every stage job keeps its `startsWith(github.ref, 'refs/tags/v')` gate, so no
+# stage, publish, registry write, environment or credential step is reachable
+# from a branch dispatch, and the tag gate plus the opum-e2e receipt read stay
+# on the stage path. N is the `rc` input and is never committed.
+#
+# DEC-317 (a39) RULING 7: THE CANDIDATE ATTESTATION. After `pack` on a branch
+# dispatch, a separate `attest` job downloads `candidate-tarballs` by artifact
+# id and runs only the SHA-pinned actions/attest-build-provenance, holding
+# `id-token: write` and `attestations: write`, with no checkout and no run
+# step. The secret-free `attest-receipt` job then writes the per-row
+# `attestation_id` into `candidate-receipt` in Core's key shape and re-uploads
+# it. Both jobs are pinned by scripts/qualification/credential-job-guard.mjs.
 on:
   workflow_dispatch:
     inputs:
@@ -38,6 +54,11 @@ on:
         description: "Actually stage. Leave false for a dry run."
         type: boolean
         default: false
+        required: true
+      rc:
+        description: "N in the candidate launcher's version X-rc.N. Used by the pack-only mode (a branch dispatch); a positive integer, never committed. A re-pack is a new candidate at N+1 and voids the earlier qualification."
+        type: string
+        default: "1"
         required: true
 
 permissions:
@@ -52,6 +73,186 @@ permissions:
 # concurrency group to solve. Leave this workflow's triggers as the only
 # guard against overlapping runs.
 jobs:
+  # DEC-317 (a13): THE PACK-ONLY MODE. Reachable only from a branch dispatch.
+  # No environment, no secret, no id-token, no npm token, no registry write:
+  # it packs the dispatched commit's committed artifacts and records them.
+  pack:
+    name: pack candidate (branch dispatch -- no credential, no stage path)
+    if: startsWith(github.ref, 'refs/heads/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      candidate_tarballs_id: ${{ steps.upload_tarballs.outputs.artifact-id }}
+      candidate_receipt_id: ${{ steps.upload_receipt.outputs.artifact-id }}
+    steps:
+      - name: Refuse a branch dispatch that asks to publish
+        env:
+          PUBLISH_INPUT: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          if [ "$PUBLISH_INPUT" = "true" ]; then
+            echo "::error::publish=true on a branch dispatch. The pack-only mode never stages; dispatch the release tag to stage."
+            exit 2
+          fi
+
+      - name: Prove the ref is a named branch and the commit is 40-hex
+        id: source
+        run: |
+          set -euo pipefail
+          [ "${GITHUB_REF_TYPE}" = "branch" ] || {
+            echo "::error::the pack-only mode requires a branch ref, got ${GITHUB_REF_TYPE:-nothing} ${GITHUB_REF:-nothing}"
+            exit 2
+          }
+          case "$GITHUB_REF" in
+            refs/heads/*) ;;
+            *) echo "::error::the pack-only mode requires refs/heads/*, got $GITHUB_REF"; exit 2 ;;
+          esac
+          case "$GITHUB_SHA" in
+            *[!0-9a-f]*|"") echo "::error::GITHUB_SHA is not a 40-hex commit id: $GITHUB_SHA"; exit 2 ;;
+          esac
+          [ "${#GITHUB_SHA}" -eq 40 ] || {
+            echo "::error::GITHUB_SHA is not a 40-hex commit id: $GITHUB_SHA"
+            exit 2
+          }
+          echo "ref=$GITHUB_REF" >> "$GITHUB_OUTPUT"
+          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 24
+
+      # Packs the committed artifacts at the dispatched commit. `--from-committed`
+      # is the pack-only provenance statement: these are the bytes the branch
+      # commits, not a rebuild, and the builder refuses the run if they differ
+      # from that commit. `--candidate` (DEC-317 (a13) Q1) packs at exactly X:
+      # N identifies the candidate through the run id and receipt only.
+      - name: Pack the candidate tarballs
+        env:
+          RC: ${{ inputs.rc }}
+        run: |
+          set -euo pipefail
+          case "$RC" in
+            *[!0-9]*|""|0*) echo "::error::rc must be a positive integer with no leading zero, got '$RC'"; exit 2 ;;
+          esac
+          node scripts/build-candidate-bundle.mjs \
+            --commit "$GITHUB_SHA" \
+            --out candidate \
+            --candidate \
+            --from-committed
+          echo "candidate N=$RC (run ${GITHUB_RUN_ID}, attempt ${GITHUB_RUN_ATTEMPT}); packages carry X, not X-rc.N" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Write and verify the candidate receipt
+        env:
+          RC: ${{ inputs.rc }}
+        run: node scripts/candidate-receipt.mjs --bundle candidate --out candidate-receipt.json --rc "$RC"
+
+      - name: Repeat the receipt in the run summary
+        run: cat candidate-receipt.json >> "$GITHUB_STEP_SUMMARY"
+
+      - id: upload_tarballs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: candidate-tarballs
+          # Only the tarballs the receipt names; an unexpected entry in the
+          # artifact is not uploaded (OTSK-645 review N3).
+          path: candidate/tarballs/*.tgz
+          if-no-files-found: error
+          # DEC-317 (a13) item 2: retained well past the 45-day floor. Past
+          # expiry the only recovery is a new candidate at N+1, which voids the
+          # earlier qualification.
+          retention-days: 90
+      - id: upload_receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: candidate-receipt
+          path: candidate-receipt.json
+          if-no-files-found: error
+          retention-days: 90
+
+  # DEC-317 (a39) RULING 7: the candidate attestation. A SEPARATE job that
+  # downloads candidate-tarballs by artifact id and runs ONLY the SHA-pinned
+  # actions/attest-build-provenance. It holds id-token and attestations: write
+  # (the ruling's explicit exception to OTSK-630 AC7) and checks out nothing
+  # and runs no step: the downloaded artifact is its only input and the
+  # attestation id its only output. One attestation covers all eight tarballs:
+  # actions/attest creates a single attestation with every subject matched by
+  # subject-path and exposes steps.attest.outputs.attestation-id.
+  attest:
+    name: attest candidate tarballs (branch dispatch -- id-token, no checkout, no run step)
+    needs: pack
+    if: startsWith(github.ref, 'refs/heads/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      attestation_id: ${{ steps.attest.outputs.attestation-id }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.pack.outputs.candidate_tarballs_id }}
+          path: candidate/tarballs
+          # Merge layout (review B1): lands the .tgz files directly in `path`,
+          # never in a path/<artifact-name>/ subdirectory, so subject-path
+          # candidate/tarballs/*.tgz matches all eight tarballs.
+          merge-multiple: true
+      - id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: candidate/tarballs/*.tgz
+
+  # DEC-317 (a39) RULING 7: the secret-free follow-on job that writes the
+  # per-row attestation_id into candidate-receipt in Core's key shape. It runs
+  # the repository script and holds no secret, no environment and no id-token:
+  # it re-downloads the bytes it verifies and re-uploads the receipt under the
+  # same name (overwrite), with the same 90-day retention.
+  attest-receipt:
+    name: write the attestation id into candidate-receipt (branch dispatch -- no credential)
+    needs: [pack, attest]
+    if: startsWith(github.ref, 'refs/heads/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.pack.outputs.candidate_tarballs_id }}
+          path: candidate/tarballs
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.pack.outputs.candidate_receipt_id }}
+          path: candidate-receipt
+          merge-multiple: true
+      - name: Write the per-row attestation_id into candidate-receipt
+        env:
+          ATTESTATION_ID: ${{ needs.attest.outputs.attestation_id }}
+        run: |
+          set -euo pipefail
+          node scripts/candidate-receipt.mjs \
+            --bundle candidate \
+            --receipt candidate-receipt/candidate-receipt.json \
+            --attestation-id "$ATTESTATION_ID" \
+            --out candidate-receipt.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: candidate-receipt
+          path: candidate-receipt.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
   gate:
     name: gate (ref proof, receipts, bundle binding -- no credential)
     if: startsWith(github.ref, 'refs/tags/v')
@@ -292,10 +493,11 @@ jobs:
       - name: Gate on release provenance
         run: node scripts/qualification/release-provenance.mjs --pre
 
-      # QCLI-386, constitution Article 3.6: refuse unless lore-cli's
-      # package.json on its main names this same version. lore-cli runs the
+      # QCLI-386, constitution Article 3.6: refuse unless the peer's (Context's)
+      # package.json on its dev names this same version. Context runs the
       # mirror check. Public repository, so the job's own token reads it; any
-      # read failure refuses.
+      # read failure refuses. (History: the peer was lore-cli@main before the
+      # 2026-12 rebrand; OTSK-659 re-pointed it.)
       - name: Gate on lore/quest version parity
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -313,10 +515,11 @@ jobs:
 
       # QCLI-403: one version means one bump level. A `### ... (breaking)`
       # heading in EITHER CHANGELOG's notes for this version refuses a
-      # patch-level bump of the pair. lore-cli's CHANGELOG is read by ref on
-      # its main, the ref the parity gate above reads; an unreadable or
-      # sectionless CHANGELOG refuses. Here rather than in source-gates,
-      # because a network read would make that required context flaky.
+      # patch-level bump of the pair. The peer's (opum-ai/opum-context)
+      # CHANGELOG is read by ref on its `dev` (OTSK-654), the same ref the
+      # parity gate above reads; an unreadable or sectionless CHANGELOG
+      # refuses. Here rather than in source-gates, because a network read
+      # would make that required context flaky.
       - name: Gate the pair's bump level on both CHANGELOGs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

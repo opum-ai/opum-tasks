@@ -137,26 +137,40 @@ test("lore-check.yml installs the Context source with --ignore-scripts, and the 
   );
   const lines = workflow.split("\n");
 
-  // Positive controls: the file was read, the npm path still carries the flag
-  // this change mirrors, and both install lines are present. A missing anchor
-  // fails here rather than passing on nothing.
+  // Positive controls: the file was read and both install paths are present. A
+  // missing anchor fails here rather than passing on nothing.
   expect(workflow.length).toBeGreaterThan(1000);
   expect(workflow).toContain("npm install -g --ignore-scripts @opum-ai/lore@");
 
-  const flagged = lines.filter((line) =>
-    /bun install --frozen-lockfile --linker=isolated --ignore-scripts/.test(
-      line,
-    ),
+  // #73 Opus review N4: EVERY bun/npm install of EXTERNAL source carries
+  // --ignore-scripts, not merely "one flagged line exists". The single
+  // exemption is this repository's own root install, which runs only this
+  // checkout's devDependencies; a second unflagged install of another
+  // repository's tree must fail here.
+  const installs = lines
+    .map((line, index) => ({
+      command: line.trim().replace(/^-\s*run:\s*/, ""),
+      index,
+    }))
+    .filter(({ command }) =>
+      /^(?:if )?(?:\(cd [^)]* && )?(?:bun|npm) install\b/.test(command),
+    );
+  const root = installs.filter(
+    ({ command }) =>
+      command === "bun install --frozen-lockfile --linker=isolated",
   );
-  expect(flagged).toHaveLength(1);
-  expect(flagged[0].trim()).toStartWith(
-    '(cd "$dest" && bun install --frozen-lockfile --linker=isolated ',
-  );
+  expect(root).toHaveLength(1);
+  const external = installs.filter((entry) => !root.includes(entry));
+  expect(external).toHaveLength(2); // the npm pin and the Context source build
+  for (const { command, index } of external)
+    expect(`${index + 1}: ${command}`).toContain("--ignore-scripts");
 
-  // The one flagged line belongs to the step that builds Context from source:
-  // its `dest` is the Context clone, not another directory.
-  const at = lines.indexOf(flagged[0]);
-  expect(lines.slice(Math.max(0, at - 12), at).join("\n")).toContain(
+  // #73 Opus review N5: the source build's `dest` is the Context clone, and
+  // the clone names opum-ai/opum-context.git — not another repository.
+  const clone = lines.findIndex((line) => line.includes("git clone"));
+  expect(clone).toBeGreaterThan(-1);
+  expect(lines[clone]).toContain("https://github.com/opum-ai/opum-context.git");
+  expect(lines.slice(Math.max(0, clone - 3), clone + 6).join("\n")).toContain(
     'dest="$RUNNER_TEMP/opum-context"',
   );
 

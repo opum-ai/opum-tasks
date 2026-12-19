@@ -1,0 +1,90 @@
+{
+  "name": "@opum-ai/context",
+  "version": "1.0.0",
+  "author": "Opum AI",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/opum-ai/opum-context.git"
+  },
+  "homepage": "https://loregraph.dev",
+  "bugs": {
+    "url": "https://github.com/opum-ai/opum-context/issues"
+  },
+  "keywords": [
+    "cli",
+    "documentation",
+    "docs",
+    "okf",
+    "backlog",
+    "quest",
+    "jira",
+    "ai-agents",
+    "claude-code"
+  ],
+  "devDependencies": {
+    "@ladybugdb/core": "0.19.0",
+    "@biomejs/biome": "2.4.12",
+    "@clack/prompts": "1.8.0",
+    "@playwright/test": "1.62.1",
+    "@types/bun": "1.3.14",
+    "@types/mdast": "4.0.4",
+    "commander": "15.0.0",
+    "github-slugger": "2.0.0",
+    "ipaddr.js": "2.4.0",
+    "js-yaml": "5.2.2",
+    "mdast-util-from-markdown": "2.0.3",
+    "mdast-util-gfm": "3.1.0",
+    "micromark-extension-gfm": "3.0.0",
+    "string-width": "8.2.2",
+    "typescript": "^5",
+    "zod": "4.4.3"
+  },
+  "optionalDependencies": {
+    "@opum-ai/context-darwin-arm64": "1.0.0",
+    "@opum-ai/context-darwin-x64": "1.0.0",
+    "@opum-ai/context-linux-arm64": "1.0.0",
+    "@opum-ai/context-linux-x64": "1.0.0",
+    "@opum-ai/context-win32-arm64": "1.0.0",
+    "@opum-ai/context-win32-x64": "1.0.0"
+  },
+  "bin": {
+    "opum-context": "bin/opum-context.cjs"
+  },
+  "description": "Opum Context: Thin, OKF-native documentation CLI that couples repo-resident docs to Backlog.md, Quest, or Jira tasks and serves them to agents and humans.",
+  "engines": {
+    "bun": ">=1.3.14"
+  },
+  "files": [
+    "bin",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "packageManager": "bun@1.3.14",
+  "patchedDependencies": {
+    "@ladybugdb/core@0.19.0": "patches/@ladybugdb%2Fcore@0.19.0.patch"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "lore": "bun run src/cli.ts",
+    "build": "bun build --compile src/compiled.ts --outfile dist/opum-context",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.scripts.json --noEmit",
+    "format": "biome format --write .",
+    "lint": "biome check .",
+    "lint:shell": "bash scripts/lint-shell.sh",
+    "check:packages": "node scripts/check-package-artifacts.mjs",
+    "check:lockfile-pins": "node scripts/check-lockfile-pins.mjs",
+    "check:breaking-bump": "node scripts/check-breaking-bump.mjs",
+    "lint:fix": "biome check --write .",
+    "test": "bun test",
+    "test:browser": "playwright test",
+    "test:coverage": "bun test --coverage",
+    "test:mod": "node scripts/mod-test.mjs"
+  },
+  "trustedDependencies": [
+    "@ladybugdb/core"
+  ],
+  "type": "module"
+}
