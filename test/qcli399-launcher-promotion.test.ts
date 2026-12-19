@@ -18,6 +18,7 @@ import {
   publishFinalLauncher,
   verifyFinalLauncher,
 } from "../scripts/promote-release.mjs";
+import { stageSpecs } from "../scripts/qualification/stage-plan.mjs";
 
 /**
  * QCLI-399, promotion half (constitution Article 3 clause 5 as amended by
@@ -359,24 +360,39 @@ test("release.yml stages the launcher at the bundle's recorded rc; release-verif
   );
   const staged =
     "launcher=$(node -p \"require('./candidate/evidence/package-metadata.json').launcher.stagedVersion\")";
-  const wrapper = workflow.slice(
-    workflow.indexOf("- name: Stage the wrapper"),
-    workflow.indexOf("- name: Record the staging context"),
-  );
-  expect(wrapper).toContain(staged);
-  expect(wrapper).toContain(
-    'npm stage publish "candidate/tarballs/opum-ai-tasks-${launcher}.tgz" --provenance --access public --ignore-scripts --tag release-candidate',
-  );
+  // OTSK-630: the bundle's rc is read in the secret-free `plan` job (the
+  // credential job has no checkout to read it from), and the plan feeds the
+  // credential job one ordered list whose last entry is the launcher.
+  // Job keys are matched at the start of a line: a bare `indexOf("  publish:\n")`
+  // finds the workflow_dispatch input named `publish` (six spaces deep) first
+  // and reverses the slice, which is how this read an empty plan.
+  const jobStart = (name: string) => {
+    const at = workflow.indexOf(`\n  ${name}:\n`);
+    return at === -1 ? Number.POSITIVE_INFINITY : at + 1;
+  };
+  const plan = workflow.slice(jobStart("plan"), jobStart("publish"));
+  expect(plan).toContain(staged);
+  expect(plan).toContain('--launcher "$launcher"');
+  const publish = workflow.slice(jobStart("publish"), jobStart("record"));
+  expect(publish).toContain("STAGE_PLAN: ${{ needs.plan.outputs.stage_plan }}");
+  expect(publish).toContain('npmc stage publish "${file}"');
+  // The plan's order, tested as a function: six platforms, then the launcher
+  // at the bundle's recorded rc.
+  expect(stageSpecs("9.9.9", "9.9.9-rc.1").at(-1)).toEqual({
+    name: "@opum-ai/tasks",
+    version: "9.9.9-rc.1",
+  });
   // Nothing in the staging workflow stages the X launcher from final/.
   expect(workflow).not.toContain("candidate/final/opum-ai-tasks");
-  // DEC-331 (a1)(1): the post-approval read lives in release-verify.yml.
+  // DEC-331 (a1)(1): the post-approval read lives in release-verify.yml, and
+  // OTSK-623 AC1 replaced --post with the G3 attestation binding there.
   expect(verifyWorkflow).toContain("tasks@${launcher}");
-  expect(verifyWorkflow).toContain(
-    "release-provenance.mjs --post \\\n            --version",
-  );
+  expect(verifyWorkflow).toContain("require-attestations.mjs");
+  expect(verifyWorkflow).toContain('--source-repo "${GITHUB_REPOSITORY}"');
+  expect(verifyWorkflow).toContain('--source-commit "${PROVEN_SHA}"');
 });
 
-test("the provenance post-check reads only X or an rc of X", async () => {
+test("release-provenance.mjs --post is retired and refuses with a usage error", async () => {
   const script = join(
     import.meta.dir,
     "..",
@@ -384,28 +400,16 @@ test("the provenance post-check reads only X or an rc of X", async () => {
     "qualification",
     "release-provenance.mjs",
   );
-  const version = JSON.parse(
-    await readFile(join(import.meta.dir, "..", "package.json"), "utf8"),
-  ).version;
-  for (const bad of [
-    "0.0.1",
-    `${version}-rc.0`,
-    `${version}-beta.1`,
-    `${version}-rc.1x`,
-  ]) {
-    const refused = await execFile(
-      "node",
-      [script, "--post", "--version", bad],
-      {
-        cwd: join(import.meta.dir, ".."),
-      },
-    ).then(
-      () => ({ code: 0, stderr: "" }),
-      (error: { code: number; stderr: string }) => error,
-    );
-    expect({ bad, code: refused.code }).toEqual({ bad, code: 2 });
-    expect(refused.stderr).toContain(
-      `--version must be ${version} or ${version}-rc.<N>`,
-    );
-  }
+  const refused = await execFile(
+    "node",
+    [script, "--post", "--version", "0.0.1"],
+    {
+      cwd: join(import.meta.dir, ".."),
+    },
+  ).then(
+    () => ({ code: 0, stderr: "" }),
+    (error: { code: number; stderr: string }) => error,
+  );
+  expect(refused.code).toBe(2);
+  expect(refused.stderr).toContain("--post was retired");
 });

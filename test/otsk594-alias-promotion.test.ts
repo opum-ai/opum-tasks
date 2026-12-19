@@ -285,7 +285,6 @@ const names = expectedTarballNames(VERSION, RC);
 const integrity = (name: string) => `sha512-${name}`;
 const HEAD = "a".repeat(40);
 const observed = (without?: string) => ({
-  gitHead: null,
   commit: HEAD,
   commitSource: "tag",
   integrities: Object.fromEntries(

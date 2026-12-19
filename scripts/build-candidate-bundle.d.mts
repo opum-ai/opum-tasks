@@ -13,6 +13,19 @@ export function buildCandidateBundle(options: {
    * all-committed set refuses rather than being stamped as this source's.
    */
   releaseRef?: boolean;
+  /**
+   * Pack the committed artifacts at a human-dispatched BRANCH head
+   * (DEC-317 (a13), the pack-only release mode). It applies the tag path's
+   * provenance rule — rebuilt artifacts refuse, committed ones are allowed —
+   * and is never inferred: only the release workflow's `pack` job passes it.
+   */
+  fromCommitted?: boolean;
+  /**
+   * DEC-317 (a13) Q1: pack the launcher and alias at exactly X. The qualifying
+   * candidate's bytes must be the bytes that ship, and N identifies it only
+   * through the run id, never through a package version.
+   */
+  candidate?: boolean;
   directory?: string;
   /** The staged launcher is X-rc.<rcNumber> (QCLI-399). Defaults to 1. */
   rcNumber?: number;

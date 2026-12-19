@@ -4,11 +4,24 @@ Records start here, at 0.5.0. Earlier releases are documented in
 `docs/reference/quest-cli-release-truth.md` and in each release's own PR
 history; this file is the forward-looking record.
 
-Each version heading is dated with the UTC day `@opum-ai/quest` reached npm, read
-from the registry's `time` field. 0.6.1, 0.8.0 and 0.14.0 never reached npm, so
-each is dated by its own tag. No date here is inferred (QCLI-398).
+Each version heading is dated with the UTC day the module's npm package reached
+npm (`@opum-ai/quest` before the 1.0.0 rename, `@opum-ai/tasks` from 1.0.0),
+read from the registry's `time` field. 0.6.1, 0.8.0 and 0.14.0 never reached
+npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
-## Unreleased
+## 1.0.0
+
+**The rebrand release: Quest becomes Opum Tasks.** The module publishes as
+`@opum-ai/tasks`, the binary is `opum-tasks`, the six platform packages are
+`@opum-ai/tasks-<os>-<arch>`, and the plugin is `opum-tasks` with skill
+`tasks` (DEC-305, DEC-317 Q2, Q6, Q8). The legacy `quest` command, including
+`quest browser`, continues through the `@opum-ai/quest` alias package for the
+alias window (DEC-317 Q8-ii). The tracker moves from `.quest/` to
+`.opum/tasks/` with `opum tasks migrate`; the `OPUM_TASKS_*` environment
+prefix is primary and `QUEST_*` stays honoured until at least 2027-04-01
+(DEC-317 Q3, Q5, Q9). This entry heads the version line, and the Quest
+history before the rename follows in full under "Quest history" below
+(DEC-317 Q7).
 
 ### Added
 
@@ -43,7 +56,7 @@ each is dated by its own tag. No date here is inferred (QCLI-398).
   own binary. It builds nothing of its own. It is removed at the end of the
   alias window (OTSK-592).
 
-### Changed
+### Changed (breaking)
 
 - **The wrapper's lifeline: the native process dies when the wrapper does, on
   darwin and linux** (OTSK-571, DEC-282 (a2) item 2, (a20), (a21)). The wrapper
@@ -73,6 +86,13 @@ each is dated by its own tag. No date here is inferred (QCLI-398).
 - **Board view preferences reset once on upgrade**, because the saved keys move
   from `opum-quest.board.*` to `opum-tasks.board.*`. The board's layout, view,
   detail and alert settings return to their defaults one time.
+
+## Quest history
+
+Everything below records the module under its former name, Quest, from 0.5.0
+through 0.15.1. It is carried over in full because the version line continues
+(DEC-317 Q7). It is history, not guidance: use the command, package and
+directory names in the 1.0.0 entry above.
 
 ## 0.15.1
 

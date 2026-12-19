@@ -26,7 +26,7 @@ To answer a question from the docs, search before you browse — do not start fr
 
 1. `lore query "<a few words from the question>" --limit 5` — full-text search over every concept.
 2. `lore read <id>` — the best hit exactly as authored, with no budget.
-3. `lore context <id> --max-tokens <n>` — only when you need the neighbors too. `--max-tokens` is a
+3. `lore pack <id> --max-tokens <n>` — only when you need the neighbors too. `--max-tokens` is a
    hard ceiling: if the concept's own body does not fit, the body is dropped rather than exceeding
    the budget, so use `lore read` for the body.
 
@@ -50,6 +50,7 @@ detail with `lore instructions <topic>`:
 
 - `backlog`       Adopt Backlog knowledge records through a digest-guarded migration lifecycle
 - `init`          Scaffold an OKF bundle; a bare TTY run also wizards the agent bridge/scaffolds/tracker setup
+- `migrate`       Move a repository's legacy data directory to the current one, rewriting every $schema path and managed instruction block
 - `new`           Scaffold a typed concept from a template (rejects an unknown type under strict_types)
 - `validate`      Check concept files against OKF + the lore profile (per-file); strict_types escalates an unknown type
 - `check`         Validate links/anchors + reconciliation/committed-schema drift across the bundle (CI gate); strict_types escalates an unknown type
@@ -59,22 +60,22 @@ detail with `lore instructions <topic>`:
 - `link`          Add task ids to a concept's tasks: + the doc: back-ref, or a decision id to its decisions:
 - `unlink`        Remove task ids from a concept's tasks: + the doc: back-ref
 - `sync`          Reconcile status + managed task blocks, regen index/log; commits tracker files on the Backlog backend only
-- `tasks`         Show the live status rollup for a concept's linked tasks
+- `rollup`        Show the live status rollup for a concept's linked tasks
 - `orphans`       Report tasks with no owning doc + docs whose linked task vanished
-- `schema`        Export the profile's editor JSON Schemas to .lore/schemas/ (the fix for `lore check`'s schema-drift; commit the result)
+- `schema`        Export the profile's editor JSON schemas (the fix for `lore check`'s schema-drift; commit the result)
 - `types`         Print the active profile's declared type vocabulary — fields, requiredness, sections
 - `scaffold`      Generate a downstream docs consumer's config additively, rewriting nothing
 - `graph`         Emit the bundle's cross-link graph as json or dot
 - `path`          Find bounded paths across exact authored concept and task edges
 - `impact`        Expand bounded impact across exact authored concept and task edges
-- `cache`         Clear a checkout's read-only .lore/cache, which an outside recursive delete cannot remove
+- `cache`         Clear this checkout's read-only lore cache, which an outside recursive delete cannot remove
 - `snapshot`      Explicitly retain, list, or delete bounded projection snapshots
 - `changed`       Compare two retained snapshots with bounded authored-fact deltas
 - `provenance`    Trace one retained concept, task, or edge to exact source evidence
 - `explorer`      Build a deterministic self-contained local graph explorer
 - `export`        Emit a deterministic, consumer-neutral OKF projection as JSONL
 - `query`         Full-text search the bundle with frontmatter filters
-- `context`       Assemble a concept + neighbor summaries within a token budget
+- `pack`          Assemble a concept + neighbor summaries within a token budget
 - `read`          Read one concept exactly as authored, with no budget and no assembly
 - `agent`         List context profiles or compile bounded task-scoped evidence
 - `instructions`  Print task-scoped agent guidance on demand

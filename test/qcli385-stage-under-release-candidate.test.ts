@@ -87,7 +87,9 @@ test("every publish line in the release workflows is npm stage publish with the 
     "utf8",
   );
   const stages = (workflow: string) =>
-    workflow.split("\n").filter((line) => /^\s*npm stage publish /.test(line));
+    workflow
+      .split("\n")
+      .filter((line) => /^\s*npmc? stage publish /.test(line));
   // A bare `npm publish` moves latest as a side effect and is not the
   // DEC-331 command; none may remain in either workflow.
   for (const workflow of [release, verify]) {
@@ -96,9 +98,10 @@ test("every publish line in the release workflows is npm stage publish with the 
     ).toEqual([]);
   }
   // Read the counts, so a refactor that removes the lines cannot pass
-  // vacuously: two in the staging run (platform loop, wrapper), one in the
-  // stage-alias job.
-  expect(stages(release)).toHaveLength(2);
+  // vacuously: one in the staging run (OTSK-630: the platforms and the
+  // wrapper stage through one loop over the plan, via the guarded npmc), one
+  // in the stage-alias job.
+  expect(stages(release)).toHaveLength(1);
   expect(stages(verify)).toHaveLength(1);
   for (const line of [...stages(release), ...stages(verify)]) {
     expect(line).toContain("--provenance");

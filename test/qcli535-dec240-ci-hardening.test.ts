@@ -1,8 +1,9 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import {
   access,
-  mkdtemp,
   mkdir,
+  mkdtemp,
   readdir,
   readFile,
   rm,
@@ -42,8 +43,27 @@ async function exists(path: string) {
   }
 }
 
+/**
+ * Fleet finding 9: the real `npm pack` and `npm install` below would write
+ * ~/.npm/_logs and _cacache under npm's default cache. One cache per test
+ * process, under tmpdir, keeps every child npm off the developer's home.
+ */
+const npmCache = mkdtempSync(join(tmpdir(), "qcli535-npm-cache-"));
+afterAll(async () => {
+  await rm(npmCache, { recursive: true, force: true });
+});
+
 async function spawn(cmd: string[], cwd?: string) {
-  const child = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe" });
+  const child = Bun.spawn(cmd, {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+    env: {
+      ...process.env,
+      npm_config_cache: npmCache,
+      npm_config_update_notifier: "false",
+    },
+  });
   const [stdout, stderr, exitCode] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
@@ -76,9 +96,23 @@ test("DEC-240 (2): every actions/checkout step sets persist-credentials: false",
   }
   // A positive control: the scan read the checkouts it claims to cover.
   // Exactly the checkout steps there are: a new one is a deliberate edit here.
-  // 12 before OTSK-614, whose release-promote.yml adds four (gate, promote,
-  // alias and finalize each check out at a SHA this run proved, never a branch).
-  expect(checkouts).toBe(16);
+  // 13 since OTSK-619 split release.yml into gate + publish (the gate checks
+  // out the sha it proved; both set persist-credentials: false).
+  // 14 since OTSK-620: release-verify's verify job checks out github.sha
+  // before it runs the run proof, so scripts/qualification/prove-run.mjs is on
+  // disk (also persist-credentials: false; the job holds no credential).
+  // 16 since OTSK-630: the credential job checks nothing out, and the three
+  // secret-free jobs it replaced it with (preflight, plan, record) each check
+  // out the proven sha (14 - 1 + 3).
+  // 17 since OTSK-630 PR 2: release-verify's stage-alias checks nothing out
+  // either, and the two secret-free jobs it needs (prepare, preflight) each
+  // check out the proven sha (16 - 1 + 2).
+  // 18 since OTSK-645: the pack-only job checks out the dispatched branch ref
+  // (no token; the checkout sets persist-credentials: false below).
+  // 22 since OTSK-614: release-promote.yml adds four checkouts (gate, promote,
+  // alias and finalize each check out at a SHA this run proved, never a
+  // branch).
+  expect(checkouts).toBe(22);
 });
 
 test("DEC-240 (4): no step output is interpolated inside a run: body", async () => {

@@ -18,9 +18,8 @@
 # parent_page_id = "98765"
 # format         = "storage"   # or "adf"
 
-# Cut over to Quest (QCLI-160/QCLI-169 preserve-source-ids migration,
-# 2026-09-03): quest-cli's live tracker of record is now the Quest workspace
-# under .quest/, not backlog/. backlog/ is retained, unmodified, pending the
-# fleet's separately governed cleanup decision.
+# The tracker of record is the Quest workspace under .quest/. This repository
+# (opum-tasks) has no backlog/; the Backlog.md history lives only in the
+# quest-cli repository's Git history (QCLI-160/QCLI-169 migration, 2026-09-03).
 [tracker]
 backend = "quest"

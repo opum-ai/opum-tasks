@@ -7,14 +7,15 @@
 // existed. What was missing was a check of it against the chosen number. This
 // is that check. It is ruled in opum-doc
 // docs/adr/gate-release-prep-on-a-breaking-changelog-entry-at-a-patch-bump.md.
-// Because lore and quest share one version (constitution Article 3 clause 1),
+// Because Context and Tasks share one version (constitution Article 3 clause 1),
 // a breaking entry in EITHER repository's CHANGELOG forces the pair to at
 // least minor, including the side that "did not change functionally". So
-// `--pair` also reads lore-cli's CHANGELOG by ref through the GitHub API and
-// applies the same rule to lore's notes for the same version (QCLI-403).
-// It fails closed: a lore CHANGELOG that cannot be read, or reads with no
-// version section, refuses rather than passing on nothing. lore-cli runs the
-// mirror of this against quest-cli.
+// `--pair` also reads the peer's CHANGELOG (opum-ai/opum-context) by ref
+// through the GitHub API and applies the same rule to its notes for the same
+// version (QCLI-403). It fails closed: a peer CHANGELOG that cannot be read,
+// or reads with no version section, refuses rather than passing on nothing.
+// (History: the peer was opum-ai/lore-cli before the 2026-12 rebrand, and that
+// frozen repository ran the mirror of this against quest-cli.)
 //
 // The quest-only form (no `--pair`) is the `breaking_bump` source gate and
 // stays offline, because a network read in a required context makes it
@@ -31,7 +32,7 @@
 //
 //   node scripts/check-breaking-bump.mjs               # the package.json version
 //   node scripts/check-breaking-bump.mjs --next 0.12.0 # release prep, before the bump
-//   node scripts/check-breaking-bump.mjs --pair        # also lore-cli's CHANGELOG on its main
+//   node scripts/check-breaking-bump.mjs --pair        # also the peer's CHANGELOG on its dev
 //   node scripts/check-breaking-bump.mjs --pair --lore-ref dev --next 0.12.0
 
 import { execFile as execFileCallback } from "node:child_process";
@@ -45,20 +46,25 @@ const execFile = promisify(execFileCallback);
 const root = fileURLToPath(new URL("..", import.meta.url));
 
 /**
- * The peer whose CHANGELOG `--pair` reads. `main` by default, the same ref
- * the version-parity gate reads: a paired release has already reached one
- * version on both sides' `main` before either side tags.
+ * The peer whose CHANGELOG `--pair` reads: opum-ai/opum-context, the former
+ * Lore renamed in the 2026-12 rebrand. `opum-ai/lore-cli` is its frozen
+ * predecessor and is no longer updated, so reading it answered about a
+ * repository nobody touches (OTSK-654). `dev` is the peer's default branch and
+ * the branch its release line lives on; its `main` is only a seed commit with
+ * no CHANGELOG.md. (History: before the rebrand the peer was lore-cli, read at
+ * `main`.)
  */
 export const LORE = Object.freeze({
-  repository: "opum-ai/lore-cli",
-  ref: "main",
+  repository: "opum-ai/opum-context",
+  ref: "dev",
 });
 
 /** A `### ...` heading marked `(breaking)`, e.g. `### Changed (breaking)`. */
 export const BREAKING_HEADING = /^###\s.*\(breaking\)/im;
 
-// quest writes `## 1.4.0 - date` and `## Unreleased`; lore-cli writes Keep a
-// Changelog's bracketed `## [1.4.0] - date` and `## [Unreleased]`.
+// quest writes `## 1.4.0 - date` and `## Unreleased`; opum-context (formerly
+// lore-cli) writes Keep a Changelog's bracketed `## [1.4.0] - date` and
+// `## [Unreleased]`.
 const VERSION_HEADING = /^## \[?(\d+\.\d+\.\d+)\]?(?:\s.*)?$/;
 const UNRELEASED_HEADING = /^## \[?Unreleased\]?\s*$/;
 
@@ -152,10 +158,10 @@ export async function checkBreakingBump({ directory = root, next } = {}) {
 }
 
 /**
- * lore-cli's CHANGELOG at `ref`, read at the commit the ref resolves to, so
- * the answer names exactly what was read even if the branch moves. Every
- * failure comes back as `text: null` with its cause, never thrown and never
- * defaulted.
+ * The peer's (opum-ai/opum-context) CHANGELOG at `ref`, read at the commit the
+ * ref resolves to, so the answer names exactly what was read even if the
+ * branch moves. Every failure comes back as `text: null` with its cause, never
+ * thrown and never defaulted.
  */
 export async function readLoreChangelog({
   ref = LORE.ref,
@@ -198,9 +204,9 @@ export async function readLoreChangelog({
 }
 
 /**
- * The quest check plus the same rule over lore-cli's notes for the same
+ * The quest check plus the same rule over the peer's notes for the same
  * version (QCLI-403). Refuses on any problem either side reports, and on a
- * lore CHANGELOG that could not be read or holds no version section.
+ * peer CHANGELOG that could not be read or holds no version section.
  */
 export async function checkPairBreakingBump({
   directory = root,
@@ -223,7 +229,7 @@ export async function checkPairBreakingBump({
     );
   else {
     lore = breakingBumpProblems(loreRead.text, quest.version, {
-      name: `lore-cli's CHANGELOG.md at ${where}`,
+      name: `opum-context's CHANGELOG.md at ${where}`,
     });
     if (lore.versionSectionsRead === 0)
       problems.push(

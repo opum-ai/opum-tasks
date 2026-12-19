@@ -1,22 +1,17 @@
-import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 // QCLI-296. The candidate-version predicate below is shared with the
 // derivation test, so the gate and the test that a release build satisfies it
 // cannot drift into two copies.
 import { isCandidateReleaseVersion } from "./candidate-version.ts";
+// OTSK-670 (N1). Its own side-effect-free module so a test can exercise
+// command/record behaviourally without running the gates at import time.
+import { createGateReporter } from "./gate-reporter.mjs";
 import { REGISTRY_PINS } from "./registry-visibility.mjs";
-// QCLI-426. Its own module because this file runs its gates at import time,
-// so a test cannot reach the helper through here without running a full
-// candidate qualification.
-import { spawnTarget } from "./spawn-target.mjs";
-
-const execFile = promisify(execFileCallback);
 
 // QCLI-492. Never resolve `bun` from PATH: on a host whose PATH bun is not the
 // declared pin, a bare `bun` runs the gate under the wrong runtime.
@@ -28,44 +23,7 @@ const BUN = process.env.npm_execpath ?? process.execPath;
 const root = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const requestedTarget = process.env.QUEST_QUALIFICATION_TARGET;
 const nativeTarget = `${process.platform}-${process.arch}`;
-const report = [];
-
-function record(name, status, detail) {
-  report.push({ name, status, detail });
-}
-
-async function command(name, file, args, options = {}) {
-  const { executable, argv, verbatim } = spawnTarget(file, args);
-  try {
-    const result = await execFile(executable, argv, {
-      cwd: root,
-      maxBuffer: 10 * 1024 * 1024,
-      // QCLI-371: no spawned quest may reach the machine's real claude or
-      // codex; set here so it is in every child's ORIGINAL environment.
-      env: { ...process.env, OPUM_TASKS_AGENT_PLUGINS: "off" },
-      ...(verbatim ? { windowsVerbatimArguments: true } : {}),
-      ...options,
-    });
-    record(name, "passed", { command: [executable, ...argv].join(" ") });
-    return result.stdout;
-  } catch (error) {
-    record(name, "failed", {
-      command: [executable, ...argv].join(" "),
-      exitCode: error.code ?? null,
-      stderr: String(error.stderr ?? "").trim(),
-      stdout: String(error.stdout ?? "").trim(),
-    });
-    throw error;
-  }
-}
-
-async function attempt(gate) {
-  try {
-    await gate();
-  } catch {
-    // command() has already recorded the objective failure evidence.
-  }
-}
+const { report, record, command, attempt } = createGateReporter({ root });
 
 function packedEntry(value) {
   return Array.isArray(value) ? value[0] : Object.values(value)[0];

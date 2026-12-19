@@ -25,7 +25,6 @@ const HEAD = "a".repeat(40);
 const names = expectedTarballNames(V, LV);
 const integrity = (name: string) => `sha512-${name}`;
 const observed = {
-  gitHead: null,
   commit: HEAD,
   commitSource: "opum-ai/opum-tasks tag v9.9.9",
   integrities: Object.fromEntries(names.map((name) => [name, integrity(name)])),
@@ -112,7 +111,7 @@ test("an unrecognized kind refuses rather than being guessed at", () => {
   );
 });
 
-test("a commit that is not npm's gitHead refuses, and so does an unreadable gitHead", () => {
+test("a commit that is not the tag peel refuses, and so does an unreadable tag", () => {
   const doc = receipt();
   doc.pair.quest.commit = "d".repeat(40);
   expect(verdictOf(doc).ok).toBe(false);
@@ -230,6 +229,7 @@ function liveShapes({
         version,
         dist: { integrity: integrityOf(name) },
       };
+      // Injected to prove the registry's gitHead is IGNORED, not read.
       if (gitHead) meta.gitHead = gitHead;
       return { stdout: JSON.stringify([meta]) };
     }
@@ -279,13 +279,12 @@ async function gate(execFile: ReturnType<typeof liveShapes>, commit = RELEASE) {
   });
 }
 
-test("QCLI-393: the tarball-published shape (no gitHead, annotated tag) reads all seven and passes", async () => {
+test("QCLI-393: the tarball-published shape (annotated tag) reads all seven and passes", async () => {
   const observed = await observeRegistry(V, QUEST_PACKAGES, {
     execFile: liveShapes(),
     launcherVersion: LV,
   });
   expect(Object.keys(observed.integrities)).toHaveLength(8);
-  expect(observed.gitHead).toBeNull();
   expect(observed.commit).toBe(RELEASE);
   const result = await gate(liveShapes());
   expect(result.problems).toEqual([]);
@@ -304,11 +303,16 @@ test("QCLI-393: a missing or unreadable tag refuses; it is never a match", async
   expect(result.problems.join("\n")).toContain("HTTP 404");
 });
 
-test("QCLI-393: a recorded gitHead that agrees passes; one that disagrees with the tag refuses", async () => {
-  expect((await gate(liveShapes({ gitHead: RELEASE }))).ok).toBe(true);
-  const disagree = await gate(liveShapes({ gitHead: "e".repeat(40) }));
-  expect(disagree.ok).toBe(false);
-  expect(disagree.problems.join("\n")).toContain("npm records gitHead");
+test("QCLI-393/OTSK-623 AC1: the registry gitHead is not consulted; only the tag peel binds", async () => {
+  const observed = await observeRegistry(V, QUEST_PACKAGES, {
+    execFile: liveShapes(),
+    launcherVersion: LV,
+  });
+  expect(Object.hasOwn(observed, "gitHead")).toBe(false);
+  // Inject a CONTRADICTING gitHead: it must not affect the verdict.
+  const result = await gate(liveShapes({ gitHead: "e".repeat(40) }));
+  expect(result.ok).toBe(true);
+  expect(result.problems).toEqual([]);
 });
 
 test("QCLI-393: the peel goes through the tag object, never stops at the ref's own sha", async () => {

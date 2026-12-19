@@ -3,4 +3,11 @@
 # machine's real claude and codex binaries, and `agents --update-instructions`
 # would update the developer's installed opum-tasks plugin. Tests that exercise
 # plugin detection unset this and put fake binaries on PATH.
-preload = ["./test/preload-agent-plugins-off.ts"]
+# OTSK-630: mechanical half of the 2026-12-10 host-toolchain rule. A test may
+# symlink only inside os.tmpdir() or this repository; a host binary or module
+# tree is copied, never linked (the incident replaced host node and bun through
+# a symlinked fixture directory). Proven by test/symlink-guard.test.ts.
+preload = [
+  "./test/preload-agent-plugins-off.ts",
+  "./test/preload-symlink-guard.ts",
+]

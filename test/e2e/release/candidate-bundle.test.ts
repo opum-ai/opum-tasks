@@ -1,10 +1,38 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtempSync } from "node:fs";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { promisify } from "node:util";
 
 const execFile = promisify(execFileCallback);
+
+/**
+ * Fleet finding 9: buildCandidateBundle runs a real host `npm pack`, which
+ * inherits the environment and would write ~/.npm/_logs and _cacache under
+ * npm's default cache. Point every child npm at a cache under tmpdir, and put
+ * the environment back afterwards so a later test file inherits what we did.
+ */
+const npmCache = mkdtempSync(join(tmpdir(), "candidate-bundle-npm-cache-"));
+const priorNpmCache = process.env.npm_config_cache;
+const priorNotifier = process.env.npm_config_update_notifier;
+process.env.npm_config_cache = npmCache;
+process.env.npm_config_update_notifier = "false";
+afterAll(async () => {
+  if (priorNpmCache === undefined) delete process.env.npm_config_cache;
+  else process.env.npm_config_cache = priorNpmCache;
+  if (priorNotifier === undefined)
+    delete process.env.npm_config_update_notifier;
+  else process.env.npm_config_update_notifier = priorNotifier;
+  await rm(npmCache, { recursive: true, force: true });
+});
 
 async function run(
   command: string,
@@ -206,6 +234,23 @@ test("the bundle matches the consumer's contract exactly", async () => {
         sha256(await readFile(join(out, "tarballs", filename as string))),
       ).toBe(digest);
     }
+
+    // OTSK-630 PR 2 review finding 3: the producer's expected-member map
+    // covers every tarball it packed, the alias included, so the credential
+    // job's member check has the same list to compare against. release.yml's
+    // own check iterates the STAGE PLAN, not this map's keys, so the alias
+    // entry cannot change what that job checks.
+    const members = JSON.parse(
+      await readFile(join(out, "evidence", "tarball-members.json"), "utf8"),
+    );
+    expect(Object.keys(members).sort()).toEqual([...names].sort());
+    expect(Object.keys(members)).toContain("opum-ai-quest-9.9.9-rc.1.tgz");
+    for (const filename of Object.keys(members)) {
+      const listed = (
+        await readFile(join(out, "tarballs", "sha256.txt"), "utf8")
+      ).includes(`  ${filename}`);
+      expect(listed, filename).toBe(true);
+    }
   } finally {
     await rm(directory, { recursive: true, force: true });
     await rm(out, { recursive: true, force: true });
@@ -309,6 +354,109 @@ test("the packed root carries re-derived digests, and the working tree is left u
     expect(await readFile(join(directory, "package.json"), "utf8")).toBe(
       before,
     );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await rm(out, { recursive: true, force: true });
+  }
+});
+
+test("DEC-317 (a13) Q1: candidate mode packs the launcher and alias at exactly X", async () => {
+  // The qualifying candidate's bytes must be the bytes that ship, so N never
+  // appears in a package version; it identifies the run through the receipt.
+  const directory = await fixture();
+  const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+  try {
+    const commit = await commitFixture(directory);
+    const built = await buildCandidateBundle({
+      commit,
+      out,
+      directory,
+      fromCommitted: true,
+      candidate: true,
+    });
+    expect(built.rcVersion).toBe("9.9.9");
+    const metadata = JSON.parse(
+      await readFile(join(out, "evidence", "package-metadata.json"), "utf8"),
+    );
+    expect(metadata.launcher.stagedVersion).toBe("9.9.9");
+    expect(metadata.launcher.stagedTarball).toBe("opum-ai-tasks-9.9.9.tgz");
+    expect(metadata.alias.stagedVersion).toBe("9.9.9");
+    expect(metadata.alias.stagedTarball).toBe("opum-ai-quest-9.9.9.tgz");
+    const files = (await readdir(join(out, "tarballs"))).filter((name) =>
+      name.endsWith(".tgz"),
+    );
+    expect(files).toHaveLength(8);
+    expect(files.every((name) => name.includes("-9.9.9.tgz"))).toBe(true);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await rm(out, { recursive: true, force: true });
+  }
+}, 60000);
+
+test("DEC-317 (a13) Q1: candidate mode refuses a release ref", async () => {
+  const directory = await fixture();
+  const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+  try {
+    const commit = await commitFixture(directory);
+    await expect(
+      buildCandidateBundle({
+        commit,
+        out,
+        directory,
+        candidate: true,
+        releaseRef: true,
+      }),
+    ).rejects.toThrow("refusing candidate mode on a release ref");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await rm(out, { recursive: true, force: true });
+  }
+});
+
+test("DEC-317 (a13): fromCommitted packs the committed artifacts at a branch head and refuses a rebuilt one", async () => {
+  // The pack-only release mode packs what a dispatched branch commits. It
+  // shares the tag path's provenance rule: a committed set is the bytes the
+  // commit carries (allowed), and a rebuilt set is not (refused). It is the
+  // explicit caller statement, so the off-a-release-ref mirror refusal below
+  // does not apply to it.
+  const directory = await fixture();
+  const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+  try {
+    const commit = await commitFixture(directory);
+    const built = await buildCandidateBundle({
+      commit,
+      out,
+      directory,
+      fromCommitted: true,
+    });
+    expect(built.artifactProvenance).toBe("committed");
+    expect(built.rcVersion).toBe("9.9.9-rc.1");
+
+    // Rebuild one platform's binary, updating its own manifest digest so the
+    // provenance comparison is what refuses — not the manifest check.
+    const binary = join(
+      directory,
+      "npm",
+      "tasks-linux-x64",
+      "bin",
+      "opum-tasks",
+    );
+    const bytes = "a rebuild that is not the committed blob";
+    await writeFile(binary, bytes);
+    const manifestPath = join(
+      directory,
+      "npm",
+      "tasks-linux-x64",
+      "package.json",
+    );
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+    await writeFile(
+      manifestPath,
+      JSON.stringify({ ...manifest, taskBinarySha256: sha256(bytes) }),
+    );
+    await expect(
+      buildCandidateBundle({ commit, out, directory, fromCommitted: true }),
+    ).rejects.toThrow(/rebuilt artifacts.*linux-x64/s);
   } finally {
     await rm(directory, { recursive: true, force: true });
     await rm(out, { recursive: true, force: true });

@@ -30,6 +30,20 @@ The Lore-owned side of this boundary is normative in `lore-doc`'s Quest integrat
 release gate specification. This record states only Quest's obligations and does not
 restate, reconstruct, or reinterpret Lore's.
 
+Amended 2026-12-11 (DEC-305 (a3), read at opum-doc `dev`
+`8917e081587b7faecec4750408f84dbbf30b2a32`, opum-ai/opum-doc#2390): **Opum Tasks (this
+CLI, formerly Quest CLI) invokes no Opum Context (formerly Lore) command, so the
+Context↔Tasks pair lock is checked on the Context side, not here.** Clause 3 of
+[Lock Lore and Quest to their exact pair version at runtime](https://github.com/opum-ai/opum-doc/blob/8917e081587b7faecec4750408f84dbbf30b2a32/docs/adr/lock-lore-and-quest-to-their-exact-pair-version-at-runtime.md)
+carried that rule over from the former names: "If quest never invokes lore, lore's check
+covers the pair, and quest-cli records that rather than adding a call to have something to
+check." This paragraph is that record. The Context integration in this checkout
+(`src/application/lore-links`, `src/adapters/lore/lore-cli.ts`) is unreachable from the
+CLI, which only tests import, so no command here can reach Context to check it; the check
+lives in `opum-ai/opum-context`, which invokes Tasks as its tracker backend. If a later
+Tasks command does invoke Context, this follows DEC-305 (a3)(iv): the pair-lock rows return
+from that release on, and no call is added merely to have something to check.
+
 ## Context
 
 Lore and Quest are companion products from the same estate, built by the same people, on

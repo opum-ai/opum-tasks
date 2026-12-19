@@ -291,17 +291,24 @@ describe("OpumAgentWorkflowBindingService over pinned Git snapshots", () => {
 
   test("hostile worktree symlinks cannot alter pinned snapshot reads", async () => {
     await setup({});
-    // Swap the worktree evidence for symlinks pointing outside; the binding
-    // still reads the pinned Git objects and never follows the links.
-    await rm(join(root, ".quest", "claims", "T-1.jsonl"), { force: true });
-    await symlink("/etc/hostname", join(root, ".quest", "claims", "T-1.jsonl"));
-    await rm(join(root, ".quest", "claims", "actors.json"), { force: true });
-    await symlink(
-      "/etc/hostname",
-      join(root, ".quest", "claims", "actors.json"),
-    );
-    const response = await service().bind(command());
-    expect(response.taskId).toBe("T-1");
-    await teardown();
+    // The targets are outside the worktree, as an escape is, but they are a
+    // temp file: the suite's symlink guard (bunfig.toml) admits only
+    // os.tmpdir() and this repository.
+    const outside = await mkdtemp(join(tmpdir(), "quest-binding-outside-"));
+    const hostile = join(outside, "hostile-evidence");
+    await writeFile(hostile, "hostile\n");
+    try {
+      // Swap the worktree evidence for symlinks pointing outside; the binding
+      // still reads the pinned Git objects and never follows the links.
+      await rm(join(root, ".quest", "claims", "T-1.jsonl"), { force: true });
+      await symlink(hostile, join(root, ".quest", "claims", "T-1.jsonl"));
+      await rm(join(root, ".quest", "claims", "actors.json"), { force: true });
+      await symlink(hostile, join(root, ".quest", "claims", "actors.json"));
+      const response = await service().bind(command());
+      expect(response.taskId).toBe("T-1");
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+      await teardown();
+    }
   });
 });
