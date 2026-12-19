@@ -93,6 +93,13 @@ type Job = {
 };
 
 const TAG_GATE = "startsWith(github.ref, 'refs/tags/v')";
+const BRANCH_GATE = "startsWith(github.ref, 'refs/heads/')";
+/**
+ * DEC-317 (a13)/(a39): the pack-only jobs a branch dispatch may run. Every
+ * other job must keep its exact release-tag gate. A new branch-only job is a
+ * deliberate edit here.
+ */
+const CANDIDATE_JOBS = ["pack", "attest", "attest-receipt"];
 
 /**
  * OTSK-667 B2, second review: a job's `if` is tag-gated only when the
@@ -112,7 +119,11 @@ function isTagGated(expression: string | undefined): boolean {
 function stageGateProblems(jobs: Record<string, Job>): string[] {
   const problems: string[] = [];
   for (const [name, job] of Object.entries(jobs)) {
-    if (name === "pack") continue;
+    if (CANDIDATE_JOBS.includes(name)) {
+      if (job.if !== BRANCH_GATE)
+        problems.push(`${name}: not gated to a branch dispatch`);
+      continue;
+    }
     if (!isTagGated(job.if))
       problems.push(`${name}: not gated to a release tag`);
   }
@@ -266,11 +277,22 @@ test("release.yml has the pack-only mode, and no stage or credential path is rea
   // OTSK-667 B2: a secret ANYWHERE in ANY job a candidate dispatch can run is
   // refused, in every access form (dot, bracket, and a bare `secrets` passed to
   // toJSON), and the branch gate is exact (an `|| true` must not slip past).
+  // OTSK-680 (DEC-317 (a39)): the attest job and the secret-free follow-on job
+  // are branch-reachable too, and neither names a secret.
   expect(candidateReachableJobs(doc.jobs).map(([name]) => name)).toEqual([
     "pack",
+    "attest",
+    "attest-receipt",
   ]);
   expect(secretProblems(doc.jobs)).toEqual([]);
-  expect(doc.jobs.pack.if).toBe("startsWith(github.ref, 'refs/heads/')");
+  expect(doc.jobs.pack.if).toBe(BRANCH_GATE);
+  // A branch-reachable job whose `if` drifts off the exact branch gate refuses.
+  expect(
+    stageGateProblems({
+      ...doc.jobs,
+      attest: { ...doc.jobs.attest, if: "always()" },
+    }),
+  ).toContain("attest: not gated to a branch dispatch");
   for (const mutant of [
     { env: { R: "${{ secrets.E2E_RECEIPT_READ_TOKEN }}" } },
     { env: { R: "${{ secrets['E2E_RECEIPT_READ_TOKEN'] }}" } },
@@ -289,7 +311,7 @@ test("release.yml has the pack-only mode, and no stage or credential path is rea
     candidateReachableJobs({ ...doc.jobs, ...leakedHelper }).map(
       ([name]) => name,
     ),
-  ).toEqual(["pack", "helper"]);
+  ).toEqual(["pack", "attest", "attest-receipt", "helper"]);
   expect(secretProblems({ ...doc.jobs, ...leakedHelper })).toEqual(["helper"]);
   const gatedHelper = {
     helper2: { if: TAG_GATE, steps: [{ run: "echo ${{ secrets.X }}" }] },
