@@ -211,7 +211,7 @@ export async function reconfigureWorkspace(
   if (!configured && !(await port.hasOwnedContent(identity.worktreePath)))
     throw new WorkspaceError(
       "not_initialized",
-      "Workspace is not initialized. Run quest init (without --reconfigure) from a Git worktree.",
+      "Workspace is not initialized. Run `opum-tasks init` (or `opum tasks init`, or `quest init`), without --reconfigure, from a Git worktree.",
     );
   const current = configured
     ? await port.readConfiguration(identity.worktreePath)
@@ -266,7 +266,7 @@ export async function resolveInitializedWorkspace(
       "not_initialized",
       (await hasLegacyDirectory(port, identity.worktreePath))
         ? LEGACY_UNCONFIGURED_MESSAGE
-        : "Workspace is not initialized. Run quest init from a Git worktree.",
+        : "Workspace is not initialized. Run `opum-tasks init` (or `opum tasks init`, or `quest init`) from a Git worktree.",
     );
   }
   return identity;

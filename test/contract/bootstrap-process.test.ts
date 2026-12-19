@@ -1115,7 +1115,7 @@ test("record and planning commands share the initialized root from a nested dire
     expect(JSON.parse(beforeInitialization.stderr)).toMatchObject({
       error_type: "validation",
       message:
-        "Workspace is not initialized. Run quest init from a Git worktree.",
+        "Workspace is not initialized. Run `opum-tasks init` (or `opum tasks init`, or `quest init`) from a Git worktree.",
     });
     await expect(stat(join(root, ".opum/tasks"))).rejects.toThrow();
 
@@ -1185,7 +1185,7 @@ test("implicit storage fails closed while OPUM_TASKS_TASK_STORE remains an expli
     expect(JSON.parse(implicit.stderr)).toMatchObject({
       error_type: "validation",
       message:
-        "No Git repository was found here. Run `git init` to create one, then re-run `quest init`.",
+        "No Git repository was found here. Run `git init` to create one, then re-run `opum-tasks init` (or `opum tasks init`, or `quest init`).",
       hint: "Quest requires an existing Git worktree; it does not create one for you.",
     });
     await expect(stat(join(cwd, ".opum/tasks"))).rejects.toThrow();
@@ -1225,7 +1225,7 @@ test("quest init outside a Git repository names the missing repository and names
     expect(JSON.parse(result.stderr)).toMatchObject({
       error_type: "validation",
       message:
-        "No Git repository was found here. Run `git init` to create one, then re-run `quest init`.",
+        "No Git repository was found here. Run `git init` to create one, then re-run `opum-tasks init` (or `opum tasks init`, or `quest init`).",
       hint: "Quest requires an existing Git worktree; it does not create one for you.",
     });
     await expect(stat(join(cwd, ".opum/tasks"))).rejects.toThrow();

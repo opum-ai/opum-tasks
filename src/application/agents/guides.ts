@@ -476,8 +476,8 @@ whether to write the managed instructions block. Pass \`--json\` or any flag to
 skip the prompts and take scriptable defaults.
 
 The result is \`.opum/tasks/workspace.toml\` plus the record directories. If a command
-reports that the workspace is missing, run \`quest init\` rather than creating the
-files by hand.
+reports that the workspace is missing, run \`opum-tasks init\` (or \`opum tasks init\`,
+or \`quest init\`) rather than creating the files by hand.
 
 ## Managed agent instructions
 
