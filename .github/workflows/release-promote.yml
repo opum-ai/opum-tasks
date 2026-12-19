@@ -30,6 +30,13 @@ name: Release promote
 # `alias` hold the npm-release environment and run only npm: no checkout, no
 # repository script. They receive the tarball by artifact id and bind it to
 # the plan's sha512 before staging. There is no OTSK-630 exception.
+#
+# OTSK-614 RULING 9 (DEC-317 (a38)): the gate fails closed until OTSK-665
+# lands. It binds the stored-candidate route -- the release run's stage job
+# `stage from a stored candidate (verify; no credential)` concluded success,
+# and the release run's retained `release-candidate-receipt` artifact carries
+# S, the candidate run, launcher X and the X-alias integrity. The pair receipt
+# is read in stored-candidate mode (pair-receipt.mjs --candidate-receipt).
 on:
   workflow_dispatch:
     inputs:
@@ -165,6 +172,50 @@ jobs:
           }
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
+      # OTSK-614 RULING 9 (DEC-317 (a38)): 1.0.0 takes the stored-candidate
+      # route, so the release run stages the qualified candidate's own bytes,
+      # never a repack. The gate binds THAT release run the way opum-context
+      # does: the release run's stored-candidate stage job must have concluded
+      # success, and the release run's retained candidate-receipt artifact
+      # must carry S (the candidate commit), the candidate run, the launcher at
+      # X and the X alias's integrity. The job and artifact names are fixed
+      # jointly with OTSK-665:
+      #   job name:  stage from a stored candidate (verify; no credential)
+      #   artifact:  release-candidate-receipt (holding candidate-receipt.json)
+      # Until OTSK-665 lands release.yml carries neither, so this step refuses
+      # -- the gate fails closed. The receipt's run_id IS the candidate input:
+      # the stage job only runs when candidate_run_id is set, and OTSK-665's
+      # stage job verifies the receipt names the run it was dispatched with.
+      - name: Prove the release run staged a stored candidate and bind its retained candidate receipt (Ruling 9)
+        id: candidate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+          STAGING_SHA: ${{ steps.staging.outputs.sha }}
+          VERSION: ${{ steps.version.outputs.version }}
+          LAUNCHER_RC: ${{ inputs.launcher_rc }}
+        run: |
+          set -euo pipefail
+          jobs_file="$RUNNER_TEMP/release-jobs.json"
+          if ! gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs?per_page=100" > "$jobs_file"; then
+            echo "::error::could not read the jobs of run ${RUN_ID}; an unreadable job list cannot prove the stored-candidate stage job concluded success; refusing"
+            exit 2
+          fi
+          receipt_dir="$RUNNER_TEMP/release-candidate-receipt"
+          rm -rf "$receipt_dir"
+          if ! gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-candidate-receipt --dir "$receipt_dir"; then
+            echo "::error::run ${RUN_ID} carries no downloadable release-candidate-receipt artifact; the release run did not stage a stored candidate via OTSK-665's stage job, or its retained receipt is gone; refusing"
+            exit 2
+          fi
+          echo "receipt_path=${receipt_dir}/candidate-receipt.json" >> "$GITHUB_OUTPUT"
+          node scripts/qualification/stored-candidate-binding.mjs \
+            --jobs-json "$jobs_file" \
+            --receipt "${receipt_dir}/candidate-receipt.json" \
+            --repository "${GITHUB_REPOSITORY}" \
+            --sha "${STAGING_SHA}" \
+            --version "${VERSION}" \
+            --launcher-rc "${LAUNCHER_RC}" | tee -a "$GITHUB_OUTPUT"
+
       # QCLI-388: `latest` moves only on the e2e suite's verdict on the STAGED
       # pair, installed from the registry, read from the record rather than
       # relayed. The receipt is in private opum-ai/opum-e2e, so this job -- and
@@ -178,14 +229,14 @@ jobs:
       # receipt repository. A job's credential is its own -- this one holds no
       # environment, no OIDC identity and no npm token, so it cannot stage or
       # publish whatever it reads.
-      - name: Gate -- the opum-e2e pair receipt qualifies the staged pair
+      - name: Gate -- the opum-e2e pair receipt qualifies the stored-candidate pair (Ruling 9)
         env:
           # No GITHUB_TOKEN fallback: the job's own token can never read another
           # private repository, so a fallback would turn a MISSING secret into a
           # misleading "receipt not found or unreadable". Missing is refused.
           GH_TOKEN: ${{ secrets.E2E_RECEIPT_READ_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
-          LAUNCHER_RC: ${{ inputs.launcher_rc }}
+          CANDIDATE_RECEIPT: ${{ steps.candidate.outputs.receipt_path }}
         run: |
           set -euo pipefail
           case "${GH_TOKEN:-}" in
@@ -195,7 +246,7 @@ jobs:
               ;;
           esac
           node scripts/qualification/pair-receipt.mjs --require \
-            --version "$VERSION" --launcher-rc "$LAUNCHER_RC"
+            --version "$VERSION" --candidate-receipt "$CANDIDATE_RECEIPT"
 
   # OTSK-614 RULING 5 (DEC-331 (a7) shape): this credential-free job runs
   # every repository script and emits the plan; the npm-release jobs below run

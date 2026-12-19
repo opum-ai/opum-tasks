@@ -91,12 +91,34 @@ test("the gate job is credential-free and reads only the pair receipt", async ()
   const readAt = gate.indexOf("pair-receipt.mjs --require");
   expect(refusalAt).toBeLessThan(readAt);
   // The rc the promotion names is checked against the receipt's, not defaulted.
+  // OTSK-614 RULING 9: a stored-candidate promotion names the release run's
+  // retained candidate receipt instead of an rc.
   expect(gate).toContain(
-    'node scripts/qualification/pair-receipt.mjs --require \\\n            --version "$VERSION" --launcher-rc "$LAUNCHER_RC"',
+    'node scripts/qualification/pair-receipt.mjs --require \\\n            --version "$VERSION" --candidate-receipt "$CANDIDATE_RECEIPT"',
   );
   // The proven sha and the version every later job checks out and names.
   expect(gate).toContain("sha: ${{ steps.staging.outputs.sha }}");
   expect(gate).toContain("version: ${{ steps.version.outputs.version }}");
+});
+
+test("OTSK-614 RULING 9: the gate binds the release run's stored-candidate stage job and retained candidate receipt", async () => {
+  const workflow = await readFile(promotePath, "utf8");
+  const gate = job(workflow, "gate");
+  // The two names fixed jointly with OTSK-665 (stored-candidate-binding.mjs
+  // carries the same literals): the job display name and the retained artifact.
+  expect(gate).toContain(
+    "stage from a stored candidate (verify; no credential)",
+  );
+  expect(gate).toContain("--name release-candidate-receipt");
+  expect(gate).toContain("scripts/qualification/stored-candidate-binding.mjs");
+  expect(gate).toContain("candidate-receipt.json");
+  // The receipt's run_id is the candidate input, the launcher X and the
+  // X-alias integrity are bound from the retained receipt; the gate refuses
+  // when either the job or the artifact is absent (OTSK-665 not landed).
+  expect(gate).toContain("release-candidate-receipt artifact");
+  expect(gate).toContain('--sha "${STAGING_SHA}"');
+  expect(gate).toContain('--version "${VERSION}"');
+  expect(gate).toContain("steps.candidate.outputs.receipt_path");
 });
 
 test("the E2E receipt token is read by the gate job and by no other", async () => {

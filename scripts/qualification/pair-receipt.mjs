@@ -27,9 +27,16 @@
 // Also: installedFrom.quest.source must be "registry", because a verdict on
 // the candidate bundle is pass 1, not this. As with pass 1, a 403, a 404, a
 // network error and a malformed document all read as NO RECEIPT.
+//
+// OTSK-614 RULING 9 (DEC-317 (a38)): a stored-candidate promotion reads the
+// pair receipt with `evaluateCandidatePairReceipt` instead. Its binding is the
+// release run's retained candidate receipt: commit = S, releaseRunId = the
+// candidate run, launcherVersion = X, and every tarball's distIntegrity equal
+// to the candidate receipt row's integrity (the X alias included). There is no
+// rc launcher or rc alias on that route, so none is accepted.
 
 import { execFile as execFileCallback } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -45,6 +52,7 @@ import {
 } from "./e2e-receipt.mjs";
 import { REQUIRED_PLATFORMS } from "./native-execution-receipt.mjs";
 import { REGISTRY_PINS } from "./registry-visibility.mjs";
+import { candidateBindingFromReceipt } from "./stored-candidate-binding.mjs";
 
 const execFile = promisify(execFileCallback);
 
@@ -146,6 +154,119 @@ export function evaluatePairReceipt(doc, { version, observed }) {
         `${name}: named in the pair receipt but not part of this release`,
       );
 
+  const verdict = evaluateVerdict(doc);
+  problems.push(...verdict.problems);
+  return {
+    ok: problems.length === 0,
+    problems,
+    override: verdict.override,
+  };
+}
+
+/**
+ * OTSK-614 RULING 9 (DEC-317 (a38)): the eight archives a stored candidate
+ * ships, all at X: the launcher, the alias and the six platforms. No rc
+ * launcher and no rc alias exist on this route.
+ */
+export function candidateTarballNames(version) {
+  return [
+    tarballName(LAUNCHER, version),
+    tarballName(ALIAS, version),
+    ...REQUIRED_PLATFORMS.map((platform) =>
+      tarballName(`${LAUNCHER}-${platform}`, version),
+    ),
+  ];
+}
+
+/**
+ * The pair-receipt verdict for a stored-candidate promotion (OTSK-614
+ * RULING 9, DEC-317 (a38)). `candidate` is the binding the gate read from the
+ * release run's retained candidate receipt:
+ *
+ *   - pair.quest.commit === S (commit = candidate S);
+ *   - a releaseRunId equal to the candidate run (pair.quest.releaseRunId or a
+ *     top-level releaseRunId; the aligned receipt names the run);
+ *   - pair.quest.launcherVersion === X (launcher = X, never an rc);
+ *   - the eight tarballs at X (no rc alias), each `distIntegrity` equal to the
+ *     candidate receipt row for that filename -- the X-alias integrity match;
+ *   - verdict QUALIFIED, or a four-field override (printed by the caller).
+ *
+ * `installedFrom.quest.source` is not read here: before promotion there is no
+ * registry copy of the X launcher or alias, so the candidate receipt's
+ * integrity set is the binding, not a registry install.
+ */
+export function evaluateCandidatePairReceipt(doc, { version, candidate = {} }) {
+  if (!isObject(doc))
+    return {
+      ok: false,
+      problems: ["pair receipt is not a JSON object"],
+      override: null,
+    };
+  const problems = [];
+  if (doc.kind !== PAIR_RECEIPT_KIND)
+    problems.push(
+      `kind must be ${PAIR_RECEIPT_KIND}, got ${JSON.stringify(doc.kind)}`,
+    );
+  const quest = isObject(doc.pair?.quest) ? doc.pair.quest : {};
+  const lore = isObject(doc.pair?.lore) ? doc.pair.lore : {};
+  if (quest.version !== version)
+    problems.push(
+      `pair.quest.version is ${JSON.stringify(quest.version)}, the promotion is ${version}`,
+    );
+  if (lore.version !== version)
+    problems.push(
+      `pair.lore.version is ${JSON.stringify(lore.version)}; Article 3 pairs quest ${version} with lore ${version}`,
+    );
+  if (quest.commit !== candidate.sha)
+    problems.push(
+      `pair.quest.commit is ${JSON.stringify(quest.commit)}, not the candidate's S ${JSON.stringify(candidate.sha)}`,
+    );
+  const recordedRun =
+    quest.releaseRunId !== undefined ? quest.releaseRunId : doc.releaseRunId;
+  if (recordedRun === undefined || recordedRun === null)
+    problems.push(
+      `the pair receipt names no releaseRunId (pair.quest.releaseRunId or releaseRunId); a stored-candidate promotion requires the candidate run ${JSON.stringify(candidate.runId)}`,
+    );
+  else if (String(recordedRun) !== String(candidate.runId))
+    problems.push(
+      `the pair receipt names releaseRunId ${JSON.stringify(recordedRun)}, not the candidate run ${JSON.stringify(candidate.runId)}`,
+    );
+  if (quest.launcherVersion !== version)
+    problems.push(
+      `pair.quest.launcherVersion is ${JSON.stringify(quest.launcherVersion)}, not the candidate's launcher X ${JSON.stringify(version)}`,
+    );
+  const recorded = isObject(quest.tarballs) ? quest.tarballs : {};
+  if (recorded !== quest.tarballs)
+    problems.push("pair.quest.tarballs is not an object");
+  const expected = candidateTarballNames(version);
+  const integrities = isObject(candidate.integrities)
+    ? candidate.integrities
+    : {};
+  for (const name of expected) {
+    if (!Object.hasOwn(recorded, name)) {
+      problems.push(
+        `${name}: not in the pair receipt, so the candidate tarball was never qualified`,
+      );
+      continue;
+    }
+    const recordedIntegrity = recorded[name]?.distIntegrity;
+    const bound = integrities[name];
+    if (typeof recordedIntegrity !== "string" || !recordedIntegrity)
+      problems.push(`${name}: pair receipt records no distIntegrity`);
+    else if (typeof bound !== "string" || !bound)
+      problems.push(
+        `${name}: the candidate receipt binds no integrity for this tarball`,
+      );
+    else if (recordedIntegrity !== bound)
+      problems.push(
+        `${name}: qualified ${recordedIntegrity}, the candidate receipt binds ${bound}`,
+      );
+  }
+  for (const name of Object.keys(recorded))
+    if (!expected.includes(name))
+      problems.push(
+        `${name}: named in the pair receipt but not part of the stored candidate (no rc tarball exists on this route)`,
+      );
   const verdict = evaluateVerdict(doc);
   problems.push(...verdict.problems);
   return {
@@ -352,6 +473,34 @@ export async function requirePairQualification({
 }
 
 /**
+ * The stored-candidate half of the gate (OTSK-614 RULING 9): fetch the pair
+ * receipt and compare it with the candidate binding the release run's
+ * retained candidate receipt supplied. No registry observation is made; the
+ * candidate receipt's integrity set is the binding.
+ */
+export async function requireCandidatePairQualification({
+  version,
+  candidate,
+  fetch = (v) => fetchReceipt(v, { path: pairReceiptPath(v) }),
+}) {
+  const fetched = await fetch(version);
+  if (!fetched.doc)
+    return {
+      ok: false,
+      problems: [
+        `no opum-e2e pair receipt at ${fetched.source} (${fetched.error ?? "unreadable"})`,
+      ],
+      override: null,
+      source: fetched.source,
+    };
+  const verdict = evaluateCandidatePairReceipt(fetched.doc, {
+    version,
+    candidate,
+  });
+  return { ...verdict, source: fetched.source };
+}
+
+/**
  * The same verdict promote-release.mjs reads, reachable from a workflow
  * (DEC-331 item 4, OTSK-614):
  *
@@ -363,6 +512,14 @@ export async function requirePairQualification({
  * differ only by a version string everywhere the bytes are otherwise equal.
  * So the requested rc is checked against the receipt's, and a missing or
  * malformed one is a usage error rather than a default.
+ *
+ * OTSK-614 RULING 9 (DEC-317 (a38)): a stored-candidate promotion names the
+ * release run's retained candidate receipt instead:
+ *
+ *   node scripts/qualification/pair-receipt.mjs --require --version X \
+ *     --candidate-receipt <candidate-receipt.json>
+ *
+ * The two forms are mutually exclusive.
  *
  * Exit codes: 0 the pair is qualified, 1 refuse, 2 usage.
  */
@@ -376,7 +533,7 @@ export function requestedLauncherProblems(pairLauncherVersion, requested) {
 
 async function main(argv) {
   const usage =
-    "usage: pair-receipt.mjs --require --version <x.y.z> --launcher-rc <n>";
+    "usage: pair-receipt.mjs --require --version <x.y.z> (--launcher-rc <n> | --candidate-receipt <candidate-receipt.json>)";
   if (!argv.includes("--require")) {
     console.error(usage);
     return 2;
@@ -388,7 +545,54 @@ async function main(argv) {
   };
   const version = flag("--version");
   const rc = flag("--launcher-rc");
-  if (!version || !rc || !/^[1-9]\d*$/.test(rc)) {
+  const candidatePath = flag("--candidate-receipt");
+  if (!version || (!rc && !candidatePath) || (rc && candidatePath)) {
+    console.error(usage);
+    return 2;
+  }
+  if (candidatePath) {
+    let receipt;
+    try {
+      receipt = JSON.parse(readFileSync(candidatePath, "utf8"));
+    } catch (error) {
+      console.error(
+        `Refusing to promote ${version}: the candidate receipt ${JSON.stringify(candidatePath)} is unreadable (${error instanceof Error ? error.message : String(error)}).`,
+      );
+      return 1;
+    }
+    const { problems, binding } = candidateBindingFromReceipt(receipt, {
+      version,
+    });
+    if (problems.length || binding === null) {
+      console.error(
+        `Refusing to promote ${version}: the retained candidate receipt is not a valid stored-candidate binding.`,
+      );
+      for (const problem of problems) console.error(`  - ${problem}`);
+      return 1;
+    }
+    const pair = await requireCandidatePairQualification({
+      version,
+      candidate: {
+        sha: binding.sha,
+        runId: binding.candidateRunId,
+        integrities: binding.integrities,
+      },
+    });
+    if (!pair.ok) {
+      console.error(
+        `Refusing to promote ${version}: no opum-e2e pair receipt qualifies the stored candidate as its retained receipt binds it.`,
+      );
+      for (const problem of pair.problems) console.error(`  - ${problem}`);
+      return 1;
+    }
+    if (pair.override)
+      console.log(describeOverride(pair.override, pair.source));
+    console.log(
+      `Pair receipt ${pair.source} qualifies stored candidate S=${binding.sha} (run ${binding.candidateRunId}) at ${version}: launcher ${version}, all ${candidateTarballNames(version).length} tarballs match the candidate receipt's integrity set, including the X alias.`,
+    );
+    return 0;
+  }
+  if (!rc || !/^[1-9]\d*$/.test(rc)) {
     console.error(usage);
     return 2;
   }

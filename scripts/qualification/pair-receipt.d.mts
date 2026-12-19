@@ -36,6 +36,26 @@ export function evaluatePairReceipt(
   facts: { version: string; observed: RegistryObservation },
 ): PairVerdict;
 
+/** OTSK-614 RULING 9: the eight archives a stored candidate ships, all at X. */
+export function candidateTarballNames(version: string): string[];
+
+export interface CandidateEvidence {
+  readonly sha: string;
+  readonly runId: number | string;
+  readonly integrities: Readonly<Record<string, string>>;
+}
+
+export function evaluateCandidatePairReceipt(
+  doc: unknown,
+  facts: { version: string; candidate: CandidateEvidence },
+): PairVerdict;
+
+export function requireCandidatePairQualification(options: {
+  version: string;
+  candidate: CandidateEvidence;
+  fetch?: (version: string) => Promise<FetchedReceipt>;
+}): Promise<PairVerdict & { readonly source: string }>;
+
 export function viewVersion(
   name: string,
   version: string,
