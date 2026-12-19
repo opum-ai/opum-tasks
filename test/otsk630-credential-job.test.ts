@@ -23,6 +23,8 @@ import { dirname, join } from "node:path";
 import { load } from "js-yaml";
 
 import {
+  ATTEST_JOB,
+  attestJobProblems,
   CREDENTIAL_JOB,
   CREDENTIAL_JOB_KEY,
   credentialJobProblems,
@@ -455,6 +457,199 @@ test("OTSK-630 red: id-token: write sits only on the credential job", () => {
     "NPM_STAGE_TOKEN",
     "the token read in another job",
   );
+});
+
+// --- OTSK-680 / DEC-317 (a39) RULING 7: the attest job exception -----------
+
+/** The attest job's text, from `  attest:` to the next two-space key. */
+const attestBlock = (text: string): string => {
+  const start = text.indexOf("\n  attest:\n") + 1;
+  expect(start, "release.yml has an attest job").toBeGreaterThan(0);
+  const rest = text.slice(start);
+  const next = /\n {2}[a-z][a-z-]*:\n/.exec(rest.slice(1));
+  return next ? rest.slice(0, next.index + 1) : rest;
+};
+
+/** The workflow with one edit applied inside the attest job only. */
+const mutatedAttest = (edit: (job: string) => string): string => {
+  const job = attestBlock(releaseText);
+  const edited = edit(job);
+  expect(edited, "the mutation changed nothing").not.toBe(job);
+  return releaseText.replace(job, edited);
+};
+
+test("OTSK-680 green: the real release.yml attest job is exactly the pinned attest job", () => {
+  const doc = load(releaseText) as {
+    jobs: Record<string, Record<string, unknown>>;
+  };
+  expect(doc.jobs.attest).toBeDefined();
+  expect(attestJobProblems(doc.jobs.attest)).toEqual([]);
+  expect(credentialJobProblems(releaseText)).toEqual([]);
+  // Positive controls: the job it accepted really holds the scopes the ruling
+  // grants it, and the pinned constant matches the parsed file.
+  expect(doc.jobs.attest.permissions).toEqual({
+    contents: "read",
+    "id-token": "write",
+    attestations: "write",
+  });
+  expect(JSON.stringify(doc.jobs.attest.permissions)).toBe(
+    JSON.stringify(ATTEST_JOB.permissions),
+  );
+  expect(attestBlock(releaseText)).toContain("attest-build-provenance@");
+});
+
+test("OTSK-680 red: a checkout step or a run step added to the attest job goes red", () => {
+  // A checkout step inserted into the attest job: refused as a checkout.
+  refused(
+    mutatedAttest((j) =>
+      j.replace(
+        "    steps:\n",
+        "    steps:\n      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803\n",
+      ),
+    ),
+    "is a checkout",
+    "a checkout step in the attest job",
+  );
+  // A run step inserted: refused as a run step.
+  refused(
+    mutatedAttest((j) =>
+      j.replace(
+        "    steps:\n",
+        "    steps:\n      - name: run repository code\n        run: echo hi\n",
+      ),
+    ),
+    "is a run step",
+    "a run step in the attest job",
+  );
+  // A run step replacing the pinned attest step: refused too.
+  refused(
+    mutatedAttest((j) =>
+      j.replace(
+        /      - id: attest\n        uses: actions\/attest-build-provenance@[0-9a-f]+ # v4\.2\.2\n        with:\n          subject-path: candidate\/tarballs\/\*\.tgz\n/,
+        "      - name: attest with a script\n        run: node scripts/attest.mjs\n",
+      ),
+    ),
+    "is a run step",
+    "a run step replacing the attest step",
+  );
+  // The pinned job is accepted, so the three reds are not a broken fixture.
+  expect(
+    attestJobProblems(
+      (load(releaseText) as { jobs: Record<string, unknown> }).jobs.attest,
+    ),
+  ).toEqual([]);
+});
+
+test("OTSK-680 red: the attest job's permissions, output and steps are pinned", () => {
+  refused(
+    mutatedAttest((j) => j.replace("      attestations: write\n", "")),
+    "attest permissions are",
+    "attestations: write dropped",
+  );
+  refused(
+    mutatedAttest((j) => j.replace("      id-token: write\n", "")),
+    "attest permissions are",
+    "id-token dropped from attest",
+  );
+  refused(
+    mutatedAttest((j) =>
+      j.replace(
+        "      attestation_id: ${{ steps.attest.outputs.attestation-id }}\n",
+        "      attestation_id: ${{ steps.other.outputs.attestation-id }}\n",
+      ),
+    ),
+    "attest outputs are",
+    "the attestation output rewired",
+  );
+  refused(
+    mutatedAttest((j) =>
+      j.replace(
+        "          artifact-ids: ${{ needs.pack.outputs.candidate_tarballs_id }}\n",
+        "          name: candidate-tarballs\n",
+      ),
+    ),
+    "takes the artifact by name",
+    "the attest download switched to a name",
+  );
+  refused(
+    mutatedAttest((j) =>
+      j.replace(
+        "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
+        "actions/attest-build-provenance@main",
+      ),
+    ),
+    "not pinned to a 40-hex SHA",
+    "the attest action unpinned",
+  );
+  refused(
+    mutatedAttest((j) =>
+      j.replace(
+        "          subject-path: candidate/tarballs/*.tgz\n",
+        "          subject-path: candidate/tarballs/*.tgz\n        env:\n          X: y\n",
+      ),
+    ),
+    "attest step 2",
+    "env on the attest step",
+  );
+  // The attest job reads `needs.pack.outputs.candidate_tarballs_id`; dropping
+  // that output from pack leaves the expression silently empty and refuses.
+  refused(
+    releaseText.replace(
+      "      candidate_tarballs_id: ${{ steps.upload_tarballs.outputs.artifact-id }}\n",
+      "",
+    ),
+    "does not declare",
+    "the pack output the attest job reads, removed",
+  );
+});
+
+test("OTSK-680 red: id-token outside publish and the pinned attest job is still refused", () => {
+  // attest-receipt is secret-free; granting it id-token is refused.
+  refused(
+    releaseText.replace(
+      /(  attest-receipt:[\s\S]*?permissions:\n {6}contents: read\n)/,
+      "$1      id-token: write\n",
+    ),
+    "id-token",
+    "id-token on attest-receipt",
+  );
+  // The allowlist is the job KEY: a renamed attest job loses the exception and
+  // the workflow no longer carries the pinned attest job.
+  refused(
+    releaseText.replace("\n  attest:\n", "\n  attest-renamed:\n"),
+    "attest",
+    "a renamed attest job",
+  );
+});
+
+test("OTSK-680 red: attestations: write is refused on any job but the pinned attest job (N3)", () => {
+  // attest-receipt is secret-free; granting it attestations is refused.
+  refused(
+    releaseText.replace(
+      /(  attest-receipt:[\s\S]*?permissions:\n {6}contents: read\n)/,
+      "$1      attestations: write\n",
+    ),
+    "sets attestations",
+    "attestations: write on attest-receipt",
+  );
+  // A workflow-level grant would reach jobs that set no permissions of their
+  // own; refused as for id-token.
+  refused(
+    releaseText.replace(
+      "permissions:\n  contents: read\n",
+      "permissions:\n  contents: read\n  attestations: write\n",
+    ),
+    "attestations is set at workflow level",
+    "attestations: write at the workflow level",
+  );
+  // Positive control: the pinned attest job really does hold the scope the
+  // refusal guards, so the two reds are not refusing a scope nothing sets.
+  const doc = load(releaseText) as {
+    jobs: Record<string, { permissions?: Record<string, unknown> }>;
+  };
+  expect(doc.jobs.attest?.permissions).toMatchObject({
+    attestations: "write",
+  });
 });
 
 test("OTSK-630 red: the scalar `permissions` spelling, workflow defaults/env, the preflight environment name and the dispatch default are all refused", () => {

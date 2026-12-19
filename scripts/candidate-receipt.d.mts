@@ -10,6 +10,9 @@ export const ALIAS_NAME: string;
 export const PLATFORM_NAMES: readonly string[];
 export const CANDIDATE_NAMES: readonly string[];
 
+/** DEC-317 (a39) RULING 7: Core's pattern for a GitHub attestation id, an opaque string. */
+export const ATTESTATION_ID: RegExp;
+
 /** The 256 MiB gunzip output ceiling in readPackedEntries (OTSK-670). */
 export const GUNZIP_MAX_BYTES: number;
 /** Measured uncompressed sizes of the six platform tarballs from the latest candidate bundle (OTSK-670). */
@@ -22,6 +25,8 @@ export interface ReceiptTarball {
   readonly version: string;
   readonly filename: string;
   readonly integrity: string;
+  /** DEC-317 (a39) RULING 7: present on every row once the attest job has run. */
+  readonly attestation_id?: string;
 }
 
 export interface CandidateReceipt {
@@ -87,4 +92,11 @@ export function generateReceipt(options?: {
 export function verifyReceipt(options: {
   bundle: string;
   receipt: CandidateReceipt;
+}): Promise<CandidateReceipt>;
+
+/** Records the candidate run's attestation id on every tarball row (DEC-317 (a39) RULING 7). */
+export function attachAttestation(options: {
+  bundle: string;
+  receipt: CandidateReceipt;
+  attestationId: string;
 }): Promise<CandidateReceipt>;

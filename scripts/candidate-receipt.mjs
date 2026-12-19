@@ -101,6 +101,8 @@
 //
 //   node scripts/candidate-receipt.mjs --bundle candidate --out candidate-receipt.json
 //   node scripts/candidate-receipt.mjs --bundle candidate --verify candidate-receipt.json
+//   node scripts/candidate-receipt.mjs --bundle candidate --receipt candidate-receipt.json \
+//     --attestation-id <id> --out candidate-receipt.json   (DEC-317 (a39) RULING 7)
 
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
@@ -133,6 +135,17 @@ export const CANDIDATE_NAMES = Object.freeze([
   ALIAS_NAME,
   ...PLATFORM_NAMES,
 ]);
+
+/**
+ * DEC-317 (a39) RULING 7: the attestation id the candidate run records on
+ * every tarball row, in Core's key shape. An opaque string (numeric today,
+ * never parsed), exactly Core's pattern.
+ */
+export const ATTESTATION_ID = /^[A-Za-z0-9._:-]{1,200}$/;
+
+/** The keys a tarball row carries, before and after the attestation is attached. */
+const ROW_KEYS = Object.freeze(["name", "version", "filename", "integrity"]);
+const ATTESTED_ROW_KEYS = Object.freeze([...ROW_KEYS, "attestation_id"]);
 
 function sha512Integrity(bytes) {
   return `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
@@ -817,6 +830,15 @@ export async function verifyReceipt({ bundle, receipt }) {
     problems.push("receipt carries no tarballs array");
   if (rows.length !== raw.length)
     problems.push("receipt carries a tarball entry that is not an object");
+  // DEC-317 (a39) RULING 7: the attestation id rides on every row or none.
+  // The pack job writes the receipt before the attest job runs, so a
+  // pre-attestation receipt (no attestation_id) is valid for its own step; a
+  // receipt with the id on only some rows is a shape neither job writes.
+  const attested = rows.filter((row) => row.attestation_id !== undefined);
+  if (attested.length !== 0 && attested.length !== rows.length)
+    problems.push(
+      `receipt carries attestation_id on ${attested.length} of ${rows.length} tarballs; every row carries it or none does`,
+    );
   // OTSK-667 (second review): the SET is DEC-317's, so a receipt that binds a
   // ninth package or drops one of the eight refuses even when every file it
   // does name matches. This is the consumer-side half of the pinning in
@@ -851,6 +873,25 @@ export async function verifyReceipt({ bundle, receipt }) {
       `receipt binds versions ${JSON.stringify(versions)}, not exactly one release version X`,
     );
   for (const row of rows) {
+    // Core's key shape (DEC-317 (a39) RULING 7): a row is exactly name,
+    // version, filename and integrity, plus attestation_id once attached.
+    const allowedKeys =
+      row.attestation_id === undefined ? ROW_KEYS : ATTESTED_ROW_KEYS;
+    const unexpected = Object.keys(row).filter(
+      (key) => !allowedKeys.includes(key),
+    );
+    if (unexpected.length)
+      problems.push(
+        `${row.filename}: carries row keys ${JSON.stringify(unexpected)}, not exactly ${JSON.stringify(allowedKeys)}`,
+      );
+    if (
+      row.attestation_id !== undefined &&
+      (typeof row.attestation_id !== "string" ||
+        !ATTESTATION_ID.test(row.attestation_id))
+    )
+      problems.push(
+        `${row.filename}: attestation_id ${JSON.stringify(row.attestation_id)} is not a GitHub attestation id`,
+      );
     if (
       typeof row.filename !== "string" ||
       basename(row.filename) !== row.filename
@@ -936,6 +977,31 @@ export async function verifyReceipt({ bundle, receipt }) {
   return receipt;
 }
 
+/**
+ * DEC-317 (a39) RULING 7: records the candidate run's attestation id on every
+ * tarball row, in Core's key shape (`attestation_id`, an opaque string on each
+ * `tarballs[]` entry). The receipt is verified against the tarball bytes
+ * BEFORE the id is attached and the result is verified again, so a follow-on
+ * job cannot relabel a receipt that does not match its tarballs. The id must
+ * match Core's attestation-id pattern; it is never parsed.
+ */
+export async function attachAttestation({ bundle, receipt, attestationId }) {
+  if (typeof attestationId !== "string" || !ATTESTATION_ID.test(attestationId))
+    throw new Error(
+      `receipt: attestation_id ${JSON.stringify(attestationId)} is not a GitHub attestation id`,
+    );
+  await verifyReceipt({ bundle, receipt });
+  const attested = {
+    ...receipt,
+    tarballs: receipt.tarballs.map((row) => ({
+      ...row,
+      attestation_id: attestationId,
+    })),
+  };
+  await verifyReceipt({ bundle, receipt: attested });
+  return attested;
+}
+
 async function main(argv) {
   const flag = (name) => {
     const index = argv.indexOf(name);
@@ -952,6 +1018,34 @@ async function main(argv) {
     await verifyReceipt({ bundle, receipt });
     console.log(
       `candidate receipt verified: ${receipt.tarballs.length} tarballs, ${receipt.repository}@${receipt.sha} (${receipt.ref})`,
+    );
+    return;
+  }
+  // DEC-317 (a39) RULING 7: the follow-on job attaches the candidate run's
+  // attestation id to the receipt the pack job wrote. Both flags are needed
+  // together; neither alone is a mode.
+  const inputReceipt = flag("--receipt");
+  const attestationId = flag("--attestation-id");
+  if (inputReceipt !== undefined || attestationId !== undefined) {
+    if (inputReceipt === undefined || attestationId === undefined)
+      throw new Error(
+        "--receipt and --attestation-id go together: name the receipt to attest and the attestation id to record on every row",
+      );
+    const out = resolve(flag("--out") ?? join(bundle, "..", RECEIPT_NAME));
+    const receipt = JSON.parse(await readFile(resolve(inputReceipt), "utf8"));
+    const attested = await attachAttestation({
+      bundle,
+      receipt,
+      attestationId,
+    });
+    await writeFile(out, `${JSON.stringify(attested, null, 2)}\n`);
+    // Re-read what was written, not the object in memory.
+    await verifyReceipt({
+      bundle,
+      receipt: JSON.parse(await readFile(out, "utf8")),
+    });
+    console.log(
+      `candidate receipt attested: ${attested.tarballs.length} tarballs, ${attested.repository}@${attested.sha} (${attested.ref}), attestation ${attestationId}`,
     );
     return;
   }

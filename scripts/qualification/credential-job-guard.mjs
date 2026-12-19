@@ -17,6 +17,8 @@
 // What is pinned, and where each pin is stated:
 //   job and step key sets, runs-on, needs, permissions, the `uses` SHAs and
 //   their exact `with` JSON, the exact env keys and values  -> CREDENTIAL_JOB
+//   the one other job allowed `id-token: write` (DEC-317 (a39) RULING 7: the
+//   no-checkout, no-run-step attest job) and its exact shape -> ATTEST_JOB
 //   the runtime guard every run step begins with            -> GUARD_SHA256
 //   every run step's full text                              -> runSha256
 //   what reaches the job without editing it: scalar permissions, workflow
@@ -172,6 +174,48 @@ export const PREFLIGHT_JOB = Object.freeze({
   ],
 });
 
+const ATTEST_BUILD_PROVENANCE =
+  "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8";
+
+/**
+ * DEC-317 (a39) RULING 7: the separate attest job is the ONE non-credential
+ * job allowed to hold `id-token: write` (and `attestations: write`). It
+ * downloads candidate-tarballs by artifact id and runs ONLY the SHA-pinned
+ * actions/attest-build-provenance; it checks out nothing and runs no step.
+ * Pinned element by element, like PREFLIGHT_JOB, so a checkout or a run step
+ * added to it is refused by this file and the refusal is a red test row.
+ */
+export const ATTEST_JOB = Object.freeze({
+  keys: ["if", "name", "needs", "outputs", "permissions", "runs-on", "steps"],
+  name: "attest candidate tarballs (branch dispatch -- id-token, no checkout, no run step)",
+  runsOn: "ubuntu-24.04",
+  needs: "pack",
+  if: "startsWith(github.ref, 'refs/heads/')",
+  permissions: {
+    contents: "read",
+    "id-token": "write",
+    attestations: "write",
+  },
+  outputs: { attestation_id: "${{ steps.attest.outputs.attestation-id }}" },
+  steps: [
+    {
+      uses: DOWNLOAD_ARTIFACT,
+      with: {
+        "artifact-ids": "${{ needs.pack.outputs.candidate_tarballs_id }}",
+        path: "candidate/tarballs",
+        // Review B1: a by-id download lands its files directly in `path` only
+        // with merge-multiple, never in a path/<artifact-name>/ subdirectory.
+        "merge-multiple": true,
+      },
+    },
+    {
+      id: "attest",
+      uses: ATTEST_BUILD_PROVENANCE,
+      with: { "subject-path": "candidate/tarballs/*.tgz" },
+    },
+  ],
+});
+
 /** Words the ruling refuses in the job's text, outside the runtime guard. */
 const REFUSED_WORDS = [
   /\bBASH_ENV\b/,
@@ -221,6 +265,11 @@ export const RELEASE_PROFILE = Object.freeze({
   preflightPins: PREFLIGHT_JOB,
   /** Feeder jobs whose declared outputs the credential job reads. */
   outputFeeds: ["plan"],
+  /**
+   * DEC-317 (a39) RULING 7: the one other job key allowed to hold
+   * `id-token: write` -- the pinned attest job. `null` means no exception.
+   */
+  attestJobKey: "attest",
   /**
    * The dispatch inputs, exactly, with the spec each must carry. `rc` is the
    * pack-only candidate's N (DEC-317 (a13)); it reaches no step of the
@@ -348,6 +397,8 @@ export const RELEASE_VERIFY_PROFILE = Object.freeze({
   preflightJobKey: "preflight",
   preflightPins: VERIFY_PREFLIGHT_JOB,
   outputFeeds: ["prepare"],
+  /** release-verify has no attest job: id-token stays on the credential job alone. */
+  attestJobKey: null,
   inputs: [
     { name: "launcher_rc", type: "number", required: true },
     { name: "run_id", type: "string", required: true },
@@ -497,6 +548,106 @@ export function preflightProblems(job, pins = PREFLIGHT_JOB) {
   return problems;
 }
 
+/**
+ * DEC-317 (a39) RULING 7: the attest job must be the pinned one, element by
+ * element -- exact keys, name, runs-on, needs, condition, permissions, outputs
+ * and steps. No step may be a checkout or a run step: `run` is refused
+ * wherever it appears, and a `uses` step must be exactly the pinned action
+ * with exactly its pinned `with`.
+ */
+export function attestJobProblems(job, pins = ATTEST_JOB) {
+  const problems = [];
+  if (!isObject(job)) return ["the workflow has no attest job"];
+  if (!same(sortedKeys(job), pins.keys))
+    problems.push(
+      `the attest job's key set is ${JSON.stringify(sortedKeys(job))}, not exactly ${JSON.stringify(pins.keys)}`,
+    );
+  if (job.name !== pins.name)
+    problems.push(
+      `attest is named ${JSON.stringify(job.name)}, not ${JSON.stringify(pins.name)}`,
+    );
+  if (job["runs-on"] !== pins.runsOn)
+    problems.push(
+      `attest runs-on is ${JSON.stringify(job["runs-on"])}, not exactly ${pins.runsOn}`,
+    );
+  if (job.needs !== pins.needs)
+    problems.push(
+      `attest needs is ${JSON.stringify(job.needs)}, not exactly ${JSON.stringify(pins.needs)}`,
+    );
+  if (job.if !== pins.if)
+    problems.push(
+      `attest's job condition is ${JSON.stringify(job.if)}, not ${JSON.stringify(pins.if)}`,
+    );
+  if (!same(job.permissions, pins.permissions))
+    problems.push(
+      `attest permissions are ${JSON.stringify(job.permissions)}, not exactly ${JSON.stringify(pins.permissions)}`,
+    );
+  if (!same(job.outputs, pins.outputs))
+    problems.push(
+      `attest outputs are ${JSON.stringify(job.outputs)}, not exactly ${JSON.stringify(pins.outputs)}`,
+    );
+  const steps = Array.isArray(job.steps) ? job.steps : [];
+  if (steps.length !== pins.steps.length)
+    problems.push(
+      `attest has ${steps.length} steps, not exactly ${pins.steps.length}`,
+    );
+  steps.forEach((step, index) => {
+    const label = `attest step ${index + 1} (${step?.name ?? step?.uses ?? "unnamed"})`;
+    if (!isObject(step)) {
+      problems.push(`${label} is not a mapping`);
+      return;
+    }
+    for (const banned of [
+      "continue-on-error",
+      "timeout-minutes",
+      "if",
+      "working-directory",
+      "shell",
+      "env",
+    ])
+      if (step[banned] !== undefined) problems.push(`${label} sets ${banned}`);
+    if (step.run !== undefined) {
+      problems.push(`${label} is a run step; the attest job runs no step`);
+      return;
+    }
+    if (typeof step.uses !== "string") {
+      problems.push(`${label} has neither uses nor run`);
+      return;
+    }
+    if (/^actions\/checkout@/.test(step.uses))
+      problems.push(
+        `${label} is a checkout; the attest job checks out nothing`,
+      );
+    if (!/^[^@\s]+@[0-9a-f]{40}$/.test(step.uses))
+      problems.push(`${label} is not pinned to a 40-hex SHA`);
+    const pin = pins.steps[index];
+    if (pin?.uses !== step.uses)
+      problems.push(`${label} uses ${step.uses}, not exactly ${pin?.uses}`);
+    const expectedKeys =
+      pin?.id === undefined ? ["uses", "with"] : ["id", "uses", "with"];
+    if (!same(sortedKeys(step), expectedKeys))
+      problems.push(
+        `${label} has keys ${JSON.stringify(sortedKeys(step))}; a uses step is exactly ${JSON.stringify(expectedKeys)}`,
+      );
+    if (step.id !== pin?.id)
+      problems.push(
+        `${label} has id ${JSON.stringify(step.id)}, not ${JSON.stringify(pin?.id)}`,
+      );
+    if (!same(step.with, pin?.with))
+      problems.push(
+        `${label} has with ${JSON.stringify(step.with)}, not exactly ${JSON.stringify(pin?.with)}`,
+      );
+    if (
+      /download-artifact@/.test(step.uses) &&
+      step.with?.["artifact-ids"] === undefined
+    )
+      problems.push(`${label} does not take the artifact by id`);
+    if (/download-artifact@/.test(step.uses) && step.with?.name !== undefined)
+      problems.push(`${label} takes the artifact by name`);
+  });
+  return problems;
+}
+
 /** The runtime guard: everything up to and including its end marker, or "". */
 export const GUARD_END = "\n# end runtime guard\n";
 export const guardOf = (run) => {
@@ -565,6 +716,16 @@ export function credentialJobProblems(text, options = {}) {
     problems.push(
       "id-token is set at workflow level; it may sit only on the credential job",
     );
+  // Review N3: `attestations: write` is allowlisted exactly like id-token --
+  // only the pinned attest job may hold it. A workflow-level grant would reach
+  // every job that does not set its own permissions.
+  if (
+    isObject(document.permissions) &&
+    document.permissions.attestations !== undefined
+  )
+    problems.push(
+      "attestations is set at workflow level; it may sit only on the pinned attest job",
+    );
   // Workflow-level `defaults` and `env` apply to the credential job's steps
   // without changing a byte of the pinned job, so they are refused outright.
   if (document.defaults !== undefined)
@@ -575,6 +736,10 @@ export function credentialJobProblems(text, options = {}) {
     problems.push(
       "the workflow sets workflow-level env; it reaches the credential job's steps without appearing in the pinned job",
     );
+  // DEC-317 (a39) RULING 7: exactly ONE other job key may hold id-token, the
+  // pinned attest job; every other job is still refused. The allowlist is the
+  // job KEY, and the job it names is then pinned structurally below.
+  const attestJobKey = profile.attestJobKey ?? null;
   for (const [key, other] of Object.entries(jobs)) {
     if (key === credentialJobKey) continue;
     const perms = other?.permissions;
@@ -582,9 +747,23 @@ export function credentialJobProblems(text, options = {}) {
       problems.push(
         `job ${key} sets permissions as ${JSON.stringify(perms)}, not a mapping; the scalar forms grant every scope, id-token included`,
       );
-    if (isObject(perms) && perms["id-token"] !== undefined)
+    if (
+      isObject(perms) &&
+      perms["id-token"] !== undefined &&
+      key !== attestJobKey
+    )
       problems.push(
-        `job ${key} sets id-token; it may sit only on the credential job`,
+        `job ${key} sets id-token; it may sit only on the credential job${attestJobKey === null ? "" : ` and the pinned attest job (${attestJobKey})`}`,
+      );
+    // Review N3: the allowlist is symmetric for the other scope the attest
+    // job holds -- only the pinned attest job may set `attestations`.
+    if (
+      isObject(perms) &&
+      perms.attestations !== undefined &&
+      key !== attestJobKey
+    )
+      problems.push(
+        `job ${key} sets attestations; it may sit only on the pinned attest job${attestJobKey === null ? "" : ` (${attestJobKey})`}`,
       );
     if (other?.environment !== undefined)
       problems.push(
@@ -594,6 +773,27 @@ export function credentialJobProblems(text, options = {}) {
       problems.push(
         `job ${key} reads NPM_STAGE_TOKEN; only the credential job may`,
       );
+  }
+  if (attestJobKey !== null) {
+    if (jobs[attestJobKey] === undefined)
+      problems.push(
+        `the workflow has no ${attestJobKey} job (the pinned attest job)`,
+      );
+    else {
+      problems.push(...attestJobProblems(jobs[attestJobKey]));
+      // The pinned attest job reads one output (`needs.pack.outputs.*`); a
+      // job the workflow does not declare that output on leaves the
+      // expression silently empty, so it is refused here as for the
+      // credential job's own needs outputs.
+      for (const expr of expressionsOf(JSON.stringify(jobs[attestJobKey]))) {
+        const needsRef =
+          /^needs\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_]+)$/.exec(expr);
+        if (needsRef && jobs[needsRef[1]]?.outputs?.[needsRef[2]] === undefined)
+          problems.push(
+            `${expr} reads an output ${needsRef[1]} does not declare`,
+          );
+      }
+    }
   }
 
   // --- feeding jobs exist, hold no credential, and declare what is read ----
