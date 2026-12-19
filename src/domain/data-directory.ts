@@ -51,9 +51,12 @@ export const DATA_DIRECTORIES = [NEW_DATA_DIRECTORY, LEGACY_DATA_DIRECTORY];
 export const INITIALIZATION_DATA_DIRECTORY = NEW_DATA_DIRECTORY;
 
 /** The one line a write command prints on a legacy-only directory, naming the
- * one command to run (DEC-317 Q3). Exit 6, error_type `drift`. */
+ * one command to run (DEC-317 Q3). Exit 6, error_type `drift`.
+ * DEC-317 (a40): both `opum tasks migrate` (the Opum Core dispatcher) and
+ * `quest migrate` (the alias package) are named, because `opum tasks` exists
+ * only when the dispatcher is installed. */
 export const LEGACY_ONLY_WRITE_MESSAGE =
-  "This workspace still uses the legacy .quest/ directory, and this command writes. Run `opum tasks migrate` to move it to .opum/tasks/.";
+  "This workspace still uses the legacy .quest/ directory, and this command writes. Run `opum tasks migrate` (or `quest migrate`) to move it to .opum/tasks/.";
 
 /** OTSK-661 / DEC-317 (a14): the refusal for a workspace that carries the
  * legacy `.quest/` directory but no `workspace.toml` in either layout. The
@@ -61,9 +64,11 @@ export const LEGACY_ONLY_WRITE_MESSAGE =
  * `opum tasks migrate`, never `quest init`: an init would write
  * `.opum/tasks/workspace.toml` beside `.quest/` and manufacture the `both`
  * state every write refuses, so following the old hint broke the repository.
- * The one text every output path prints in this state. */
+ * The one text every output path prints in this state.
+ * DEC-317 (a40): it names both `opum tasks migrate` and `quest migrate`, so
+ * the hint works on every install path (the dispatcher or the alias). */
 export const LEGACY_UNCONFIGURED_MESSAGE =
-  "This workspace has a legacy .quest/ directory but no workspace.toml. Run `opum tasks migrate` to move it to .opum/tasks/.";
+  "This workspace has a legacy .quest/ directory but no workspace.toml. Run `opum tasks migrate` (or `quest migrate`) to move it to .opum/tasks/.";
 
 /** DEC-317 (a9): an ordinary write when both directories exist. Exit 6, error_type
  * `drift` -- not exit 5, because no retry resolves this state. */
