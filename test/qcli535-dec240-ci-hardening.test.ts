@@ -112,7 +112,11 @@ test("DEC-240 (2): every actions/checkout step sets persist-credentials: false",
   // 19 since OTSK-680: the secret-free follow-on job that writes the
   // attestation id into candidate-receipt checks out the dispatched branch ref
   // (the attest job itself checks out nothing).
-  expect(checkouts).toBe(19);
+  // 22 since OTSK-614: release-promote.yml adds three (gate, plan and
+  // finalize each check out at a SHA this run proved, never a branch; the
+  // npm-release promote and alias jobs check nothing out -- RULING 5 moved
+  // their repository work into the credential-free plan job).
+  expect(checkouts).toBe(22);
 });
 
 test("DEC-240 (4): no step output is interpolated inside a run: body", async () => {

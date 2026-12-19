@@ -3,6 +3,16 @@
 import type { FetchedReceipt } from "./e2e-receipt.d.mts";
 
 export const PAIR_RECEIPT_KIND: "opum.pair-qualification-receipt.v1";
+/** The eight names a pair receipt must cover, launcher and alias first. */
+export const PAIR_PACKAGES: readonly string[];
+/**
+ * The refusal a promotion owes when the receipt qualified one rc and the
+ * dispatch names another; empty when they agree.
+ */
+export function requestedLauncherProblems(
+  pairLauncherVersion: string | null | undefined,
+  requested: string,
+): string[];
 export function pairReceiptPath(version: string): string;
 export function tarballName(pkgName: string, version: string): string;
 /** The receipt's pair.quest.launcherVersion when it is an rc of `version`. */
@@ -25,6 +35,26 @@ export function evaluatePairReceipt(
   doc: unknown,
   facts: { version: string; observed: RegistryObservation },
 ): PairVerdict;
+
+/** OTSK-614 RULING 9: the eight archives a stored candidate ships, all at X. */
+export function candidateTarballNames(version: string): string[];
+
+export interface CandidateEvidence {
+  readonly sha: string;
+  readonly runId: number | string;
+  readonly integrities: Readonly<Record<string, string>>;
+}
+
+export function evaluateCandidatePairReceipt(
+  doc: unknown,
+  facts: { version: string; candidate: CandidateEvidence },
+): PairVerdict;
+
+export function requireCandidatePairQualification(options: {
+  version: string;
+  candidate: CandidateEvidence;
+  fetch?: (version: string) => Promise<FetchedReceipt>;
+}): Promise<PairVerdict & { readonly source: string }>;
 
 export function viewVersion(
   name: string,
