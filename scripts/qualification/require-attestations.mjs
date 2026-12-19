@@ -76,6 +76,11 @@ const ATTESTATION_PATH_PREFIX = "/-/npm/v1/attestations/";
 // refuses a shorter list rather than checking a smaller release silently.
 export const REQUIRED_PACKAGE_COUNT = 7;
 
+// OTSK-614 RULING 4: the promoted (final) set. Once promotion has moved
+// `latest`, all EIGHT packages are live at X -- the launcher, the alias and
+// the six platforms, every one at the release version.
+export const PROMOTED_PACKAGE_COUNT = 8;
+
 // The positive control is a known-good artifact pinned to ITS OWN source.
 // opum-ai/lore-cli published @opum-ai/lore@0.6.0 from commit 59ba30e; measured
 // 2026-12-10 from
@@ -285,17 +290,35 @@ export function expectedRequiredSpecs({ version, launcherVersion }) {
 }
 
 /**
+ * OTSK-614 RULING 4: the eight specs a promoted (final) release serves at X
+ * -- the launcher, the alias and the six platform packages, all at the
+ * release version. Returns null unless `version` is a plain X.Y.Z.
+ */
+export function expectedPromotedSpecs({ version }) {
+  if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) {
+    return null;
+  }
+  return packageNames({ includeAlias: true }).map(
+    (name) => `${name}@${version}`,
+  );
+}
+
+/**
  * Problems with the CLI's required spec list against the release's own set:
  * wrong count, a duplicate, a missing package, an extra package, or a wrong
  * version. Only called when the CLI has supplied the expected set, so a
  * focused library/test call is not forced to name the whole release.
  */
-export function releaseSpecProblems(required, expectedSpecs) {
+export function releaseSpecProblems(
+  required,
+  expectedSpecs,
+  composition = "1 launcher + 6 platforms",
+) {
   const problems = [];
   const expected = [...new Set(expectedSpecs)];
-  if (required.length !== REQUIRED_PACKAGE_COUNT) {
+  if (required.length !== expected.length) {
     problems.push(
-      `--require names ${required.length} packages; the release makes ${REQUIRED_PACKAGE_COUNT} live (1 launcher + 6 platforms)`,
+      `--require names ${required.length} packages; the release makes ${expected.length} live (${composition})`,
     );
   }
   if (new Set(required).size !== required.length) {
@@ -627,7 +650,16 @@ export async function checkAttestations({
       );
       return 2;
     }
-    const problems = releaseSpecProblems(requiredList, expectedSpecs);
+    // The promoted (final) set has eight specs; the staged set has seven.
+    const composition =
+      expectedSpecs.length === PROMOTED_PACKAGE_COUNT
+        ? "1 launcher + 1 alias + 6 platforms"
+        : "1 launcher + 6 platforms";
+    const problems = releaseSpecProblems(
+      requiredList,
+      expectedSpecs,
+      composition,
+    );
     if (problems.length) {
       for (const problem of problems) error(`::error::${problem}`);
       error(
@@ -781,7 +813,7 @@ export async function checkAttestations({
 
 function usage() {
   console.error(
-    "usage: require-attestations.mjs --source-repo <owner/name> --source-commit <40-hex sha> --release-version <X> --launcher-version <X-rc.N> --control <name>@<version> --require <name>@<version> [--require ...]",
+    "usage: require-attestations.mjs --source-repo <owner/name> --source-commit <40-hex sha> [--mode staged|promoted] --release-version <X> [--launcher-version <X-rc.N>] --control <name>@<version> --require <name>@<version> [--require ...]",
   );
 }
 
@@ -798,8 +830,27 @@ async function main(argv) {
   const sourceCommit = values("--source-commit")[0];
   const releaseVersions = values("--release-version");
   const launcherVersions = values("--launcher-version");
+  const modes = values("--mode");
   const releaseVersion = releaseVersions[0];
   const launcherVersion = launcherVersions[0];
+  // RULING 4 (OTSK-614): a promoted (final) mode checks the eight packages the
+  // release serves at X; the staged mode (the default) checks the seven the
+  // staging run makes live.
+  const mode = modes[0] ?? "staged";
+  if (modes.length > 1 || (argv.includes("--mode") && modes.length === 0)) {
+    console.error(
+      "::error::--mode takes exactly one value (staged or promoted); refusing a repeated or missing value rather than silently taking the first.",
+    );
+    usage();
+    return 2;
+  }
+  if (mode !== "staged" && mode !== "promoted") {
+    console.error(
+      `::error::--mode must be staged or promoted; got ${JSON.stringify(mode)}.`,
+    );
+    usage();
+    return 2;
+  }
   if (releaseVersions.length > 1 || launcherVersions.length > 1) {
     console.error(
       "::error::--release-version and --launcher-version may each be given at most once; refusing a repeated value rather than silently taking the first.",
@@ -818,23 +869,49 @@ async function main(argv) {
     usage();
     return 2;
   }
-  if (!releaseVersion || !launcherVersion) {
-    console.error(
-      "::error::--release-version and --launcher-version are required with --require; refusing rather than skipping the release package-set check.",
-    );
-    usage();
-    return 2;
-  }
-  const expectedSpecs = expectedRequiredSpecs({
-    version: releaseVersion,
-    launcherVersion,
-  });
-  if (!expectedSpecs) {
-    console.error(
-      "::error::could not build the release package set from --release-version/--launcher-version; refusing.",
-    );
-    usage();
-    return 2;
+  let expectedSpecs;
+  if (mode === "promoted") {
+    if (launcherVersions.length > 0) {
+      console.error(
+        "::error::--launcher-version is the staged mode's X-rc.N input; the promoted mode names every package at X and takes --release-version only. Refusing.",
+      );
+      usage();
+      return 2;
+    }
+    if (!releaseVersion) {
+      console.error(
+        "::error::--release-version and --launcher-version are required with --require; refusing rather than skipping the release package-set check.",
+      );
+      usage();
+      return 2;
+    }
+    expectedSpecs = expectedPromotedSpecs({ version: releaseVersion });
+    if (!expectedSpecs) {
+      console.error(
+        "::error::could not build the promoted package set from --release-version; refusing.",
+      );
+      usage();
+      return 2;
+    }
+  } else {
+    if (!releaseVersion || !launcherVersion) {
+      console.error(
+        "::error::--release-version and --launcher-version are required with --require; refusing rather than skipping the release package-set check.",
+      );
+      usage();
+      return 2;
+    }
+    expectedSpecs = expectedRequiredSpecs({
+      version: releaseVersion,
+      launcherVersion,
+    });
+    if (!expectedSpecs) {
+      console.error(
+        "::error::could not build the release package set from --release-version/--launcher-version; refusing.",
+      );
+      usage();
+      return 2;
+    }
   }
   return checkAttestations({
     required,

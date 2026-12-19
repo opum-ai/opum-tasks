@@ -5,6 +5,8 @@ export const CONTROL_SOURCE_REPO: string;
 export const CONTROL_SOURCE_COMMIT: string;
 /** One launcher plus six platforms: the packages a release makes live. */
 export const REQUIRED_PACKAGE_COUNT: number;
+/** OTSK-614 RULING 4: launcher, alias and six platforms -- the promoted set. */
+export const PROMOTED_PACKAGE_COUNT: number;
 
 /** The in-toto subject purl for a spec, e.g. `pkg:npm/%40scope/name@1.0.0`. */
 export function purlForSpec(spec: string): string | null;
@@ -18,10 +20,16 @@ export function expectedRequiredSpecs(options: {
   launcherVersion: string;
 }): string[] | null;
 
+/** The eight specs a promoted (final) release serves at X, or null for a bad version. */
+export function expectedPromotedSpecs(options: {
+  version: string;
+}): string[] | null;
+
 /** Problems with a required list against the release's expected set. */
 export function releaseSpecProblems(
   required: readonly string[],
   expectedSpecs: readonly string[],
+  composition?: string,
 ): string[];
 
 export interface BindingCheckInput {

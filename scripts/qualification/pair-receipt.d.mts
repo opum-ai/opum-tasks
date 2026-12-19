@@ -3,6 +3,16 @@
 import type { FetchedReceipt } from "./e2e-receipt.d.mts";
 
 export const PAIR_RECEIPT_KIND: "opum.pair-qualification-receipt.v1";
+/** The eight names a pair receipt must cover, launcher and alias first. */
+export const PAIR_PACKAGES: readonly string[];
+/**
+ * The refusal a promotion owes when the receipt qualified one rc and the
+ * dispatch names another; empty when they agree.
+ */
+export function requestedLauncherProblems(
+  pairLauncherVersion: string | null | undefined,
+  requested: string,
+): string[];
 export function pairReceiptPath(version: string): string;
 export function tarballName(pkgName: string, version: string): string;
 /** The receipt's pair.quest.launcherVersion when it is an rc of `version`. */
