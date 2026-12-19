@@ -55,6 +55,16 @@ export const INITIALIZATION_DATA_DIRECTORY = NEW_DATA_DIRECTORY;
 export const LEGACY_ONLY_WRITE_MESSAGE =
   "This workspace still uses the legacy .quest/ directory, and this command writes. Run `opum tasks migrate` to move it to .opum/tasks/.";
 
+/** OTSK-661 / DEC-317 (a14): the refusal for a workspace that carries the
+ * legacy `.quest/` directory but no `workspace.toml` in either layout. The
+ * classification stays `legacy` -- `.quest/` exists -- and the hint names
+ * `opum tasks migrate`, never `quest init`: an init would write
+ * `.opum/tasks/workspace.toml` beside `.quest/` and manufacture the `both`
+ * state every write refuses, so following the old hint broke the repository.
+ * The one text every output path prints in this state. */
+export const LEGACY_UNCONFIGURED_MESSAGE =
+  "This workspace has a legacy .quest/ directory but no workspace.toml. Run `opum tasks migrate` to move it to .opum/tasks/.";
+
 /** DEC-317 (a9): an ordinary write when both directories exist. Exit 6, error_type
  * `drift` -- not exit 5, because no retry resolves this state. */
 export const BOTH_PRESENT_WRITE_MESSAGE =

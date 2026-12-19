@@ -12,6 +12,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import {
   DATA_DIRECTORIES,
+  type DataDirectoryKind,
   INITIALIZATION_DATA_DIRECTORY,
   LEGACY_DATA_DIRECTORY,
   NEW_DATA_DIRECTORY,
@@ -405,5 +406,11 @@ export class LocalWorkspacePort implements WorkspacePort {
     } catch {
       return false;
     }
+  }
+
+  /** OTSK-661: directory presence only, never workspace.toml -- a `.quest/`
+   * with no config is still the legacy layout (DEC-317 (a14)). */
+  async dataDirectoryKind(path: string): Promise<DataDirectoryKind> {
+    return resolveDataDirectory(await realpath(path));
   }
 }

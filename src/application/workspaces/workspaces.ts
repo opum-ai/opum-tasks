@@ -3,6 +3,7 @@ import { join } from "node:path";
 import {
   DATA_DIRECTORIES,
   INITIALIZATION_DATA_DIRECTORY,
+  LEGACY_UNCONFIGURED_MESSAGE,
 } from "../../domain/data-directory.ts";
 import { canonicalIdPrefixPattern } from "../../domain/records.ts";
 import {
@@ -77,6 +78,20 @@ async function hasConfiguration(
   return false;
 }
 
+/** OTSK-661 / DEC-317 (a14): a `.quest/` directory with no workspace.toml is
+ * still `legacy`, because `.quest/` exists. Every refusal in that state names
+ * `opum tasks migrate` and never `quest init`: an init would write
+ * `.opum/tasks/workspace.toml` beside `.quest/` and manufacture the `both`
+ * state every write refuses. `both` with no config anywhere is the same
+ * directory fact (migrate then names the reconciliation). */
+async function hasLegacyDirectory(
+  port: WorkspacePort,
+  worktreePath: string,
+): Promise<boolean> {
+  const kind = await port.dataDirectoryKind(worktreePath);
+  return kind === "legacy" || kind === "both";
+}
+
 /** Escapes exactly the two TOML basic-string metacharacters; the values
  * Quest writes here are short operator-declared names, never raw input from
  * an external boundary. */
@@ -144,6 +159,10 @@ export async function initializeWorkspace(
   assertSafeWorkspaceRelativePath(workspaceConfigurationPath);
   const identity = await port.inspect(path);
   const configured = await hasConfiguration(port, identity.worktreePath);
+  // OTSK-661: a legacy `.quest/` directory is already the legacy layout even
+  // with no workspace.toml, and init must not write `.opum/tasks/` beside it.
+  if (!configured && (await hasLegacyDirectory(port, identity.worktreePath)))
+    throw new WorkspaceError("not_initialized", LEGACY_UNCONFIGURED_MESSAGE);
   // A directory can hold real task records with no workspace.toml -- e.g.
   // something removed only the config file, or a caller is re-running init
   // against a directory `rm -rf .quest && quest init` already emptied of
@@ -185,6 +204,10 @@ export async function reconfigureWorkspace(
   assertSafeWorkspaceRelativePath(workspaceConfigurationPath);
   const identity = await port.inspect(path);
   const configured = await hasConfiguration(port, identity.worktreePath);
+  // OTSK-661: reconfigure must not adopt a legacy `.quest/` workspace by
+  // writing `.opum/tasks/workspace.toml` beside it -- that is the `both` state.
+  if (!configured && (await hasLegacyDirectory(port, identity.worktreePath)))
+    throw new WorkspaceError("not_initialized", LEGACY_UNCONFIGURED_MESSAGE);
   if (!configured && !(await port.hasOwnedContent(identity.worktreePath)))
     throw new WorkspaceError(
       "not_initialized",
@@ -237,9 +260,13 @@ export async function resolveInitializedWorkspace(
 ): Promise<WorkspaceIdentity> {
   const identity = await port.inspect(path);
   if (!(await hasConfiguration(port, identity.worktreePath))) {
+    // OTSK-661 / DEC-317 (a14): a legacy `.quest/` directory with no
+    // workspace.toml is refused as legacy, naming migrate -- never init.
     throw new WorkspaceError(
       "not_initialized",
-      "Workspace is not initialized. Run quest init from a Git worktree.",
+      (await hasLegacyDirectory(port, identity.worktreePath))
+        ? LEGACY_UNCONFIGURED_MESSAGE
+        : "Workspace is not initialized. Run quest init from a Git worktree.",
     );
   }
   return identity;
