@@ -1,3 +1,4 @@
+import type { DataDirectoryKind } from "../domain/data-directory.ts";
 import type { TaskVocabulary } from "../domain/tasks/vocabulary.ts";
 
 /** Stable identity for a checkout. `commonDirectory` identifies the clone;
@@ -86,4 +87,10 @@ export interface WorkspacePort {
     entries: readonly WorkspaceIdentity[],
   ): Promise<void>;
   exists(path: string): Promise<boolean>;
+  /** OTSK-661: the data-directory classification by directory presence (DEC-317
+   * Q3 / a14) -- `.quest/` alone is `legacy`, `.opum/tasks/` alone `new`, both
+   * or neither the same. Read through the port so the application layer can
+   * tell a legacy `.quest/` directory from an uninitialised workspace when no
+   * workspace.toml exists; the classification itself is unchanged. */
+  dataDirectoryKind(path: string): Promise<DataDirectoryKind>;
 }

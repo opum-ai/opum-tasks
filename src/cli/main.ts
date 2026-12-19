@@ -2312,7 +2312,18 @@ async function runQuestInvocation(
           "migrate accepts only --dry-run, --json, and --plain.",
         );
       try {
-        const report = await migrateDataDirectory(await resolvedRoot(), {
+        // OTSK-661: migrate is the command every legacy refusal now names, so
+        // it must reach a `.quest/` directory that has no workspace.toml --
+        // the very state it resolves. Its own checks (symlink, both-present,
+        // dirty tree) refuse there; resolving through the worktree root keeps
+        // it reachable without weakening the not-initialized refusal elsewhere.
+        const migrateRoot = async () => {
+          const override = taskStoreOverride();
+          if (override !== undefined) return override;
+          return (await createWorkspacePort().inspect(process.cwd()))
+            .worktreePath;
+        };
+        const report = await migrateDataDirectory(await migrateRoot(), {
           dryRun: parsed.values.has("--dry-run"),
         });
         const result = output(
