@@ -244,12 +244,21 @@ export function requireChangelogHeading(options: {
   read?: () => Promise<ChangelogRead>;
 }): Promise<ChangelogHeadingVerdict>;
 
-// OTSK-286 / ruling B: a release-path check that a reachable v<semver> tag
-// exists and CHANGELOG at the commit carries a non-empty Unreleased or
-// version section.
+// OTSK-286 / ruling B + DEC-343 (6): a release-path check that a reachable
+// v<semver> tag exists, CHANGELOG at the commit carries a non-empty Unreleased
+// or version section, and CHANGELOG.md did not stay unchanged while src/
+// changed since the previous release tag.
 
 export type ReleaseTagRead =
   | { readonly ok: true; readonly tags: readonly string[] }
+  | { readonly ok: false; readonly error: string };
+
+export type ReleaseStalenessRead =
+  | {
+      readonly ok: true;
+      readonly srcCommits: readonly string[];
+      readonly changelogChanged: boolean;
+    }
   | { readonly ok: false; readonly error: string };
 
 export type ReleaseChangelogBaselineVerdict =
@@ -258,17 +267,23 @@ export type ReleaseChangelogBaselineVerdict =
       readonly problem: null;
       readonly message: string;
       readonly baseline: { readonly tag: string; readonly version: string };
+      readonly previous: { readonly tag: string; readonly version: string } | null;
     }
   | {
       readonly ok: false;
       readonly problem: string;
       readonly message: null;
       readonly baseline: { readonly tag: string; readonly version: string } | null;
+      readonly previous: { readonly tag: string; readonly version: string } | null;
     };
 
 export function releaseTagVersion(tag: string): string | null;
 export function newestReleaseTag(
   tags: readonly string[],
+): { readonly tag: string; readonly version: string } | null;
+export function previousReleaseTag(
+  tags: readonly string[],
+  version: string,
 ): { readonly tag: string; readonly version: string } | null;
 export function readReachableReleaseTags(
   commit: string,
@@ -281,11 +296,24 @@ export function readReachableReleaseTags(
     cwd?: string;
   },
 ): Promise<ReleaseTagRead>;
+export function readReleaseStaleness(
+  baseline: string,
+  commit: string,
+  options?: {
+    execFile?: (
+      command: string,
+      args: readonly string[],
+      options?: Record<string, unknown>,
+    ) => Promise<{ stdout: string; stderr?: string }>;
+    cwd?: string;
+  },
+): Promise<ReleaseStalenessRead>;
 export function checkReleaseChangelogBaseline(facts: {
   version: string;
   commit: string;
   tagsRead: ReleaseTagRead | null | undefined;
   changelogRead: ChangelogRead | null | undefined;
+  stalenessRead?: ReleaseStalenessRead | null | undefined;
 }): ReleaseChangelogBaselineVerdict;
 export function requireReleaseChangelogBaseline(options?: {
   version: string;
@@ -293,6 +321,10 @@ export function requireReleaseChangelogBaseline(options?: {
   cwd?: string;
   readTags?: () => Promise<ReleaseTagRead>;
   readChangelog?: () => Promise<ChangelogRead>;
+  readStaleness?: (
+    baseline: string,
+    commit: string,
+  ) => Promise<ReleaseStalenessRead>;
 }): Promise<ReleaseChangelogBaselineVerdict>;
 
 /** Constitution Article 3 clause 5 (QCLI-385): every publish stages here. */

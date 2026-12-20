@@ -1,24 +1,33 @@
-// OTSK-286: fail-closed release-path CHANGELOG baseline gate (opum-doc ruling
-// 2026-12-20 B).
+// OTSK-286: fail-closed release-path CHANGELOG baseline gate (opum-doc
+// rulings 2026-12-20 B and DEC-343 (6)).
 //
 // A release must not ship without notes for what is being released. The
 // baseline is the newest v<semver> tag reachable from HEAD. Under ruling B(4)
 // the baseline tag is proof that tags were fetched and the name printed in
-// the message; nothing is compared against it, so no exclusion is made for
-// the release tag itself (at a tag dispatch it is the newest reachable tag).
-// With no such tag the check refuses by name: tags were not fetched or have
-// been lost -- zero tags after 1.0.0 is exactly the import loss measured.
+// the message; the notes check compares nothing against it. With no such tag
+// the check refuses by name: tags were not fetched or have been lost -- zero
+// tags after 1.0.0 is exactly the import loss measured.
 //
 // A non-empty "## Unreleased" section, or a non-empty section for the
-// package.json version, satisfies the check; notes-free template text is not
-// notes (the same hasNotes rule as OTSK-686 N3). Any unreadable git or
+// package.json version, satisfies the notes check; notes-free template text
+// is not notes (the same hasNotes rule as OTSK-686 N3). Any unreadable git or
 // CHANGELOG read fails closed.
 //
-// This gate runs in release.yml's credential-free gate job (after the pair
-// bump gate, before the credential publish job), whose checkout fetches tags
-// explicitly (fetch-depth: 0, fetch-tags: true). The local release route runs
-// the same check inside scripts/publish-release.mjs before any credential
-// read; run `git fetch --tags` in a local clone first.
+// DEC-343 (6) adds the staleness rule: with the baseline resolved, if any
+// commit in <baseline>..HEAD touches src/ and `git diff --quiet <baseline>
+// HEAD -- CHANGELOG.md` reports no change, refuse by name -- CHANGELOG.md
+// unchanged since <baseline> while src/ changed. That comparison DOES compare
+// against a tag, so its baseline is the newest reachable v<semver> tag OTHER
+// than the release's own v<package.json version> tag (at a tag dispatch HEAD
+// IS that tag); with no earlier tag it refuses, fail closed. No note content
+// is parsed.
+//
+// This gate runs in release.yml's credential-free gate job, directly after
+// the checkout (which fetches tags explicitly: fetch-depth: 0, fetch-tags:
+// true) and before every credential read in that job and the credential
+// publish job. The local release route runs the same check inside
+// scripts/publish-release.mjs before any credential read; run
+// `git fetch --tags` in a local clone first.
 //
 //   node scripts/qualification/release-changelog-baseline.mjs --require [--root <dir>]
 

@@ -651,15 +651,19 @@ jobs:
         with:
           node-version: 24
 
-      # OTSK-286 / opum-doc ruling 2026-12-20 B: a fail-closed release-path
-      # check that CHANGELOG.md at this commit carries notes for this release
-      # (a non-empty "## Unreleased" or "## <version>" section), with the
-      # newest v<semver> tag reachable from HEAD as the baseline; the checkout
-      # above fetches tags explicitly (fetch-depth: 0, fetch-tags: true). It
-      # needs only the checkout and node, so it runs here -- before every
-      # credential read that follows the checkout in this job (the
-      # qualification lookup, the artifact reads and the
-      # E2E_RECEIPT_READ_TOKEN step) and before the credential publish job.
+      # OTSK-286 / opum-doc rulings 2026-12-20 B and DEC-343 (6): a
+      # fail-closed release-path check that CHANGELOG.md at this commit
+      # carries notes for this release (a non-empty "## Unreleased" or
+      # "## <version>" section), with the newest v<semver> tag reachable from
+      # HEAD as the baseline, and that CHANGELOG.md did not stay unchanged
+      # while src/ changed since the previous release tag (the newest
+      # reachable v<semver> tag other than this release's own tag; no earlier
+      # tag refuses). The checkout above fetches tags explicitly
+      # (fetch-depth: 0, fetch-tags: true). It needs only the checkout and
+      # node, so it runs here -- before every credential read that follows the
+      # checkout in this job (the qualification lookup, the artifact reads and
+      # the E2E_RECEIPT_READ_TOKEN step) and before the credential publish
+      # job.
       - name: Gate the release CHANGELOG baseline (OTSK-286)
         run: node scripts/qualification/release-changelog-baseline.mjs --require
 

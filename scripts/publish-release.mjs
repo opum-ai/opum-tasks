@@ -674,17 +674,29 @@ export async function requireChangelogHeading({
 }
 
 /**
- * OTSK-286 / opum-doc ruling 2026-12-20 B: a fail-closed release-path check
- * that CHANGELOG.md at the release commit carries notes for this release.
+ * OTSK-286 / opum-doc rulings 2026-12-20 B and DEC-343 (6): a fail-closed
+ * release-path check that CHANGELOG.md at the release commit carries notes
+ * for this release, and that the CHANGELOG did not stay unchanged while
+ * src/ changed since the previous release.
  *
  * The baseline is the newest v<semver> tag reachable from HEAD. Under ruling
  * B(4) the baseline tag is proof that the tags were fetched and the name in
- * the message; NOTHING is compared against it, so no exclusion is made for
- * the release tag itself (at a tag dispatch it is the newest reachable tag).
- * With no such tag the check refuses by name: tags were not fetched or have
- * been lost. A non-empty "## Unreleased" section, or a non-empty section for
- * the package.json version, satisfies the check; notes-free template text is
- * not notes (the same hasNotes rule as OTSK-686 N3).
+ * the message; the NOTES check compares nothing against it. With no such tag
+ * the check refuses by name: tags were not fetched or have been lost. A
+ * non-empty "## Unreleased" section, or a non-empty section for the
+ * package.json version, satisfies the notes check; notes-free template text
+ * is not notes (the same hasNotes rule as OTSK-686 N3).
+ *
+ * DEC-343 (6) adds the staleness rule: once the baseline tag is resolved, if
+ * any commit in <baseline>..HEAD touches src/ and CHANGELOG.md is unchanged
+ * between them (`git diff --quiet <baseline> HEAD -- CHANGELOG.md` reports no
+ * change), refuse by name -- CHANGELOG.md unchanged since <baseline> while
+ * src/ changed. That rule DOES compare against a tag, so its baseline is the
+ * newest reachable v<semver> tag OTHER than the release's own
+ * v<package.json version> tag: at a tag dispatch HEAD IS the release tag, so
+ * including it would make the range empty and pass vacuously; on the local
+ * route before tagging the own tag does not exist yet. With no earlier tag
+ * it refuses, fail closed. No note content is parsed.
  */
 
 const RELEASE_TAG = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -712,6 +724,62 @@ export function newestReleaseTag(tags) {
       best = { tag, version };
   }
   return best;
+}
+
+/**
+ * The tag the DEC-343 (6) staleness comparison runs from: the newest
+ * reachable `v<semver>` tag OTHER than the release's own
+ * `v<package.json version>` tag. At a tag dispatch HEAD IS that tag, so
+ * excluding it is what leaves the work since the previous release inside
+ * `<previous>..HEAD`; before tagging the own tag is not there anyway.
+ */
+export function previousReleaseTag(tags, version) {
+  return newestReleaseTag(tags.filter((tag) => tag !== `v${version}`));
+}
+
+/**
+ * What changed between `baseline` and `commit` for the DEC-343 (6) staleness
+ * rule: the commits in `<baseline>..<commit>` that touch `src/` (empty means
+ * the code did not change), and whether CHANGELOG.md differs between them
+ * (`git diff --quiet <baseline> <commit> -- CHANGELOG.md`: exit 0 means no
+ * change, exit 1 means a change, anything else is an error). A git failure
+ * comes back as `{ ok: false, error }` -- never thrown, never read as
+ * "unchanged".
+ */
+export async function readReleaseStaleness(
+  baseline,
+  commit,
+  { execFile: execFileFn = execFile, cwd = root } = {},
+) {
+  try {
+    const { stdout } = await execFileFn(
+      "git",
+      ["rev-list", `${baseline}..${commit}`, "--", "src"],
+      { cwd, maxBuffer: 16 * 1024 * 1024 },
+    );
+    const srcCommits = stdout
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+    let changelogChanged = true;
+    try {
+      await execFileFn(
+        "git",
+        ["diff", "--quiet", baseline, commit, "--", "CHANGELOG.md"],
+        { cwd },
+      );
+      changelogChanged = false;
+    } catch (error) {
+      if (error?.code === 1) changelogChanged = true;
+      else throw error;
+    }
+    return { ok: true, srcCommits, changelogChanged };
+  } catch (error) {
+    const detail = String(error?.stderr || error?.message || error)
+      .trim()
+      .split("\n")[0];
+    return { ok: false, error: detail || "git comparison failed" };
+  }
 }
 
 /** `v<semver>` tags reachable from `commit`, through git's own reachability. */
@@ -747,19 +815,23 @@ function changelogHasNotesFor(changelog, heading) {
 
 /**
  * Pure verdict for OTSK-286. `tagsRead` is `{ ok: true, tags }` or
- * `{ ok: false, error }`; `changelogRead` is OTSK-514's ChangelogRead.
+ * `{ ok: false, error }`; `changelogRead` is OTSK-514's ChangelogRead;
+ * `stalenessRead` is readReleaseStaleness's result (or null/undefined when it
+ * was not read, which refuses: fail closed).
  */
 export function checkReleaseChangelogBaseline({
   version,
   commit,
   tagsRead,
   changelogRead,
+  stalenessRead,
 }) {
-  const failed = (problem, baseline = null) => ({
+  const failed = (problem, baseline = null, previous = null) => ({
     ok: false,
     problem,
     message: null,
     baseline,
+    previous,
   });
   if (!tagsRead || tagsRead.ok !== true || !Array.isArray(tagsRead.tags))
     return failed(
@@ -786,28 +858,69 @@ export function checkReleaseChangelogBaseline({
       `CHANGELOG.md at commit ${commit} has neither a non-empty "## Unreleased" section nor a non-empty "## ${version}" section (release baseline ${baseline.tag}); notes-free template text is not notes`,
       baseline,
     );
+  // DEC-343 (6): the staleness comparison runs from the previous release tag,
+  // never from the release's own tag (at a tag dispatch HEAD IS that tag, so
+  // the range would be empty and pass vacuously). No earlier tag refuses.
+  const previous = previousReleaseTag(tagsRead.tags, version);
+  if (previous === null)
+    return failed(
+      `no release tag reachable from HEAD at ${commit} other than the release's own tag v${version}: the staleness comparison baseline is the newest v<semver> tag reachable from HEAD other than v${version}, and none exists; refusing rather than comparing against nothing`,
+      baseline,
+    );
+  if (
+    !stalenessRead ||
+    stalenessRead.ok !== true ||
+    !Array.isArray(stalenessRead.srcCommits) ||
+    typeof stalenessRead.changelogChanged !== "boolean"
+  )
+    return failed(
+      `could not compare src/ and CHANGELOG.md between ${previous.tag} and ${commit} (${stalenessRead?.error ?? "the comparison returned nothing"}); refusing rather than assuming the CHANGELOG is current`,
+      baseline,
+      previous,
+    );
+  if (
+    stalenessRead.srcCommits.length > 0 &&
+    stalenessRead.changelogChanged === false
+  )
+    return failed(
+      `CHANGELOG.md unchanged since ${previous.tag} while src/ changed (${stalenessRead.srcCommits.length} commit(s) in ${previous.tag}..${commit} touch src/); refusing: add a CHANGELOG.md entry for this release`,
+      baseline,
+      previous,
+    );
   const heading = unreleased ? "## Unreleased" : `## ${version}`;
   return {
     ok: true,
     problem: null,
-    message: `CHANGELOG.md at ${commit.slice(0, 7)} carries a non-empty "${heading}" section (release baseline ${baseline.tag}).`,
+    message: `CHANGELOG.md at ${commit.slice(0, 7)} carries a non-empty "${heading}" section (release baseline ${baseline.tag}; staleness compared ${previous.tag}..${commit.slice(0, 7)}).`,
     baseline,
+    previous,
   };
 }
 
-/** Reads tags and CHANGELOG.md at `commit`, then returns the OTSK-286 verdict. */
+/** Reads tags, CHANGELOG.md and the src/ staleness comparison at `commit`. */
 export async function requireReleaseChangelogBaseline({
   version,
   commit,
   cwd = root,
   readTags = () => readReachableReleaseTags(commit, { cwd }),
   readChangelog = () => readChangelogAt(commit, { cwd }),
+  readStaleness = (baseline, head) =>
+    readReleaseStaleness(baseline, head, { cwd }),
 } = {}) {
+  const tagsRead = await readTags();
+  const changelogRead = await readChangelog();
+  const previous =
+    tagsRead?.ok === true && Array.isArray(tagsRead.tags)
+      ? previousReleaseTag(tagsRead.tags, version)
+      : null;
+  const stalenessRead =
+    previous === null ? null : await readStaleness(previous.tag, commit);
   return checkReleaseChangelogBaseline({
     version,
     commit,
-    tagsRead: await readTags(),
-    changelogRead: await readChangelog(),
+    tagsRead,
+    changelogRead,
+    stalenessRead,
   });
 }
 

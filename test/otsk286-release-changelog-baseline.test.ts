@@ -1,13 +1,15 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import {
   checkReleaseChangelogBaseline,
   newestReleaseTag,
+  previousReleaseTag,
   readReachableReleaseTags,
+  readReleaseStaleness,
   releaseTagVersion,
   requireReleaseChangelogBaseline,
 } from "../scripts/publish-release.mjs";
@@ -123,6 +125,13 @@ const BRACKETED_EMPTY = [
 ].join("\n");
 
 const readOf = (text: string) => ({ ok: true as const, text });
+// DEC-343 (6) clean staleness fact: nothing under src/ changed since the
+// previous tag, and the CHANGELOG did not change either.
+const STALE_CLEAN = {
+  ok: true as const,
+  srcCommits: [] as string[],
+  changelogChanged: false,
+};
 
 test("accepts a non-empty ## Unreleased section, or one for the package.json version", () => {
   for (const [label, text, heading] of [
@@ -134,6 +143,7 @@ test("accepts a non-empty ## Unreleased section, or one for the package.json ver
       commit: COMMIT,
       tagsRead: TAGS,
       changelogRead: readOf(text),
+      stalenessRead: STALE_CLEAN,
     });
     expect(verdict.ok, label).toBe(true);
     expect(verdict.baseline?.tag, label).toBe("v1.0.0");
@@ -152,6 +162,7 @@ test("accepts bracketed Keep a Changelog headings (## [Unreleased], ## [<version
       commit: COMMIT,
       tagsRead: TAGS,
       changelogRead: readOf(text),
+      stalenessRead: STALE_CLEAN,
     });
     expect(verdict.ok, label).toBe(true);
     expect(verdict.baseline?.tag, label).toBe("v1.0.0");
@@ -165,6 +176,7 @@ test("accepts bracketed Keep a Changelog headings (## [Unreleased], ## [<version
     commit: COMMIT,
     tagsRead: TAGS,
     changelogRead: readOf(BRACKETED_EMPTY),
+    stalenessRead: STALE_CLEAN,
   });
   expect(empty.ok).toBe(false);
   if (!empty.ok) {
@@ -196,6 +208,7 @@ test("refuses when neither the Unreleased nor the version section carries notes"
       commit: COMMIT,
       tagsRead: TAGS,
       changelogRead: readOf(text),
+      stalenessRead: STALE_CLEAN,
     });
     expect(verdict.ok, label).toBe(false);
     expect(verdict.problem, label).toContain(`"## Unreleased"`);
@@ -211,6 +224,7 @@ test("refuses by name when no v<semver> tag is reachable from HEAD (no-tags fixt
     commit: COMMIT,
     tagsRead: { ok: true, tags: [] },
     changelogRead: readOf(UNRELEASED),
+    stalenessRead: STALE_CLEAN,
   });
   expect(verdict.ok).toBe(false);
   expect(verdict.problem).toContain("no release tag reachable");
@@ -223,6 +237,7 @@ test("refuses by name when no v<semver> tag is reachable from HEAD (no-tags fixt
     commit: COMMIT,
     tagsRead: { ok: true, tags: ["v1.0.0-rc.1", "release-1"] },
     changelogRead: readOf(UNRELEASED),
+    stalenessRead: STALE_CLEAN,
   });
   expect(nonSemver.ok).toBe(false);
   expect(nonSemver.problem).toContain("no release tag reachable");
@@ -234,6 +249,7 @@ test("fails closed on an unreadable tag list or CHANGELOG", () => {
     commit: COMMIT,
     tagsRead: { ok: false, error: "fatal: not a git repository" },
     changelogRead: readOf(UNRELEASED),
+    stalenessRead: STALE_CLEAN,
   });
   expect(tagsFailed.ok).toBe(false);
   expect(tagsFailed.problem).toContain("could not list release tags");
@@ -244,10 +260,116 @@ test("fails closed on an unreadable tag list or CHANGELOG", () => {
     commit: COMMIT,
     tagsRead: TAGS,
     changelogRead: { ok: false, error: "fatal: bad object" },
+    stalenessRead: STALE_CLEAN,
   });
   expect(changelogFailed.ok).toBe(false);
   expect(changelogFailed.problem).toContain("CHANGELOG.md could not be read");
   expect(changelogFailed.problem).toContain("bad object");
+});
+
+test("DEC-343 (6): refuses when src/ changed since the previous tag and CHANGELOG.md is unchanged, both ways", () => {
+  const stale = checkReleaseChangelogBaseline({
+    version: VERSION,
+    commit: COMMIT,
+    tagsRead: TAGS,
+    changelogRead: readOf(UNRELEASED),
+    stalenessRead: {
+      ok: true,
+      srcCommits: ["abc123", "def456"],
+      changelogChanged: false,
+    },
+  });
+  expect(stale.ok).toBe(false);
+  if (!stale.ok) {
+    expect(stale.problem).toContain(
+      "CHANGELOG.md unchanged since v1.0.0 while src/ changed",
+    );
+    expect(stale.problem).toContain("2 commit(s) in v1.0.0..");
+    expect(stale.previous?.tag).toBe("v1.0.0");
+  }
+
+  // CHANGELOG.md changed alongside the src change: passes.
+  const fresh = checkReleaseChangelogBaseline({
+    version: VERSION,
+    commit: COMMIT,
+    tagsRead: TAGS,
+    changelogRead: readOf(UNRELEASED),
+    stalenessRead: { ok: true, srcCommits: ["abc123"], changelogChanged: true },
+  });
+  expect(fresh.ok).toBe(true);
+  if (fresh.ok) expect(fresh.previous?.tag).toBe("v1.0.0");
+
+  // No src change: passes even with the CHANGELOG untouched.
+  const docsOnly = checkReleaseChangelogBaseline({
+    version: VERSION,
+    commit: COMMIT,
+    tagsRead: TAGS,
+    changelogRead: readOf(UNRELEASED),
+    stalenessRead: STALE_CLEAN,
+  });
+  expect(docsOnly.ok).toBe(true);
+
+  // Fail closed when the comparison was not read or failed.
+  const missing = checkReleaseChangelogBaseline({
+    version: VERSION,
+    commit: COMMIT,
+    tagsRead: TAGS,
+    changelogRead: readOf(UNRELEASED),
+  });
+  expect(missing.ok).toBe(false);
+  if (!missing.ok)
+    expect(missing.problem).toContain(
+      "could not compare src/ and CHANGELOG.md between v1.0.0",
+    );
+  const failedRead = checkReleaseChangelogBaseline({
+    version: VERSION,
+    commit: COMMIT,
+    tagsRead: TAGS,
+    changelogRead: readOf(UNRELEASED),
+    stalenessRead: { ok: false, error: "fatal: bad object" },
+  });
+  expect(failedRead.ok).toBe(false);
+  if (!failedRead.ok) expect(failedRead.problem).toContain("fatal: bad object");
+});
+
+test("DEC-343 (6): HEAD tagged with its own version compares from the previous tag, or refuses when none exists", () => {
+  // HEAD is tagged v1.0.1 (its own version); the previous reachable tag is
+  // v1.0.0. src changed since v1.0.0 and CHANGELOG.md is untouched -> refuse.
+  const ownTagged = checkReleaseChangelogBaseline({
+    version: VERSION,
+    commit: COMMIT,
+    tagsRead: { ok: true, tags: ["v1.0.0", "v1.0.1"] },
+    changelogRead: readOf(UNRELEASED),
+    stalenessRead: {
+      ok: true,
+      srcCommits: ["abc123"],
+      changelogChanged: false,
+    },
+  });
+  expect(ownTagged.ok).toBe(false);
+  if (!ownTagged.ok) {
+    expect(ownTagged.baseline?.tag).toBe("v1.0.1");
+    expect(ownTagged.previous?.tag).toBe("v1.0.0");
+    expect(ownTagged.problem).toContain(
+      "CHANGELOG.md unchanged since v1.0.0 while src/ changed",
+    );
+  }
+
+  // Only the own tag: no earlier tag to compare against -> refuse by name.
+  const noEarlier = checkReleaseChangelogBaseline({
+    version: VERSION,
+    commit: COMMIT,
+    tagsRead: { ok: true, tags: ["v1.0.1"] },
+    changelogRead: readOf(UNRELEASED),
+    stalenessRead: STALE_CLEAN,
+  });
+  expect(noEarlier.ok).toBe(false);
+  if (!noEarlier.ok) {
+    expect(noEarlier.problem).toContain(
+      "other than the release's own tag v1.0.1",
+    );
+    expect(noEarlier.problem).toContain("none exists");
+  }
 });
 
 test("newestReleaseTag picks the newest v<X.Y.Z> by semver and ignores other tag names", () => {
@@ -263,6 +385,21 @@ test("newestReleaseTag picks the newest v<X.Y.Z> by semver and ignores other tag
     version: "1.0.0",
   });
   expect(newestReleaseTag(["not-a-tag", "v1.0.0-rc.1"])).toBeNull();
+});
+
+test("previousReleaseTag excludes the release's own v<version> tag and picks the newest of the rest", () => {
+  expect(previousReleaseTag(["v1.0.0", "v1.0.1", "v0.15.1"], "1.0.1")).toEqual({
+    tag: "v1.0.0",
+    version: "1.0.0",
+  });
+  // Before tagging there is no own tag; the newest reachable tag is used.
+  expect(previousReleaseTag(["v1.0.0", "v0.15.1"], "1.0.1")).toEqual({
+    tag: "v1.0.0",
+    version: "1.0.0",
+  });
+  // Only the own tag: no earlier tag exists, so there is nothing to compare.
+  expect(previousReleaseTag(["v1.0.1"], "1.0.1")).toBeNull();
+  expect(previousReleaseTag(["not-a-tag", "v1.0.1-rc.1"], "1.0.1")).toBeNull();
 });
 
 test("readReachableReleaseTags asks git for v* tags merged into the commit", async () => {
@@ -296,6 +433,75 @@ test("readReachableReleaseTags asks git for v* tags merged into the commit", asy
   });
 });
 
+test("readReleaseStaleness asks git for src/ commits and the CHANGELOG.md diff, both ways", async () => {
+  const calls: Array<{ file: string; args: readonly string[] }> = [];
+  const changed = await readReleaseStaleness("v1.0.0", COMMIT, {
+    execFile: async (file, args) => {
+      calls.push({ file, args: [...args] });
+      if (args[0] === "rev-list") return { stdout: "abc123\n" };
+      throw Object.assign(new Error("git diff --quiet exit 1"), { code: 1 });
+    },
+  });
+  expect(changed).toEqual({
+    ok: true,
+    srcCommits: ["abc123"],
+    changelogChanged: true,
+  });
+  expect(calls).toHaveLength(2);
+  expect(calls[0]?.file).toBe("git");
+  expect(calls[0]?.args).toEqual([
+    "rev-list",
+    `v1.0.0..${COMMIT}`,
+    "--",
+    "src",
+  ]);
+  expect(calls[1]?.args).toEqual([
+    "diff",
+    "--quiet",
+    "v1.0.0",
+    COMMIT,
+    "--",
+    "CHANGELOG.md",
+  ]);
+
+  // Exit 0 from `git diff --quiet` = no CHANGELOG.md change.
+  const unchanged = await readReleaseStaleness("v1.0.0", COMMIT, {
+    execFile: async (_file, args) =>
+      args[0] === "rev-list" ? { stdout: "" } : { stdout: "" },
+  });
+  expect(unchanged).toEqual({
+    ok: true,
+    srcCommits: [],
+    changelogChanged: false,
+  });
+
+  // A git failure of either read fails closed, never "unchanged".
+  const revListFailed = await readReleaseStaleness("v1.0.0", COMMIT, {
+    execFile: async () => {
+      throw Object.assign(new Error("git failed"), {
+        stderr: "fatal: bad revision\nmore",
+      });
+    },
+  });
+  expect(revListFailed).toEqual({
+    ok: false,
+    error: "fatal: bad revision",
+  });
+  const diffFailed = await readReleaseStaleness("v1.0.0", COMMIT, {
+    execFile: async (_file, args) => {
+      if (args[0] === "rev-list") return { stdout: "" };
+      throw Object.assign(new Error("git diff failed"), {
+        code: 2,
+        stderr: "fatal: ambiguous argument",
+      });
+    },
+  });
+  expect(diffFailed).toEqual({
+    ok: false,
+    error: "fatal: ambiguous argument",
+  });
+});
+
 function git(cwd: string, args: readonly string[]): string {
   const result = runCommand(["git", ...args], { cwd });
   if (result.exitCode !== 0)
@@ -315,8 +521,11 @@ async function commitFiles(
   message: string,
   files: Record<string, string>,
 ): Promise<string> {
-  for (const [name, text] of Object.entries(files))
-    await writeFile(join(dir, name), text);
+  for (const [name, text] of Object.entries(files)) {
+    const target = join(dir, name);
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, text);
+  }
   git(dir, ["add", "-A"]);
   git(dir, ["commit", "--quiet", "-m", message]);
   return git(dir, ["rev-parse", "HEAD"]);
@@ -436,6 +645,112 @@ test("real git no-tags fixture: a repository with no v<semver> tag refuses by na
   }
 });
 
+test("real git DEC-343 (6): src changed since the previous tag with CHANGELOG.md untouched refuses; a CHANGELOG entry passes", async () => {
+  const work = await mkdtemp(join(tmpdir(), "otsk286-stale-"));
+  try {
+    await initRepo(work);
+    await commitFiles(work, "baseline with stale notes", {
+      "package.json": JSON.stringify({ name: "t", version: "1.0.1" }),
+      "CHANGELOG.md":
+        "# Changelog\n\n## Unreleased\n\n_Nothing yet._\n\n## 1.0.1\n\n- planned\n\n## 1.0.0\n\nNotes.\n",
+      "src/a.ts": "export const a = 1;\n",
+    });
+    git(work, ["tag", "v1.0.0"]);
+
+    // src changed since v1.0.0; CHANGELOG.md untouched. The 1.0.1 notes are
+    // still present (stale), so only the staleness rule can refuse it.
+    const moved = await commitFiles(work, "src change without notes", {
+      "src/a.ts": "export const a = 2;\n",
+    });
+    const refused = await requireReleaseChangelogBaseline({
+      version: "1.0.1",
+      commit: moved,
+      cwd: work,
+    });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.problem).toContain(
+        "CHANGELOG.md unchanged since v1.0.0 while src/ changed",
+      );
+      expect(refused.problem).toContain("v1.0.0..");
+    }
+
+    // Add a CHANGELOG entry alongside the src change: passes.
+    const noted = await commitFiles(work, "src change with notes", {
+      "src/a.ts": "export const a = 3;\n",
+      "CHANGELOG.md":
+        "# Changelog\n\n## Unreleased\n\n- changed a\n\n## 1.0.1\n\n- planned\n\n## 1.0.0\n\nNotes.\n",
+    });
+    const accepted = await requireReleaseChangelogBaseline({
+      version: "1.0.1",
+      commit: noted,
+      cwd: work,
+    });
+    expect(accepted.ok).toBe(true);
+    if (accepted.ok) {
+      expect(accepted.previous?.tag).toBe("v1.0.0");
+      expect(accepted.message).toContain("staleness compared v1.0.0..");
+    }
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+test("real git DEC-343 (6): HEAD tagged with its own version refuses when src changed since the previous tag and CHANGELOG.md is untouched; dropping the exclusion turns it green", async () => {
+  const work = await mkdtemp(join(tmpdir(), "otsk286-owntag-"));
+  try {
+    await initRepo(work);
+    await commitFiles(work, "previous release", {
+      "package.json": JSON.stringify({ name: "t", version: "1.0.1" }),
+      "CHANGELOG.md":
+        "# Changelog\n\n## 1.0.1\n\n- planned\n\n## 1.0.0\n\nNotes.\n",
+      "src/a.ts": "export const a = 1;\n",
+    });
+    git(work, ["tag", "v1.0.0"]);
+    const head = await commitFiles(work, "src change without notes", {
+      "src/a.ts": "export const a = 2;\n",
+    });
+    // HEAD IS the release's own tag: v1.0.1 peels to this commit.
+    git(work, ["tag", "v1.0.1"]);
+
+    const verdict = await requireReleaseChangelogBaseline({
+      version: "1.0.1",
+      commit: head,
+      cwd: work,
+    });
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok) {
+      expect(verdict.baseline?.tag).toBe("v1.0.1");
+      expect(verdict.previous?.tag).toBe("v1.0.0");
+      expect(verdict.problem).toContain(
+        "CHANGELOG.md unchanged since v1.0.0 while src/ changed",
+      );
+    }
+
+    // Mutation control: drop the own-tag exclusion from the source. At tag
+    // dispatch the "previous" tag then becomes v1.0.1 (HEAD itself), the
+    // range is empty, and this fixture goes green -- exactly what the
+    // exclusion prevents.
+    const needle =
+      "return newestReleaseTag(tags.filter((tag) => tag !== `v${version}`));";
+    expect(source.split(needle).length - 1).toBe(1);
+    const mutantSource = source.replace(
+      needle,
+      "return newestReleaseTag(tags);",
+    );
+    expect(mutantSource).not.toBe(source);
+    const mutant = await importMutant(mutantSource, "exclusion");
+    const mutantVerdict = await mutant.requireReleaseChangelogBaseline({
+      version: "1.0.1",
+      commit: head,
+      cwd: work,
+    });
+    expect(mutantVerdict.ok).toBe(true);
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
 const source = await readFile(
   join(repo, "scripts", "publish-release.mjs"),
   "utf8",
@@ -514,6 +829,7 @@ async function importMutant(mutatedSource: string, name: string) {
   try {
     return (await import(pathToFileURL(file).href)) as {
       checkReleaseChangelogBaseline: typeof checkReleaseChangelogBaseline;
+      requireReleaseChangelogBaseline: typeof requireReleaseChangelogBaseline;
     };
   } finally {
     await rm(file, { force: true });
@@ -546,6 +862,7 @@ test("mutant: removing the notes check from the source makes exactly the predict
           commit: COMMIT,
           tagsRead: tagsRead as typeof TAGS,
           changelogRead: readOf(text),
+          stalenessRead: STALE_CLEAN,
         }).ok,
     )
     .filter(
@@ -555,6 +872,7 @@ test("mutant: removing the notes check from the source makes exactly the predict
           commit: COMMIT,
           tagsRead: tagsRead as typeof TAGS,
           changelogRead: readOf(text),
+          stalenessRead: STALE_CLEAN,
         }).ok,
     )
     .map(([label]) => label);
@@ -567,6 +885,7 @@ test("mutant: removing the notes check from the source makes exactly the predict
       commit: COMMIT,
       tagsRead: TAGS,
       changelogRead: readOf(UNRELEASED),
+      stalenessRead: STALE_CLEAN,
     }).ok,
   ).toBe(true);
   expect(
@@ -575,6 +894,7 @@ test("mutant: removing the notes check from the source makes exactly the predict
       commit: COMMIT,
       tagsRead: { ok: true, tags: [] },
       changelogRead: readOf(UNRELEASED),
+      stalenessRead: STALE_CLEAN,
     }).ok,
   ).toBe(false);
 });

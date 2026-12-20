@@ -416,8 +416,17 @@ changes step 1, which is required either way.
    reachable (tags were not fetched or have been lost). A non-empty
    `## Unreleased` section, or a non-empty `## <version>` section, satisfies
    it; empty or template-only sections do not. Under ruling B(4) the baseline
-   tag is proof that tags were fetched and the name in the message; nothing is
-   compared against it.
+   tag is proof that tags were fetched and the name in the message; the notes
+   check compares nothing against it.
+
+   DEC-343 (6) adds the staleness rule: with the baseline tag resolved, if
+   any commit in `<baseline>..HEAD` touches `src/` and
+   `git diff --quiet <baseline> HEAD -- CHANGELOG.md` reports no change, the
+   gate refuses by name (CHANGELOG.md unchanged since `<baseline>` while
+   `src/` changed). That comparison does compare against a tag, so it uses
+   the newest reachable `v<semver>` tag OTHER than the release's own
+   `v<package.json version>` tag (at a tag dispatch HEAD is that tag); with
+   no earlier tag it refuses, fail closed. No note content is parsed.
 
    The empty heading is the step, not a courtesy. Every change that lands
    between this tag and the next one needs somewhere to be written down at
