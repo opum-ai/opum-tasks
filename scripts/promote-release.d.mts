@@ -178,5 +178,11 @@ export function promotedSummary(options: {
   recordPath: string;
 }): string;
 
+/** OTSK-465 / B1: post-cut wording, truthful about an unsettled read-back. */
+export function postCutWording(check: { ok: boolean }): {
+  cutLead: string;
+  readmeLead: string;
+};
+
 /** QCLI-515: what to tell the operator when the GitHub Release did not cut. */
 export function repairHint(version: string, notesFrom?: string): string;

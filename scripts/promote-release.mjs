@@ -834,6 +834,27 @@ export function promotedSummary({
 }
 
 /**
+ * OTSK-465 / B1: wording for the two reports printed after the promotion's
+ * finally. They run after every write returned success, whether or not
+ * verifyTags settled, so only a settled read-back may call the promotion
+ * verified -- an unsettled one says the writes returned success and the
+ * launcher dist-tag read has not yet settled. The surrounding reports keep
+ * their do-not-roll-back instruction in every branch.
+ */
+export function postCutWording(check) {
+  if (check.ok)
+    return {
+      cutLead: `npm ${PROMOTE_TAG} moved and is verified`,
+      readmeLead: "The promotion is complete and verified",
+    };
+  return {
+    cutLead: `npm ${PROMOTE_TAG} moved and the writes returned success, but the launcher dist-tag read has not yet settled (see the WARNING above)`,
+    readmeLead:
+      "The writes returned success, but the launcher dist-tag read has not yet settled (see the WARNING above)",
+  };
+}
+
+/**
  * What to tell the operator when the GitHub Release did not cut after `latest`
  * moved. The repair tool reads the notes at the commit the tag peels to, so for
  * a promotion that took its notes from --notes-from (QCLI-515) it would refuse
@@ -1138,6 +1159,7 @@ async function main(argv) {
       { env },
     );
 
+  let check;
   try {
     const log = (line) => console.log(`  ${line}`);
     if (rollbackPath) {
@@ -1237,7 +1259,7 @@ async function main(argv) {
     const expected = Object.fromEntries(
       record.packages.map((entry) => [entry.name, record.version]),
     );
-    const check = await verifyTags({ expected });
+    check = await verifyTags({ expected });
     // OTSK-465 / QCLI-465: a read-back that has not settled inside its lag
     // window WARNS and the run continues (like the README read-back, QCLI-400),
     // so the GitHub Release, the README read-back and the final exit decision
@@ -1280,10 +1302,14 @@ async function main(argv) {
     if (npmrcDir) await rm(npmrcDir, { recursive: true, force: true });
   }
 
-  // QCLI-398: reached only after a verified promotion (every other path in
-  // the try returns or exits). The release is cut after the finally, so the
-  // npm token file is already gone: gh does not need it, and process.exit
-  // below would skip a finally.
+  // QCLI-398 / OTSK-465 (B1): reached only after every write returned success
+  // and the launcher integrity checks passed (every other path in the try
+  // returns or exits). The dist-tag read-back may still be unsettled here (it
+  // warns, not exits), so the post-cut wording comes from check.ok and must
+  // not claim a verified promotion when it did not settle. The release is cut
+  // after the finally, so the npm token file is already gone: gh does not
+  // need it, and process.exit below would skip a finally.
+  const postCut = postCutWording(check);
   const cut = await ensureGitHubRelease({
     version: record.version,
     ...release,
@@ -1291,14 +1317,14 @@ async function main(argv) {
   if (cut.ok) console.log(`GitHub Release: ${cut.detail}.`);
   else
     console.error(
-      `\nGitHub Release NOT cut: ${cut.detail}. npm ${PROMOTE_TAG} moved and is verified -- do NOT roll back for this. ${repairHint(record.version, notesFrom)}`,
+      `\nGitHub Release NOT cut: ${cut.detail}. ${postCut.cutLead} -- do NOT roll back for this. ${repairHint(record.version, notesFrom)}`,
     );
 
   // QCLI-400: report only, AFTER the release cut so its retries cannot
-  // delay it, and before a failed cut exits so it cannot be skipped. The
-  // promotion is complete and verified, and the field lags a publish, so a
-  // non-zero exit would invite a rollback for what is usually lag -- the
-  // same call lore-cli made (LCLI-621).
+  // delay it, and before a failed cut exits so it cannot be skipped. Every
+  // write returned success, and the field lags a publish, so a non-zero exit
+  // would invite a rollback for what is usually lag -- the same call lore-cli
+  // made (LCLI-621).
   const readme = await readBackReadme();
   if (readme.bytes > 0)
     console.log(
@@ -1309,7 +1335,7 @@ async function main(argv) {
       [
         "",
         `WARNING: npm serves NO package-level readme for ${LAUNCHER} yet (QCLI-399 AC3): ${readme.bytes === null ? "unreadable" : "0 bytes"}${readme.error ? ` (last read failed: ${readme.error})` : ""} after ${readme.attempts} read(s).`,
-        "The promotion is complete and verified; do NOT roll back or unpublish for this. The field lags a",
+        `${postCut.readmeLead}; do NOT roll back or unpublish for this. The field lags a`,
         "publish (~25 minutes measured by lore-cli). Re-measure, from the repository root, with the same",
         "pinned read and record the count on QCLI-399:",
         `    ${README_RECHECK}`,

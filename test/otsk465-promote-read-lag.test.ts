@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import {
   PROMOTE_TAG,
   RELEASE_PACKAGES,
+  postCutWording,
   promotedSummary,
   tagReadBackWarning,
   tagsRecheck,
@@ -162,6 +163,40 @@ test("promotedSummary states the settled verdict, and never claims latest when t
   expect(unsettled).toContain(FINAL.filename);
   expect(unsettled).toContain(ALIAS_FINAL.filename);
   expect(unsettled).toContain(`--rollback ${RECORD_PATH}`);
+});
+
+test("post-cut wording never claims a verified promotion unconditionally", () => {
+  // The region after the release cut runs whether or not the dist-tag
+  // read-back settled, so it must take its wording from check.ok rather than
+  // carrying an unconditional "is verified" literal.
+  const mainStart = promoteSource.indexOf("async function main(");
+  const mainSource = promoteSource.slice(mainStart);
+  const readBackIndex = mainSource.lastIndexOf("verifyTags({ expected })");
+  const cutIndex = mainSource.indexOf("ensureGitHubRelease(", readBackIndex);
+  expect(cutIndex).toBeGreaterThan(-1);
+  const afterCut = mainSource.slice(cutIndex);
+  expect(afterCut).not.toContain("is verified");
+  expect(afterCut).not.toContain("complete and verified");
+  // Both post-cut reports still tell the operator not to roll back.
+  expect(afterCut).toContain("-- do NOT roll back for this.");
+  expect(afterCut).toContain("; do NOT roll back or unpublish for this.");
+  expect(afterCut).toContain("postCut.cutLead");
+  expect(afterCut).toContain("postCut.readmeLead");
+
+  // A settled read-back keeps the existing verified wording.
+  const settled = postCutWording({ ok: true });
+  expect(settled.cutLead).toBe(`npm ${PROMOTE_TAG} moved and is verified`);
+  expect(settled.readmeLead).toBe("The promotion is complete and verified");
+
+  // An unsettled read-back says the writes returned success and the launcher
+  // dist-tag read has not yet settled instead.
+  const unsettled = postCutWording({ ok: false });
+  for (const lead of [unsettled.cutLead, unsettled.readmeLead]) {
+    expect(lead).not.toContain("verified");
+    expect(lead.toLowerCase()).toContain("the writes returned success");
+    expect(lead).toContain("launcher dist-tag read has not yet settled");
+    expect(lead).toContain("(see the WARNING above)");
+  }
 });
 
 test("the post-promotion read-back warns and cannot exit or return before the GitHub Release and README read-back", () => {
