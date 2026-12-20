@@ -333,17 +333,30 @@ test("missing or malformed aliasIntegrity is refused (OE2E-204, DEC-317 (a45))",
       /aliasIntegrity is not an object/,
     ],
     [
-      "unbounded keys",
-      { filename: ALIAS_FILE, integrity: aliasIntegrity, extra: "x" },
-      /aliasIntegrity keys/,
+      "missing integrity key",
+      { filename: ALIAS_FILE },
+      /aliasIntegrity\.integrity/,
     ],
-    ["missing integrity key", { filename: ALIAS_FILE }, /aliasIntegrity keys/],
   ];
   for (const [label, value, pattern] of red) {
     const result = evaluate(storedReceipt({ aliasIntegrity: value }));
     expect(result.ok, label).toBe(false);
     refused(result.problems, pattern);
   }
+
+  // The key set is OPEN (Context's reader tolerates an extra key; the binding
+  // is filename + integrity equality): an extra key such as sha256 still passes.
+  const extraKey = evaluate(
+    storedReceipt({
+      aliasIntegrity: {
+        filename: ALIAS_FILE,
+        integrity: aliasIntegrity,
+        sha256: "e".repeat(64),
+      },
+    }),
+  );
+  expect(extraKey.problems).toEqual([]);
+  expect(extraKey.ok).toBe(true);
 });
 
 test("aliasIntegrity filename, shape and value bind separately to the candidate receipt's @opum-ai/quest row", async () => {
@@ -423,6 +436,16 @@ test("the stored receipt is candidate-shaped: commit S, candidate run id, launch
     [
       "missing run id",
       storedReceipt({ releaseRunId: undefined }),
+      /receipt describes run/,
+    ],
+    [
+      "array-wrapped run id",
+      storedReceipt({ releaseRunId: [CANDIDATE_RUN] }),
+      /receipt describes run/,
+    ],
+    [
+      "leading-zero string run id",
+      storedReceipt({ releaseRunId: `0${CANDIDATE_RUN}` }),
       /receipt describes run/,
     ],
     [
@@ -568,6 +591,23 @@ test("the ordinary rc receipt with launcherSubstitution and aliasSubstitution st
   });
   expect(verdict.problems).toEqual([]);
   expect(verdict.ok).toBe(true);
+
+  // releaseRunId is a positive integer or a decimal string, never an array
+  // coerced by String() (DEC-317 (a45) parity with Context's reader).
+  const coerced = evaluateReceipt(
+    { ...doc, releaseRunId: [QUALIFICATION_RUN] },
+    {
+      version: X,
+      commit: S,
+      releaseRunId: [QUALIFICATION_RUN] as unknown as number,
+      tarballs: rcDigests,
+      launcherVersion: rc,
+      finalTarball: { filename: LAUNCHER_FILE, sha256: finalSha256 },
+      aliasFinalTarball: { filename: ALIAS_FILE, sha256: aliasFinalSha256 },
+    },
+  );
+  expect(coerced.ok).toBe(false);
+  expect(coerced.problems.join("\n")).toMatch(/describes run/);
 });
 
 test("the stored bundle must be a candidate-mode X bundle of S with exactly the eight X archives", async () => {

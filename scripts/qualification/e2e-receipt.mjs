@@ -77,10 +77,21 @@ const COMMIT_HEX = /^[0-9a-f]{40}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const VERSION_X = /^[0-9]+\.[0-9]+\.[0-9]+$/;
 const INTEGRITY_SHA512 = /^sha512-[A-Za-z0-9+/]{86}==$/;
-const ALIAS_INTEGRITY_KEYS = Object.freeze(["filename", "integrity"]);
 
 const isPlainObject = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
+
+/**
+ * DEC-317 (a45): a run id is a safe positive integer, or a decimal string
+ * matching /^[1-9][0-9]*$/ -- never an array, float or leading-zero spelling
+ * that String() would coerce into a match.
+ */
+const releaseRunIdText = (value) =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0
+    ? String(value)
+    : typeof value === "string" && /^[1-9][0-9]*$/.test(value)
+      ? value
+      : null;
 
 export function receiptPath(version) {
   return `receipts/${PRODUCT}/${version}.json`;
@@ -319,10 +330,12 @@ export function evaluateReceipt(
     problems.push(
       `receipt describes commit ${JSON.stringify(doc.commit)}, the release is ${commit}`,
     );
+  const recordedRun = releaseRunIdText(doc.releaseRunId);
+  const expectedRun = releaseRunIdText(releaseRunId);
   if (
-    doc.releaseRunId === undefined ||
-    doc.releaseRunId === null ||
-    String(doc.releaseRunId) !== String(releaseRunId)
+    recordedRun === null ||
+    expectedRun === null ||
+    recordedRun !== expectedRun
   )
     problems.push(
       `receipt describes run ${JSON.stringify(doc.releaseRunId)}, the tarballs come from run ${releaseRunId}`,
@@ -427,10 +440,12 @@ export function evaluateStoredCandidateReceipt(
     problems.push(
       `receipt describes commit ${JSON.stringify(doc.commit)}, the release is ${commit}`,
     );
+  const recordedRun = releaseRunIdText(doc.releaseRunId);
+  const expectedRun = releaseRunIdText(candidateRunId);
   if (
-    doc.releaseRunId === undefined ||
-    doc.releaseRunId === null ||
-    String(doc.releaseRunId) !== String(candidateRunId)
+    recordedRun === null ||
+    expectedRun === null ||
+    recordedRun !== expectedRun
   )
     problems.push(
       `receipt describes run ${JSON.stringify(doc.releaseRunId)}, the candidate run is ${candidateRunId}`,
@@ -441,7 +456,10 @@ export function evaluateStoredCandidateReceipt(
     );
 
   // DEC-317 (a45): aliasIntegrity is the top-level object { filename,
-  // integrity }. Keep its key set bounded; an unbounded object is malformed.
+  // integrity }. Its key set is OPEN: a consumer must tolerate an extra key it
+  // does not recognize (Context's reader does), and the binding comes from the
+  // filename equality plus the integrity equality below, which still refuse a
+  // missing or malformed key.
   const aliasFile =
     typeof version === "string" ? tarballName(ALIAS, version) : null;
   const recordedAlias = doc.aliasIntegrity;
@@ -454,13 +472,6 @@ export function evaluateStoredCandidateReceipt(
       "receipt aliasIntegrity is not an object; the stored-candidate contract (OE2E-204, DEC-317 (a45)) requires { filename, integrity }",
     );
   else {
-    if (
-      Object.keys(recordedAlias).sort().join() !==
-      ALIAS_INTEGRITY_KEYS.slice().sort().join()
-    )
-      problems.push(
-        `aliasIntegrity keys [${Object.keys(recordedAlias)}] are not exactly [${ALIAS_INTEGRITY_KEYS}]`,
-      );
     if (recordedAlias.filename !== aliasFile)
       problems.push(
         `aliasIntegrity.filename is ${JSON.stringify(recordedAlias.filename)}, not the X alias tarball ${JSON.stringify(aliasFile)}`,
