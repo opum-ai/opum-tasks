@@ -12,9 +12,11 @@
 //   fails, EXCEPT the single ICON_MISSING finding the Q2 B ruling allows by
 //   that exact code until the Opum Tasks icon exists;
 // - the typecheck-ran proof (Q1 condition 3) is a positive control: the runner
-//   plants a TypeScript probe that cannot typecheck, and a probe report that
-//   does not name it as a TS diagnostic means validate reported zero
-//   TypeScript files checked -- green by absence, the defect being fixed.
+//   plants two TypeScript probes that cannot typecheck -- one under hooks/
+//   (.ts) and one under tests/ (.test.tsx) -- and a probe report that does not
+//   name BOTH as TS diagnostics fails, so a validator that reports zero
+//   TypeScript files checked, or checks only one of hooks/ or tests/, or only
+//   .ts files, fails the gate instead of passing by absence.
 
 /**
  * Q2 B (opum-doc ruling 2026-12-20, recorded in DEC-343): allow ICON_MISSING by
@@ -23,10 +25,20 @@
  */
 export const ICON_MISSING_CODE = "ICON_MISSING";
 
-/** The planted probe file, under hooks/, and its deliberately invalid source. */
+/**
+ * The two planted probe files -- one hooks module (.ts under hooks/) and one
+ * mod test (.test.tsx under tests/) -- and their deliberately invalid source.
+ * Both must come back as a TypeScript diagnostic (OTSK-451 review note 1).
+ */
 export const TYPECHECK_PROBE_FILE = "typecheck-probe.ts";
+export const TYPECHECK_PROBE_TEST_FILE = "typecheck-probe.test.tsx";
+export const TYPECHECK_PROBE_FILES = [
+  TYPECHECK_PROBE_FILE,
+  TYPECHECK_PROBE_TEST_FILE,
+];
 export const TYPECHECK_PROBE_SOURCE =
   'const probe: number = "not a number";\nexport { probe };\n';
+export const TYPECHECK_PROBE_TEST_SOURCE = TYPECHECK_PROBE_SOURCE;
 
 const describe = (where, one) => {
   const at =
@@ -83,48 +95,68 @@ export function modValidateProblems(report) {
 
 /**
  * Whether a validate report from the planted-probe run proves the typecheck
- * actually ran: at least one TypeScript diagnostic (`error TS####`) reported
- * against the probe file. `ran: false` is the zero-TypeScript-files-checked
- * state the job fails on.
+ * actually ran: EVERY probe file must have at least one TypeScript diagnostic
+ * (`error TS####`) reported against it. `ran: false` with `missing` naming
+ * the probes not reported is the zero-TypeScript-files-checked state, or a
+ * validator that checked only some of the files, and the job fails on it.
  */
 export function typecheckProbeFinding(
   report,
-  probeFile = TYPECHECK_PROBE_FILE,
+  probeFiles = TYPECHECK_PROBE_FILES,
 ) {
+  const probes = [...probeFiles];
   if (!report || typeof report !== "object" || Array.isArray(report))
-    return { ran: false, diagnostics: 0, probeDiagnostics: 0 };
+    return {
+      ran: false,
+      diagnostics: 0,
+      probeDiagnostics: 0,
+      missing: probes,
+    };
   const contents = Array.isArray(report.contents) ? report.contents : [];
+  const counts = new Map(probes.map((one) => [one, 0]));
   let diagnostics = 0;
-  let probeDiagnostics = 0;
   for (const entry of contents) {
     const file = typeof entry?.file === "string" ? entry.file : "";
-    const isProbe = file === probeFile || file.endsWith(`/${probeFile}`);
     for (const one of [...(entry?.errors ?? []), ...(entry?.warnings ?? [])]) {
       const message = typeof one?.message === "string" ? one.message : "";
       if (!/error TS\d+/.test(message)) continue;
       diagnostics += 1;
-      if (isProbe) probeDiagnostics += 1;
+      for (const probe of probes) {
+        if (file === probe || file.endsWith(`/${probe}`))
+          counts.set(probe, (counts.get(probe) ?? 0) + 1);
+      }
     }
   }
+  const missing = probes.filter((one) => (counts.get(one) ?? 0) === 0);
+  const probeDiagnostics = [...counts.values()].reduce(
+    (sum, one) => sum + one,
+    0,
+  );
   return {
-    ran: probeDiagnostics > 0,
+    ran: probes.length > 0 && missing.length === 0,
     diagnostics,
     probeDiagnostics,
+    missing,
   };
 }
 
 /**
  * Everything that fails a mod-test validate step, from the main validate
  * report and the planted-probe report; `[]` when the main report is clean
- * apart from the allowed ICON_MISSING finding AND the probe proves the
- * typecheck ran. A report with zero TypeScript files checked fails here.
+ * apart from the allowed ICON_MISSING finding AND BOTH probes prove the
+ * typecheck ran. A report with zero TypeScript files checked, or with a
+ * probe not reported, fails here.
  */
 export function modValidateGateProblems({ report, probeReport } = {}) {
   const problems = modValidateProblems(report);
-  const proof = typecheckProbeFinding(probeReport, TYPECHECK_PROBE_FILE);
-  if (!proof.ran)
+  const proof = typecheckProbeFinding(probeReport);
+  if (!proof.ran) {
+    const which = proof.missing.join(", ");
     problems.push(
-      `typecheck proof failed: claude plugin validate reported zero TypeScript files checked (planted hooks/${TYPECHECK_PROBE_FILE} produced no TS diagnostic)`,
+      proof.diagnostics === 0
+        ? `typecheck proof failed: claude plugin validate reported zero TypeScript files checked (planted ${which} produced no TS diagnostic)`
+        : `typecheck proof failed: claude plugin validate reported no TS diagnostic for planted ${which}`,
     );
+  }
   return problems;
 }

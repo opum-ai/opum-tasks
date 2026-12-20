@@ -37,6 +37,8 @@ import { fileURLToPath } from "node:url";
 import {
   TYPECHECK_PROBE_FILE,
   TYPECHECK_PROBE_SOURCE,
+  TYPECHECK_PROBE_TEST_FILE,
+  TYPECHECK_PROBE_TEST_SOURCE,
   modValidateGateProblems,
 } from "./mod-validate-report.mjs";
 
@@ -48,7 +50,9 @@ const SHIPPED = ["hooks", "types", "tests", "skills"];
 // reads it for the listing summary and refuses a plugin without one), so the
 // stage must carry it too.
 const SHIPPED_FILES = ["README.md"];
-const MINIMUM_CLAUDE = [2, 1, 287];
+// OTSK-451 review note 3: raised to the CI pin (2.1.353), the version whose
+// validate typechecks the mod, so the floor message matches what CI runs.
+const MINIMUM_CLAUDE = [2, 1, 353];
 // The tsconfig the engine's declaration carries for a hooks module, from its
 // own header: `jsxFactory: h` is what a mod's JSX compiles against, and `lib`
 // names no DOM because the environment has none.
@@ -269,9 +273,11 @@ console.log(
 console.log(`Staged: ${staged}\n`);
 // OTSK-451 (DEC-343 Q1 A / Q2 B): `claude plugin validate --strict --json` is
 // the typecheck; scripts/mod-validate-report.mjs judges its report, allowing
-// only ICON_MISSING by exact code. Then a planted TypeScript probe proves the
-// validator actually typechecked files (Q1 condition 3): a report with zero TS
-// diagnostics for the planted probe is the green-by-absence state this fails on.
+// only ICON_MISSING by exact code. Then two planted TypeScript probes -- one
+// under hooks/ (.ts) and one under tests/ (.test.tsx) -- prove the validator
+// actually typechecked both kinds of file (Q1 condition 3): a report with
+// zero TS diagnostics, or with either probe missing, is the green-by-absence
+// state this fails on.
 const validateJson = (target) => {
   const result = spawnSync(
     "claude",
@@ -294,13 +300,19 @@ const validateJson = (target) => {
 };
 
 const mainValidate = validateJson(staged);
-const probeFile = join(staged, "hooks", TYPECHECK_PROBE_FILE);
-await writeFile(probeFile, TYPECHECK_PROBE_SOURCE);
+const probeFiles = [
+  [join(staged, "hooks", TYPECHECK_PROBE_FILE), TYPECHECK_PROBE_SOURCE],
+  [
+    join(staged, "tests", TYPECHECK_PROBE_TEST_FILE),
+    TYPECHECK_PROBE_TEST_SOURCE,
+  ],
+];
+for (const [file, source] of probeFiles) await writeFile(file, source);
 let probeValidate;
 try {
   probeValidate = validateJson(staged);
 } finally {
-  await rm(probeFile, { force: true });
+  for (const [file] of probeFiles) await rm(file, { force: true });
 }
 const validationProblems = [];
 if (mainValidate.ok && probeValidate.ok) {
@@ -321,7 +333,7 @@ if (validationProblems.length > 0) {
   for (const problem of validationProblems) console.error(`  ${problem}`);
 } else {
   console.log(
-    "claude plugin validate --strict: clean (typecheck proved live by the planted probe)",
+    "claude plugin validate --strict: clean (typecheck proved live by the two planted probes)",
   );
 }
 step("claude plugin test", "claude", ["plugin", "test", staged]);

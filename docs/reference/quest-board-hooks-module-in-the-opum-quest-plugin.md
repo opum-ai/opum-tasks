@@ -106,9 +106,10 @@ single component.
   `scripts/mod-validate-report.mjs`: every manifest, content and directory
   finding fails except `ICON_MISSING`, allowed by that exact code only until
   the Opum Tasks icon exists (opum-doc ruling Q2 B, OTSK-451; OTSK-705 drops
-  the allowance). It also plants an invalid `hooks/typecheck-probe.ts` and
-  requires the probe report to name it as a TS diagnostic, so a validator that
-  reports zero TypeScript files checked fails rather than passing by absence.
+  the allowance). It also plants two invalid probes — `hooks/typecheck-probe.ts`
+  and `tests/typecheck-probe.test.tsx` — and requires BOTH to come back as TS
+  diagnostics, so a validator that reports zero TypeScript files checked, or
+  checks only hooks/ or only `.ts` files, fails rather than passing by absence.
   `README.md` is staged with the plugin, since the plugin directory reads it
   and its absence is `README_MISSING`.
 - **`claude plugin test`** — real everywhere, including CI. Measured on a clean

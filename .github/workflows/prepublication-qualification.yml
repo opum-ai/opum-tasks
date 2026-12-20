@@ -71,6 +71,10 @@ concurrency:
 jobs:
   source-gates:
     runs-on: ubuntu-24.04
+    # OTSK-451 review note 4: no self-update mid-run; the binary is the pinned
+    # sha256 below and must stay it for the mod gate.
+    env:
+      DISABLE_AUTOUPDATER: "1"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -98,11 +102,12 @@ jobs:
       # @anthropic-ai/claude-code-linux-x64@2.1.353), asserted below:
       #   6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399
       # `bun run test:mod` (the `mod` gate of prepublish.mjs below) proves the
-      # typecheck ran -- a planted TypeScript probe must come back as a TS
-      # diagnostic -- and judges validate's JSON report itself, allowing only
-      # ICON_MISSING by exact code (Q2 B). Measured on a clean HOME with no
-      # credentials: `claude plugin validate --strict` and `claude plugin test`
-      # both run and need neither.
+      # typecheck ran -- two planted TypeScript probes, one under hooks/ (.ts)
+      # and one under tests/ (.test.tsx), must come back as TS diagnostics --
+      # and judges validate's JSON report itself, allowing only ICON_MISSING
+      # by exact code (Q2 B). Measured on a clean HOME with no credentials:
+      # `claude plugin validate --strict` and `claude plugin test` both run and
+      # need neither.
       - run: npm install --global @anthropic-ai/claude-code@2.1.353
       - name: Prove the installed Claude Code binary is the pinned sha256 (OTSK-451)
         run: |
@@ -111,7 +116,9 @@ jobs:
           actual="$(sha256sum "$binary" | awk '{print $1}')"
           expected="6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399"
           if [ "$actual" != "$expected" ]; then
-            echo "::error::installed claude binary sha256 ${actual} does not match the recorded pin ${expected} ($(claude --version)); refusing"
+            # OTSK-451 review B1: name only the path and the two hashes; never
+            # execute the binary that failed the sha256 check.
+            echo "::error::installed claude binary ${binary} sha256 ${actual} does not match the recorded pin ${expected}; refusing"
             exit 1
           fi
           echo "claude 2.1.353 binary sha256 ${actual} matches the recorded pin"
