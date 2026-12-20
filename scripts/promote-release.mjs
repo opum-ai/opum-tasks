@@ -166,6 +166,12 @@ export async function planPromotion({
   version,
   // QCLI-399: the launcher is staged at its rc version, not at X.
   launcherVersion,
+  // OTSK-684 N1 / DEC-317 (a17): on the stored-candidate route the six
+  // platforms are staged at X under release-candidate, while the launcher and
+  // alias are NOT staged under release-candidate (promote/alias publish X to
+  // latest). The record step therefore checks release-candidate only for the
+  // six platforms and uses launcherVersion X. The rc default is unchanged.
+  storedCandidate = false,
   packages = RELEASE_PACKAGES,
   readTags = readDistTags,
   now = () => new Date(),
@@ -175,6 +181,13 @@ export async function planPromotion({
 }) {
   const problems = [];
   const entries = [];
+  const effectiveLauncherVersion = storedCandidate
+    ? (launcherVersion ?? version)
+    : launcherVersion;
+  if (storedCandidate && effectiveLauncherVersion !== version)
+    problems.push(
+      `the stored-candidate route stages the launcher at X (${version}), not ${JSON.stringify(effectiveLauncherVersion)}; refusing`,
+    );
   for (const name of packages) {
     let tags;
     try {
@@ -183,11 +196,13 @@ export async function planPromotion({
       problems.push(`${name}: dist-tags unreadable (${error.message})`);
       continue;
     }
-    const staged = publishedAtX(name) ? launcherVersion : version;
-    if (!staged || tags[STAGE_TAG] !== staged)
-      problems.push(
-        `${name}: ${STAGE_TAG} is ${JSON.stringify(tags[STAGE_TAG] ?? null)}, not ${staged ?? `${version}-rc.<N>`}; stage it with scripts/publish-release.mjs first`,
-      );
+    if (!(publishedAtX(name) && storedCandidate)) {
+      const staged = publishedAtX(name) ? effectiveLauncherVersion : version;
+      if (!staged || tags[STAGE_TAG] !== staged)
+        problems.push(
+          `${name}: ${STAGE_TAG} is ${JSON.stringify(tags[STAGE_TAG] ?? null)}, not ${staged ?? `${version}-rc.<N>`}; stage it with scripts/publish-release.mjs first`,
+        );
+    }
     const current = tags[PROMOTE_TAG];
     const currentMain = leadingReleaseVersion(current);
     if (typeof current !== "string")
