@@ -47,6 +47,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { changelogSection } from "./github-release.mjs";
 import {
   registryHoldsTarball,
   verifyRegistryHoldsBundle,
@@ -595,6 +596,82 @@ export async function diagnoseStaged(target, { publish }) {
   }
 }
 
+/**
+ * OTSK-514: a release tag must carry `## <version>` in CHANGELOG.md AT THE
+ * COMMIT BEING PUBLISHED, or the GitHub Release cut in promote-release.mjs
+ * cannot produce its notes (QCLI-499: 0.14.1 was tagged and staged with no
+ * 0.14.1 heading, and the refusal came only at promote time). This is the
+ * pure verdict; `readChangelogAt` below does the git read.
+ *
+ * `changelogRead` is `{ ok: true, text }` or `{ ok: false, error }`. A failed
+ * read refuses too -- fail closed, never assume the section is there.
+ * `changelogSection` returns null both when the heading is absent (or fenced)
+ * and when its section is empty; both are refused and the refusal names the
+ * missing `## <version>` heading and the commit.
+ */
+export function checkChangelogHeading({ version, commit, changelogRead }) {
+  if (
+    !changelogRead ||
+    changelogRead.ok !== true ||
+    typeof changelogRead.text !== "string"
+  ) {
+    const error = changelogRead?.error ?? "the read returned no text";
+    return {
+      ok: false,
+      problem: `CHANGELOG.md could not be read at commit ${commit} (${error}); refusing rather than assuming the "## ${version}" section exists`,
+    };
+  }
+  const section = changelogSection(changelogRead.text, version);
+  if (!section)
+    return {
+      ok: false,
+      problem: `CHANGELOG.md at commit ${commit} has no "## ${version}" section (the heading is absent or fenced, or the section is empty); the GitHub Release for ${version} is cut from that commit's CHANGELOG.md, so this tag cannot produce its release notes`,
+    };
+  return {
+    ok: true,
+    problem: null,
+    message: `CHANGELOG.md at ${commit.slice(0, 7)} carries the "## ${version}" section.`,
+  };
+}
+
+/**
+ * Reads CHANGELOG.md at `commit` through git (`git show <commit>:CHANGELOG.md`),
+ * never from the working tree, so an uncommitted heading cannot satisfy the
+ * check for a commit that lacks it. A failed git read comes back as
+ * `{ ok: false, error }` with its first stderr line, never thrown.
+ */
+export async function readChangelogAt(
+  commit,
+  { execFile: execFileFn = execFile, cwd = root } = {},
+) {
+  try {
+    const { stdout } = await execFileFn(
+      "git",
+      ["show", `${commit}:CHANGELOG.md`],
+      { cwd, maxBuffer: 16 * 1024 * 1024 },
+    );
+    return { ok: true, text: stdout };
+  } catch (error) {
+    const detail = String(error?.stderr || error?.message || error)
+      .trim()
+      .split("\n")[0];
+    return { ok: false, error: detail || "git show failed" };
+  }
+}
+
+/** Reads CHANGELOG.md at `commit` and returns the heading verdict (OTSK-514). */
+export async function requireChangelogHeading({
+  version,
+  commit,
+  read = () => readChangelogAt(commit),
+} = {}) {
+  return checkChangelogHeading({
+    version,
+    commit,
+    changelogRead: await read(),
+  });
+}
+
 async function main(argv) {
   const flag = (name) => {
     const index = argv.indexOf(name);
@@ -628,6 +705,18 @@ async function main(argv) {
     process.exit(1);
   }
   console.log(parity.message);
+
+  // OTSK-514: the GitHub Release for this version is cut from the
+  // `## <version>` section of CHANGELOG.md at THIS commit. A tag whose
+  // CHANGELOG lacks that heading cannot produce release notes, so refuse here
+  // -- before the receipt, qualification, any credential read or any npm call
+  // -- and in dry runs too, so a dry run answers "would this publish".
+  const changelog = await requireChangelogHeading({ version, commit });
+  if (!changelog.ok) {
+    console.error(`Refusing to publish ${version}: ${changelog.problem}`);
+    process.exit(1);
+  }
+  console.log(changelog.message);
 
   // Same gate as CI: the receipt must bind THIS commit and version, and every
   // digest is re-derived from the artifact on disk rather than trusted.

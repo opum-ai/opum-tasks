@@ -209,6 +209,41 @@ export function registryHoldsTarball(
   },
 ): Promise<HeldTarball>;
 
+// OTSK-514: CHANGELOG.md at the release commit must carry the `## <version>`
+// heading, or the tag cannot produce its GitHub Release notes.
+
+export type ChangelogRead =
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly error: string };
+
+export type ChangelogHeadingVerdict =
+  | { readonly ok: true; readonly problem: null; readonly message: string }
+  | { readonly ok: false; readonly problem: string };
+
+export function checkChangelogHeading(facts: {
+  version: string;
+  commit: string;
+  changelogRead: ChangelogRead | null | undefined;
+}): ChangelogHeadingVerdict;
+
+export function readChangelogAt(
+  commit: string,
+  options?: {
+    execFile?: (
+      command: string,
+      args: readonly string[],
+      options?: Record<string, unknown>,
+    ) => Promise<{ stdout: string; stderr?: string }>;
+    cwd?: string;
+  },
+): Promise<ChangelogRead>;
+
+export function requireChangelogHeading(options: {
+  version: string;
+  commit: string;
+  read?: () => Promise<ChangelogRead>;
+}): Promise<ChangelogHeadingVerdict>;
+
 /** Constitution Article 3 clause 5 (QCLI-385): every publish stages here. */
 export const STAGE_TAG: "release-candidate";
 export function publishArgs(
