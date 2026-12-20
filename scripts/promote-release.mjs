@@ -59,7 +59,7 @@
 
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
-import { realpathSync, rmSync } from "node:fs";
+import { appendFileSync, realpathSync, rmSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -787,6 +787,119 @@ export async function verifyTags({
 }
 
 /**
+ * OTSK-465 / QCLI-465: the manual re-measure the dist-tag WARNING prints --
+ * the same pinned read over every release package, once.
+ */
+export function tagsRecheck(version) {
+  // Single-quoted shell string with only double quotes inside, so the
+  // JSON.stringify literal cannot terminate the shell quoting.
+  return `node --input-type=module -e 'const m = await import("./scripts/promote-release.mjs"); console.log(JSON.stringify(await m.verifyTags({ expected: Object.fromEntries(m.RELEASE_PACKAGES.map((n) => [n, ${JSON.stringify(String(version))}])), attempts: 1 })))'`;
+}
+
+/**
+ * OTSK-465 / QCLI-465: what to print when the post-promotion dist-tag
+ * read-back does not settle inside its lag window. Every write has already
+ * returned success (promote() reports ok only after each tag move and
+ * publish), so a still-lagging read is a WARNING, not a failure -- like the
+ * README read-back (QCLI-400) -- and the run still cuts the GitHub Release.
+ * The message names every read, says the writes returned success, and tells
+ * the operator not to re-publish or unpublish.
+ */
+export function tagReadBackWarning(version, check) {
+  return [
+    "",
+    `WARNING: the ${PROMOTE_TAG} dist-tag read-back did not settle after ${check.attempts} read(s): the writes returned success, but npm does not yet serve ${PROMOTE_TAG} = ${version} everywhere:`,
+    ...check.wrong.map((line) => `  - ${line}`),
+    "The writes returned success; do NOT re-publish or unpublish for this, and do NOT roll back or re-run the promote. npm reads lag npm writes (minutes). Re-measure, from the repository root, with the same pinned read and record the result on OTSK-465:",
+    `    ${tagsRecheck(version)}`,
+  ].join("\n");
+}
+
+/**
+ * OTSK-465: the "Promoted:" summary line. A settled read-back states that
+ * latest reads X on all packages; a read-back that did not settle must not
+ * claim that it does -- it names the read count and points at the warning.
+ */
+export function promotedSummary({
+  record,
+  final,
+  aliasFinal,
+  check,
+  recordPath,
+}) {
+  const read = check.ok
+    ? `${PROMOTE_TAG} reads ${record.version} on all ${record.packages.length} packages (anonymous registry read, ${check.attempts} check${check.attempts === 1 ? "" : "s"})`
+    : `${PROMOTE_TAG} had not settled to ${record.version} on all ${record.packages.length} packages after ${check.attempts} read(s) (see the WARNING above)`;
+  return `\nPromoted: ${read}, and npm serves ${LAUNCHER}@${record.version} as the qualified ${final.filename} and ${ALIAS}@${record.version} as the qualified ${aliasFinal.filename}. Rollback: --rollback ${recordPath}`;
+}
+
+/**
+ * OTSK-465 ruling (opum-doc 2026-12-20), item 2: the single-line GitHub
+ * Actions annotation emitted when the post-promotion dist-tag read-back never
+ * settles, so the run summary shows the warning. One line (this text carries
+ * no newline or `%`, both of which an annotation command would require
+ * escaped), because an annotation ends at the line break.
+ */
+export function distTagWarningAnnotation(version, check) {
+  return `::warning::${PROMOTE_TAG} dist-tag read-back did not settle to ${version} after ${check.attempts} read(s) (settled=false): the writes returned success; do NOT re-publish or unpublish.`;
+}
+
+/**
+ * OTSK-465 ruling (opum-doc 2026-12-20), item 1: record the read-back verdict
+ * as `settled=true` on the normal (settled) path and `settled=false` when it
+ * never settles, in $GITHUB_OUTPUT when that file is set. A manual local run
+ * has no GITHUB_OUTPUT, and that is not an error. The unsettled path also
+ * emits the ::warning:: annotation on the run summary. Never throws for a
+ * reporting failure: every write already returned success and the release
+ * must still be cut (OTSK-465's whole point).
+ */
+export function recordDistTagSettlement(
+  version,
+  check,
+  {
+    env = process.env,
+    append = appendFileSync,
+    log = console.log,
+    warn = console.warn,
+  } = {},
+) {
+  const settled = check.ok ? "true" : "false";
+  const output = env.GITHUB_OUTPUT;
+  if (typeof output === "string" && output !== "") {
+    try {
+      append(output, `settled=${settled}\n`);
+    } catch (error) {
+      warn(
+        `WARNING: could not write settled=${settled} to $GITHUB_OUTPUT at ${output} (${error instanceof Error ? error.message : String(error)}); continuing.`,
+      );
+    }
+  }
+  if (!check.ok) log(distTagWarningAnnotation(version, check));
+  return settled;
+}
+
+/**
+ * OTSK-465 / B1: wording for the two reports printed after the promotion's
+ * finally. They run after every write returned success, whether or not
+ * verifyTags settled, so only a settled read-back may call the promotion
+ * verified -- an unsettled one says the writes returned success and the
+ * dist-tag read-back has not yet settled. The surrounding reports keep their
+ * do-not-roll-back instruction in every branch.
+ */
+export function postCutWording(check) {
+  if (check.ok)
+    return {
+      cutLead: `npm ${PROMOTE_TAG} moved and is verified`,
+      readmeLead: "The promotion is complete and verified",
+    };
+  return {
+    cutLead: `npm ${PROMOTE_TAG} moved and the writes returned success, but the dist-tag read-back has not yet settled (see the WARNING above)`,
+    readmeLead:
+      "The writes returned success, but the dist-tag read-back has not yet settled (see the WARNING above)",
+  };
+}
+
+/**
  * What to tell the operator when the GitHub Release did not cut after `latest`
  * moved. The repair tool reads the notes at the commit the tag peels to, so for
  * a promotion that took its notes from --notes-from (QCLI-515) it would refuse
@@ -1091,6 +1204,7 @@ async function main(argv) {
       { env },
     );
 
+  let check;
   try {
     const log = (line) => console.log(`  ${line}`);
     if (rollbackPath) {
@@ -1190,15 +1304,22 @@ async function main(argv) {
     const expected = Object.fromEntries(
       record.packages.map((entry) => [entry.name, record.version]),
     );
-    const check = await verifyTags({ expected });
-    for (const line of check.wrong) console.error(`  ${line}`);
-    if (!check.ok) {
-      console.error(
-        `The writes returned success but the registry does not serve ${PROMOTE_TAG} = ${record.version} everywhere after ${check.attempts} reads.`,
-      );
-      process.exit(1);
-    }
-    // Step 7: latest reads X (above), and X is the qualified final launcher.
+    check = await verifyTags({ expected });
+    // OTSK-465 / QCLI-465: a read-back that has not settled inside its lag
+    // window WARNS and the run continues (like the README read-back, QCLI-400),
+    // so the GitHub Release, the README read-back and the final exit decision
+    // still run after every write returned success. Never exit 1 here.
+    // OTSK-465 ruling 2026-12-20: record settled=true/false in $GITHUB_OUTPUT
+    // and emit a ::warning:: annotation on the run summary when unsettled.
+    recordDistTagSettlement(record.version, check);
+    if (!check.ok) console.warn(tagReadBackWarning(record.version, check));
+    // Step 7: latest reads X (above), and X is the qualified final launcher
+    // (the dist-tag read above warns rather than exits when it lags, OTSK-465).
+    // The failure notes must not claim latest reads X everywhere when the
+    // read-back did not settle.
+    const distTagNote = check.ok
+      ? `${PROMOTE_TAG} reads ${record.version} everywhere, but `
+      : `${PROMOTE_TAG} has not yet settled (see the WARNING above), and `;
     const bytes = await verifyFinalLauncher({
       version: record.version,
       finalTarball: final.path,
@@ -1206,7 +1327,7 @@ async function main(argv) {
     if (!bytes.ok) {
       for (const problem of bytes.problems) console.error(`  ${problem}`);
       console.error(
-        `${PROMOTE_TAG} reads ${record.version} everywhere, but npm does not serve the qualified ${final.filename} as ${LAUNCHER}@${record.version}. Do NOT run npm unpublish.`,
+        `${distTagNote}npm does not serve the qualified ${final.filename} as ${LAUNCHER}@${record.version}. Do NOT run npm unpublish.`,
       );
       process.exit(1);
     }
@@ -1218,21 +1339,25 @@ async function main(argv) {
     if (!aliasBytes.ok) {
       for (const problem of aliasBytes.problems) console.error(`  ${problem}`);
       console.error(
-        `${PROMOTE_TAG} reads ${record.version} everywhere, but npm does not serve the qualified ${aliasFinal.filename} as ${ALIAS}@${record.version}. Do NOT run npm unpublish.`,
+        `${distTagNote}npm does not serve the qualified ${aliasFinal.filename} as ${ALIAS}@${record.version}. Do NOT run npm unpublish.`,
       );
       process.exit(1);
     }
     console.log(
-      `\nPromoted: ${PROMOTE_TAG} reads ${record.version} on all ${record.packages.length} packages (anonymous registry read, ${check.attempts} check${check.attempts === 1 ? "" : "s"}), and npm serves ${LAUNCHER}@${record.version} as the qualified ${final.filename} and ${ALIAS}@${record.version} as the qualified ${aliasFinal.filename}. Rollback: --rollback ${recordPath}`,
+      promotedSummary({ record, final, aliasFinal, check, recordPath }),
     );
   } finally {
     if (npmrcDir) await rm(npmrcDir, { recursive: true, force: true });
   }
 
-  // QCLI-398: reached only after a verified promotion (every other path in
-  // the try returns or exits). The release is cut after the finally, so the
-  // npm token file is already gone: gh does not need it, and process.exit
-  // below would skip a finally.
+  // QCLI-398 / OTSK-465 (B1): reached only after every write returned success
+  // and the launcher integrity checks passed (every other path in the try
+  // returns or exits). The dist-tag read-back may still be unsettled here (it
+  // warns, not exits), so the post-cut wording comes from check.ok and must
+  // not claim a verified promotion when it did not settle. The release is cut
+  // after the finally, so the npm token file is already gone: gh does not
+  // need it, and process.exit below would skip a finally.
+  const postCut = postCutWording(check);
   const cut = await ensureGitHubRelease({
     version: record.version,
     ...release,
@@ -1240,14 +1365,14 @@ async function main(argv) {
   if (cut.ok) console.log(`GitHub Release: ${cut.detail}.`);
   else
     console.error(
-      `\nGitHub Release NOT cut: ${cut.detail}. npm ${PROMOTE_TAG} moved and is verified -- do NOT roll back for this. ${repairHint(record.version, notesFrom)}`,
+      `\nGitHub Release NOT cut: ${cut.detail}. ${postCut.cutLead} -- do NOT roll back for this. ${repairHint(record.version, notesFrom)}`,
     );
 
   // QCLI-400: report only, AFTER the release cut so its retries cannot
-  // delay it, and before a failed cut exits so it cannot be skipped. The
-  // promotion is complete and verified, and the field lags a publish, so a
-  // non-zero exit would invite a rollback for what is usually lag -- the
-  // same call lore-cli made (LCLI-621).
+  // delay it, and before a failed cut exits so it cannot be skipped. Every
+  // write returned success, and the field lags a publish, so a non-zero exit
+  // would invite a rollback for what is usually lag -- the same call lore-cli
+  // made (LCLI-621).
   const readme = await readBackReadme();
   if (readme.bytes > 0)
     console.log(
@@ -1258,7 +1383,7 @@ async function main(argv) {
       [
         "",
         `WARNING: npm serves NO package-level readme for ${LAUNCHER} yet (QCLI-399 AC3): ${readme.bytes === null ? "unreadable" : "0 bytes"}${readme.error ? ` (last read failed: ${readme.error})` : ""} after ${readme.attempts} read(s).`,
-        "The promotion is complete and verified; do NOT roll back or unpublish for this. The field lags a",
+        `${postCut.readmeLead}; do NOT roll back or unpublish for this. The field lags a`,
         "publish (~25 minutes measured by lore-cli). Re-measure, from the repository root, with the same",
         "pinned read and record the count on QCLI-399:",
         `    ${README_RECHECK}`,

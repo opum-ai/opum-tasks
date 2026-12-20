@@ -1173,10 +1173,16 @@ LCLI-621, and the receipt fields are opum-cli-e2e's (TASK-126,
    moves `latest` on the six platforms by dist-tag. It runs the download and
    the substitution check again, then runs `npm publish final/<X>.tgz --tag
    latest`. That is the only publish in the pipeline that does not stage, and
-   the qcli385 test holds it to one call site. It passes only when an
-   anonymous re-read shows `latest` at X on all seven and npm serves X with
-   `final/`'s integrity. A rerun after X already landed confirms npm holds
-   those exact bytes, then moves the tag instead of republishing. The record
+   the qcli385 test holds it to one call site. It re-reads `latest` on every
+   release package for a bounded lag window; if the re-read has not settled
+   when the window ends it WARNS, and the run still cuts the GitHub Release
+   and runs the README read-back (OTSK-465, the QCLI-400 shape). That
+   read-back writes `settled=true` on the normal path and `settled=false`
+   when it never settles to `$GITHUB_OUTPUT` when that file is set, and
+   emits a `::warning::` annotation so the run summary shows it. The run
+   passes only when npm serves X with `final/`'s integrity. A rerun after X
+   already landed confirms npm holds those exact bytes, then moves the tag
+   instead of republishing. The record
    is written once: a rerun reuses it rather than re-reading priors, because
    after a partial move the registry's `latest` is already the new version.
    Keep the file until lore's promotion has also succeeded. After the first

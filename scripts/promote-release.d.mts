@@ -160,5 +160,50 @@ export function verifyTags(options: {
   sleep?: (ms: number) => Promise<void>;
 }): Promise<{ ok: boolean; attempts: number; wrong: string[] }>;
 
+/** OTSK-465 / QCLI-465: the manual dist-tag re-measure the WARNING prints. */
+export function tagsRecheck(version: string): string;
+
+/** OTSK-465 / QCLI-465: the warning printed when the dist-tag read-back lags. */
+export function tagReadBackWarning(
+  version: string,
+  check: { ok: boolean; attempts: number; wrong: string[] },
+): string;
+
+/** OTSK-465: the Promoted summary, truthful about an unsettled read-back. */
+export function promotedSummary(options: {
+  record: PromotionRecord;
+  final: { filename: string };
+  aliasFinal: { filename: string };
+  check: { ok: boolean; attempts: number; wrong: string[] };
+  recordPath: string;
+}): string;
+
+/** OTSK-465 / B1: post-cut wording, truthful about an unsettled read-back. */
+export function postCutWording(check: { ok: boolean }): {
+  cutLead: string;
+  readmeLead: string;
+};
+
+/** OTSK-465 ruling 2026-12-20: the single-line ::warning:: annotation. */
+export function distTagWarningAnnotation(
+  version: string,
+  check: { ok: boolean; attempts: number; wrong: string[] },
+): string;
+
+/**
+ * OTSK-465 ruling 2026-12-20: write settled=true/false to $GITHUB_OUTPUT when
+ * set and emit the warning annotation when unsettled; returns the value.
+ */
+export function recordDistTagSettlement(
+  version: string,
+  check: { ok: boolean; attempts: number; wrong: string[] },
+  options?: {
+    env?: Record<string, string | undefined>;
+    append?: (path: string, data: string) => void;
+    log?: (line: string) => void;
+    warn?: (line: string) => void;
+  },
+): "true" | "false";
+
 /** QCLI-515: what to tell the operator when the GitHub Release did not cut. */
 export function repairHint(version: string, notesFrom?: string): string;
