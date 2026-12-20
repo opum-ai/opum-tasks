@@ -9,6 +9,7 @@ import {
   evaluateStoredCandidateReceipt,
   expectedCandidateTarballNames,
   RECEIPT_KIND,
+  storedCandidateAccountabilityProblems,
   tarballName,
 } from "../scripts/qualification/e2e-receipt.mjs";
 import {
@@ -177,6 +178,24 @@ test("acceptance: complete stored-candidate and pair receipts pass; dryRun false
 
   // The pair route's eight names are exactly the stored-candidate receipt's.
   expect(candidateTarballNames(X)).toEqual(NAMES);
+});
+
+test("(a55) storedCandidateAccountabilityProblems refuses a non-object document without throwing", () => {
+  const nonObjects: Array<[string, unknown]> = [
+    ["null", null],
+    ["undefined", undefined],
+    ["array", []],
+    ["string", "x"],
+    ["number", 42],
+  ];
+  for (const [label, doc] of nonObjects) {
+    const problems = storedCandidateAccountabilityProblems(doc);
+    expect(problems.length, label).toBeGreaterThan(0);
+    expect(problems, label).toEqual(["receipt is not a JSON object"]);
+  }
+  expect(storedCandidateAccountabilityProblems(null, "pair receipt")).toEqual([
+    "pair receipt is not a JSON object",
+  ]);
 });
 
 test("(a55) evaluateStoredCandidateReceipt refuses dryRun, missing harness/counts/qualifiedAt, and a non-QUALIFIED verdict", () => {
@@ -437,11 +456,45 @@ test("(a45)/(a49)/(a55) both readers refuse aliasSubstitution, launcherSubstitut
     refusedWith(label, evalPair(doc), needle);
 });
 
-test("the opum-e2e dry-run document shape (dryRun true, no harness/counts/qualifiedAt) is refused", () => {
-  // dryRunStoredCandidateReceipt (opum-e2e lib/stored-candidate-receipt.mjs)
-  // writes exactly the reader fields plus dryRun: true; it carries no harness,
-  // counts or qualifiedAt. That document passed the old reader (B2).
-  const dryRun = {
+test("the opum-e2e dry-run document shape is refused only by the (a55) checks", () => {
+  // This row reproduces the pre-(a55) reader bug (verdict-e2e130 B2): an
+  // otherwise complete, valid stored-candidate receipt -- version X, commit S,
+  // releaseRunId CANDIDATE_RUN, launcherVersion X, aliasIntegrity, the real
+  // tarball digests and verdict QUALIFIED -- with harness, counts and
+  // qualifiedAt removed and dryRun: true added. The old reader accepted that
+  // document; the new reader must refuse it, and only for the four (a55) gaps.
+  const dryRun = { ...storedReceipt(), dryRun: true };
+  delete (dryRun as Record<string, unknown>).harness;
+  delete (dryRun as Record<string, unknown>).counts;
+  delete (dryRun as Record<string, unknown>).qualifiedAt;
+
+  const result = evalStored(dryRun);
+  expect(result.ok).toBe(false);
+  expect(result.override).toBeNull();
+  expect(result.problems).toHaveLength(4);
+  const text = result.problems.join("\n");
+  expect(text).toMatch(/carries dryRun true at dryRun.*DEC-317 \(a55\)/);
+  expect(text).toMatch(/no complete harness block/);
+  expect(text).toMatch(/no complete counts block/);
+  expect(text).toMatch(/no qualifiedAt timestamp/);
+  for (const unrelated of [
+    /receipt describes commit/,
+    /receipt describes run/,
+    /launcherVersion must be/,
+    /aliasIntegrity/,
+    /not in the receipt|named in the receipt|receipt digest|the stored bundle|receipt says|no tarballs object/,
+    /verdict is /,
+    /schemaVersion must be/,
+    /kind must be/,
+    /receipt is for product/,
+    /receipt describes version/,
+  ])
+    expect(text).not.toMatch(unrelated);
+
+  // The minimal opum-e2e dryRunStoredCandidateReceipt shape (tarballs: {}) is
+  // also refused by the (a55) checks, but it would already have been refused
+  // by the old reader on the digest binding, so it is only an extra case.
+  const minimal = {
     schemaVersion: 1,
     kind: RECEIPT_KIND,
     product: "quest",
@@ -455,14 +508,14 @@ test("the opum-e2e dry-run document shape (dryRun true, no harness/counts/qualif
     aliasIntegrity: { filename: ALIAS_FILE, integrity: INTEGRITY },
     dryRun: true,
   };
-  const result = evalStored(dryRun);
-  expect(result.ok).toBe(false);
-  expect(result.override).toBeNull();
-  const text = result.problems.join("\n");
-  expect(text).toMatch(/carries dryRun true at dryRun.*DEC-317 \(a55\)/);
-  expect(text).toMatch(/no complete harness block/);
-  expect(text).toMatch(/no complete counts block/);
-  expect(text).toMatch(/no qualifiedAt timestamp/);
+  const minimalResult = evalStored(minimal);
+  expect(minimalResult.ok).toBe(false);
+  expect(minimalResult.override).toBeNull();
+  const minimalText = minimalResult.problems.join("\n");
+  expect(minimalText).toMatch(/carries dryRun true at dryRun.*DEC-317 \(a55\)/);
+  expect(minimalText).toMatch(/no complete harness block/);
+  expect(minimalText).toMatch(/no complete counts block/);
+  expect(minimalText).toMatch(/no qualifiedAt timestamp/);
 });
 
 // --- mutation control: disable one check; exactly its rows flip green

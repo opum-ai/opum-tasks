@@ -403,12 +403,15 @@ export function evaluateReceipt(
  *   - any `aliasSubstitution`, `launcherSubstitution` or `override*` field
  *     (a key beginning with `override`, case-insensitive) at ANY nesting
  *     depth, refused by name with its path: DEC-317 (a45)/(a38) allow no
- *     substitution on this route and (a49) honours no override.
+ *     substitution on this route and (a49) honours no override;
+ *   - a non-object document (null, undefined, array or primitive), refused as
+ *     a non-JSON object rather than throwing.
  *
  * The rc-staging readers (evaluateReceipt / evaluatePairReceipt) are not
  * affected.
  */
 export function storedCandidateAccountabilityProblems(doc, what = "receipt") {
+  if (!isPlainObject(doc)) return [`${what} is not a JSON object`];
   const problems = [];
   // Recursive walk: the forbidden fields and dryRun are refused wherever they
   // appear. `seen` guards against a cyclic object passed by a test; a JSON
