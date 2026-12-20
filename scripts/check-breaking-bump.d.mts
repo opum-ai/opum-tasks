@@ -32,6 +32,12 @@ export function checkBreakingBump(options?: {
 
 export const LORE: { readonly repository: string; readonly ref: string };
 
+export function formatPeerLocation(
+  repository: string,
+  ref: string,
+  sha: string | null,
+): string;
+
 export const LORE_SHA_ENV: string;
 
 export function loreRefFromEnvironment(

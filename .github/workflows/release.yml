@@ -944,8 +944,10 @@ jobs:
       # patch-level bump of the pair. The peer's (opum-ai/opum-context)
       # CHANGELOG is read at the same commit as the parity gate above
       # (OTSK-654, OTSK-660 N2); an unreadable or sectionless CHANGELOG
-      # refuses. Here rather than in source-gates, because a network read
-      # would make that required context flaky.
+      # refuses, and an empty Unreleased or version section refuses too (an
+      # empty section is not notes, OTSK-686 N2/N3). Here rather than in
+      # source-gates, because a network read would make that required context
+      # flaky.
       - name: Gate the pair's bump level on both CHANGELOGs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

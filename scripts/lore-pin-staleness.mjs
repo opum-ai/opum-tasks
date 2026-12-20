@@ -25,6 +25,13 @@
 // lore-check.yml's header documents: regenerate the schemas with the new lore,
 // THEN move the pin.
 //
+// OTSK-686 N4: while the pinned lore is unpublished (1.0.0), the gate installs
+// it by building opum-ai/opum-context at LORE_SOURCE_REF, a Context commit.
+// This detector now also reads that ref from the workflow and resolves
+// Context's `dev` head through gh. A source build whose ref is not the current
+// dev head is reported too, and keeps the issue open even when the npm pin is
+// current.
+//
 //   node scripts/lore-pin-staleness.mjs                  # report to stdout only
 //   node scripts/lore-pin-staleness.mjs --issue          # also open/update/close the issue
 //   node scripts/lore-pin-staleness.mjs --newest 0.9.3   # skip the npm read (proofs)
@@ -45,7 +52,10 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 export const LORE_PACKAGE = "@opum-ai/lore";
 export const GATE_WORKFLOW = ".github/workflows/lore-check.yml";
 export const ISSUE_LABEL = "lore-pin-stale";
+export const SOURCE_REPOSITORY = "opum-ai/opum-context";
+export const SOURCE_BRANCH = "dev";
 const RELEASE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const COMMIT = /^[0-9a-f]{40}$/;
 
 const defaultRun = (command, args, options = {}) =>
   execFile(command, args, { maxBuffer: 64 * 1024 * 1024, ...options });
@@ -64,6 +74,81 @@ export function readPin(workflowText) {
   if (!RELEASE.test(pins[0]))
     throw new Error(`the pinned lore ${JSON.stringify(pins[0])} is not X.Y.Z`);
   return pins[0];
+}
+
+/**
+ * The Context commit the gate's source fallback builds lore from
+ * (`LORE_SOURCE_REF` in lore-check.yml), or null when the workflow carries no
+ * usable ref. Refuses more than one ref or a value that is not a 40-hex
+ * commit (OTSK-686 N4).
+ */
+export function readSourceRef(workflowText) {
+  const values = workflowText
+    .split(/\r?\n/)
+    .map((line) => /^\s*LORE_SOURCE_REF:\s*(.*)$/.exec(line)?.[1])
+    .filter((value) => value !== undefined)
+    .map((value) => {
+      const unquoted = value.replace(/\s+#.*$/, "").trim();
+      return /^(['"]).*\1$/.test(unquoted) ? unquoted.slice(1, -1) : unquoted;
+    })
+    .filter((value) => value !== "");
+  if (values.length === 0) return null;
+  if (values.length > 1)
+    throw new Error(
+      `${GATE_WORKFLOW} must carry at most one LORE_SOURCE_REF, found ${values.length}: ${JSON.stringify(values)}`,
+    );
+  if (!COMMIT.test(values[0]))
+    throw new Error(
+      `LORE_SOURCE_REF in ${GATE_WORKFLOW} must be a 40-hex commit, got ${JSON.stringify(values[0])}`,
+    );
+  return values[0];
+}
+
+/**
+ * The current head of opum-ai/opum-context's `dev`, read through gh and
+ * injectable for tests. Fails loudly rather than treating an unreadable head
+ * as current (OTSK-686 N4).
+ */
+export async function readContextDevHead({ run = defaultRun } = {}) {
+  let result;
+  try {
+    result = await run("gh", [
+      "api",
+      `repos/${SOURCE_REPOSITORY}/commits/${SOURCE_BRANCH}`,
+      "--jq",
+      ".sha",
+    ]);
+  } catch (error) {
+    const detail = String(error?.stderr || error?.message || error)
+      .trim()
+      .split("\n")[0];
+    throw new Error(
+      `could not read ${SOURCE_REPOSITORY} ${SOURCE_BRANCH} head: ${detail || "the read failed"}`,
+    );
+  }
+  const sha = result.stdout.trim();
+  if (!COMMIT.test(sha))
+    throw new Error(
+      `gh answered ${JSON.stringify(sha.slice(0, 80))} for ${SOURCE_REPOSITORY} ${SOURCE_BRANCH} head, not a commit`,
+    );
+  return sha;
+}
+
+/**
+ * Source-build status for the verdict: whether LORE_SOURCE_REF exists and, if
+ * it does, whether it is Context's current `dev` head. A missing ref reads
+ * nothing and is not stale; a gh read failure throws (fail closed).
+ */
+export async function readSourceStatus({
+  workflowText,
+  ref,
+  run = defaultRun,
+} = {}) {
+  const sourceRef = ref !== undefined ? ref : readSourceRef(workflowText);
+  if (sourceRef === null)
+    return { sourceRef: null, sourceHead: null, sourceStale: false };
+  const sourceHead = await readContextDevHead({ run });
+  return { sourceRef, sourceHead, sourceStale: sourceHead !== sourceRef };
 }
 
 /** Negative, zero or positive as `a` is older than, equal to or newer than `b`. */
@@ -155,46 +240,114 @@ export function schemaDifferences(a, b) {
 /**
  * The verdict. `current` when the pin is the newest (or newer, which a pin
  * ahead of npm's latest can legitimately be mid-release). Otherwise `behind`,
- * and `schemaChanging` says whether the two-step bump is needed.
+ * and `schemaChanging` says whether the two-step bump is needed. When source
+ * status is supplied, the verdict also carries `sourceRef`, `sourceHead` and
+ * `sourceStale` (OTSK-686 N4); `state` stays tied to the npm pin.
  */
-export async function evaluate({ pin, newest, schemasAt }) {
+export async function evaluate({
+  pin,
+  newest,
+  schemasAt,
+  source,
+  sourceRef,
+  sourceHead,
+} = {}) {
+  let verdict;
   if (compareVersions(pin, newest) >= 0)
-    return { state: "current", pin, newest };
-  const [pinned, latest] = [await schemasAt(pin), await schemasAt(newest)];
-  const differences = schemaDifferences(pinned, latest);
+    verdict = { state: "current", pin, newest };
+  else {
+    const [pinned, latest] = [await schemasAt(pin), await schemasAt(newest)];
+    const differences = schemaDifferences(pinned, latest);
+    verdict = {
+      state: "behind",
+      pin,
+      newest,
+      schemaChanging: differences.length > 0,
+      differences,
+      schemasRead: { [pin]: pinned.size, [newest]: latest.size },
+    };
+  }
+  const status =
+    source ??
+    (sourceRef !== undefined || sourceHead !== undefined
+      ? {
+          sourceRef: sourceRef ?? null,
+          sourceHead: sourceHead ?? null,
+          sourceStale:
+            sourceRef !== undefined &&
+            sourceRef !== null &&
+            sourceHead !== undefined &&
+            sourceHead !== null &&
+            sourceRef !== sourceHead,
+        }
+      : null);
+  if (status === null) return verdict;
   return {
-    state: "behind",
-    pin,
-    newest,
-    schemaChanging: differences.length > 0,
-    differences,
-    schemasRead: { [pin]: pinned.size, [newest]: latest.size },
+    ...verdict,
+    sourceRef: status.sourceRef ?? null,
+    sourceHead: status.sourceHead ?? null,
+    sourceStale: status.sourceStale === true,
   };
 }
 
 export function issueTitle(verdict) {
-  return `lore pin is behind: ${verdict.pin} -> ${verdict.newest}${verdict.schemaChanging ? " (schema-changing)" : ""}`;
+  const pinTitle = `lore pin is behind: ${verdict.pin} -> ${verdict.newest}${verdict.schemaChanging ? " (schema-changing)" : ""}`;
+  const staleSource =
+    verdict.sourceStale === true && verdict.sourceRef && verdict.sourceHead;
+  if (verdict.state === "behind")
+    return staleSource
+      ? `${pinTitle}; source build is stale: ${verdict.sourceRef} -> ${verdict.sourceHead}`
+      : pinTitle;
+  if (staleSource)
+    return `lore source build is stale: ${verdict.sourceRef} -> ${verdict.sourceHead}`;
+  return pinTitle;
+}
+
+function sourceBody(verdict) {
+  if (verdict.sourceRef === undefined) return [];
+  if (verdict.sourceRef === null)
+    return [
+      `${GATE_WORKFLOW} carries no LORE_SOURCE_REF, so no source build was checked.`,
+    ];
+  if (!verdict.sourceHead)
+    return [
+      `The source build at LORE_SOURCE_REF \`${verdict.sourceRef}\` could not be compared with ${SOURCE_REPOSITORY} \`${SOURCE_BRANCH}\`.`,
+    ];
+  if (verdict.sourceStale)
+    return [
+      `The source build in ${GATE_WORKFLOW} is pinned at LORE_SOURCE_REF \`${verdict.sourceRef}\`, but ${SOURCE_REPOSITORY} \`${SOURCE_BRANCH}\` is now \`${verdict.sourceHead}\`: the source build is stale. Repin LORE_SOURCE_REF to \`${verdict.sourceHead}\` (or to the npm pin once it is published) after checking the exported schemas.`,
+    ];
+  return [
+    `The source build in ${GATE_WORKFLOW} is pinned at LORE_SOURCE_REF \`${verdict.sourceRef}\`, which is the current ${SOURCE_REPOSITORY} \`${SOURCE_BRANCH}\` head (\`${verdict.sourceHead}\`).`,
+  ];
 }
 
 export function issueBody(verdict) {
-  const steps = verdict.schemaChanging
-    ? [
-        `lore ${verdict.newest} generates different schemas from ${verdict.pin} (${verdict.differences.join(", ")}), so this needs the two-step bump in ${GATE_WORKFLOW}'s header:`,
-        "",
-        `1. Regenerate the schemas with the new lore: \`npx --yes ${LORE_PACKAGE}@${verdict.newest} schema export\`, and commit them.`,
-        `2. Then move the pin in ${GATE_WORKFLOW} to ${verdict.newest}.`,
-        "",
-        "A pin-only change reds the gate, which reads as a broken pin rather than stale schemas.",
-      ]
-    : [
-        `lore ${verdict.newest} generates the same schemas as ${verdict.pin} (${Object.values(verdict.schemasRead).join(" and ")} files compared), so moving the pin in ${GATE_WORKFLOW} is a one-line change.`,
-      ];
+  const steps =
+    verdict.state === "behind"
+      ? verdict.schemaChanging
+        ? [
+            `lore ${verdict.newest} generates different schemas from ${verdict.pin} (${verdict.differences.join(", ")}), so this needs the two-step bump in ${GATE_WORKFLOW}'s header:`,
+            "",
+            `1. Regenerate the schemas with the new lore: \`npx --yes ${LORE_PACKAGE}@${verdict.newest} schema export\`, and commit them.`,
+            `2. Then move the pin in ${GATE_WORKFLOW} to ${verdict.newest}.`,
+            "",
+            "A pin-only change reds the gate, which reads as a broken pin rather than stale schemas.",
+          ]
+        : [
+            `lore ${verdict.newest} generates the same schemas as ${verdict.pin} (${Object.values(verdict.schemasRead).join(" and ")} files compared), so moving the pin in ${GATE_WORKFLOW} is a one-line change.`,
+          ]
+      : [
+          `The npm pin is current: lore ${verdict.pin}, npm's latest ${verdict.newest}.`,
+        ];
+  const source = sourceBody(verdict);
   return [
     `The \`lore check\` gate installs lore ${verdict.pin}. npm's latest is ${verdict.newest}.`,
     "",
     ...steps,
+    ...(source.length ? ["", ...source] : []),
     "",
-    "Opened by `scripts/lore-pin-staleness.mjs` (QCLI-358), from the scheduled, non-required `lore-pin-staleness` workflow. The gate cannot report this itself, because it runs at the pinned version. This issue closes itself on the first run that finds the pin current.",
+    "Opened by `scripts/lore-pin-staleness.mjs` (QCLI-358), from the scheduled, non-required `lore-pin-staleness` workflow. The gate cannot report this itself, because it runs at the pinned version. This issue closes itself on the first run that finds the pin current and any source build current.",
   ].join("\n");
 }
 
@@ -217,14 +370,14 @@ export async function syncIssue(verdict, { run = defaultRun } = {}) {
   const open = JSON.parse(stdout);
   if (!Array.isArray(open))
     throw new Error(`gh issue list answered ${stdout.trim()}`);
-  if (verdict.state === "current") {
+  if (verdict.state === "current" && verdict.sourceStale !== true) {
     for (const issue of open)
       await gh([
         "issue",
         "close",
         String(issue.number),
         "--comment",
-        `The pin is current: lore ${verdict.pin}, npm latest ${verdict.newest}.`,
+        `The pin is current: lore ${verdict.pin}, npm latest ${verdict.newest}.${verdict.sourceRef ? ` The source build at ${verdict.sourceRef} is current.` : ""}`,
       ]);
     return open.length
       ? `closed ${open.map((i) => `#${i.number}`).join(", ")}`
@@ -240,7 +393,7 @@ export async function syncIssue(verdict, { run = defaultRun } = {}) {
       "--color",
       "d93f0b",
       "--description",
-      "The lore check gate's pinned lore is behind npm latest (QCLI-358)",
+      "The lore check gate's pinned lore or source build is stale (QCLI-358, OTSK-686)",
     ]);
     await gh([
       "issue",
@@ -292,13 +445,15 @@ async function main(argv) {
       throw new Error(`${name} requires a value`);
     return value;
   };
-  const pin =
-    flag("--pin") ?? readPin(await readFile(join(root, GATE_WORKFLOW), "utf8"));
+  const workflowText = await readFile(join(root, GATE_WORKFLOW), "utf8");
+  const pin = flag("--pin") ?? readPin(workflowText);
   const newest = flag("--newest") ?? (await readNewest());
+  const source = await readSourceStatus({ workflowText });
   const verdict = await evaluate({
     pin,
     newest,
     schemasAt: (version) => exportSchemas(version),
+    source,
   });
   console.log(JSON.stringify(verdict, null, 2));
   if (argv.includes("--issue"))
