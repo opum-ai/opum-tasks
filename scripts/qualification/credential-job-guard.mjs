@@ -89,7 +89,7 @@ export const CREDENTIAL_JOB = Object.freeze({
   runsOn: "ubuntu-latest",
   environment: "npm-release",
   needs: ["gate", "preflight", "plan"],
-  if: "startsWith(github.ref, 'refs/tags/v')",
+  if: "!cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'",
   permissions: { contents: "read", actions: "read", "id-token": "write" },
   steps: [
     {
@@ -154,7 +154,7 @@ export const PREFLIGHT_JOB = Object.freeze({
   keys: ["if", "name", "needs", "permissions", "runs-on", "steps"],
   runsOn: "ubuntu-24.04",
   needs: "gate",
-  if: "startsWith(github.ref, 'refs/tags/v')",
+  if: "!cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success'",
   permissions: { contents: "read" },
   steps: [
     {
@@ -278,6 +278,15 @@ export const RELEASE_PROFILE = Object.freeze({
   inputs: [
     { name: "publish", type: "boolean", default: false, required: true },
     { name: "rc", type: "string", default: "1", required: true },
+    // OTSK-665 (DEC-317 (a44)): the stored-candidate route's candidate run id.
+    // It reaches no step of the credential job: stage-candidate verifies the
+    // candidate and the gate passes the bundle through gate outputs.
+    {
+      name: "candidate_run_id",
+      type: "string",
+      default: "",
+      required: false,
+    },
   ],
   expressions: ALLOWED_EXPRESSIONS,
 });
@@ -483,6 +492,13 @@ export function preflightProblems(job, pins = PREFLIGHT_JOB) {
   if (job.if !== pins.if)
     problems.push(
       `preflight's job condition is ${JSON.stringify(job.if)}, not ${JSON.stringify(pins.if)}`,
+    );
+  // always() stays true when a run is cancelled, so a cancelled run would keep
+  // the preflight (and the credential job behind it) alive; !cancelled() is
+  // true on a skipped need and false on cancel.
+  if (/\balways\s*\(\s*\)/.test(String(job.if)))
+    problems.push(
+      "preflight's job condition uses always(), which stays true on a cancelled run; use !cancelled() with explicit needs checks (DEC-317 (a18))",
     );
   if (!same(job.permissions, pins.permissions))
     problems.push(
@@ -696,6 +712,12 @@ export function credentialJobProblems(text, options = {}) {
     problems.push(
       `the job condition is ${JSON.stringify(job.if)}, not ${JSON.stringify(pins.if)}`,
     );
+  // always() stays true on a cancelled run and would let the credential job
+  // stage after Cancel; !cancelled() is true on a skipped need and false on cancel.
+  if (/\balways\s*\(\s*\)/.test(String(job.if)))
+    problems.push(
+      "the credential job condition uses always(), which stays true on a cancelled run; use !cancelled() with explicit needs checks (DEC-317 (a18))",
+    );
   if (!same(job.permissions, pins.permissions))
     problems.push(
       `permissions are ${JSON.stringify(job.permissions)}, not exactly ${JSON.stringify(pins.permissions)}`,
@@ -756,14 +778,18 @@ export function credentialJobProblems(text, options = {}) {
         `job ${key} sets id-token; it may sit only on the credential job${attestJobKey === null ? "" : ` and the pinned attest job (${attestJobKey})`}`,
       );
     // Review N3: the allowlist is symmetric for the other scope the attest
-    // job holds -- only the pinned attest job may set `attestations`.
+    // job holds -- only the pinned attest job may set `attestations: write`.
+    // `attestations: read` is credential-free and OTSK-665's stage-candidate
+    // job needs it to read the candidate's attestation via `gh attestation
+    // verify`; every write holder is still refused.
     if (
       isObject(perms) &&
       perms.attestations !== undefined &&
+      perms.attestations !== "read" &&
       key !== attestJobKey
     )
       problems.push(
-        `job ${key} sets attestations; it may sit only on the pinned attest job${attestJobKey === null ? "" : ` (${attestJobKey})`}`,
+        `job ${key} sets attestations: ${JSON.stringify(perms.attestations)}; write may sit only on the pinned attest job${attestJobKey === null ? "" : ` (${attestJobKey})`} and read only on a credential-free job`,
       );
     if (other?.environment !== undefined)
       problems.push(

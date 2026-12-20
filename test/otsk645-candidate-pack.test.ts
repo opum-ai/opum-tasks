@@ -325,17 +325,54 @@ test("release.yml has the pack-only mode, and no stage or credential path is rea
   ).toContain("pack: if is not the branch gate");
 
   // N4: the stage jobs keep EXACT tag gates, and the branch refusal exits 2.
+  // OTSK-665: gate additionally needs stage-candidate's success on the
+  // stored-candidate route, and runs when it was skipped on the ordinary one.
   expect(isTagGated(doc.jobs.gate.if)).toBe(true);
-  expect(doc.jobs.gate.if).toBe(TAG_GATE);
-  expect(doc.jobs.plan.if).toBe(TAG_GATE);
-  expect(doc.jobs.record.if).toBe(`${TAG_GATE} && inputs.publish == true`);
+  expect(doc.jobs.gate.if).toBe(
+    "!cancelled() && startsWith(github.ref, 'refs/tags/v') && (needs.stage-candidate.result == 'success' || (inputs.candidate_run_id == '' && needs.stage-candidate.result == 'skipped'))",
+  );
+  // B2 / DEC-317 (a18): the four jobs downstream of gate carry !cancelled()
+  // plus an explicit result check for EVERY need, so the ordinary tag route
+  // (where stage-candidate is skipped) still runs, a failed upstream job stops
+  // it, and a cancelled run stops it (always() would stay true on cancel);
+  // each stays tag-gated by the exact conjunct, so candidateReachableJobs
+  // above still excludes them.
+  expect(doc.jobs.preflight.if).toBe(
+    `!cancelled() && ${TAG_GATE} && needs.gate.result == 'success'`,
+  );
+  expect(doc.jobs.plan.if).toBe(
+    `!cancelled() && ${TAG_GATE} && needs.gate.result == 'success'`,
+  );
+  expect(doc.jobs.publish.if).toBe(
+    `!cancelled() && ${TAG_GATE} && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'`,
+  );
+  expect(doc.jobs.record.if).toBe(
+    `!cancelled() && ${TAG_GATE} && inputs.publish == true && needs.gate.result == 'success' && needs.plan.result == 'success' && needs.publish.result == 'success'`,
+  );
   const refuseStep = (doc.jobs.pack.steps ?? []).find(
     (step) => step.name === "Refuse a branch dispatch that asks to publish",
   );
   expect(refuseStep?.run).toContain("exit 2");
 
-  // AC4: the OTSK-630 credential-job scanner still reports zero problems.
+  // AC4: the OTSK-630 credential-job scanner still reports zero problems, and
+  // refuses an always() that would keep the credential job alive on cancel.
   expect(credentialJobProblems(text)).toEqual([]);
+  const alwaysPublish = text.replace(
+    `if: "!cancelled() && ${TAG_GATE} && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'"`,
+    `if: "always() && ${TAG_GATE} && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'"`,
+  );
+  expect(alwaysPublish).not.toBe(text);
+  expect(credentialJobProblems(alwaysPublish).join("\n")).toContain(
+    "the credential job condition uses always()",
+  );
+  const alwaysPreflight = text.replace(
+    `if: "!cancelled() && ${TAG_GATE} && needs.gate.result == 'success'"`,
+    `if: "always() && ${TAG_GATE} && needs.gate.result == 'success'"`,
+  );
+  expect(alwaysPreflight).not.toBe(text);
+  expect(credentialJobProblems(alwaysPreflight).join("\n")).toContain(
+    "preflight's job condition uses always()",
+  );
 });
 
 const SHA = "c".repeat(40);

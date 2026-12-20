@@ -33,7 +33,20 @@
 // OTSK-665's stage job verifies the stored tarballs against the receipt and
 // their attestations before it uploads the retained copy.
 //
+// DEC-317 (a47) (2026-12-19) supersedes (a44)'s proper-ancestor allowance: the
+// release run's head M MUST EQUAL the candidate commit S. Between a module's
+// candidate and its stage its main gets NO promotion except the one that brings
+// main to S itself; any change that must ship means a new candidate. The gate
+// therefore also reads the candidate run record (path, repository, event,
+// completed success, head_sha = S, head_branch = receipt.ref branch,
+// run_attempt and run id), requires the release tag to resolve to S, requires
+// M == S by name (headBindingProblems), and requires M to be reachable from
+// origin/main. The tag goes at S and M = S. The checks are pure, exported
+// helpers with an injectable git runner so they can be driven without a real
+// repository.
+//
 // Exit codes: 0 bound (prints GITHUB_OUTPUT lines), 1 refuse, 2 usage.
+import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -80,7 +93,8 @@ const INTEGRITY = /^sha512-[A-Za-z0-9+/]+=*$/;
 const SHA = /^[0-9a-f]{40}$/;
 const VERSION = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const RECEIPT_WORKFLOW = ".github/workflows/release.yml";
+const RELEASE_WORKFLOW = ".github/workflows/release.yml";
+const RECEIPT_WORKFLOW = RELEASE_WORKFLOW;
 
 const str = (value) => (typeof value === "string" ? value : "");
 
@@ -145,11 +159,17 @@ export function stageJobProblems(jobs) {
  * attempt, a branch ref, a 40-hex S, a positive rc, and the exact eight
  * tarballs at one release version X (launcher, alias, six platforms) with
  * sha512 integrities and Core's row key shape. A caller may additionally pin
- * the repository, S, version X and the dispatched launcher_rc (N).
+ * the repository, version X and the dispatched launcher_rc (N).
+ *
+ * It deliberately does NOT compare receipt.sha with the release run head M:
+ * this function validates a candidate receipt before any release run is known.
+ * The release tag, the candidate run record and the M == S binding are separate
+ * helpers below (tagBindingProblems, candidateRunProblems, headBindingProblems,
+ * a44Problems); under DEC-317 (a47) the release run's head M must equal S.
  */
 export function candidateBindingFromReceipt(
   receipt,
-  { repository, sha, version, launcherRc } = {},
+  { repository, version, launcherRc } = {},
 ) {
   const problems = [];
   if (receipt === null || typeof receipt !== "object" || Array.isArray(receipt))
@@ -196,10 +216,6 @@ export function candidateBindingFromReceipt(
   if (!SHA.test(str(receipt.sha)))
     problems.push(
       `the receipt's sha ${JSON.stringify(receipt.sha)} is not a 40-hex candidate commit S`,
-    );
-  else if (sha !== undefined && receipt.sha !== sha)
-    problems.push(
-      `the candidate receipt names commit ${receipt.sha}, not the proven release commit ${sha}; refusing`,
     );
   if (!isPositiveInteger(receipt.rc))
     problems.push(
@@ -311,9 +327,276 @@ export function candidateBindingFromReceipt(
   };
 }
 
+/**
+ * Every reason the candidate run record (`actions/runs/<receipt.run_id>`) does
+ * not bind the receipt to that run; empty when it does (DEC-317 (a47), N5).
+ *
+ * Required: `.github/workflows/release.yml`, head repository equal to this
+ * repository, `workflow_dispatch`, completed with conclusion `success`,
+ * `head_sha === receipt.sha` (S), `head_branch === receipt.ref` branch,
+ * `run_attempt === receipt.run_attempt` and `id === receipt.run_id`.
+ */
+export function candidateRunProblems(run, { repository, receipt } = {}) {
+  if (run === null || typeof run !== "object" || Array.isArray(run))
+    return [
+      "the candidate run record is not an object; an unreadable run cannot be the candidate run",
+    ];
+  const problems = [];
+  const id = run.id;
+  const receiptRunId = receipt?.run_id;
+  if (id !== receiptRunId)
+    problems.push(
+      `the candidate run record is run ${JSON.stringify(id)}, not the receipt's run_id ${JSON.stringify(receiptRunId)}; refusing`,
+    );
+  const path = str(run.path);
+  if (path !== RELEASE_WORKFLOW)
+    problems.push(
+      `candidate run ${JSON.stringify(id)} was created by ${JSON.stringify(path)}, not ${RELEASE_WORKFLOW}; refusing`,
+    );
+  if (!REPOSITORY.test(str(repository)))
+    problems.push(
+      `the expected repository ${JSON.stringify(repository)} is not owner/name; refusing`,
+    );
+  const headRepository = str(run.head_repository?.full_name);
+  if (headRepository !== repository)
+    problems.push(
+      `candidate run ${JSON.stringify(id)} came from head repository ${JSON.stringify(headRepository)}, not ${JSON.stringify(repository)}; a fork run cannot be the candidate run`,
+    );
+  if (run.event !== "workflow_dispatch")
+    problems.push(
+      `candidate run ${JSON.stringify(id)} was triggered by ${JSON.stringify(run.event)}, not workflow_dispatch; refusing`,
+    );
+  if (run.status !== "completed")
+    problems.push(
+      `candidate run ${JSON.stringify(id)} has status ${JSON.stringify(run.status)}, not "completed"; refusing`,
+    );
+  if (run.conclusion !== "success")
+    problems.push(
+      `candidate run ${JSON.stringify(id)} concluded ${JSON.stringify(run.conclusion)}, not "success"; refusing`,
+    );
+  if (run.head_sha !== receipt?.sha)
+    problems.push(
+      `candidate run ${JSON.stringify(id)} ran at ${JSON.stringify(run.head_sha)}, not the candidate receipt's S ${JSON.stringify(receipt?.sha)}; refusing`,
+    );
+  const ref = str(receipt?.ref);
+  const branch = ref.startsWith("refs/heads/")
+    ? ref.slice("refs/heads/".length)
+    : "";
+  if (run.head_branch !== branch || branch === "")
+    problems.push(
+      `candidate run ${JSON.stringify(id)} was dispatched at ${JSON.stringify(run.head_branch)}, not the receipt's ref branch ${JSON.stringify(ref)}; refusing`,
+    );
+  if (run.run_attempt !== receipt?.run_attempt)
+    problems.push(
+      `candidate run ${JSON.stringify(id)} attempt ${JSON.stringify(run.run_attempt)} is not the receipt's run_attempt ${JSON.stringify(receipt?.run_attempt)}; refusing`,
+    );
+  return problems;
+}
+
+/**
+ * DEC-317 (a47): the release tag goes at S, the receipt's candidate commit.
+ * Any other tag commit (a descendant, an unrelated commit, an unreadable ref)
+ * refuses.
+ */
+export function tagBindingProblems(
+  tagSha,
+  receiptSha,
+  tagName = "the release tag",
+) {
+  if (!SHA.test(str(tagSha)))
+    return [
+      `${tagName} resolves to ${JSON.stringify(tagSha)}, not a 40-hex commit; refusing`,
+    ];
+  if (!SHA.test(str(receiptSha)))
+    return [
+      `the receipt's S ${JSON.stringify(receiptSha)} is not a 40-hex candidate commit; refusing`,
+    ];
+  if (tagSha !== receiptSha)
+    return [
+      `${tagName} points at ${tagSha}, not the candidate receipt's S ${receiptSha}; the tag goes at S (DEC-317 (a47)); refusing`,
+    ];
+  return [];
+}
+
+/**
+ * DEC-317 (a47): the release run's head M MUST EQUAL the candidate commit S.
+ * (a47) supersedes (a44)'s proper-ancestor allowance: a proper ancestor,
+ * descendant or unrelated commit refuses by name. Both arguments must be
+ * 40-hex commit ids.
+ */
+export function headBindingProblems(
+  releaseSha,
+  receiptSha,
+  label = "the release run head M",
+) {
+  if (!SHA.test(str(releaseSha)))
+    return [
+      `${label} ${JSON.stringify(releaseSha)} is not a 40-hex commit; refusing`,
+    ];
+  if (!SHA.test(str(receiptSha)))
+    return [
+      `the receipt's S ${JSON.stringify(receiptSha)} is not a 40-hex candidate commit; refusing`,
+    ];
+  if (releaseSha !== receiptSha)
+    return [
+      `${label} ${releaseSha} is not the candidate receipt's S ${receiptSha}; the release run's head M must equal the candidate commit S (DEC-317 (a47)); refusing`,
+    ];
+  return [];
+}
+
+const defaultGitRun = (args) =>
+  spawnSync("git", args, {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+/**
+ * `git merge-base --is-ancestor <sha> <ref>`; fail closed on no result.
+ * `run` is injectable: it receives the git argument array after `git` and may
+ * return a number status or a spawnSync-like `{ status }` object.
+ */
+export function reachableProblems(
+  sha,
+  ref,
+  {
+    run = defaultGitRun,
+    label = "the commit",
+    relation = "is not reachable from",
+  } = {},
+) {
+  if (!SHA.test(str(sha)))
+    return [
+      `${label} ${JSON.stringify(sha)} is not a 40-hex commit id; refusing`,
+    ];
+  if (typeof ref !== "string" || ref === "")
+    return [`no ref was given to check ${label} ${sha} against; refusing`];
+  let result;
+  try {
+    result = run(["merge-base", "--is-ancestor", sha, ref]);
+  } catch (error) {
+    return [
+      `could not check whether ${label} ${sha} is reachable from ${ref}: ${error instanceof Error ? error.message : String(error)}`,
+    ];
+  }
+  if (result === undefined || result === null)
+    return [
+      `the reachability check for ${label} ${sha} against ${ref} returned no result; refusing`,
+    ];
+  const status = typeof result === "number" ? result : result.status;
+  if (status !== 0) return [`${label} ${sha} ${relation} ${ref}; refusing`];
+  return [];
+}
+
+/**
+ * The DEC-317 (a47) proofs over the receipt's S, the release tag and the
+ * release run head M: the tag resolves to S, M equals S (a47 supersedes
+ * (a44)'s proper-ancestor allowance; the exported name is kept for
+ * compatibility), and M is reachable from origin/main.
+ */
+export function a44Problems({
+  receipt,
+  releaseSha,
+  tagSha,
+  tagName = "the release tag",
+  headRef = "origin/main",
+  run = defaultGitRun,
+} = {}) {
+  const s = receipt && typeof receipt === "object" ? receipt.sha : undefined;
+  return [
+    ...tagBindingProblems(tagSha, s, tagName),
+    ...headBindingProblems(releaseSha, s),
+    ...reachableProblems(releaseSha, headRef, {
+      run,
+      label: "M, the release run head,",
+      relation: "is not reachable from",
+    }),
+  ];
+}
+
+/**
+ * The stored-candidate staging context (release.yml's `staging-context.json`):
+ * the launcher and alias are X, never X-rc.N (DEC-317 (a17)).
+ */
+export function stagingContextProblems(context, { version } = {}) {
+  if (context === null || typeof context !== "object" || Array.isArray(context))
+    return [
+      "staging-context.json is not an object; an unreadable staging context is not a bound release",
+    ];
+  const problems = [];
+  if (!VERSION.test(str(version)))
+    problems.push(
+      `the expected release version ${JSON.stringify(version)} is not X.Y.Z; refusing`,
+    );
+  if (context.launcherVersion !== version)
+    problems.push(
+      `staging-context.json launcherVersion is ${JSON.stringify(context.launcherVersion)}, not this release's ${JSON.stringify(version)}; the stored-candidate route stages X, never an rc; refusing`,
+    );
+  if (context.aliasVersion !== version)
+    problems.push(
+      `staging-context.json aliasVersion is ${JSON.stringify(context.aliasVersion)}, not this release's ${JSON.stringify(version)}; the stored-candidate route stages X, never an rc; refusing`,
+    );
+  return problems;
+}
+
+/**
+ * The receipt identity checks plan and finalize make after downloading the
+ * retained release-candidate-receipt: S is a valid 40-hex commit, rc matches
+ * the dispatched launcher_rc, and (when supplied) S equals the gate's exported
+ * candidate_sha. Every receipt row is at X when `version` is supplied.
+ */
+export function receiptIdentityProblems(
+  receipt,
+  { version, launcherRc, candidateSha } = {},
+) {
+  if (receipt === null || typeof receipt !== "object" || Array.isArray(receipt))
+    return [
+      "the retained candidate receipt is not an object; an unreadable receipt is not a bound candidate",
+    ];
+  const problems = [];
+  if (!SHA.test(str(receipt.sha)))
+    problems.push(
+      `the candidate receipt's sha ${JSON.stringify(receipt.sha)} is not a 40-hex candidate commit S`,
+    );
+  if (candidateSha !== undefined) {
+    if (!SHA.test(str(candidateSha)))
+      problems.push(
+        `the gate's candidate_sha ${JSON.stringify(candidateSha)} is not a 40-hex candidate commit S; refusing`,
+      );
+    else if (receipt.sha !== candidateSha)
+      problems.push(
+        `the candidate receipt names commit ${JSON.stringify(receipt.sha)}, not the gate's candidate_sha ${candidateSha}; refusing`,
+      );
+  }
+  if (!isPositiveInteger(receipt.rc))
+    problems.push(
+      `the candidate receipt's rc ${JSON.stringify(receipt.rc)} is not the candidate's positive integer N`,
+    );
+  else if (
+    launcherRc !== undefined &&
+    String(receipt.rc) !== String(launcherRc)
+  )
+    problems.push(
+      `the candidate receipt names rc ${receipt.rc}, but the dispatch names launcher_rc ${JSON.stringify(launcherRc)}; refusing`,
+    );
+  if (version !== undefined) {
+    const rows = Array.isArray(receipt.tarballs) ? receipt.tarballs : [];
+    for (const row of rows)
+      if (
+        row !== null &&
+        typeof row === "object" &&
+        !Array.isArray(row) &&
+        row.version !== version
+      )
+        problems.push(
+          `${row.name}: version ${JSON.stringify(row.version)} is not this release's ${version}; refusing`,
+        );
+  }
+  return problems;
+}
+
 function main(argv) {
   const usage =
-    "usage: stored-candidate-binding.mjs --jobs-json <file> --receipt <file> --repository <owner/name> --sha <40-hex> --version <x.y.z> [--launcher-rc <n>]";
+    "usage: stored-candidate-binding.mjs --jobs-json <file> --candidate-run <file> --receipt <file> --repository <owner/name> --tag-sha <40-hex S> --reachable-from <40-hex M> --head-reachable-from <ref> --version <x.y.z> [--sha <40-hex M>] [--launcher-rc <n>]  (DEC-317 (a47): the release run head M must equal the candidate commit S)";
   const flag = (name) => {
     const at = argv.indexOf(`--${name}`);
     if (at === -1) return undefined;
@@ -322,9 +605,13 @@ function main(argv) {
   };
   const known = new Set([
     "--jobs-json",
+    "--candidate-run",
     "--receipt",
     "--repository",
     "--sha",
+    "--tag-sha",
+    "--reachable-from",
+    "--head-reachable-from",
     "--version",
     "--launcher-rc",
   ]);
@@ -332,19 +619,28 @@ function main(argv) {
     (arg, index) => !known.has(arg) && !known.has(argv[index - 1] ?? ""),
   );
   const jobsFile = flag("jobs-json");
+  const candidateRunFile = flag("candidate-run");
   const receiptFile = flag("receipt");
   const repository = flag("repository");
   const sha = flag("sha");
+  const tagSha = flag("tag-sha");
+  const reachableFrom = flag("reachable-from");
+  const headReachableFrom = flag("head-reachable-from");
   const version = flag("version");
   const launcherRc = flag("launcher-rc");
   if (
     stray.length ||
     !jobsFile ||
+    !candidateRunFile ||
     !receiptFile ||
     !repository ||
-    !sha ||
+    !tagSha ||
+    !reachableFrom ||
+    !headReachableFrom ||
     !version ||
-    !SHA.test(sha) ||
+    !SHA.test(tagSha) ||
+    !SHA.test(reachableFrom) ||
+    (sha !== undefined && !SHA.test(sha)) ||
     !VERSION.test(version) ||
     (launcherRc !== undefined && !/^[1-9][0-9]*$/.test(launcherRc))
   ) {
@@ -360,6 +656,15 @@ function main(argv) {
     );
     return 1;
   }
+  let candidateRun;
+  try {
+    candidateRun = JSON.parse(readFileSync(candidateRunFile, "utf8"));
+  } catch (error) {
+    console.error(
+      `::error::the candidate run record ${JSON.stringify(candidateRunFile)} is unreadable (${error instanceof Error ? error.message : String(error)}); refusing`,
+    );
+    return 1;
+  }
   let receipt;
   try {
     receipt = JSON.parse(readFileSync(receiptFile, "utf8"));
@@ -371,21 +676,35 @@ function main(argv) {
   }
   const checked = candidateBindingFromReceipt(receipt, {
     repository,
-    sha,
     version,
     launcherRc,
   });
-  const problems = [...stageJobProblems(jobs), ...checked.problems];
+  const problems = [
+    ...stageJobProblems(jobs),
+    ...candidateRunProblems(candidateRun, { repository, receipt }),
+    ...checked.problems,
+    ...(sha !== undefined && sha !== reachableFrom
+      ? [
+          `--sha ${sha} is not --reachable-from ${reachableFrom}; under DEC-317 (a47) both name the release run head M, which must equal the candidate commit S; refusing`,
+        ]
+      : []),
+    ...a44Problems({
+      receipt,
+      releaseSha: reachableFrom,
+      tagSha,
+      headRef: headReachableFrom,
+    }),
+  ];
   if (problems.length || checked.binding === null) {
     for (const problem of problems) console.error(`::error::${problem}`);
     console.error(
-      "Ruling 9: the release run did not bind its stored candidate; refusing",
+      "Ruling 9 / DEC-317 (a47): the release run did not bind its stored candidate (M must equal S); refusing",
     );
     return 1;
   }
   const binding = checked.binding;
   console.error(
-    `The release run staged a stored candidate: S=${binding.sha}, candidate run ${binding.candidateRunId}, launcher X, alias integrity bound`,
+    `The release run staged a stored candidate: S=${binding.sha}, candidate run ${binding.candidateRunId}, launcher X, alias integrity bound; tag at S, M=S=${reachableFrom}, M reachable from ${headReachableFrom}`,
   );
   console.log(`candidate_sha=${binding.sha}`);
   console.log(`candidate_run_id=${binding.candidateRunId}`);

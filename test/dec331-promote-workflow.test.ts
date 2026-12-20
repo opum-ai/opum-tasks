@@ -233,10 +233,15 @@ test("finalize cuts the release with contents: write and nothing that can publis
   expect(finalize).not.toContain("--without-alias");
   expect(finalize).toContain("require-attestations.mjs");
   // OTSK-614 RULING 4: the promoted (final) mode -- the source flags plus
-  // launcher@X, alias@X and the six platforms@X.
+  // launcher@X, alias@X and the six platforms@X. DEC-317 (a47): G3 takes
+  // --source-commit from the candidate receipt's S, which equals the release
+  // run head M (M == S).
   expect(finalize).toContain('--source-repo "${GITHUB_REPOSITORY}"');
-  expect(finalize).toContain('--source-commit "${PROVEN_SHA}"');
-  expect(finalize).toContain("PROVEN_SHA: ${{ steps.staging.outputs.sha }}");
+  expect(finalize).toContain('--source-commit "${CANDIDATE_SHA}"');
+  expect(finalize).toContain(
+    "CANDIDATE_SHA: ${{ steps.candidate.outputs.candidate_sha }}",
+  );
+  expect(finalize).not.toContain("PROVEN_SHA");
   expect(finalize).toContain('--release-version "${VERSION}"');
   expect(finalize).toContain("--mode promoted");
   const g3 = finalize.slice(finalize.indexOf("require-attestations.mjs"));

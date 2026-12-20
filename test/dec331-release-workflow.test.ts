@@ -906,11 +906,20 @@ test("OTSK-619: the gate records artifact ids and digests, and refuses a digestl
   for (const output of [
     "sha: ${{ steps.tag.outputs.sha }}",
     "version: ${{ steps.version.outputs.version }}",
-    "run_id: ${{ steps.qualification.outputs.run_id }}",
-    "bundle_artifact_id: ${{ steps.artifacts.outputs.bundle_id }}",
-    "bundle_digest: ${{ steps.artifacts.outputs.bundle_digest }}",
+    // OTSK-665: run_id and the bundle outputs resolve through the resolve
+    // step (candidate route -> release run; ordinary route -> qualification
+    // run); qualification_run_id always names the qualification run.
+    "run_id: ${{ steps.resolved.outputs.run_id }}",
+    "qualification_run_id: ${{ steps.resolved.outputs.qualification_run_id }}",
+    "bundle_artifact_id: ${{ steps.resolved.outputs.bundle_artifact_id }}",
+    "bundle_digest: ${{ steps.resolved.outputs.bundle_digest }}",
     "receipt_artifact_id: ${{ steps.artifacts.outputs.receipt_id }}",
     "receipt_digest: ${{ steps.artifacts.outputs.receipt_digest }}",
+    "candidate_sha: ${{ steps.resolved.outputs.candidate_sha }}",
+    "candidate_run_id: ${{ steps.resolved.outputs.candidate_run_id }}",
+    "candidate_rc: ${{ steps.resolved.outputs.candidate_rc }}",
+    "candidate_receipt_artifact_id: ${{ steps.resolved.outputs.candidate_receipt_artifact_id }}",
+    "candidate_receipt_digest: ${{ steps.resolved.outputs.candidate_receipt_digest }}",
   ])
     expect(gate, output).toContain(output);
   // The digest is required, not defaulted: a missing one refuses.

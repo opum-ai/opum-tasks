@@ -37,6 +37,16 @@ name: Release promote
 # and the release run's retained `release-candidate-receipt` artifact carries
 # S, the candidate run, launcher X and the X-alias integrity. The pair receipt
 # is read in stored-candidate mode (pair-receipt.mjs --candidate-receipt).
+#
+# DEC-317 (a47) (OTSK-684 N1; supersedes (a44)'s proper-ancestor allowance): the
+# release run's head M MUST EQUAL the candidate commit S. The gate reads the
+# candidate run record, binds its head to the receipt's S, requires the release
+# tag to resolve to S, requires M == S by name, and requires M to be reachable
+# from origin/main. The tag goes at S and M = S; any change that must ship means
+# a new candidate. npm provenance stays at M (= S), so finalize's G3 takes
+# --source-commit from the receipt's S while GITHUB_SHA is never changed. N1
+# also binds the gate's launcher/alias integrity outputs to the plan's tarball
+# and to npm's six platform integrities before any dist-tag moves.
 on:
   workflow_dispatch:
     inputs:
@@ -64,14 +74,20 @@ permissions:
 jobs:
   gate:
     name: gate (ref, run proof, pair receipt -- no credential beyond the receipt read)
-    # finalize keeps its own copy of both checks: it has no `needs`, so it never
-    # inherits a skipped gate, and its proof is the one that binds the release
-    # it cuts.
+    # finalize keeps its own run proof and its own DEC-317 (a47) proofs, plus
+    # its own read of the candidate receipt for S and rc: it has no `needs`, so
+    # it never inherits a skipped gate, and its proof is the one that binds the
+    # release it cuts. The pair-receipt gate itself lives only here.
     if: inputs.phase != 'finalize'
     runs-on: ubuntu-24.04
     outputs:
       sha: ${{ steps.staging.outputs.sha }}
       version: ${{ steps.version.outputs.version }}
+      candidate_sha: ${{ steps.candidate.outputs.candidate_sha }}
+      candidate_run_id: ${{ steps.candidate.outputs.candidate_run_id }}
+      candidate_rc: ${{ steps.candidate.outputs.candidate_rc }}
+      launcher_integrity: ${{ steps.candidate.outputs.launcher_integrity }}
+      alias_integrity: ${{ steps.candidate.outputs.alias_integrity }}
     steps:
       # The npm-release environment below is restricted to tags v*, so a
       # wrong-ref dispatch would otherwise fail there with an
@@ -91,7 +107,10 @@ jobs:
       # run of a modified release.yml from a branch, can carry the same job
       # name. Both credential-bearing jobs check out the SHA this proves, so
       # every clause below is a security check and any API error fails closed.
-      # The same proof, clause for clause, as release-verify.yml.
+      # DEC-317 (a47): the release run head M MUST EQUAL the candidate commit S
+      # (the tag commit); (a47) supersedes (a44)'s proper-ancestor allowance.
+      # The tag-at-S and M == S proofs live in the stored-candidate binding
+      # below (refused by name there); head_branch is still not the tag name.
       - name: Prove which run this promotes
         id: staging
         env:
@@ -118,12 +137,14 @@ jobs:
             echo "::error::run ${RUN_ID} came from head repository '${repo}', not ${GITHUB_REPOSITORY}; a fork run cannot be the staging run"
             exit 2
           }
-          branch=$(printf '%s' "$run" | jq -r '.head_branch // ""')
-          [ "$branch" = "${GITHUB_REF_NAME}" ] || {
-            echo "::error::run ${RUN_ID} was dispatched at '${branch}', not the release tag '${GITHUB_REF_NAME}'; refusing"
+          sha=$(printf '%s' "$run" | jq -r '.head_sha // ""')
+          case "$sha" in
+            ""|*[!0-9a-f]*) echo "::error::run ${RUN_ID} has no 40-hex head_sha (got '${sha}'); refusing"; exit 2 ;;
+          esac
+          [ "${#sha}" = 40 ] || {
+            echo "::error::run ${RUN_ID} head_sha '${sha}' is not 40 hex characters; refusing"
             exit 2
           }
-          sha=$(printf '%s' "$run" | jq -r '.head_sha // ""')
           ref=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${GITHUB_REF_NAME}") || {
             echo "::error::could not resolve refs/tags/${GITHUB_REF_NAME}; refusing"
             exit 2
@@ -135,8 +156,11 @@ jobs:
               exit 2
             }
           fi
-          [ "$sha" = "$tag_sha" ] || {
-            echo "::error::run ${RUN_ID} ran at ${sha}, but refs/tags/${GITHUB_REF_NAME} points at ${tag_sha}; refusing"
+          case "$tag_sha" in
+            ""|*[!0-9a-f]*) echo "::error::refs/tags/${GITHUB_REF_NAME} does not resolve to a 40-hex commit (got '${tag_sha}'); refusing"; exit 2 ;;
+          esac
+          [ "${#tag_sha}" = 40 ] || {
+            echo "::error::refs/tags/${GITHUB_REF_NAME} commit '${tag_sha}' is not 40 hex characters; refusing"
             exit 2
           }
           jobs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs") || {
@@ -155,11 +179,18 @@ jobs:
             exit 2
           }
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "tag_sha=${tag_sha}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ steps.staging.outputs.sha }}
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Fetch origin/main for the release reachability proofs
+        run: |
+          set -euo pipefail
+          git fetch origin main
 
       - name: Assert the tag names this version
         id: version
@@ -186,12 +217,19 @@ jobs:
       # -- the gate fails closed. The receipt's run_id IS the candidate input:
       # the stage job only runs when candidate_run_id is set, and OTSK-665's
       # stage job verifies the receipt names the run it was dispatched with.
-      - name: Prove the release run staged a stored candidate and bind its retained candidate receipt (Ruling 9)
+      #
+      # DEC-317 (a47) supersedes (a44)'s proper-ancestor allowance: read the
+      # candidate run record at that receipt.run_id and require its head to be S
+      # (and its path/repository/event/completed success/attempt/id to match).
+      # Require the release tag to resolve to S and the release run head M to
+      # EQUAL S; M must be reachable from origin/main. The tag goes at S, M=S.
+      - name: Prove the release run staged a stored candidate and bind its retained candidate receipt (Ruling 9, DEC-317 (a44)/(a47))
         id: candidate
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_ID: ${{ inputs.run_id }}
           STAGING_SHA: ${{ steps.staging.outputs.sha }}
+          TAG_SHA: ${{ steps.staging.outputs.tag_sha }}
           VERSION: ${{ steps.version.outputs.version }}
           LAUNCHER_RC: ${{ inputs.launcher_rc }}
         run: |
@@ -207,12 +245,33 @@ jobs:
             echo "::error::run ${RUN_ID} carries no downloadable release-candidate-receipt artifact; the release run did not stage a stored candidate via OTSK-665's stage job, or its retained receipt is gone; refusing"
             exit 2
           fi
-          echo "receipt_path=${receipt_dir}/candidate-receipt.json" >> "$GITHUB_OUTPUT"
+          receipt="${receipt_dir}/candidate-receipt.json"
+          [ -f "$receipt" ] || {
+            echo "::error::the release-candidate-receipt artifact carried no candidate-receipt.json; refusing"
+            exit 2
+          }
+          echo "receipt_path=${receipt}" >> "$GITHUB_OUTPUT"
+          if ! candidate_run_id=$(jq -r '.run_id // empty' "$receipt" 2>/dev/null); then
+            echo "::error::the retained candidate receipt ${receipt} is not readable JSON; refusing"
+            exit 2
+          fi
+          case "$candidate_run_id" in
+            ''|0|*[!0-9]*) echo "::error::the retained candidate receipt names no positive candidate run id (${candidate_run_id:-empty}); refusing"; exit 2 ;;
+          esac
+          candidate_run_file="$RUNNER_TEMP/candidate-run.json"
+          if ! gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${candidate_run_id}" > "$candidate_run_file"; then
+            echo "::error::could not read candidate run ${candidate_run_id} from the API; refusing"
+            exit 2
+          fi
           node scripts/qualification/stored-candidate-binding.mjs \
             --jobs-json "$jobs_file" \
-            --receipt "${receipt_dir}/candidate-receipt.json" \
+            --candidate-run "$candidate_run_file" \
+            --receipt "$receipt" \
             --repository "${GITHUB_REPOSITORY}" \
             --sha "${STAGING_SHA}" \
+            --tag-sha "${TAG_SHA}" \
+            --reachable-from "${STAGING_SHA}" \
+            --head-reachable-from origin/main \
             --version "${VERSION}" \
             --launcher-rc "${LAUNCHER_RC}" | tee -a "$GITHUB_OUTPUT"
 
@@ -250,13 +309,16 @@ jobs:
 
   # OTSK-614 RULING 5 (DEC-331 (a7) shape): this credential-free job runs
   # every repository script and emits the plan; the npm-release jobs below run
-  # only npm. It downloads the staged release-candidate-bundle from the release
-  # run, asserts the dispatch names the staged launcher, computes the promotion
-  # record (promote) or the consumer-side visibility read (alias), decides
-  # whether a stage is still needed, and uploads the one tarball the credential
-  # job stages together with its sha512.
+  # only npm. It downloads the staged release-candidate-bundle and the retained
+  # release-candidate-receipt from the release run, asserts the dispatch names
+  # the stored candidate X (staging-context, receipt rc and S), verifies the
+  # gate's launcher/alias integrities against the tarball and the candidate
+  # receipt, verifies the six platforms at X against the receipt before any
+  # dist-tag move, computes the promotion record (promote) or the consumer-side
+  # visibility read (alias), decides whether a stage is still needed, and
+  # uploads the one tarball the credential job stages together with its sha512.
   plan:
-    name: plan (bundle download, launcher assertion, registry plan -- no credential)
+    name: plan (bundle + receipt download, candidate assertion, registry plan -- no credential)
     if: inputs.phase != 'finalize'
     needs: gate
     runs-on: ubuntu-24.04
@@ -290,17 +352,81 @@ jobs:
             echo "::error::could not download release-candidate-bundle from run ${RUN_ID}. Its retention is 30 days; a run older than that has expired, and nothing can reconstruct the staged bytes. Re-run the release from the tag at the next rc.N."
             exit 1
           fi
-      - name: Assert the dispatch names the staged launcher
+      - name: Download the candidate receipt artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          rm -rf release-candidate-receipt
+          if ! gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-candidate-receipt --dir release-candidate-receipt; then
+            echo "::error::could not download release-candidate-receipt from run ${RUN_ID}; the release run's retained candidate receipt is missing or expired; refusing"
+            exit 1
+          fi
+          [ -f release-candidate-receipt/candidate-receipt.json ] || {
+            echo "::error::the release-candidate-receipt artifact carries no candidate-receipt.json; refusing"
+            exit 2
+          }
+      - name: Assert the dispatch names the stored candidate X
         env:
           VERSION: ${{ needs.gate.outputs.version }}
           LAUNCHER_RC: ${{ inputs.launcher_rc }}
+          CANDIDATE_SHA: ${{ needs.gate.outputs.candidate_sha }}
+          CANDIDATE_RECEIPT: release-candidate-receipt/candidate-receipt.json
         run: |
           set -euo pipefail
           launcher=$(node -p "require('./staging-context.json').launcherVersion")
-          [ "$launcher" = "${VERSION}-rc.${LAUNCHER_RC}" ] || {
-            echo "::error::launcher_rc ${LAUNCHER_RC} does not name the staged launcher ${launcher}; refusing"
+          alias=$(node -p "require('./staging-context.json').aliasVersion")
+          [ "$launcher" = "${VERSION}" ] || {
+            echo "::error::staging-context.json launcherVersion is ${launcher}, not this release's ${VERSION}; the stored-candidate route stages X, never an rc; refusing"
             exit 2
           }
+          [ "$alias" = "${VERSION}" ] || {
+            echo "::error::staging-context.json aliasVersion is ${alias}, not this release's ${VERSION}; the stored-candidate route stages X, never an rc; refusing"
+            exit 2
+          }
+          receipt_rc=$(jq -r '.rc // empty' "$CANDIDATE_RECEIPT")
+          receipt_sha=$(jq -r '.sha // empty' "$CANDIDATE_RECEIPT")
+          [ "$receipt_rc" = "${LAUNCHER_RC}" ] || {
+            echo "::error::the candidate receipt names rc ${receipt_rc}, but the dispatch names launcher_rc ${LAUNCHER_RC}; refusing"
+            exit 2
+          }
+          [ "$receipt_sha" = "${CANDIDATE_SHA}" ] || {
+            echo "::error::the candidate receipt names commit ${receipt_sha}, not the gate's candidate_sha ${CANDIDATE_SHA}; refusing"
+            exit 2
+          }
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import {
+              receiptIdentityProblems,
+              stagingContextProblems,
+            } from "./scripts/qualification/stored-candidate-binding.mjs";
+            const version = process.env.VERSION;
+            const context = JSON.parse(readFileSync("staging-context.json", "utf8"));
+            const receipt = JSON.parse(readFileSync(process.env.CANDIDATE_RECEIPT, "utf8"));
+            const problems = [
+              ...stagingContextProblems(context, { version }),
+              ...receiptIdentityProblems(receipt, {
+                version,
+                launcherRc: process.env.LAUNCHER_RC,
+                candidateSha: process.env.CANDIDATE_SHA,
+              }),
+            ];
+            if (problems.length) {
+              for (const problem of problems) console.error(`::error::${problem}`);
+              process.exit(1);
+            }
+            console.log(`staging-context.json launcherVersion ${context.launcherVersion} and aliasVersion ${context.aliasVersion} bind ${version}; the receipt binds rc ${receipt.rc} and S=${receipt.sha}`);
+          '
+      - name: Verify the six platforms at X against the candidate receipt before any dist-tag move
+        if: inputs.phase == 'promote'
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+          CANDIDATE_RECEIPT: release-candidate-receipt/candidate-receipt.json
+        run: |
+          set -euo pipefail
+          node scripts/qualification/bundle-integrity.mjs \
+            --receipt "$CANDIDATE_RECEIPT" --version "$VERSION"
       - name: Plan the promotion -- record, visibility read, stage decision
         id: decide
         env:
@@ -316,7 +442,7 @@ jobs:
             # -- an automatic restore is a second mutator with its own bugs,
             # and a wrong registry write is not repaired by unpublishing.
             node scripts/qualification/dist-tag-record.mjs \
-              --record promotion-record.json --version "$VERSION" --launcher-rc "$LAUNCHER_RC"
+              --record promotion-record.json --version "$VERSION" --launcher-rc "$LAUNCHER_RC" --stored-candidate
             spec="@opum-ai/tasks@${VERSION}"
             tarball="candidate/final/opum-ai-tasks-${VERSION}.tgz"
           else
@@ -344,16 +470,39 @@ jobs:
           echo "stage_needed=${stage_needed}" >> "$GITHUB_OUTPUT"
           echo "tarball_path=${tarball}" >> "$GITHUB_OUTPUT"
           echo "tarball_basename=$(basename "$tarball")" >> "$GITHUB_OUTPUT"
-      - name: Hash the tarball the credential job will stage
+      - name: Hash the tarball the credential job will stage and bind it to the candidate receipt
         id: hash
-        if: steps.decide.outputs.stage_needed == 'true'
         env:
+          PHASE: ${{ inputs.phase }}
+          VERSION: ${{ needs.gate.outputs.version }}
           TARBALL_PATH: ${{ steps.decide.outputs.tarball_path }}
+          CANDIDATE_RECEIPT: release-candidate-receipt/candidate-receipt.json
+          LAUNCHER_INTEGRITY: ${{ needs.gate.outputs.launcher_integrity }}
+          ALIAS_INTEGRITY: ${{ needs.gate.outputs.alias_integrity }}
         run: |
           set -euo pipefail
           sha512="sha512-$(openssl dgst -sha512 -binary "$TARBALL_PATH" | openssl base64 -A)"
+          filename=$(basename "$TARBALL_PATH")
+          TARBALL_BASENAME="$filename" TARBALL_SHA512="$sha512" node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { tarballBindingProblems } from "./scripts/qualification/bundle-integrity.mjs";
+            const receipt = JSON.parse(readFileSync(process.env.CANDIDATE_RECEIPT, "utf8"));
+            const problems = tarballBindingProblems({
+              filename: process.env.TARBALL_BASENAME,
+              sha512: process.env.TARBALL_SHA512,
+              receipt,
+              phase: process.env.PHASE,
+              version: process.env.VERSION,
+              launcherIntegrity: process.env.LAUNCHER_INTEGRITY,
+              aliasIntegrity: process.env.ALIAS_INTEGRITY,
+            });
+            if (problems.length) {
+              for (const problem of problems) console.error(`::error::${problem}`);
+              process.exit(1);
+            }
+          '
           echo "tarball_sha512=${sha512}" >> "$GITHUB_OUTPUT"
-          echo "planned $(basename "$TARBALL_PATH") ${sha512}"
+          echo "planned ${filename} ${sha512} (candidate receipt row and gate ${PHASE} integrity agree)"
       - name: Upload the tarball the credential job stages
         id: upload
         if: steps.decide.outputs.stage_needed == 'true'
@@ -579,8 +728,10 @@ jobs:
     runs-on: ubuntu-24.04
     # The release is cut here, so this job holds contents: write -- and nothing
     # that could stage or publish: no environment, no OIDC identity, no npm token.
-    # It keeps its own tag refusal and run proof rather than inheriting the
-    # gate's, because a skipped `needs` would otherwise skip the release too.
+    # It keeps its own tag refusal and run proof, its own DEC-317 (a47) proofs
+    # and its own candidate-receipt read rather than inheriting the gate's,
+    # because a skipped `needs` would otherwise skip the release too. It does
+    # not re-read the opum-e2e pair receipt: that gate lives only in `gate`.
     permissions:
       contents: write
       actions: read
@@ -621,12 +772,14 @@ jobs:
             echo "::error::run ${RUN_ID} came from head repository '${repo}', not ${GITHUB_REPOSITORY}; refusing"
             exit 2
           }
-          branch=$(printf '%s' "$run" | jq -r '.head_branch // ""')
-          [ "$branch" = "${GITHUB_REF_NAME}" ] || {
-            echo "::error::run ${RUN_ID} was dispatched at '${branch}', not the release tag '${GITHUB_REF_NAME}'; refusing"
+          sha=$(printf '%s' "$run" | jq -r '.head_sha // ""')
+          case "$sha" in
+            ""|*[!0-9a-f]*) echo "::error::run ${RUN_ID} has no 40-hex head_sha (got '${sha}'); refusing"; exit 2 ;;
+          esac
+          [ "${#sha}" = 40 ] || {
+            echo "::error::run ${RUN_ID} head_sha '${sha}' is not 40 hex characters; refusing"
             exit 2
           }
-          sha=$(printf '%s' "$run" | jq -r '.head_sha // ""')
           ref=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${GITHUB_REF_NAME}") || {
             echo "::error::could not resolve refs/tags/${GITHUB_REF_NAME}; refusing"
             exit 2
@@ -638,15 +791,24 @@ jobs:
               exit 2
             }
           fi
-          [ "$sha" = "$tag_sha" ] || {
-            echo "::error::run ${RUN_ID} ran at ${sha}, but refs/tags/${GITHUB_REF_NAME} points at ${tag_sha}; refusing"
+          case "$tag_sha" in
+            ""|*[!0-9a-f]*) echo "::error::refs/tags/${GITHUB_REF_NAME} does not resolve to a 40-hex commit (got '${tag_sha}'); refusing"; exit 2 ;;
+          esac
+          [ "${#tag_sha}" = 40 ] || {
+            echo "::error::refs/tags/${GITHUB_REF_NAME} commit '${tag_sha}' is not 40 hex characters; refusing"
             exit 2
           }
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "tag_sha=${tag_sha}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ steps.staging.outputs.sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Fetch origin/main for the release reachability proofs
+        run: |
+          set -euo pipefail
+          git fetch origin main
       # No registry-url: this job publishes nothing, and the flag only writes
       # an npmrc for a job that publishes.
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
@@ -672,17 +834,97 @@ jobs:
             echo "::error::could not download release-candidate-bundle from run ${RUN_ID}; its 30-day retention may have expired."
             exit 1
           fi
-      - name: Assert the dispatch names the staged launcher
+      - name: Download the candidate receipt artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          rm -rf release-candidate-receipt
+          if ! gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-candidate-receipt --dir release-candidate-receipt; then
+            echo "::error::could not download release-candidate-receipt from run ${RUN_ID}; the release run's retained candidate receipt is missing or expired; refusing"
+            exit 1
+          fi
+          [ -f release-candidate-receipt/candidate-receipt.json ] || {
+            echo "::error::the release-candidate-receipt artifact carries no candidate-receipt.json; refusing"
+            exit 2
+          }
+      # DEC-317 (a47): finalize keeps its own copy of the proofs and supersedes
+      # (a44)'s proper-ancestor allowance. Read S and rc from the retained
+      # candidate receipt; the tag goes at S, the release run head M MUST EQUAL
+      # S (refused by name), and M must be reachable from origin/main. npm
+      # provenance stays at M (= S), so G3 below gets --source-commit S while
+      # GITHUB_SHA is never set.
+      - name: Bind the stored candidate receipt and apply DEC-317 (a47)
+        id: candidate
         env:
           VERSION: ${{ steps.version.outputs.version }}
           LAUNCHER_RC: ${{ inputs.launcher_rc }}
+          CANDIDATE_RECEIPT: release-candidate-receipt/candidate-receipt.json
+          RELEASE_SHA: ${{ steps.staging.outputs.sha }}
+          TAG_SHA: ${{ steps.staging.outputs.tag_sha }}
+        run: |
+          set -euo pipefail
+          receipt_rc=$(jq -r '.rc // empty' "$CANDIDATE_RECEIPT")
+          [ "$receipt_rc" = "${LAUNCHER_RC}" ] || {
+            echo "::error::the candidate receipt names rc ${receipt_rc}, but the dispatch names launcher_rc ${LAUNCHER_RC}; refusing"
+            exit 2
+          }
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { receiptIdentityProblems } from "./scripts/qualification/stored-candidate-binding.mjs";
+            const receipt = JSON.parse(readFileSync(process.env.CANDIDATE_RECEIPT, "utf8"));
+            const problems = receiptIdentityProblems(receipt, {
+              version: process.env.VERSION,
+              launcherRc: process.env.LAUNCHER_RC,
+            });
+            if (problems.length) {
+              for (const problem of problems) console.error(`::error::${problem}`);
+              process.exit(1);
+            }
+          '
+          candidate_sha=$(jq -r '.sha // empty' "$CANDIDATE_RECEIPT")
+          [ "$TAG_SHA" = "$candidate_sha" ] || {
+            echo "::error::refs/tags/${GITHUB_REF_NAME} resolves to ${TAG_SHA}, not the candidate receipt's S ${candidate_sha}; the tag goes at S (DEC-317 (a47)); refusing"
+            exit 2
+          }
+          [ "$RELEASE_SHA" = "$candidate_sha" ] || {
+            echo "::error::the release run head M ${RELEASE_SHA} is not the candidate receipt's S ${candidate_sha}; the release run's head M must equal the candidate commit S (DEC-317 (a47)); refusing"
+            exit 2
+          }
+          git merge-base --is-ancestor "$RELEASE_SHA" origin/main || {
+            echo "::error::the release run head M ${RELEASE_SHA} is not reachable from origin/main; refusing"
+            exit 2
+          }
+          echo "candidate_sha=${candidate_sha}" >> "$GITHUB_OUTPUT"
+          echo "The candidate receipt binds S=${candidate_sha} (rc ${LAUNCHER_RC}); tag at S, M=S, M reachable from origin/main (M=${RELEASE_SHA})"
+      - name: Assert the dispatch names the stored candidate X
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
           launcher=$(node -p "require('./staging-context.json').launcherVersion")
-          [ "$launcher" = "${VERSION}-rc.${LAUNCHER_RC}" ] || {
-            echo "::error::launcher_rc ${LAUNCHER_RC} does not name the staged launcher ${launcher}; refusing"
+          alias=$(node -p "require('./staging-context.json').aliasVersion")
+          [ "$launcher" = "${VERSION}" ] || {
+            echo "::error::staging-context.json launcherVersion is ${launcher}, not this release's ${VERSION}; the stored-candidate route stages X, never an rc; refusing"
             exit 2
           }
+          [ "$alias" = "${VERSION}" ] || {
+            echo "::error::staging-context.json aliasVersion is ${alias}, not this release's ${VERSION}; the stored-candidate route stages X, never an rc; refusing"
+            exit 2
+          }
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { stagingContextProblems } from "./scripts/qualification/stored-candidate-binding.mjs";
+            const version = process.env.VERSION;
+            const context = JSON.parse(readFileSync("staging-context.json", "utf8"));
+            const problems = stagingContextProblems(context, { version });
+            if (problems.length) {
+              for (const problem of problems) console.error(`::error::${problem}`);
+              process.exit(1);
+            }
+            console.log(`staging-context.json launcherVersion ${context.launcherVersion} and aliasVersion ${context.aliasVersion} bind ${version}`);
+          '
       - name: Gate -- latest reads this release on all eight packages
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -694,11 +936,12 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          node scripts/qualification/bundle-integrity.mjs --bundle candidate --version "$VERSION"
-      # bundle-integrity reads the launcher and alias at their rc (the version
-      # that was staged); this is the other half: the X tarballs the promote
-      # phase published onto latest must be the bundle's final/ files, byte for
-      # byte (QCLI-368, the same check the operator-machine promotion runs).
+          node scripts/qualification/bundle-integrity.mjs --bundle candidate --version "$VERSION" --stored-candidate
+      # DEC-317 (a17)/(a44): the stored-candidate route has no rc. bundle-integrity
+      # above reads the launcher and alias at X (with --stored-candidate); this is
+      # the other half: the X tarballs the promote phase published onto latest
+      # must be the bundle's final/ files, byte for byte (QCLI-368, the same check
+      # the operator-machine promotion runs).
       - name: Verify npm serves the bundle's final X launcher and alias
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -729,15 +972,18 @@ jobs:
       # OTSK-614 RULING 4: the promoted (final) mode -- the source flags every
       # G3 check now needs (ODOC-664 / OTSK-623) plus launcher@X, alias@X and
       # the six platforms@X, the eight packages `latest` now serves.
+      # DEC-317 (a47): provenance is at M (= S), and G3 compares the SLSA
+      # gitCommit exactly, so --source-commit is the candidate receipt's S,
+      # which equals the release run head M.
       - name: Verify attestations are present, with the 0.6.0 positive control (G3)
         env:
           VERSION: ${{ steps.version.outputs.version }}
-          PROVEN_SHA: ${{ steps.staging.outputs.sha }}
+          CANDIDATE_SHA: ${{ steps.candidate.outputs.candidate_sha }}
         run: |
           set -euo pipefail
           node scripts/qualification/require-attestations.mjs \
             --source-repo "${GITHUB_REPOSITORY}" \
-            --source-commit "${PROVEN_SHA}" \
+            --source-commit "${CANDIDATE_SHA}" \
             --release-version "${VERSION}" \
             --mode promoted \
             --control "@opum-ai/lore@0.6.0" \

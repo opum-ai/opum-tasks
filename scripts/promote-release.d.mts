@@ -31,6 +31,8 @@ export function readDistTags(
 export function planPromotion(options: {
   version: string;
   launcherVersion?: string;
+  /** OTSK-684 N1 / DEC-317 (a17): check release-candidate only for the six platforms and use launcherVersion X. */
+  storedCandidate?: boolean;
   packages?: readonly string[];
   readTags?: ReadTags;
   now?: () => Date;

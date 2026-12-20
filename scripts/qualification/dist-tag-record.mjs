@@ -21,6 +21,14 @@
 // Usage:
 //   node scripts/qualification/dist-tag-record.mjs \
 //     --record <path> --version <x.y.z> --launcher-rc <n>
+//   node scripts/qualification/dist-tag-record.mjs \
+//     --record <path> --version <x.y.z> --stored-candidate [--launcher-rc <n>]
+//
+// OTSK-684 N1 / DEC-317 (a17): `--stored-candidate` is the stored-candidate
+// route, where the six platforms are staged at X under release-candidate and
+// the launcher and alias are not staged under release-candidate at all. The
+// record step then checks release-candidate only for the six platforms and
+// uses launcherVersion X. Without the flag the original rc behavior is kept.
 //
 // Exit codes: 0 recorded, 1 refuse, 2 usage.
 
@@ -56,12 +64,13 @@ export async function recordDistTags({
   recordPath,
   version,
   launcherVersion,
+  storedCandidate = false,
   plan = planPromotion,
   write = writeFile,
   log = console.log,
   error = console.error,
 }) {
-  const planned = await plan({ version, launcherVersion });
+  const planned = await plan({ version, launcherVersion, storedCandidate });
   if (!planned.ok) {
     error(`Refusing to record a promotion of ${version}:`);
     for (const problem of planned.problems) error(`  - ${problem}`);
@@ -87,23 +96,30 @@ export async function recordDistTags({
 
 async function main(argv) {
   const usage =
-    "usage: dist-tag-record.mjs --record <path> --version <x.y.z> --launcher-rc <n>";
+    "usage: dist-tag-record.mjs --record <path> --version <x.y.z> (--launcher-rc <n> | --stored-candidate [--launcher-rc <n>])";
   const flag = (name) => {
     const index = argv.indexOf(name);
     const value = index === -1 ? undefined : argv[index + 1];
     return value === undefined || value.startsWith("--") ? undefined : value;
   };
+  const storedCandidate = argv.includes("--stored-candidate");
   const recordPath = flag("--record");
   const version = flag("--version");
   const rc = flag("--launcher-rc");
-  if (!recordPath || !version || !rc || !/^[1-9]\d*$/.test(rc)) {
+  if (
+    !recordPath ||
+    !version ||
+    (!storedCandidate && !rc) ||
+    (rc !== undefined && !/^[1-9]\d*$/.test(rc))
+  ) {
     console.error(usage);
     return 2;
   }
   return recordDistTags({
     recordPath,
     version,
-    launcherVersion: `${version}-rc.${rc}`,
+    launcherVersion: storedCandidate ? version : `${version}-rc.${rc}`,
+    storedCandidate,
   });
 }
 

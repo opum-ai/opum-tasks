@@ -19,7 +19,9 @@ import {
   CANDIDATE_RECEIPT_FILE,
   CANDIDATE_STAGE_JOB_NAME,
   LAUNCHER_NAME,
+  a44Problems,
   candidateBindingFromReceipt,
+  headBindingProblems,
   stageJobProblems,
 } from "../scripts/qualification/stored-candidate-binding.mjs";
 
@@ -173,7 +175,6 @@ test("stage job rows: only one stored-candidate stage job concluded success pass
 test("candidate receipt rows: the valid receipt binds S, the candidate run, launcher X and the X-alias integrity", () => {
   const { problems, binding } = candidateBindingFromReceipt(receipt(), {
     repository: REPO,
-    sha: S,
     version: VERSION,
     launcherRc: 1,
   });
@@ -297,21 +298,13 @@ test("candidate receipt red rows: every binding fact refuses when wrong or absen
   for (const [label, fixture, needle, options] of red)
     refusedWith(label, bindingProblems(fixture, options), needle);
 
-  // Caller-pinned values: the proven S and the dispatched launcher_rc.
-  refusedWith(
-    "sha not the proven S",
-    bindingProblems(receipt(), {
-      repository: REPO,
-      sha: "b".repeat(40),
-      version: VERSION,
-    }),
-    /not the proven release commit/,
-  );
+  // Caller-pinned values: the dispatched launcher_rc and version. Under
+  // DEC-317 (a47) the receipt.sha === release run head M binding is enforced by
+  // headBindingProblems / a44Problems, not by candidateBindingFromReceipt.
   refusedWith(
     "launcher_rc mismatch",
     bindingProblems(receipt(), {
       repository: REPO,
-      sha: S,
       version: VERSION,
       launcherRc: 2,
     }),
@@ -319,9 +312,79 @@ test("candidate receipt red rows: every binding fact refuses when wrong or absen
   );
   refusedWith(
     "version mismatch",
-    bindingProblems(receipt(), { repository: REPO, sha: S, version: "1.0.1" }),
+    bindingProblems(receipt(), { repository: REPO, version: "1.0.1" }),
     /is not this release's 1.0.1/,
   );
+});
+
+test("a47: only S == M is accepted; proper-ancestor, unrelated and descendant S refuse by equality", () => {
+  const M = "b".repeat(40);
+  // The runner answers `git merge-base --is-ancestor <args[2]> <args[3]>`.
+  const git =
+    (statusByPair: Record<string, number>) => (args: readonly string[]) => ({
+      status: statusByPair[`${args[2]} ${args[3]}`] ?? 1,
+    });
+  const accepted = (releaseSha: string, statusByPair: Record<string, number>) =>
+    a44Problems({
+      receipt: receipt(),
+      releaseSha,
+      tagSha: S,
+      run: git(statusByPair),
+    });
+  // S == M.
+  expect(accepted(S, { [`${S} ${S}`]: 0, [`${S} origin/main`]: 0 })).toEqual(
+    [],
+  );
+  // DEC-317 (a47): a proper-ancestor S of M is REFUSED by equality; (a44)'s
+  // proper-ancestor allowance is gone.
+  const properAncestor = accepted(M, {
+    [`${S} ${M}`]: 0,
+    [`${M} origin/main`]: 0,
+  });
+  refusedWith("proper ancestor S of M", properAncestor, /\(a47\)/);
+  refusedWith(
+    "proper ancestor S of M",
+    properAncestor,
+    /M must equal the candidate commit S/,
+  );
+  // Unrelated S and a descendant S refuse by the same equality rule.
+  for (const label of ["unrelated S", "descendant S"]) {
+    const problems = accepted(M, {
+      [`${S} ${M}`]: 1,
+      [`${M} origin/main`]: 0,
+    });
+    refusedWith(label, problems, /\(a47\)/);
+    refusedWith(label, problems, /M must equal the candidate commit S/);
+    expect(problems.join("\n"), label).not.toMatch(/ancestor of or equal to/);
+  }
+  // M itself not reachable from origin/main: releaseSha S == receipt S so the
+  // only refusal is reachability.
+  refusedWith(
+    "M not reachable from origin/main",
+    accepted(S, { [`${S} ${S}`]: 0, [`${S} origin/main`]: 1 }),
+    /M, the release run head, .* is not reachable from origin\/main/,
+  );
+  // The tag must resolve to S, not to M or any other commit (with M == S).
+  refusedWith(
+    "tag at M not S",
+    a44Problems({
+      receipt: receipt(),
+      releaseSha: S,
+      tagSha: M,
+      run: git({ [`${S} ${S}`]: 0, [`${S} origin/main`]: 0 }),
+    }),
+    /the tag goes at S/,
+  );
+  // headBindingProblems rows: M == S passes; M != S and non-40-hex refuse.
+  expect(headBindingProblems(S, S)).toEqual([]);
+  refusedWith("M != S", headBindingProblems(M, S), /\(a47\)/);
+  refusedWith(
+    "M != S",
+    headBindingProblems(M, S),
+    /M must equal the candidate commit S/,
+  );
+  refusedWith("bad M", headBindingProblems("short", S), /40-hex commit/);
+  refusedWith("bad S", headBindingProblems(S, "short"), /40-hex candidate/);
 });
 
 // --- the pair receipt on the stored-candidate route -------------------------
@@ -540,6 +603,7 @@ async function importMutantFromTmp(source: string, name: string) {
     return (await import(pathToFileURL(file).href)) as {
       stageJobProblems: typeof stageJobProblems;
       candidateBindingFromReceipt: typeof candidateBindingFromReceipt;
+      a44Problems: typeof a44Problems;
     };
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -589,49 +653,69 @@ test("mutant M1 (drop the stage-job conclusion check): predicted skipped/failure
   expect(flipped).toEqual(["skipped", "failure", "no conclusion"]);
 });
 
-test("mutant M2 (drop the proven-S equality check): predicted only the wrong-S row flips green", async () => {
-  const mutantSource = bindingSource.replace(
-    "else if (sha !== undefined && receipt.sha !== sha)",
-    "else if (false)",
-  );
+test("mutant M2 (drop the a47 reachability check): predicted only unreachable-M flips green; M != S stays refused by the equality check", async () => {
+  const mutantSource = bindingSource.replace("if (status !== 0)", "if (false)");
   expect(mutantSource).not.toBe(bindingSource);
   const mutant = await importMutantFromTmp(mutantSource, "m2");
-  const cases: Array<
-    [string, unknown, Parameters<typeof candidateBindingFromReceipt>[1]]
-  > = [
+  const M = "b".repeat(40);
+  const git =
+    (statusByPair: Record<string, number>) => (args: readonly string[]) => ({
+      status: statusByPair[`${args[2]} ${args[3]}`] ?? 1,
+    });
+  const cases: Array<[string, Parameters<typeof a44Problems>[0]]> = [
     [
-      "valid",
-      receipt(),
-      { repository: REPO, sha: S, version: VERSION, launcherRc: 1 },
+      "valid S == M",
+      {
+        receipt: receipt(),
+        releaseSha: S,
+        tagSha: S,
+        run: git({ [`${S} ${S}`]: 0, [`${S} origin/main`]: 0 }),
+      },
     ],
     [
-      "wrong S",
-      receipt(),
-      { repository: REPO, sha: "b".repeat(40), version: VERSION },
+      "proper ancestor S of M",
+      {
+        receipt: receipt(),
+        releaseSha: M,
+        tagSha: S,
+        run: git({ [`${S} ${M}`]: 0, [`${M} origin/main`]: 0 }),
+      },
     ],
     [
-      "wrong repository",
-      receipt({ repository: "opum-ai/other" }),
-      { repository: REPO, sha: S, version: VERSION },
+      "M not reachable from origin/main",
+      {
+        receipt: receipt(),
+        releaseSha: S,
+        tagSha: S,
+        run: git({ [`${S} ${S}`]: 0, [`${S} origin/main`]: 1 }),
+      },
     ],
     [
-      "wrong launcher_rc",
-      receipt(),
-      { repository: REPO, sha: S, version: VERSION, launcherRc: 2 },
+      "tag not S",
+      {
+        receipt: receipt(),
+        releaseSha: S,
+        tagSha: M,
+        run: git({ [`${S} ${S}`]: 0, [`${S} origin/main`]: 0 }),
+      },
     ],
   ];
   const flipped = cases
-    .filter(
-      ([, fixture, options]) => bindingProblems(fixture, options).length > 0,
-    )
-    .filter(
-      ([, fixture, options]) =>
-        mutant.candidateBindingFromReceipt(fixture, options).problems.length ===
-        0,
-    )
+    .filter(([, options]) => a44Problems(options).length > 0)
+    .filter(([, options]) => mutant.a44Problems(options).length === 0)
     .map(([label]) => label);
-  // PREDICTION: exactly the wrong-S row flips green.
-  expect(flipped).toEqual(["wrong S"]);
+  // PREDICTION: exactly the git-status refusal row flips green; every S != M
+  // row stays refused by the equality check regardless of git status.
+  expect(flipped).toEqual(["M not reachable from origin/main"]);
+  // A proper ancestor is REFUSED before and after the mutation.
+  const properAncestor = cases[1][1];
+  const before = a44Problems(properAncestor);
+  const after = mutant.a44Problems(properAncestor);
+  expect(before.length).toBeGreaterThan(0);
+  expect(before.join("\n")).toMatch(/\(a47\)/);
+  expect(before.join("\n")).toMatch(/M must equal the candidate commit S/);
+  expect(after.length).toBeGreaterThan(0);
+  expect(after.join("\n")).toMatch(/M must equal the candidate commit S/);
 });
 
 test("mutant M3 (drop the pair-receipt commit check): predicted only the commit-not-S row flips green", async () => {

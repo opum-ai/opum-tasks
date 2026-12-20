@@ -116,7 +116,9 @@ test("DEC-240 (2): every actions/checkout step sets persist-credentials: false",
   // finalize each check out at a SHA this run proved, never a branch; the
   // npm-release promote and alias jobs check nothing out -- RULING 5 moved
   // their repository work into the credential-free plan job).
-  expect(checkouts).toBe(22);
+  // 23 since OTSK-665: release.yml's credential-free stage-candidate job checks
+  // out the dispatched commit with full history for the ancestry checks.
+  expect(checkouts).toBe(23);
 });
 
 test("DEC-240 (4): no step output is interpolated inside a run: body", async () => {
