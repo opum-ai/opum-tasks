@@ -330,6 +330,14 @@ export const commandHelp: Record<
       "index + 1); `index` is not what these flags take. Removing an item renumbers everything " +
       "after it, in both forms: re-read the task before addressing what you think is 'the next' " +
       "item rather than trusting a position computed before the removal. " +
+      "--add-ac/--add-dod append one unchecked entry per occurrence at the end of the list, " +
+      "leaving every existing entry's text, position, index and checked state unchanged (an " +
+      "append never renumbers the existing entries). They compose with a replacement (the " +
+      "replacement supplies the base and the appended entries follow it) and with " +
+      "--check-*/--uncheck-*/--remove-* (positions resolve against the existing list before the " +
+      "append; appended entries are not addressable by position in the same edit). " +
+      "--clear-ac/--clear-dod is exclusive with any other edit to the same checklist, and a replacement " +
+      "cannot be combined with index operations (even when an append is also present). " +
       "--acceptance-criteria/--definition-of-done REPLACE the whole list, and take a JSON array " +
       "whose entries may be bare strings or " +
       '{"index":<0-based>,"text":"<string>","checked":<boolean>} objects (QCLI-313). Only the ' +
@@ -337,8 +345,8 @@ export const commandHelp: Record<
       "list that has anything ticked -- a bare string says nothing about the box and the edit " +
       "is refused with an exit-6 validation error naming this shape, rather than clearing it " +
       'silently as it did before. Pass the object form with "checked": false to reset a box ' +
-      "deliberately. For a one-entry change prefer --check-ac/--uncheck-ac/--remove-ac, which " +
-      "need no restatement of the list at all. " +
+      "deliberately. For a one-entry change prefer --check-ac/--uncheck-ac/--remove-ac, or " +
+      "--add-ac/--add-dod to append, which need no restatement of the list at all. " +
       "--comments/--add-comment take a JSON array of structured objects, not free text: each " +
       'entry needs {"id":"<string>","authorId":"<string>","body":"<string>","createdAt":"<ISO-8601 string>"}. ' +
       "--if-revision <revision> (QCLI-277) is an optional precondition: capture `revision` from an " +
@@ -390,6 +398,8 @@ export const commandHelp: Record<
       "--remove-comment",
       "--acceptance-criteria",
       "--definition-of-done",
+      "--add-ac",
+      "--add-dod",
       "--check-ac",
       "--uncheck-ac",
       "--remove-ac",

@@ -1201,9 +1201,10 @@ const TASK_LIST_SORT_FIELDS = [
  * happens to parse as valid JSON is essentially never the caller's real
  * intent -- reject it loud instead of guessing which convention was meant.
  * Deliberately NOT applied to --add-plan/--remove-plan/--add-note/
- * --remove-note/--append-final-summary/--add-comment: those are free-text
- * fields where genuine content starting with `[` is plausible, and
- * --add-comment already requires and validates a JSON payload.
+ * --remove-note/--append-final-summary/--add-comment, nor to the checklist
+ * appends --add-ac/--add-dod (OTSK-323): those are free-text fields where
+ * genuine content starting with `[` is plausible, and --add-comment already
+ * requires and validates a JSON payload.
  */
 function rejectArrayLookingValue(
   flag: string,
@@ -5127,6 +5128,8 @@ async function runQuestInvocation(
         "--remove-comment",
         "--acceptance-criteria",
         "--definition-of-done",
+        "--add-ac",
+        "--add-dod",
         "--check-ac",
         "--uncheck-ac",
         "--remove-ac",
@@ -5242,6 +5245,8 @@ async function runQuestInvocation(
             removeComments: parsed.values.get("--remove-comment"),
             acceptanceCriteria: checkListValue(parsed, "--acceptance-criteria"),
             definitionOfDone: checkListValue(parsed, "--definition-of-done"),
+            addAcceptanceCriteria: parsed.values.get("--add-ac"),
+            addDefinitionOfDone: parsed.values.get("--add-dod"),
             checkAcceptanceCriteria: indexListValue(parsed, "--check-ac"),
             uncheckAcceptanceCriteria: indexListValue(parsed, "--uncheck-ac"),
             removeAcceptanceCriteria: indexListValue(parsed, "--remove-ac"),
@@ -5406,9 +5411,9 @@ async function runQuestInvocation(
     if (message === "check_operation_conflict")
       return failure(
         "usage",
-        "Checklist replacement, --clear-ac/--clear-dod, and the index-addressed operations cannot be combined.",
+        "Checklist replacement cannot be combined with --check-*/--uncheck-*/--remove-*, and --clear-ac/--clear-dod cannot be combined with any other edit to the same checklist.",
         {
-          hint: "Use --clear-ac or --clear-dod on its own, and keep --acceptance-criteria/--definition-of-done in a separate edit from --check-*/--uncheck-*/--remove-*.",
+          hint: "Use --clear-ac with no other acceptance-criteria edit, or --clear-dod with no other definition-of-done edit. Keep --acceptance-criteria/--definition-of-done in a separate edit from --check-ac/--uncheck-ac/--remove-ac (and the --*-dod equivalents). --add-ac/--add-dod may accompany a replacement or index operations.",
         },
       );
     // QCLI-313 / DEC-5. `validation` on exit 6, NOT `usage` on exit 2 like the

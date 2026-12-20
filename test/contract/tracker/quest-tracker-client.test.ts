@@ -237,6 +237,8 @@ test("edits emit the full replace add remove clear argv in a fixed order", async
       addPlan: ["p2"],
       removePlan: ["p3"],
       acceptanceCriteria: [{ index: 0, text: "ac", checked: true }],
+      addAcceptanceCriteria: ["ac appended"],
+      addDefinitionOfDone: ["dod appended"],
       clearMilestone: true,
       parentId: "T-0",
       addDependencies: ["T-9"],
@@ -255,6 +257,10 @@ test("edits emit the full replace add remove clear argv in a fixed order", async
     "p3",
     "--acceptance-criteria",
     '[{"index":0,"text":"ac","checked":true}]',
+    "--add-ac",
+    "ac appended",
+    "--add-dod",
+    "dod appended",
     "--add-dependency",
     "T-9",
     "--parent",
@@ -576,6 +582,23 @@ test("the flags the adapter emits are the flags quest accepts (QCLI-146)", async
     );
     expect(clearedAc.acceptanceCriteria).toEqual([]);
     expect(clearedAc.definitionOfDone).toEqual([]);
+
+    // OTSK-323: the appends reach the CLI too, through the shared fold.
+    const appended = await client.edit(
+      created.id,
+      {
+        addAcceptanceCriteria: ["fresh ac", "second fresh ac"],
+        addDefinitionOfDone: ["fresh dod"],
+      },
+      actor,
+    );
+    expect(appended.acceptanceCriteria).toEqual([
+      { index: 0, position: 1, text: "fresh ac", checked: false },
+      { index: 1, position: 2, text: "second fresh ac", checked: false },
+    ]);
+    expect(appended.definitionOfDone).toEqual([
+      { index: 0, position: 1, text: "fresh dod", checked: false },
+    ]);
 
     // The four scalars QCLI-133 added to the vocabulary reach the CLI too,
     // and so does the final summary QCLI-147 added.

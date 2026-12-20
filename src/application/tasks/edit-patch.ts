@@ -95,6 +95,33 @@ export interface EditPatchVocabulary {
       }
   )[];
   /**
+   * Checklist append (OTSK-323). Each value becomes a new, UNCHECKED entry at
+   * the END of the existing list; existing entries keep their text, order,
+   * `index` and `position` untouched, so a caller can add one criterion
+   * without restating (and risking a clobber of) the whole list.
+   *
+   * Composition is fixed and tested:
+   * - with a replacement (`acceptanceCriteria`/`definitionOfDone`): the
+   *   replacement supplies the base and appended entries follow it, matching
+   *   the replace-then-add rule `mergeList` applies to the other list fields
+   *   (QCLI-150). The replacement still faces {@link assertNoCheckedLoss}.
+   * - with index operations (`check*`/`uncheck*`/`remove*`): positions resolve
+   *   against the existing list AS READ, before the append. Appended entries
+   *   are not addressable by position in the same edit (a position past the
+   *   old length is `check_index_out_of_range`), and the survivors keep their
+   *   relative order with the appended entries after them.
+   * - with `clear*`: refused with `check_operation_conflict`, because clear is
+   *   exclusive with every other edit to the same checklist, as it already was
+   *   with replacement and index operations.
+   * - with a replacement AND index operations: still refused with
+   *   `check_operation_conflict` even when an append is also present.
+   *
+   * Every supplied value is appended literally, in the order given (an empty
+   * or repeated text is kept, not deduplicated or dropped).
+   */
+  readonly addAcceptanceCriteria?: readonly string[];
+  readonly addDefinitionOfDone?: readonly string[];
+  /**
    * Index-addressed checklist operations (QCLI-138). Positions are 1-based on
    * this public surface, matching the tracker vocabulary Quest is at parity
    * with; the domain {@link TaskCheckItem} index stays 0-based. Addressing one
@@ -218,6 +245,7 @@ export function foldEditPatch(
     patch.removeAcceptanceCriteria,
     patch.checkAcceptanceCriteria,
     patch.uncheckAcceptanceCriteria,
+    patch.addAcceptanceCriteria,
   );
   if (acceptanceCriteria !== undefined)
     next.acceptanceCriteria = acceptanceCriteria;
@@ -228,6 +256,7 @@ export function foldEditPatch(
     patch.removeDefinitionOfDone,
     patch.checkDefinitionOfDone,
     patch.uncheckDefinitionOfDone,
+    patch.addDefinitionOfDone,
   );
   if (definitionOfDone !== undefined) next.definitionOfDone = definitionOfDone;
   if (patch.addDependencies?.length || patch.removeDependencies?.length)
@@ -352,8 +381,9 @@ function mergeComments(
 }
 
 /**
- * Folds the wholesale replacement and the index-addressed checklist operations
- * into one checklist value, or `undefined` when the patch touches neither.
+ * Folds the wholesale replacement, the index-addressed checklist operations
+ * and the append list into one checklist value, or `undefined` when the patch
+ * touches none of them.
  *
  * Index operations address the task's current list at its 1-based positions.
  * Removals, checks and unchecks all resolve against that one snapshot, so the
@@ -364,6 +394,16 @@ function mergeComments(
  * loses the CAS rather than silently reverting an entry it never addressed.
  * A wholesale replacement is passed through untouched so its authored indexes
  * still face the domain's own validation.
+ *
+ * Appends (OTSK-323) add unchecked entries after the base list and never
+ * disturb existing entries' text, positions or checked state. They compose
+ * with a replacement (the replacement is the base) and with index operations
+ * (positions resolve against the existing list as read; appended entries are
+ * not addressable in the same edit, because a position past the old length is
+ * out of range). A replacement combined with index operations is still the
+ * lost-update shape this vocabulary exists to remove and stays refused, and
+ * `clear` remains exclusive with every other checklist operation — including
+ * append — under `check_operation_conflict`.
  */
 function foldCheckList(
   current: readonly (string | TaskCheckItem)[],
@@ -372,23 +412,26 @@ function foldCheckList(
   removed: readonly number[] | undefined,
   checked: readonly number[] | undefined,
   unchecked: readonly number[] | undefined,
+  appended: readonly string[] | undefined,
 ): readonly (string | TaskCheckItem)[] | undefined {
   const addressed =
     (removed?.length ?? 0) > 0 ||
     (checked?.length ?? 0) > 0 ||
     (unchecked?.length ?? 0) > 0;
-  // The three families are mutually exclusive: silently merging a wholesale
-  // replacement with index operations would hand back a list neither editor
-  // asked for, which is exactly the lost-update shape this vocabulary exists
-  // to remove.
+  const additions = appended ?? [];
+  // Clear is mutually exclusive with every other edit to this checklist: silently
+  // merging it with a replacement, index operations or an append would hand
+  // back a list neither editor asked for, which is exactly the lost-update
+  // shape this vocabulary exists to remove.
   if (clear === true) {
-    if (addressed || replacement !== undefined)
+    if (addressed || replacement !== undefined || additions.length > 0)
       throw new RecordValidationError("check_operation_conflict");
     return [];
   }
   if (!addressed) {
     if (replacement !== undefined) assertNoCheckedLoss(current, replacement);
-    return replacement;
+    if (replacement === undefined && additions.length === 0) return undefined;
+    return withAppendedEntries(replacement ?? reindex(current), additions);
   }
   if (replacement !== undefined)
     throw new RecordValidationError("check_operation_conflict");
@@ -405,16 +448,42 @@ function foldCheckList(
   for (const position of [...check, ...uncheck])
     if (drop.has(position))
       throw new RecordValidationError("check_index_conflict");
-  return reindex(
-    base
-      .map((item, offset) => ({ item, position: offset + 1 }))
-      .filter(({ position }) => !drop.has(position))
-      .map(({ item, position }) => {
-        if (check.has(position)) return { ...item, checked: true };
-        if (uncheck.has(position)) return { ...item, checked: false };
-        return item;
-      }),
+  return withAppendedEntries(
+    reindex(
+      base
+        .map((item, offset) => ({ item, position: offset + 1 }))
+        .filter(({ position }) => !drop.has(position))
+        .map(({ item, position }) => {
+          if (check.has(position)) return { ...item, checked: true };
+          if (uncheck.has(position)) return { ...item, checked: false };
+          return item;
+        }),
+    ),
+    additions,
   );
+}
+
+/**
+ * Appends each value as one unchecked checklist item after `base` (OTSK-323).
+ * `base` is left as authored so a replacement's explicit `{index,...}` entries
+ * still face the domain's `check_item_index_mismatch` validation rather than
+ * being silently re-indexed here; the new items carry the indexes that follow
+ * the base length, in the order given. Returns `base` untouched when nothing
+ * is appended.
+ */
+function withAppendedEntries(
+  base: readonly (string | TaskCheckItem)[],
+  appended: readonly string[],
+): readonly (string | TaskCheckItem)[] {
+  if (appended.length === 0) return base;
+  return [
+    ...base,
+    ...appended.map((text, offset) => ({
+      index: base.length + offset,
+      text,
+      checked: false,
+    })),
+  ];
 }
 
 /**

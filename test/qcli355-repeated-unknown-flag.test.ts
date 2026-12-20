@@ -8,8 +8,12 @@ import { runCommand } from "./helpers/spawn.ts";
  * QCLI-355. One nonexistent flag got two contradictory diagnoses depending
  * only on how many times it was passed:
  *
- *   task edit T-1 --add-ac a --add-ac b  ->  "--add-ac may only be provided once."
- *   task edit T-1 --add-ac a             ->  "Unrecognized flag --add-ac. ..."
+ *   task edit T-1 --add-unknown a --add-unknown b  ->  "--add-unknown may only be provided once."
+ *   task edit T-1 --add-unknown a                  ->  "Unrecognized flag --add-unknown. ..."
+ *
+ * (The original example was --add-ac, which OTSK-323 later made a real,
+ * repeatable flag; --add-unknown keeps this test about a flag that does not
+ * exist.)
  *
  * The repeated form asserted that the flag EXISTS and has an arity rule, so
  * the reporter retried it one occurrence per call, four times, before the
@@ -71,7 +75,7 @@ test("a repeated unknown flag gets the same unrecognized-flag diagnosis as a sin
   try {
     const cases = [
       // The reported case: a value flag task edit does not have.
-      { prefix: ["task", "edit", "T-1"], occurrence: ["--add-ac", "a"] },
+      { prefix: ["task", "edit", "T-1"], occurrence: ["--add-unknown", "a"] },
       // A BOOLEAN flag that exists elsewhere in the CLI but not on task edit:
       // flags() had a second, separate arity throw for booleans.
       { prefix: ["task", "edit", "T-1"], occurrence: ["--include-archived"] },
