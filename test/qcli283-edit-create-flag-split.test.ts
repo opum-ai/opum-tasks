@@ -233,6 +233,7 @@ test("each create-only spelling edit refuses names its edit-side flags (QCLI-484
         "src/x.ts",
         ["--add-modified-file", "--remove-modified-file"],
       ],
+      ["--alias", "OLD-1", ["--remove-alias"]],
     ] as const;
 
     for (const [flag, value, replacements] of cases) {
@@ -329,6 +330,7 @@ test("the docblock and the help name exactly the create-only spellings the map h
     .map((match) => match[1])
     .sort();
   expect(mapKeys).toEqual([
+    "--alias",
     "--assignee",
     "--dependency",
     "--label",

@@ -240,6 +240,7 @@ test("edits emit the full replace add remove clear argv in a fixed order", async
       clearMilestone: true,
       parentId: "T-0",
       addDependencies: ["T-9"],
+      removeAliases: ["stale-alias"],
       addAssignees: ["person-2"],
     },
     { id: "person-1", kind: "human" },
@@ -257,6 +258,8 @@ test("edits emit the full replace add remove clear argv in a fixed order", async
     '[{"index":0,"text":"ac","checked":true}]',
     "--add-dependency",
     "T-9",
+    "--remove-alias",
+    "stale-alias",
     "--parent",
     "T-0",
     "--clear-milestone",
@@ -497,6 +500,7 @@ test("the flags the adapter emits are the flags quest accepts (QCLI-146)", async
     const created = await client.create(
       {
         title: "Checklist round trip",
+        aliases: ["round-trip-alias"],
         acceptanceCriteria: ["first", "second", "third"],
         definitionOfDone: ["reviewed", "shipped"],
       },
@@ -576,6 +580,16 @@ test("the flags the adapter emits are the flags quest accepts (QCLI-146)", async
     );
     expect(clearedAc.acceptanceCriteria).toEqual([]);
     expect(clearedAc.definitionOfDone).toEqual([]);
+
+    // OTSK-691: removeAliases reaches the CLI and removes exactly that alias.
+    const aliasRemoved = await client.edit(
+      created.id,
+      { removeAliases: ["round-trip-alias"] },
+      actor,
+    );
+    expect((aliasRemoved as { aliases?: readonly string[] }).aliases).toEqual(
+      [],
+    );
 
     // The four scalars QCLI-133 added to the vocabulary reach the CLI too,
     // and so does the final summary QCLI-147 added.

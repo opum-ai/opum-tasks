@@ -368,7 +368,7 @@ test("OTSK-691: a proposed edge to a missing target keeps the create-first remed
   });
 });
 
-test("OTSK-691: duplicate aliases keep the conflict envelope, name both tasks and the key, and do not offer a fake command", async () => {
+test("OTSK-691: duplicate aliases keep the conflict envelope, name both tasks, the key and the --remove-alias repair", async () => {
   await withStore(async (run, root) => {
     await createTaskAt(run, "T-2");
     await createTaskAt(run, "T-3");
@@ -403,15 +403,13 @@ test("OTSK-691: duplicate aliases keep the conflict envelope, name both tasks an
       expect(error.hint).toContain("T-2");
       expect(error.hint).toContain("T-3");
       expect(error.hint).toContain('"dup"');
-      expect(error.hint).toContain(
-        "No quest CLI command can remove or change an alias",
-      );
-      expect(error.hint).toContain("hand-edit");
+      // The one repair command names the task that stores the colliding
+      // alias and its exact spelling (DEC-317 (a53)(ii)).
+      expect(error.hint).toContain('quest task edit T-3 --remove-alias "dup"');
+      expect(error.hint).not.toContain("hand-edit");
       expect(error.hint).not.toContain(
         "Read the latest task state and retry the operation.",
       );
-      // No CLI command is named as a repair, because none exists.
-      expect(error.hint).not.toContain("`quest");
     }
   });
 });

@@ -68,6 +68,16 @@ export interface EditPatchVocabulary {
   readonly labels?: readonly string[];
   readonly addLabels?: readonly string[];
   readonly removeLabels?: readonly string[];
+  /**
+   * OTSK-691 (DEC-317 (a53)(ii)): removes one stored alias by exact text --
+   * the one CLI repair for a duplicate alias a merge left on two tasks.
+   * Aliases are an ordinary non-empty string list with no minimum (a task
+   * may hold zero) and unique by folded key within a task; a task's canonical
+   * id is not one of them and stays resolvable after any alias, including a
+   * redundant own-id entry, is removed. Like every other by-value removal the
+   * text must match the stored alias EXACTLY and a miss fails loud (QCLI-297).
+   */
+  readonly removeAliases?: readonly string[];
   readonly documentation?: readonly string[];
   readonly plan?: readonly string[];
   readonly addPlan?: readonly string[];
@@ -176,6 +186,11 @@ export function foldEditPatch(
       patch.removeLabels,
       { recordId, flag: "--remove-label" },
     );
+  if (patch.removeAliases?.length)
+    next.aliases = mergeList(current.aliases, undefined, patch.removeAliases, {
+      recordId,
+      flag: "--remove-alias",
+    });
   if (patch.documentation !== undefined)
     next.documentation = patch.documentation;
   if (

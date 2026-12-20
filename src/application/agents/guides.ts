@@ -264,6 +264,18 @@ quest task edit <id> --add-dependency <target-id> --actor <actor> --actor-kind h
 Use \`--parent <target-id>\` on that same \`task edit\` instead when the edge is a
 parent, not a dependency.
 
+## Repairing a duplicate alias a merge left behind
+
+An alias is an ordinary string on the task record, compared case-insensitively
+and distinct from the canonical id. A merge can leave two tasks claiming the
+same alias, and the graph operations then refuse with
+\`dependency_target_ambiguous\` naming both task ids, the key and the stored
+alias. Repair it by removing the duplicate alias from the task the diagnostic
+names: \`quest task edit <id> --remove-alias <alias>\`. Removal matches the stored
+alias exactly and fails loud on a miss (exit 6, nothing removed). Removing an
+alias never removes a task's canonical id -- it stays resolvable even with zero
+aliases left -- and the other task keeps its alias.
+
 ## Checklist positions renumber after a removal
 
 \`--check-ac\`/\`--uncheck-ac\`/\`--remove-ac\` (and the \`--*-dod\` equivalents)

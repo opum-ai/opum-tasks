@@ -226,6 +226,7 @@ export const trackerManifestFixture: TrackerManifest = {
         "plan",
         "priority",
         "removeAcceptanceCriteria",
+        "removeAliases",
         "removeAssignees",
         "removeComments",
         "removeDefinitionOfDone",

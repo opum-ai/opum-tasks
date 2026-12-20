@@ -975,8 +975,8 @@ function flagShapedPositional(
 /**
  * QCLI-283 / DEC-172 (4ak). `task create` and `task edit` spell the same list
  * fields differently: create sets a list WHOLESALE with `--label`/`--reference`
- * (and `--assignee`/`--dependency`/`--modified-file`), while edit MUTATES it
- * with the `--add-*`/`--remove-*` flags and, for labels, a wholesale
+ * (and `--assignee`/`--dependency`/`--modified-file`/`--alias`), while edit
+ * MUTATES it with the `--add-*`/`--remove-*` flags and, for labels, a wholesale
  * `--labels`. A caller moving from create to edit met the generic
  * "Unrecognized flag" failure from `usageFailure` below, which named the
  * offending flag but never the edit-side spelling that replaces it -- so the
@@ -996,6 +996,10 @@ const EDIT_FLAG_REDIRECTS: Readonly<Record<string, string>> = {
   "--assignee": "--add-assignee or --remove-assignee",
   "--dependency": "--add-dependency or --remove-dependency",
   "--modified-file": "--add-modified-file or --remove-modified-file",
+  // OTSK-691: edit gained --remove-alias, so the create-only --alias now
+  // redirects to it (removal only; edit never adds or replaces aliases).
+  "--alias":
+    "--remove-alias (task edit removes aliases; it cannot add or replace them)",
 };
 
 /**
@@ -2138,22 +2142,31 @@ function dependencyTargetNotFoundFailure(
   };
 }
 
-/** OTSK-691: an alias/key clash is not a concurrency race, so the retry-only
- * hint is replaced with the truth -- no CLI command can remove or change an
- * alias -- and the colliding task ids and key are named. */
+/** OTSK-691: an alias/key claim clash names both task ids, the colliding key
+ * and stored alias, and the task holding that alias (`aliasOwnerId`), with the
+ * one CLI repair command in `hint`: `task edit <id> --remove-alias <alias>`
+ * (DEC-317 (a53)(ii)). A duplicated canonical id is a different corruption an
+ * alias removal cannot fix, and says so. */
 function dependencyTargetAmbiguousFailure(
   details: DependencyTargetAmbiguousDetails,
 ) {
-  const { key, alias, taskIds, kind } = details;
-  const input = { key, alias, taskIds, kind };
+  const { key, alias, taskIds, kind, aliasOwnerId } = details;
+  const input = {
+    key,
+    alias,
+    taskIds,
+    kind,
+    ...(aliasOwnerId === undefined ? {} : { aliasOwnerId }),
+  };
   if (kind === "duplicate-id") {
     return {
-      hint: `Two task records share the canonical id ${taskIds.join(", ")} (identity key ${JSON.stringify(key)}). No quest CLI command can remove or change a task id or alias; hand-edit the task record files to remove the duplicate record, then retry.`,
+      hint: `Two task records share the canonical id ${taskIds.join(", ")} (identity key ${JSON.stringify(key)}). A canonical id is not an alias: \`--remove-alias\` cannot remove or change it. Hand-edit the task record files to remove the duplicate record, then retry.`,
       input,
     };
   }
+  const owner = aliasOwnerId ?? taskIds.at(-1) ?? taskIds[0] ?? "<id>";
   return {
-    hint: `Tasks ${taskIds.join(" and ")} claim the same identity key ${JSON.stringify(key)} (alias ${JSON.stringify(alias)}). No quest CLI command can remove or change an alias; hand-edit one of those task record files to remove or change the duplicate alias, then retry.`,
+    hint: `Tasks ${taskIds.join(" and ")} claim the same identity key ${JSON.stringify(key)} (alias ${JSON.stringify(alias)}, held by ${owner}). Remove the duplicate alias with \`quest task edit ${owner} --remove-alias ${JSON.stringify(alias)}\`. Removing only that alias leaves every canonical id resolvable.`,
     input,
   };
 }
@@ -5225,6 +5238,7 @@ async function runQuestInvocation(
         "--clear-dod",
         "--add-dependency",
         "--remove-dependency",
+        "--remove-alias",
         "--parent",
         "--clear-parent",
         "--milestone",
@@ -5264,6 +5278,7 @@ async function runQuestInvocation(
         "--doc",
         "--add-dependency",
         "--remove-dependency",
+        "--remove-alias",
         "--add-assignee",
         "--remove-assignee",
         "--add-reference",
@@ -5342,6 +5357,7 @@ async function runQuestInvocation(
               parsed.values.has("--clear-dod") || undefined,
             addDependencies: parsed.values.get("--add-dependency"),
             removeDependencies: parsed.values.get("--remove-dependency"),
+            removeAliases: parsed.values.get("--remove-alias"),
             parentId: one(parsed, "--parent"),
             clearParent: parsed.values.has("--clear-parent") || undefined,
             milestoneId: one(parsed, "--milestone"),

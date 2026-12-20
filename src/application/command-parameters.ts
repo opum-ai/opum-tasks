@@ -143,6 +143,7 @@ export const REPEATABLE_EDIT_FLAGS = [
   "--remove-comment",
   "--add-dependency",
   "--remove-dependency",
+  "--remove-alias",
   "--add-assignee",
   "--remove-assignee",
   "--add-reference",

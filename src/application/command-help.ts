@@ -314,13 +314,14 @@ export const commandHelp: Record<
       '--priority "" CLEARS the priority (QCLI-539): the stored record loses its priority key and `task view` omits it (`--fields priority` reads null); `task edit` never stores an empty priority. ' +
       "CREATE/EDIT NAMING SPLIT (QCLI-283, QCLI-484): `task create` and `task edit` spell several " +
       "list fields differently, and this help describes the EDIT side. Create sets a list " +
-      "wholesale with --label, --reference, --assignee, --dependency and --modified-file; edit " +
-      "MUTATES it with --labels (replace the whole list, one JSON array), " +
+      "wholesale with --label, --reference, --assignee, --dependency, --modified-file and " +
+      "--alias; edit MUTATES it with --labels (replace the whole list, one JSON array), " +
       "--add-label/--remove-label, --add-reference/--remove-reference, " +
-      "--add-assignee/--remove-assignee, --add-dependency/--remove-dependency, and " +
-      "--add-modified-file/--remove-modified-file. Running `task edit` with ANY of those five " +
-      "create-only spellings -- --label, --reference, --assignee, --dependency, --modified-file " +
-      "-- is a usage error (exit 2) that names the edit-side flag(s) to use instead; these are " +
+      "--add-assignee/--remove-assignee, --add-dependency/--remove-dependency, " +
+      "--add-modified-file/--remove-modified-file, and --remove-alias (removal only: task " +
+      "edit never adds or replaces aliases). Running `task edit` with ANY of those six " +
+      "create-only spellings -- --label, --reference, --assignee, --dependency, --modified-file, " +
+      "--alias -- is a usage error (exit 2) that names the edit-side flag(s) to use instead; these are " +
       "deliberately NOT accepted as aliases here, so the split is taught rather than papered over. " +
       "Checklist positions are 1-based and reader-facing: --check-ac/--uncheck-ac/--remove-ac " +
       "and the --*-dod equivalents address an item by the `position` field `quest task view` " +
@@ -352,9 +353,15 @@ export const commandHelp: Record<
       "(QCLI-297). BY POSITION: --remove-ac/--check-ac/--uncheck-ac and the --*-dod equivalents " +
       "take a 1-based position; a position outside the list is an exit-6 validation error. " +
       "BY VALUE: --remove-label, --remove-plan, --remove-note, --remove-reference, " +
-      "--remove-modified-file, --remove-assignee and --remove-dependency match the stored " +
+      "--remove-modified-file, --remove-assignee, --remove-dependency and --remove-alias match " +
+      "the stored " +
       "entry's text EXACTLY -- including leading and trailing whitespace, and with no case " +
-      "folding or trimming -- while --remove-comment matches a comment's `id`. A value matching " +
+      "folding or trimming -- while --remove-comment matches a comment's `id`. " +
+      "--remove-alias removes one stored alias, the repair for a duplicate alias a merge left " +
+      "on two tasks; aliases are an ordinary string list with no minimum (a task may hold " +
+      "zero), and the task's canonical id is not an alias, so it stays resolvable after any " +
+      "alias is removed. " +
+      "A value matching " +
       "nothing is an exit-6 validation error naming the task id and echoing the value " +
       "JSON-delimited (so a miss caused by a trailing space or a tab is visible), and NOTHING is " +
       "removed -- not even the values in the same flag that did match. Every unmatched value in " +
@@ -400,6 +407,7 @@ export const commandHelp: Record<
       "--clear-dod",
       "--add-dependency",
       "--remove-dependency",
+      "--remove-alias",
       "--parent",
       "--clear-parent",
       "--milestone",
