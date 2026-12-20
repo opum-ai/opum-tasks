@@ -129,6 +129,14 @@ async function writeCandidateReceipt(overrides: Record<string, unknown> = {}) {
   );
 }
 
+const storedHarness = {
+  commit: "c".repeat(40),
+  commitMeaning:
+    "the opum-e2e commit that landed the diff baseline, not the commit that executed the run",
+  baseline: "baselines/v0.14.1-pair",
+  task: "TASK-188",
+};
+
 const storedReceipt = (overrides: Record<string, unknown> = {}) => ({
   schemaVersion: 1,
   kind: RECEIPT_KIND,
@@ -142,6 +150,8 @@ const storedReceipt = (overrides: Record<string, unknown> = {}) => ({
   aliasIntegrity: { filename: ALIAS_FILE, integrity: aliasIntegrity },
   verdict: "QUALIFIED",
   counts: { pass: 463, fail: 0, blocked: 1 },
+  harness: { ...storedHarness },
+  qualifiedAt: "2026-12-20T00:00:00.000Z",
   ...overrides,
 });
 
@@ -939,6 +949,9 @@ const candidatePairFixture = () => {
       quest: { source: "candidate" },
     },
     verdict: "QUALIFIED",
+    counts: { pass: 463, fail: 0, blocked: 1 },
+    harness: { ...storedHarness },
+    qualifiedAt: "2026-12-20T00:00:00.000Z",
     ...topOverrides,
   });
   const verify = (doc: unknown) =>
