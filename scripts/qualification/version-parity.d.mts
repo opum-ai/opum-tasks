@@ -14,6 +14,12 @@ export interface PeerRead {
 
 export function peerReadArgs(peer?: typeof PEER): string[];
 
+export const PEER_SHA_ENV: string;
+
+export function peerFromEnvironment(
+  environment?: Record<string, string | undefined>,
+): typeof PEER;
+
 export function readPeerVersion(options?: {
   peer?: typeof PEER;
   execFile?: (

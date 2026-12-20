@@ -13,7 +13,8 @@
 // `--pair` also reads the peer's CHANGELOG (opum-ai/opum-context) by ref
 // through the GitHub API and applies the same rule to its notes for the same
 // version (QCLI-403). It fails closed: a peer CHANGELOG that cannot be read,
-// or reads with no version section, refuses rather than passing on nothing.
+// or offers neither a section for the version nor a NON-EMPTY Unreleased
+// section, refuses rather than passing on nothing (OTSK-660).
 // (History: the peer was opum-ai/lore-cli before the 2026-12 rebrand, and that
 // frozen repository ran the mirror of this against quest-cli.)
 //
@@ -34,6 +35,9 @@
 //   node scripts/check-breaking-bump.mjs --next 0.12.0 # release prep, before the bump
 //   node scripts/check-breaking-bump.mjs --pair        # also the peer's CHANGELOG on its dev
 //   node scripts/check-breaking-bump.mjs --pair --lore-ref dev --next 0.12.0
+//   OPUM_CONTEXT_SHA=<40-hex> node scripts/check-breaking-bump.mjs --pair
+//     # the same commit the version-parity gate read (OTSK-660 N2); --lore-ref wins
+//     # if both are given
 
 import { execFile as execFileCallback } from "node:child_process";
 import { realpathSync } from "node:fs";
@@ -58,6 +62,34 @@ export const LORE = Object.freeze({
   repository: "opum-ai/opum-context",
   ref: "dev",
 });
+
+/** The env var the release workflow passes the once-resolved peer commit in. */
+export const LORE_SHA_ENV = "OPUM_CONTEXT_SHA";
+
+/**
+ * The 40-hex commit the workflow resolved once and passed in LORE_SHA_ENV
+ * (OTSK-660 N2), or null when it is unset. A set value that is not a 40-hex
+ * commit SHA throws: a malformed pin is never silently ignored.
+ */
+export function loreRefFromEnvironment(environment = process.env) {
+  const sha = environment[LORE_SHA_ENV];
+  if (sha === undefined) return null;
+  if (typeof sha !== "string" || !/^[0-9a-f]{40}$/.test(sha))
+    throw new Error(
+      `${LORE_SHA_ENV} must be a 40-hex commit SHA, got ${JSON.stringify(sha)}`,
+    );
+  return sha;
+}
+
+/**
+ * The peer ref the pair check reads: an explicit --lore-ref wins, then the
+ * once-resolved commit in the environment (OTSK-660 N2), then LORE.ref (dev).
+ * A malformed environment value throws rather than falling back.
+ */
+export function pairLoreRef({ flagRef, environment = process.env } = {}) {
+  if (flagRef !== undefined) return flagRef;
+  return loreRefFromEnvironment(environment) ?? LORE.ref;
+}
 
 /** A `### ...` heading marked `(breaking)`, e.g. `### Changed (breaking)`. */
 export const BREAKING_HEADING = /^###\s.*\(breaking\)/im;
@@ -98,6 +130,14 @@ function sections(changelog) {
   }));
 }
 
+/** True when a section body carries a line that is neither blank nor a heading. */
+function hasNotes(body) {
+  return body.split("\n").some((line) => {
+    const text = line.trim();
+    return text !== "" && !/^#{2,6}\s/.test(text);
+  });
+}
+
 /**
  * Problems with releasing `version` given `changelog`, plus what was read,
  * so a caller can tell a clean answer from one that read nothing.
@@ -125,6 +165,13 @@ export function breakingBumpProblems(
     if (!notes)
       problems.push(
         `${name} has neither a "## ${version}" section nor a "## Unreleased" section to hold ${version}'s notes`,
+      );
+    // OTSK-660: an Unreleased section that holds no note is not notes. A gate
+    // whose clean answer authorises a release must refuse when it read
+    // nothing, and name what it looked for (OPAG-268).
+    else if (!hasNotes(notes.body))
+      problems.push(
+        `${name} has no "## ${version}" section and its "${source}" section is empty, so nothing was read for ${version}`,
       );
   }
   const breaking = notes ? BREAKING_HEADING.test(notes.body) : false;
@@ -282,10 +329,14 @@ if (
   }
   const next = nextFlag.value;
   if (pair) {
-    const result = await checkPairBreakingBump({
-      next,
-      loreRef: refFlag.value ?? LORE.ref,
-    });
+    let loreRef;
+    try {
+      loreRef = pairLoreRef({ flagRef: refFlag.value });
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exit(2);
+    }
+    const result = await checkPairBreakingBump({ next, loreRef });
     if (result.problems.length) {
       console.error(
         "The pair's version bump does not match the CHANGELOGs:\n" +
