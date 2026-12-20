@@ -20,8 +20,10 @@
 // shipped paths (opum-doc widening ruling of 2026-12-20, A: "in addition
 // to") are read from HEAD: src/, the root package.json `files` paths, the
 // root package.json itself, and each npm/<pkg>/package.json with its own
-// `files` paths; an unreadable manifest or a missing/empty root `files`
-// refuses, fail closed. That comparison DOES compare against a tag, so its
+// `files` paths; an unreadable manifest, a missing/empty root `files`, no
+// npm/<pkg>/package.json manifest at all, or a root `optionalDependencies`
+// package with no manifest declaring it refuses, fail closed. That comparison
+// DOES compare against a tag, so its
 // baseline is the newest reachable v<semver> tag OTHER than the release's own
 // v<package.json version> tag (at a tag dispatch HEAD IS that tag); with no
 // earlier tag it refuses, fail closed. No note content is parsed.

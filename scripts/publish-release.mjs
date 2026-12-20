@@ -701,9 +701,11 @@ export async function requireChangelogHeading({
  * would make the range empty and pass vacuously; on the local route before
  * tagging the own tag does not exist yet. With no earlier tag it refuses,
  * fail closed -- as it does when package.json or an npm package manifest is
- * unreadable, or the root `files` list is missing or empty. No note content
- * is parsed (accepted as the ruling's deliberate trade: any byte change to
- * CHANGELOG.md clears the staleness check).
+ * unreadable, when the root `files` list is missing or empty, when no
+ * npm/<pkg>/package.json manifest is found at HEAD, or when a root
+ * `optionalDependencies` package has no npm/<pkg>/package.json declaring it.
+ * No note content is parsed (accepted as the ruling's deliberate trade: any
+ * byte change to CHANGELOG.md clears the staleness check).
  */
 
 const RELEASE_TAG = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -752,8 +754,11 @@ export function previousReleaseTag(tags, version) {
  * `files` paths (prefixed by its directory). Every manifest is read at
  * `commit` through git, never from the working tree. Fail closed by name: an
  * unreadable or unparsable root package.json, a root `files` that is missing
- * or empty, an unreadable or unparsable npm package manifest, or a malformed
- * `files` field comes back as `{ ok: false, error }`.
+ * or empty, a malformed `optionalDependencies` field, an unreadable or
+ * unparsable npm package manifest, a malformed `files` field, no
+ * npm/<pkg>/package.json manifests at all, or a root `optionalDependencies`
+ * package name that no npm/<pkg>/package.json declares (matched by each
+ * manifest's `name`) comes back as `{ ok: false, error }`.
  */
 export async function readShippedPaths(
   commit,
@@ -812,6 +817,17 @@ export async function readShippedPaths(
       error: `root package.json at ${commit} has a missing or empty "files" list; the shipped-path staleness trigger is read from it, so refusing rather than assuming what ships`,
     };
   for (const file of rootFiles) paths.add(file);
+  const optionalDependencies = rootParsed.manifest.optionalDependencies;
+  if (
+    optionalDependencies !== undefined &&
+    (optionalDependencies === null ||
+      typeof optionalDependencies !== "object" ||
+      Array.isArray(optionalDependencies))
+  )
+    return {
+      ok: false,
+      error: `root package.json at ${commit} has a malformed "optionalDependencies" field; refusing rather than assuming which npm packages ship`,
+    };
 
   let npmList;
   try {
@@ -830,9 +846,16 @@ export async function readShippedPaths(
       error: `could not list the npm package manifests at ${commit} (${firstLine(error) || "git ls-tree failed"}); refusing rather than assuming which packages ship`,
     };
   }
-  for (const file of npmList.filter((one) =>
+  const npmManifests = npmList.filter((one) =>
     /^npm\/[^/]+\/package\.json$/.test(one),
-  )) {
+  );
+  if (npmManifests.length === 0)
+    return {
+      ok: false,
+      error: `no npm/*/package.json manifests were found at ${commit} (npm/ is absent or holds none); refusing rather than assuming no npm package ships`,
+    };
+  const declaredNames = new Set();
+  for (const file of npmManifests) {
     paths.add(file);
     const read = await show(file);
     if (!read.ok)
@@ -861,7 +884,15 @@ export async function readShippedPaths(
         };
       paths.add(`${dir}${one}`);
     }
+    if (typeof parsed.manifest.name === "string")
+      declaredNames.add(parsed.manifest.name);
   }
+  for (const name of Object.keys(optionalDependencies ?? {}))
+    if (!declaredNames.has(name))
+      return {
+        ok: false,
+        error: `root package.json at ${commit} lists ${name} in optionalDependencies, but no npm/*/package.json at ${commit} declares that package name; refusing rather than assuming its manifest exists`,
+      };
   return { ok: true, paths: [...paths] };
 }
 

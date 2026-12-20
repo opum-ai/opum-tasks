@@ -144,6 +144,12 @@ const manifest = (version: string, files?: string[]) =>
       ? { files: ["src", "bin/opum-tasks.cjs", "README.md", "LICENSE"] }
       : { files }),
   });
+// The real root package.json `files` list, which does NOT name src/ -- B2's
+// fixture needs it so the hardcoded `src` arm is the only thing that can
+// catch a src-only change.
+const REAL_ROOT_FILES = ["bin/opum-tasks.cjs", "README.md", "LICENSE"];
+const npmPlatformManifest = (name: string, version: string) =>
+  JSON.stringify({ name, version, files: ["bin/opum-tasks"] });
 
 test("accepts a non-empty ## Unreleased section, or one for the package.json version", () => {
   for (const [label, text, heading] of [
@@ -544,6 +550,7 @@ test("readShippedPaths unions src/, package.json, root files and each npm/*/pack
     [`${COMMIT}:package.json`]: JSON.stringify({
       name: "t",
       files: ["bin/opum-tasks.cjs", "README.md", "LICENSE"],
+      optionalDependencies: { "@t/tasks-linux-x64": "1.0.0" },
     }),
     [`${COMMIT}:npm/tasks-linux-x64/package.json`]: JSON.stringify({
       name: "@t/tasks-linux-x64",
@@ -625,6 +632,78 @@ test("readShippedPaths unions src/, package.json, root files and each npm/*/pack
   expect(badNpm.ok).toBe(false);
   if (!badNpm.ok)
     expect(badNpm.error).toContain("npm/tasks-linux-x64/package.json");
+
+  // B1: zero npm/*/package.json manifests (absent npm/) -> refuse by name.
+  for (const listing of [
+    "",
+    "npm/tasks-linux-x64/bin/opum-tasks\nnpm/tasks-linux-x64/LICENSE\n",
+  ]) {
+    const noManifests = await readShippedPaths(COMMIT, {
+      execFile: async (_file, args) => {
+        if (args[0] === "ls-tree") return { stdout: listing };
+        return {
+          stdout: JSON.stringify({
+            name: "t",
+            files: ["bin/opum-tasks.cjs", "README.md", "LICENSE"],
+          }),
+        };
+      },
+    });
+    expect(noManifests.ok).toBe(false);
+    if (!noManifests.ok) {
+      expect(noManifests.error).toContain("no npm/*/package.json manifests");
+      expect(noManifests.error).toContain("npm/ is absent or holds none");
+    }
+  }
+
+  // B1: every root optionalDependencies package needs an npm manifest that
+  // declares its name; a missing one refuses by name.
+  const missingDep = await readShippedPaths(COMMIT, {
+    execFile: async (_file, args) => {
+      if (args[0] === "ls-tree")
+        return { stdout: "npm/tasks-linux-x64/package.json\n" };
+      if (args[1] === `${COMMIT}:package.json`)
+        return {
+          stdout: JSON.stringify({
+            name: "t",
+            files: ["bin/opum-tasks.cjs", "README.md", "LICENSE"],
+            optionalDependencies: {
+              "@opum-ai/tasks-linux-x64": "1.0.0",
+              "@opum-ai/tasks-darwin-arm64": "1.0.0",
+            },
+          }),
+        };
+      return {
+        stdout: JSON.stringify({
+          name: "@opum-ai/tasks-linux-x64",
+          files: ["bin/opum-tasks"],
+        }),
+      };
+    },
+  });
+  expect(missingDep.ok).toBe(false);
+  if (!missingDep.ok) {
+    expect(missingDep.error).toContain("@opum-ai/tasks-darwin-arm64");
+    expect(missingDep.error).toContain("optionalDependencies");
+    expect(missingDep.error).not.toContain("@opum-ai/tasks-linux-x64");
+  }
+
+  // A malformed optionalDependencies field fails closed.
+  const badOptional = await readShippedPaths(COMMIT, {
+    execFile: async (_file, args) => {
+      if (args[0] === "ls-tree") return { stdout: "" };
+      return {
+        stdout: JSON.stringify({
+          name: "t",
+          files: ["bin/opum-tasks.cjs"],
+          optionalDependencies: ["@opum-ai/tasks-linux-x64"],
+        }),
+      };
+    },
+  });
+  expect(badOptional.ok).toBe(false);
+  if (!badOptional.ok)
+    expect(badOptional.error).toContain('malformed "optionalDependencies"');
 });
 
 function git(cwd: string, args: readonly string[]): string {
@@ -663,6 +742,10 @@ test("real git both ways: a reachable tag plus Unreleased/version notes passes; 
     const first = await commitFiles(work, "0.1.0", {
       "package.json": manifest("0.1.0"),
       "CHANGELOG.md": "# Changelog\n\n## 0.1.0\n\nNotes.\n",
+      "npm/tasks-linux-x64/package.json": npmPlatformManifest(
+        "@opum-ai/tasks-linux-x64",
+        "0.1.0",
+      ),
     });
     git(work, ["tag", "v0.1.0"]);
 
@@ -779,6 +862,10 @@ test("real git DEC-343 (6): src changed since the previous tag with CHANGELOG.md
       "CHANGELOG.md":
         "# Changelog\n\n## Unreleased\n\n_Nothing yet._\n\n## 1.0.1\n\n- planned\n\n## 1.0.0\n\nNotes.\n",
       "src/a.ts": "export const a = 1;\n",
+      "npm/tasks-linux-x64/package.json": npmPlatformManifest(
+        "@opum-ai/tasks-linux-x64",
+        "1.0.1",
+      ),
     });
     git(work, ["tag", "v1.0.0"]);
 
@@ -830,6 +917,10 @@ test("real git DEC-343 (6): HEAD tagged with its own version refuses when src ch
       "CHANGELOG.md":
         "# Changelog\n\n## 1.0.1\n\n- planned\n\n## 1.0.0\n\nNotes.\n",
       "src/a.ts": "export const a = 1;\n",
+      "npm/tasks-linux-x64/package.json": npmPlatformManifest(
+        "@opum-ai/tasks-linux-x64",
+        "1.0.1",
+      ),
     });
     git(work, ["tag", "v1.0.0"]);
     const head = await commitFiles(work, "src change without notes", {
@@ -1029,6 +1120,126 @@ test("real git widening: a missing or empty root files list, or an unreadable np
       expect(verdict.problem).toContain("npm/tasks-linux-x64/package.json");
   } finally {
     await rm(badNpm, { recursive: true, force: true });
+  }
+});
+
+test("real git B1: a tree with no npm/*/package.json manifests refuses by name instead of passing silently", async () => {
+  const work = await mkdtemp(join(tmpdir(), "otsk286-nonpm-"));
+  try {
+    await initRepo(work);
+    await commitFiles(work, "baseline without npm manifests", {
+      "package.json": JSON.stringify({
+        name: "@opum-ai/tasks",
+        version: "1.0.1",
+        files: REAL_ROOT_FILES,
+      }),
+      "CHANGELOG.md":
+        "# Changelog\n\n## 1.0.1\n\n- planned\n\n## 1.0.0\n\nNotes.\n",
+      "bin/opum-tasks.cjs": "// launcher\n",
+      "src/a.ts": "export const a = 1;\n",
+    });
+    git(work, ["tag", "v1.0.0"]);
+    // A docs-only change is not a shipped path, so without the B1 refusal
+    // this fixture would pass silently with zero npm manifests read.
+    const head = await commitFiles(work, "docs-only change", {
+      "docs/guide.md": "# guide\n",
+    });
+    const verdict = await requireReleaseChangelogBaseline({
+      version: "1.0.1",
+      commit: head,
+      cwd: work,
+    });
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok) {
+      expect(verdict.problem).toContain("no npm/*/package.json manifests");
+      expect(verdict.problem).toContain("npm/ is absent or holds none");
+    }
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+test("real git B1: a root optionalDependencies package with no npm/*/package.json manifest refuses by name", async () => {
+  const work = await mkdtemp(join(tmpdir(), "otsk286-missingoptdep-"));
+  try {
+    await initRepo(work);
+    await commitFiles(work, "baseline missing one platform manifest", {
+      "package.json": JSON.stringify({
+        name: "@opum-ai/tasks",
+        version: "1.0.1",
+        files: REAL_ROOT_FILES,
+        optionalDependencies: {
+          "@opum-ai/tasks-linux-x64": "1.0.1",
+          "@opum-ai/tasks-darwin-arm64": "1.0.1",
+        },
+      }),
+      "CHANGELOG.md":
+        "# Changelog\n\n## 1.0.1\n\n- planned\n\n## 1.0.0\n\nNotes.\n",
+      "npm/tasks-linux-x64/package.json": npmPlatformManifest(
+        "@opum-ai/tasks-linux-x64",
+        "1.0.1",
+      ),
+    });
+    git(work, ["tag", "v1.0.0"]);
+    const head = await commitFiles(work, "docs-only change", {
+      "docs/guide.md": "# guide\n",
+    });
+    const verdict = await requireReleaseChangelogBaseline({
+      version: "1.0.1",
+      commit: head,
+      cwd: work,
+    });
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok) {
+      expect(verdict.problem).toContain("@opum-ai/tasks-darwin-arm64");
+      expect(verdict.problem).toContain("optionalDependencies");
+      expect(verdict.problem).not.toContain("@opum-ai/tasks-linux-x64");
+    }
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+test("real git B2: the real root files list (no src in files) still refuses a src-only change", async () => {
+  const work = await mkdtemp(join(tmpdir(), "otsk286-realfiles-src-"));
+  try {
+    await initRepo(work);
+    await commitFiles(work, "baseline with the real root files shape", {
+      "package.json": JSON.stringify({
+        name: "@opum-ai/tasks",
+        version: "1.0.1",
+        files: REAL_ROOT_FILES,
+        optionalDependencies: {
+          "@opum-ai/tasks-linux-x64": "1.0.1",
+        },
+      }),
+      "CHANGELOG.md":
+        "# Changelog\n\n## 1.0.1\n\n- planned\n\n## 1.0.0\n\nNotes.\n",
+      "bin/opum-tasks.cjs": "// launcher\n",
+      "src/a.ts": "export const a = 1;\n",
+      "npm/tasks-linux-x64/package.json": npmPlatformManifest(
+        "@opum-ai/tasks-linux-x64",
+        "1.0.1",
+      ),
+    });
+    git(work, ["tag", "v1.0.0"]);
+    const head = await commitFiles(work, "src-only change", {
+      "src/a.ts": "export const a = 2;\n",
+    });
+    const verdict = await requireReleaseChangelogBaseline({
+      version: "1.0.1",
+      commit: head,
+      cwd: work,
+    });
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok) {
+      expect(verdict.problem).toContain(
+        "CHANGELOG.md unchanged since v1.0.0 while shipped paths changed",
+      );
+      expect(verdict.problem).toContain("v1.0.0..");
+    }
+  } finally {
+    await rm(work, { recursive: true, force: true });
   }
 });
 

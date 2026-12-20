@@ -426,8 +426,10 @@ changes step 1, which is required either way.
    shipped paths changed). The shipped paths are read from HEAD (the opum-doc
    widening ruling, "in addition to"): `src/`, the root `package.json` `files`
    paths, `package.json` itself, and each `npm/<pkg>/package.json` with its
-   own `files` paths; an unreadable manifest or a missing or empty root
-   `files` list refuses, fail closed. That comparison does compare against a
+   own `files` paths; an unreadable manifest, a missing or empty root
+   `files` list, no `npm/<pkg>/package.json` manifest at all, or a root
+   `optionalDependencies` package that no `npm/<pkg>/package.json` declares
+   refuses, fail closed. That comparison does compare against a
    tag, so it uses the newest reachable `v<semver>` tag OTHER than the
    release's own `v<package.json version>` tag (at a tag dispatch HEAD is that
    tag); with no earlier tag it refuses. No note content is parsed.
