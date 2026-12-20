@@ -33,7 +33,8 @@
 // release run's retained candidate receipt: commit = S, releaseRunId = the
 // candidate run, launcherVersion = X, and every tarball's distIntegrity equal
 // to the candidate receipt row's integrity (the X alias included). There is no
-// rc launcher or rc alias on that route, so none is accepted.
+// rc launcher or rc alias on that route, so none is accepted. The verdict must
+// be QUALIFIED: the stored-candidate route honours no override (DEC-317 (a49)).
 
 import { execFile as execFileCallback } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
@@ -48,6 +49,7 @@ import {
   fetchReceipt,
   isLauncherVersionOf,
   LAUNCHER,
+  releaseRunIdText,
   tarballName,
 } from "./e2e-receipt.mjs";
 import { REQUIRED_PLATFORMS } from "./native-execution-receipt.mjs";
@@ -192,7 +194,8 @@ export function candidateTarballNames(version) {
  *   - no aliasSubstitution anywhere in the receipt: the rc-alias substitution
  *     is refused by name (DEC-317 (a45)); the X alias is bound by the
  *     candidate receipt row above;
- *   - verdict QUALIFIED, or a four-field override (printed by the caller).
+ *   - verdict QUALIFIED only: the stored-candidate route honours NO override
+ *     (DEC-317 (a49)); a flaky leg is re-run, never waived.
  *
  * `installedFrom.quest.source` is not read here: before promotion there is no
  * registry copy of the X launcher or alias, so the candidate receipt's
@@ -241,10 +244,18 @@ export function evaluateCandidatePairReceipt(doc, { version, candidate = {} }) {
     problems.push(
       `the pair receipt names no releaseRunId (pair.quest.releaseRunId or releaseRunId); a stored-candidate promotion requires the candidate run ${JSON.stringify(candidate.runId)}`,
     );
-  else if (String(recordedRun) !== String(candidate.runId))
-    problems.push(
-      `the pair receipt names releaseRunId ${JSON.stringify(recordedRun)}, not the candidate run ${JSON.stringify(candidate.runId)}`,
-    );
+  else {
+    const recordedRunText = releaseRunIdText(recordedRun);
+    const candidateRunText = releaseRunIdText(candidate.runId);
+    if (
+      recordedRunText === null ||
+      candidateRunText === null ||
+      recordedRunText !== candidateRunText
+    )
+      problems.push(
+        `the pair receipt names releaseRunId ${JSON.stringify(recordedRun)}, not the candidate run ${JSON.stringify(candidate.runId)}`,
+      );
+  }
   if (quest.launcherVersion !== version)
     problems.push(
       `pair.quest.launcherVersion is ${JSON.stringify(quest.launcherVersion)}, not the candidate's launcher X ${JSON.stringify(version)}`,
@@ -281,12 +292,17 @@ export function evaluateCandidatePairReceipt(doc, { version, candidate = {} }) {
       problems.push(
         `${name}: named in the pair receipt but not part of the stored candidate (no rc tarball exists on this route)`,
       );
-  const verdict = evaluateVerdict(doc);
-  problems.push(...verdict.problems);
+  // DEC-317 (a49): the stored-candidate route honours NO verdict override,
+  // on the promotion half as well as at stage. It promotes only on QUALIFIED;
+  // a flaky leg is re-run, never waived.
+  if (doc.verdict !== "QUALIFIED")
+    problems.push(
+      `verdict is ${JSON.stringify(doc.verdict)}, not "QUALIFIED"; the stored-candidate route honours no verdict override (DEC-317 (a49)): a flaky leg is re-run, never waived; refusing`,
+    );
   return {
     ok: problems.length === 0,
     problems,
-    override: verdict.override,
+    override: null,
   };
 }
 
@@ -599,8 +615,6 @@ async function main(argv) {
       for (const problem of pair.problems) console.error(`  - ${problem}`);
       return 1;
     }
-    if (pair.override)
-      console.log(describeOverride(pair.override, pair.source));
     console.log(
       `Pair receipt ${pair.source} qualifies stored candidate S=${binding.sha} (run ${binding.candidateRunId}) at ${version}: launcher ${version}, all ${candidateTarballNames(version).length} tarballs match the candidate receipt's integrity set, including the X alias.`,
     );

@@ -87,14 +87,23 @@ export interface StoredCandidateReceiptFacts {
 }
 
 /**
- * DEC-317 (a45): pure verdict for the stored-candidate (a38) receipt. Refuses
- * aliasSubstitution by name and binds top-level aliasIntegrity to the
- * candidate receipt's @opum-ai/quest row.
+ * DEC-317 (a45)/(a49): pure verdict for the stored-candidate (a38) receipt.
+ * Refuses aliasSubstitution by name; requires top-level aliasIntegrity with
+ * EXACTLY the keys {filename, integrity}, bound to the candidate receipt's
+ * @opum-ai/quest row (any other key refuses by name, (a49)); and requires
+ * verdict QUALIFIED, honouring NO override on this route (a49).
  */
 export function evaluateStoredCandidateReceipt(
   doc: unknown,
   facts: StoredCandidateReceiptFacts,
 ): ReceiptVerdict;
+
+/**
+ * DEC-317 (a45): a run id is a safe positive integer or a decimal string
+ * matching /^[1-9][0-9]*$/; anything else (arrays, floats, leading zeros,
+ * non-positive) is null.
+ */
+export function releaseRunIdText(value: unknown): string | null;
 
 export interface FetchedReceipt {
   readonly doc: unknown;

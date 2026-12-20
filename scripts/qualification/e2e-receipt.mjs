@@ -87,7 +87,7 @@ const isPlainObject = (value) =>
  * matching /^[1-9][0-9]*$/ -- never an array, float or leading-zero spelling
  * that String() would coerce into a match.
  */
-const releaseRunIdText = (value) =>
+export const releaseRunIdText = (value) =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0
     ? String(value)
     : typeof value === "string" && /^[1-9][0-9]*$/.test(value)

@@ -335,7 +335,12 @@ test("missing or malformed aliasIntegrity is refused; the key set is exactly {fi
     [
       "missing integrity key",
       { filename: ALIAS_FILE },
-      /aliasIntegrity\.integrity/,
+      /missing key\(s\) aliasIntegrity\.integrity/,
+    ],
+    [
+      "missing filename key",
+      { integrity: aliasIntegrity },
+      /missing key\(s\) aliasIntegrity\.filename/,
     ],
     [
       "unexpected key",
@@ -891,7 +896,7 @@ test("release.yml gate reads aliasIntegrity only on the stored-candidate route a
   expect(receiptStep.env).not.toHaveProperty("NPM_STAGE_TOKEN");
 });
 
-test("the release-promote candidate pair gate refuses aliasSubstitution by name (DEC-317 (a45))", () => {
+const candidatePairFixture = () => {
   const pairs = expectedTarballs(X);
   const integrities = Object.fromEntries(
     pairs.map((entry) => [entry.filename, sha512Integrity(entry.name)]),
@@ -938,10 +943,16 @@ test("the release-promote candidate pair gate refuses aliasSubstitution by name 
   });
   const verify = (doc: unknown) =>
     evaluateCandidatePairReceipt(doc, { version: X, candidate: evidence });
+  return { pairDoc, verify };
+};
+
+test("the release-promote candidate pair gate refuses aliasSubstitution by name (DEC-317 (a45))", () => {
+  const { pairDoc, verify } = candidatePairFixture();
 
   const baseline = verify(pairDoc());
   expect(baseline.problems).toEqual([]);
   expect(baseline.ok).toBe(true);
+  expect(baseline.override).toBeNull();
 
   const substitution = {
     verdict: "MATCH",
@@ -958,6 +969,42 @@ test("the release-promote candidate pair gate refuses aliasSubstitution by name 
     expect(verdict.problems.join("\n"), label).toContain("aliasSubstitution");
     expect(verdict.problems.join("\n"), label).toContain("DEC-317 (a45)");
   }
+});
+
+test("the stored-candidate pair gate honours no verdict override and tightens releaseRunId (DEC-317 (a49)/(a45))", () => {
+  const { pairDoc, verify } = candidatePairFixture();
+
+  // DEC-317 (a49)(1): the stored-candidate route honours NO verdict override,
+  // on the promote half as much as at stage. A valid four-field override
+  // cannot waive a NOT QUALIFIED pair verdict, and no override is returned.
+  const overridden = verify(
+    pairDoc({}, { verdict: "NOT QUALIFIED", override: OPERATOR_OVERRIDE }),
+  );
+  expect(overridden.ok).toBe(false);
+  expect(overridden.override).toBeNull();
+  expect(overridden.problems.join("\n")).toContain('not "QUALIFIED"');
+  expect(overridden.problems.join("\n")).toContain(
+    "honours no verdict override",
+  );
+  expect(overridden.problems.join("\n")).toContain("DEC-317 (a49)");
+
+  // N1: releaseRunId is a safe positive integer or a decimal string, never an
+  // array or leading-zero spelling that String() would coerce into a match.
+  for (const [label, runId] of [
+    ["array-wrapped run id", [CANDIDATE_RUN]],
+    ["leading-zero string run id", `0${CANDIDATE_RUN}`],
+  ] as const) {
+    const verdict = verify(pairDoc({ releaseRunId: runId }));
+    expect(verdict.ok, label).toBe(false);
+    expect(verdict.override, label).toBeNull();
+    expect(verdict.problems.join("\n"), label).toContain(
+      "not the candidate run",
+    );
+  }
+  // A decimal string of the candidate run id still passes.
+  expect(verify(pairDoc({ releaseRunId: String(CANDIDATE_RUN) })).ok).toBe(
+    true,
+  );
 });
 
 test("the stored-candidate gate refuses a non-positive candidate run id and duplicate @opum-ai/quest rows", async () => {
