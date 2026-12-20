@@ -273,6 +273,15 @@ export interface TaskState {
   readonly finalSummary?: string;
   readonly milestoneId?: string;
   readonly blockers: readonly BlockerEvent[];
+  /**
+   * OTSK-253 / opum-doc ruling 2026-12-20 Q1 A: the retired legacy
+   * `gates`/`gateEvents` fields are ignored for every decision and nothing
+   * writes them anew, but the reader carries their bytes through verbatim on
+   * rewrite so a legacy record keeps its exact bytes. Never read by logic and
+   * never settable by a command.
+   */
+  readonly gates?: unknown;
+  readonly gateEvents?: unknown;
   readonly claim?: TaskClaim;
   readonly source?: SourceProvenance;
   /**
@@ -317,6 +326,8 @@ export interface TaskInput
     | "documentation"
     | "dependencies"
     | "blockers"
+    | "gates"
+    | "gateEvents"
     | "unresolvedAtCompletion"
     | "resolution"
   > {
@@ -415,6 +426,12 @@ const taskSchema = z.object({
       evidence: z.array(z.string()).optional(),
     }),
   ),
+  // OTSK-253 / opum-doc ruling 2026-12-20 Q1 A: legacy fields are accepted at
+  // any value (including malformed) and carried through verbatim on rewrite;
+  // placed here to keep the stored key order of legacy records. Ignored by
+  // every decision and never written anew.
+  gates: z.unknown().optional(),
+  gateEvents: z.unknown().optional(),
   claim: z
     .object({
       holderId: z.string().min(1),
@@ -588,8 +605,14 @@ export function createTask(
     input.status === undefined
       ? configured.statuses[0]
       : resolveConfiguredStatus(input.status, policy);
+  // OTSK-253: gates/gateEvents are legacy bytes carried through only on
+  // rewrite of a record that already holds them; a fresh task never writes
+  // them anew, even when a forged input names them.
+  const fresh = { ...input } as Record<string, unknown>;
+  delete fresh.gates;
+  delete fresh.gateEvents;
   return taskState({
-    ...input,
+    ...(fresh as unknown as TaskInput),
     id: canonicalId(id),
     status,
     aliases: input.aliases ?? [],

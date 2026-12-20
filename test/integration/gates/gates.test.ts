@@ -61,9 +61,10 @@ const legacyRecord = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-test("a record carrying legacy gates and gateEvents is tolerated, ignored and never rejected", async () => {
+test("a record carrying legacy gates and gateEvents is tolerated, ignored and carried through verbatim", async () => {
   // taskState is the record reader every read path uses. Valid and malformed
-  // legacy field values alike are ignored, never rejected.
+  // legacy field values alike are ignored for every decision, never rejected,
+  // and carried through verbatim (opum-doc ruling 2026-12-20 Q1 A: preserve).
   for (const [label, fields] of [
     ["a pending blocking gate", legacyRecord()],
     ["malformed gates", legacyRecord({ gates: "not-an-array" })],
@@ -71,8 +72,10 @@ test("a record carrying legacy gates and gateEvents is tolerated, ignored and ne
   ] as const) {
     const parsed = taskState(JSON.parse(JSON.stringify(fields)) as TaskState);
     expect(parsed.id, label).toBe("T-1");
-    expect("gates" in parsed, label).toBe(false);
-    expect("gateEvents" in parsed, label).toBe(false);
+    expect("gates" in parsed, label).toBe(true);
+    expect(parsed.gates, label).toEqual(fields.gates);
+    expect("gateEvents" in parsed, label).toBe(true);
+    expect(parsed.gateEvents, label).toEqual(fields.gateEvents);
   }
 
   // The real file-backed reader loads the same legacy record without failing.
@@ -88,8 +91,8 @@ test("a record carrying legacy gates and gateEvents is tolerated, ignored and ne
     const snapshot = await repository.readAll();
     expect(snapshot.tasks).toHaveLength(1);
     expect(snapshot.tasks[0]?.id).toBe("T-1");
-    expect("gates" in (snapshot.tasks[0] ?? {})).toBe(false);
-    expect("gateEvents" in (snapshot.tasks[0] ?? {})).toBe(false);
+    expect(snapshot.tasks[0]?.gates).toEqual(legacyRecord().gates);
+    expect(snapshot.tasks[0]?.gateEvents).toEqual(legacyRecord().gateEvents);
 
     const service = new TaskService(repository);
     expect((await service.view("gate")).title).toBe("Legacy gated task");
@@ -131,7 +134,7 @@ test("createTask ignores forged gate fields and stores no gate fields", () => {
   expect("gateEvents" in forged).toBe(false);
 });
 
-test("a TaskService edit of a legacy gated record succeeds and drops the gate fields", async () => {
+test("a TaskService edit of a legacy gated record succeeds and preserves its gate bytes", async () => {
   const root = await mkdtemp(join(tmpdir(), "otsk253-edit-"));
   try {
     const directory = join(root, ".quest", "tasks");
@@ -149,14 +152,37 @@ test("a TaskService edit of a legacy gated record succeeds and drops the gate fi
     expect(edited.kind).toBe("success");
     if (edited.kind !== "success") return;
     expect(edited.task.title).toBe("Renamed");
-    expect("gates" in edited.task).toBe(false);
-    expect("gateEvents" in edited.task).toBe(false);
+    expect(edited.task.gates).toEqual(legacyRecord().gates);
+    expect(edited.task.gateEvents).toEqual(legacyRecord().gateEvents);
     const onDisk = JSON.parse(
       await readFile(join(directory, "T-1.json"), "utf8"),
     ) as Record<string, unknown>;
     expect(onDisk.title).toBe("Renamed");
-    expect("gates" in onDisk).toBe(false);
-    expect("gateEvents" in onDisk).toBe(false);
+    expect(onDisk.gates).toEqual(legacyRecord().gates);
+    expect(onDisk.gateEvents).toEqual(legacyRecord().gateEvents);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("no task edit can set or alter gates/gateEvents", async () => {
+  const root = await mkdtemp(join(tmpdir(), "otsk253-set-gates-"));
+  try {
+    const directory = join(root, ".quest", "tasks");
+    await mkdir(directory, { recursive: true });
+    const original = `${JSON.stringify(legacyRecord())}\n`;
+    await writeFile(join(directory, "T-1.json"), original);
+    const service = new TaskService(new LocalTaskRepository(directory));
+    for (const patch of [
+      { gates: [] },
+      { gateEvents: [] },
+      { title: "Renamed", gates: [] },
+    ])
+      await expect(
+        service.edit("T-1", patch as never, "forged-gates"),
+      ).rejects.toThrow("task_gate_events_read_only");
+    // The refused edits wrote nothing.
+    expect(await readFile(join(directory, "T-1.json"), "utf8")).toBe(original);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

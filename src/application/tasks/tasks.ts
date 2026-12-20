@@ -1298,7 +1298,7 @@ export class TaskService {
   }
   async edit(
     reference: string,
-    patch: Partial<Omit<TaskState, "id">>,
+    patch: Partial<Omit<TaskState, "id" | "gates" | "gateEvents">>,
     operationId: string,
     options?: TaskEditOptions,
   ): Promise<TaskMutationResult> {
@@ -1315,7 +1315,7 @@ export class TaskService {
   async editOn(
     snapshot: TaskReadSnapshot,
     reference: string,
-    patch: Partial<Omit<TaskState, "id">>,
+    patch: Partial<Omit<TaskState, "id" | "gates" | "gateEvents">>,
     operationId: string,
     options?: TaskEditOptions,
   ): Promise<TaskMutationResult> {
@@ -1375,6 +1375,11 @@ export class TaskService {
     // patch could set one the strict close-time rules never saw.
     if ("resolution" in unsafe)
       throw new RecordValidationError("task_resolution_managed");
+    // OTSK-253 / opum-doc ruling 2026-12-20 Q1 A: the legacy gates/gateEvents
+    // bytes are carried through verbatim on rewrite of a record that already
+    // holds them; no command may write the fields anew or change them.
+    if ("gates" in unsafe || "gateEvents" in unsafe)
+      throw new RecordValidationError("task_gate_events_read_only");
     // QCLI-330: only a type/priority this edit WRITES is checked, so an edit
     // to anything else on a record holding a legacy value still lands.
     const authorizedPatch = resolveVocabularyPatch(unsafe, this.taskVocabulary);
@@ -1589,7 +1594,9 @@ export class TaskService {
   async editBatch(
     items: readonly {
       readonly reference: string;
-      readonly patch?: Partial<Omit<TaskState, "id"> & EditPatchVocabulary>;
+      readonly patch?: Partial<
+        Omit<TaskState, "id" | "gates" | "gateEvents"> & EditPatchVocabulary
+      >;
       readonly operationId?: string;
       /**
        * QCLI-277: the per-item counterpart of {@link TaskEditOptions.ifRevision}.
@@ -1776,6 +1783,8 @@ export class TaskService {
           );
           if ("resolution" in unsafe)
             throw new RecordValidationError("task_resolution_managed");
+          if ("gates" in unsafe || "gateEvents" in unsafe)
+            throw new RecordValidationError("task_gate_events_read_only");
           if (unsafe.status !== undefined && unsafe.status !== current.status)
             transitionTask(current, unsafe.status, this.lifecycle);
           const rawNext = this.stamped(
