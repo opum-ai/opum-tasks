@@ -33,14 +33,17 @@
 // OTSK-665's stage job verifies the stored tarballs against the receipt and
 // their attestations before it uploads the retained copy.
 //
-// DEC-317 (a44) (2026-12-19) amends the binding: S may be a PROPER ancestor of
-// M. The gate therefore also reads the candidate run record (path, repository,
-// event, completed success, head_sha = S, head_branch = receipt.ref branch,
+// DEC-317 (a47) (2026-12-19) supersedes (a44)'s proper-ancestor allowance: the
+// release run's head M MUST EQUAL the candidate commit S. Between a module's
+// candidate and its stage its main gets NO promotion except the one that brings
+// main to S itself; any change that must ship means a new candidate. The gate
+// therefore also reads the candidate run record (path, repository, event,
+// completed success, head_sha = S, head_branch = receipt.ref branch,
 // run_attempt and run id), requires the release tag to resolve to S, requires
-// S to be an ancestor of or equal to M (the release run head), and requires M
-// to be reachable from origin/main. The tag goes at S; npm provenance stays at
-// M. The ancestry checks are pure, exported helpers with an injectable git
-// runner so they can be driven without a real repository.
+// M == S by name (headBindingProblems), and requires M to be reachable from
+// origin/main. The tag goes at S and M = S. The checks are pure, exported
+// helpers with an injectable git runner so they can be driven without a real
+// repository.
 //
 // Exit codes: 0 bound (prints GITHUB_OUTPUT lines), 1 refuse, 2 usage.
 import { spawnSync } from "node:child_process";
@@ -159,8 +162,10 @@ export function stageJobProblems(jobs) {
  * the repository, version X and the dispatched launcher_rc (N).
  *
  * It deliberately does NOT compare receipt.sha with the release run head M:
- * DEC-317 (a44) permits S to be a proper ancestor of M. The release tag, the
- * candidate run record and the ancestry proofs are separate helpers below.
+ * this function validates a candidate receipt before any release run is known.
+ * The release tag, the candidate run record and the M == S binding are separate
+ * helpers below (tagBindingProblems, candidateRunProblems, headBindingProblems,
+ * a44Problems); under DEC-317 (a47) the release run's head M must equal S.
  */
 export function candidateBindingFromReceipt(
   receipt,
@@ -324,7 +329,7 @@ export function candidateBindingFromReceipt(
 
 /**
  * Every reason the candidate run record (`actions/runs/<receipt.run_id>`) does
- * not bind the receipt to that run; empty when it does (DEC-317 (a44), N5).
+ * not bind the receipt to that run; empty when it does (DEC-317 (a47), N5).
  *
  * Required: `.github/workflows/release.yml`, head repository equal to this
  * repository, `workflow_dispatch`, completed with conclusion `success`,
@@ -389,7 +394,7 @@ export function candidateRunProblems(run, { repository, receipt } = {}) {
 }
 
 /**
- * DEC-317 (a44): the release tag goes at S, the receipt's candidate commit.
+ * DEC-317 (a47): the release tag goes at S, the receipt's candidate commit.
  * Any other tag commit (a descendant, an unrelated commit, an unreadable ref)
  * refuses.
  */
@@ -408,7 +413,33 @@ export function tagBindingProblems(
     ];
   if (tagSha !== receiptSha)
     return [
-      `${tagName} points at ${tagSha}, not the candidate receipt's S ${receiptSha}; the tag goes at S (DEC-317 (a44)); refusing`,
+      `${tagName} points at ${tagSha}, not the candidate receipt's S ${receiptSha}; the tag goes at S (DEC-317 (a47)); refusing`,
+    ];
+  return [];
+}
+
+/**
+ * DEC-317 (a47): the release run's head M MUST EQUAL the candidate commit S.
+ * (a47) supersedes (a44)'s proper-ancestor allowance: a proper ancestor,
+ * descendant or unrelated commit refuses by name. Both arguments must be
+ * 40-hex commit ids.
+ */
+export function headBindingProblems(
+  releaseSha,
+  receiptSha,
+  label = "the release run head M",
+) {
+  if (!SHA.test(str(releaseSha)))
+    return [
+      `${label} ${JSON.stringify(releaseSha)} is not a 40-hex commit; refusing`,
+    ];
+  if (!SHA.test(str(receiptSha)))
+    return [
+      `the receipt's S ${JSON.stringify(receiptSha)} is not a 40-hex candidate commit; refusing`,
+    ];
+  if (releaseSha !== receiptSha)
+    return [
+      `${label} ${releaseSha} is not the candidate receipt's S ${receiptSha}; the release run's head M must equal the candidate commit S (DEC-317 (a47)); refusing`,
     ];
   return [];
 }
@@ -457,9 +488,10 @@ export function reachableProblems(
 }
 
 /**
- * The DEC-317 (a44) proofs over the receipt's S, the release tag and the
- * release run head M: the tag resolves to S, S is an ancestor of or equal to
- * M, and M is reachable from origin/main. M is accepted equal to S.
+ * The DEC-317 (a47) proofs over the receipt's S, the release tag and the
+ * release run head M: the tag resolves to S, M equals S (a47 supersedes
+ * (a44)'s proper-ancestor allowance; the exported name is kept for
+ * compatibility), and M is reachable from origin/main.
  */
 export function a44Problems({
   receipt,
@@ -472,11 +504,7 @@ export function a44Problems({
   const s = receipt && typeof receipt === "object" ? receipt.sha : undefined;
   return [
     ...tagBindingProblems(tagSha, s, tagName),
-    ...reachableProblems(s, releaseSha, {
-      run,
-      label: "the receipt's candidate commit S",
-      relation: "is not an ancestor of or equal to",
-    }),
+    ...headBindingProblems(releaseSha, s),
     ...reachableProblems(releaseSha, headRef, {
       run,
       label: "M, the release run head,",
@@ -487,7 +515,7 @@ export function a44Problems({
 
 /**
  * The stored-candidate staging context (release.yml's `staging-context.json`):
- * the launcher and alias are X, never X-rc.N (DEC-317 (a17)/(a44)).
+ * the launcher and alias are X, never X-rc.N (DEC-317 (a17)).
  */
 export function stagingContextProblems(context, { version } = {}) {
   if (context === null || typeof context !== "object" || Array.isArray(context))
@@ -568,7 +596,7 @@ export function receiptIdentityProblems(
 
 function main(argv) {
   const usage =
-    "usage: stored-candidate-binding.mjs --jobs-json <file> --candidate-run <file> --receipt <file> --repository <owner/name> --tag-sha <40-hex S> --reachable-from <40-hex M> --head-reachable-from <ref> --version <x.y.z> [--sha <40-hex M>] [--launcher-rc <n>]";
+    "usage: stored-candidate-binding.mjs --jobs-json <file> --candidate-run <file> --receipt <file> --repository <owner/name> --tag-sha <40-hex S> --reachable-from <40-hex M> --head-reachable-from <ref> --version <x.y.z> [--sha <40-hex M>] [--launcher-rc <n>]  (DEC-317 (a47): the release run head M must equal the candidate commit S)";
   const flag = (name) => {
     const at = argv.indexOf(`--${name}`);
     if (at === -1) return undefined;
@@ -655,6 +683,11 @@ function main(argv) {
     ...stageJobProblems(jobs),
     ...candidateRunProblems(candidateRun, { repository, receipt }),
     ...checked.problems,
+    ...(sha !== undefined && sha !== reachableFrom
+      ? [
+          `--sha ${sha} is not --reachable-from ${reachableFrom}; under DEC-317 (a47) both name the release run head M, which must equal the candidate commit S; refusing`,
+        ]
+      : []),
     ...a44Problems({
       receipt,
       releaseSha: reachableFrom,
@@ -665,13 +698,13 @@ function main(argv) {
   if (problems.length || checked.binding === null) {
     for (const problem of problems) console.error(`::error::${problem}`);
     console.error(
-      "Ruling 9 / DEC-317 (a44): the release run did not bind its stored candidate; refusing",
+      "Ruling 9 / DEC-317 (a47): the release run did not bind its stored candidate (M must equal S); refusing",
     );
     return 1;
   }
   const binding = checked.binding;
   console.error(
-    `The release run staged a stored candidate: S=${binding.sha}, candidate run ${binding.candidateRunId}, launcher X, alias integrity bound; tag at S, S ancestor of or equal to M=${reachableFrom}, M reachable from ${headReachableFrom}`,
+    `The release run staged a stored candidate: S=${binding.sha}, candidate run ${binding.candidateRunId}, launcher X, alias integrity bound; tag at S, M=S=${reachableFrom}, M reachable from ${headReachableFrom}`,
   );
   console.log(`candidate_sha=${binding.sha}`);
   console.log(`candidate_run_id=${binding.candidateRunId}`);

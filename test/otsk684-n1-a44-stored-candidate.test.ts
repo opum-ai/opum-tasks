@@ -27,16 +27,18 @@ import {
 } from "../scripts/promote-release.mjs";
 
 /**
- * OTSK-684 N1 and DEC-317 (a44): the stored-candidate promotion route.
+ * OTSK-684 N1 and DEC-317 (a47): the stored-candidate promotion route.
  *
  * N1 binds the gate's exported candidate_sha/launcher_integrity/alias_integrity
  * to the plan tarball, the candidate receipt rows and npm's six platform
  * integrities before any dist-tag add, and rebinds plan/finalize from the rc
  * repack shape to the X stored-candidate shape.
  *
- * a44 allows S to be a proper ancestor of M: the tag goes at S, the candidate
- * run head is S, S is an ancestor of or equal to M, M is reachable from
- * origin/main, and G3's --source-commit is the receipt's S.
+ * DEC-317 (a47) supersedes (a44)'s proper-ancestor allowance: the release run's
+ * head M MUST EQUAL the candidate commit S. The tag goes at S, the candidate
+ * run head is S, M == S is required by name (a proper ancestor refuses), M is
+ * reachable from origin/main, and G3's --source-commit is the receipt's S
+ * (which equals M).
  */
 
 const VERSION = "1.0.0";
@@ -115,7 +117,7 @@ test("N1: the gate exports candidate_sha, candidate_run_id, candidate_rc, launch
   expect(gate).toContain("version: ${{ steps.version.outputs.version }}");
 });
 
-test("a44: the gate reads the candidate run, passes the a44 flags, and relaxes the tag/head equalities", async () => {
+test("a47: the gate reads the candidate run, passes the a44/a47 flags, and delegates the M == S proof to the binding", async () => {
   const workflow = await readFile(promotePath, "utf8");
   const gate = job(workflow, "gate");
   // checkout keeps persist-credentials: false and gains full history; no new
@@ -132,9 +134,9 @@ test("a44: the gate reads the candidate run, passes the a44 flags, and relaxes t
   expect(gate).toContain("TAG_SHA: ${{ steps.staging.outputs.tag_sha }}");
   expect(gate).toContain("actions/runs/${candidate_run_id}");
   expect(gate).toContain("jq -r '.run_id // empty' \"$receipt\"");
-  // The old equalities are gone: tag at S need not equal M, and the release
-  // run head_branch is not the release tag name.
-  expect(gate).not.toContain('[ "$sha" = "$tag_sha" ]');
+  // DEC-317 (a47): tag at S and M == S are proved in stored-candidate-binding
+  // (tagBindingProblems / headBindingProblems), not by a shell equality in the
+  // staging step; head_branch is still not the release tag name.
   expect(gate).not.toContain('[ "$branch" = "${GITHUB_REF_NAME}" ]');
   // The fork/repository/event/path/publish-job-success clauses stay.
   expect(gate).toContain("a fork run cannot be the staging run");
@@ -146,7 +148,7 @@ test("a44: the gate reads the candidate run, passes the a44 flags, and relaxes t
   expect(gate).toContain("publish_conclusion");
 });
 
-test("N1/a44: plan downloads the candidate receipt and binds X, rc, S and the gate integrities", async () => {
+test("N1/a47: plan downloads the candidate receipt and binds X, rc, S and the gate integrities", async () => {
   const workflow = await readFile(promotePath, "utf8");
   const plan = job(workflow, "plan");
   const promote = job(workflow, "promote");
@@ -189,7 +191,7 @@ test("N1/a44: plan downloads the candidate receipt and binds X, rc, S and the ga
   );
 });
 
-test("N1/a44: finalize binds the receipt S and rc, reads X in stored-candidate mode, and passes S to G3", async () => {
+test("N1/a47: finalize binds the receipt S and rc, reads X in stored-candidate mode, and passes S to G3", async () => {
   const workflow = await readFile(promotePath, "utf8");
   const finalize = job(workflow, "finalize");
   expect(finalize).toContain("--name release-candidate-receipt");
@@ -202,16 +204,21 @@ test("N1/a44: finalize binds the receipt S and rc, reads X in stored-candidate m
   expect(finalize).toContain("aliasVersion");
   expect(finalize).not.toContain("${VERSION}-rc.${LAUNCHER_RC}");
   expect(finalize).not.toContain("${VERSION}-rc.");
-  // Its own a44 proofs: tag at S, S ancestor-of-or-equal M, M from origin/main.
+  // Its own a47 proofs: tag at S, M == S by name, M from origin/main.
   expect(finalize).toContain("fetch-depth: 0");
   expect(finalize).toContain("git fetch origin main");
+  expect(finalize).toContain('[ "$RELEASE_SHA" = "$candidate_sha" ]');
   expect(finalize).toContain(
+    "the release run's head M must equal the candidate commit S (DEC-317 (a47))",
+  );
+  expect(finalize).not.toContain(
     'git merge-base --is-ancestor "$candidate_sha" "$RELEASE_SHA"',
   );
   expect(finalize).toContain(
     'git merge-base --is-ancestor "$RELEASE_SHA" origin/main',
   );
   expect(finalize).toContain('[ "$TAG_SHA" = "$candidate_sha" ]');
+  expect(finalize).toContain("the tag goes at S (DEC-317 (a47))");
   // bundle-integrity reads launcher and alias at X on the stored-candidate route.
   expect(finalize).toContain(
     'bundle-integrity.mjs --bundle candidate --version "$VERSION" --stored-candidate',
@@ -238,7 +245,7 @@ const gitRun =
     status: statusByPair[`${args[2]} ${args[3]}`] ?? 1,
   });
 
-test("a44 rows: S == M and a proper ancestor S of M are accepted; unrelated, non-ancestor, M-unreachable and wrong-tag refuse", () => {
+test("a47 rows: only S == M is accepted; proper-ancestor, unrelated and descendant S refuse by equality, M-unreachable and wrong-tag refuse", () => {
   const accepted = (
     releaseSha: string,
     tagSha: string,
@@ -253,36 +260,44 @@ test("a44 rows: S == M and a proper ancestor S of M are accepted; unrelated, non
   expect(accepted(S, S, { [`${S} ${S}`]: 0, [`${S} origin/main`]: 0 })).toEqual(
     [],
   );
-  // S is a proper ancestor of M, and M is reachable from origin/main.
-  expect(accepted(M, S, { [`${S} ${M}`]: 0, [`${M} origin/main`]: 0 })).toEqual(
-    [],
-  );
-  // Unrelated S: not an ancestor of M.
+  // DEC-317 (a47): a proper-ancestor S of M now refuses by name.
+  const properAncestor = accepted(M, S, {
+    [`${S} ${M}`]: 0,
+    [`${M} origin/main`]: 0,
+  });
+  refusedWith("proper ancestor S of M", properAncestor, /\(a47\)/);
   refusedWith(
-    "unrelated S",
-    accepted(M, S, { [`${S} ${M}`]: 1, [`${M} origin/main`]: 0 }),
-    /is not an ancestor of or equal to/,
+    "proper ancestor S of M",
+    properAncestor,
+    /M must equal the candidate commit S/,
   );
-  // S is not an ancestor of M (for example S is a descendant of M).
-  refusedWith(
-    "S not ancestor",
-    accepted(M, S, { [`${S} ${M}`]: 1, [`${M} origin/main`]: 0 }),
-    /is not an ancestor of or equal to/,
-  );
-  // M is not reachable from origin/main.
+  // Unrelated S and a descendant S refuse by the same equality rule, not the
+  // superseded ancestor message.
+  for (const label of ["unrelated S", "descendant S"]) {
+    const problems = accepted(M, S, {
+      [`${S} ${M}`]: 1,
+      [`${M} origin/main`]: 0,
+    });
+    refusedWith(label, problems, /\(a47\)/);
+    refusedWith(label, problems, /M must equal the candidate commit S/);
+    expect(problems.join("\n"), label).not.toMatch(/ancestor of or equal to/);
+  }
+  // M not reachable from origin/main: releaseSha S == receipt S so the only
+  // refusal is reachability.
   refusedWith(
     "M not reachable from origin/main",
-    accepted(M, S, { [`${S} ${M}`]: 0, [`${M} origin/main`]: 1 }),
-    /is not reachable from origin\/main/,
+    accepted(S, S, { [`${S} ${S}`]: 0, [`${S} origin/main`]: 1 }),
+    /M, the release run head, .* is not reachable from origin\/main/,
   );
-  // The tag resolves to M rather than S.
+  // The tag resolves to M rather than S (with M == S otherwise valid).
   refusedWith(
     "tag != S",
-    accepted(M, M, { [`${S} ${M}`]: 0, [`${M} origin/main`]: 0 }),
+    accepted(S, M, { [`${S} ${S}`]: 0, [`${S} origin/main`]: 0 }),
     /the tag goes at S/,
   );
   expect(tagBindingProblems(S, S)).toEqual([]);
   refusedWith("tag helper mismatch", tagBindingProblems(M, S), /points at/);
+  refusedWith("tag helper mismatch", tagBindingProblems(M, S), /\(a47\)/);
 });
 
 test("candidate run rows: head mismatch and every other run fact refuse", () => {

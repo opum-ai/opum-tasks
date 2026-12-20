@@ -263,16 +263,18 @@ jobs:
           overwrite: true
           retention-days: 90
 
-  # OTSK-665 (DEC-317 (a13) Q2, (a17), (a44); RULING 9 / (a38)): the
+  # OTSK-665 (DEC-317 (a13) Q2, (a17), (a47); RULING 9 / (a38)): the
   # stored-candidate stage job. A release dispatched with candidate_run_id
   # stages the CANDIDATE's stored bytes, never a re-pack: it verifies the
   # candidate's retained tarballs and receipt against each other, the candidate
-  # run record, its attestation, and the release history (S ancestor-or-equal of
-  # M; M reachable from origin/main), then materializes the bundle the plan,
-  # credential job and record job read. Credential-free: no environment, no
-  # id-token, no npm token; attestations: read is only for `gh attestation
-  # verify`. Its conclusion success is release-promote's Ruling 9 witness, and
-  # the retained release-candidate-receipt artifact carries the receipt.
+  # run record, its attestation, and the release history (DEC-317 (a47): the
+  # release run's head M MUST EQUAL the candidate commit S -- a proper-ancestor
+  # S is refused; M must be reachable from origin/main), then materializes the
+  # bundle the plan, credential job and record job read. Credential-free: no
+  # environment, no id-token, no npm token; attestations: read is only for `gh
+  # attestation verify`. Its conclusion success is release-promote's Ruling 9
+  # witness, and the retained release-candidate-receipt artifact carries the
+  # receipt.
   stage-candidate:
     name: stage from a stored candidate (verify; no credential)
     if: startsWith(github.ref, 'refs/tags/v') && inputs.candidate_run_id != ''
@@ -293,9 +295,10 @@ jobs:
       receipt_artifact_id: ${{ steps.artifacts.outputs.receipt_id }}
       receipt_digest: ${{ steps.artifacts.outputs.receipt_digest }}
     steps:
-      # Full history: S (the candidate's commit) is checked against this run's
-      # head M with `git merge-base --is-ancestor`, and M against a fresh
-      # origin/main, which a shallow clone cannot answer.
+      # Full history: under DEC-317 (a47) the receipt's candidate commit S must
+      # equal this run's head M (refused by name, not an ancestry test), and M
+      # is checked against a fresh origin/main, which a shallow clone cannot
+      # answer.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.sha }}
@@ -410,6 +413,9 @@ jobs:
             exit 2
           }
 
+      # DEC-317 (a47): M must equal S. The verifier refuses a receipt whose S is
+      # any commit other than this release run's head GITHUB_SHA, and this step
+      # precedes every upload step below.
       - name: Verify the stored candidate against its receipt
         id: verify
         env:
@@ -948,7 +954,10 @@ jobs:
   preflight:
     name: preflight (npm-release deployment policy -- no credential)
     needs: gate
-    if: startsWith(github.ref, 'refs/tags/v')
+    # B2 / DEC-317 (a18): always() plus an explicit needs.gate result check so
+    # the ordinary tag route (stage-candidate skipped, gate success) still runs
+    # instead of being skipped by an implicit success() over the skipped job.
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -1002,7 +1011,9 @@ jobs:
   plan:
     name: plan (stage list and tarball digests -- no credential)
     needs: gate
-    if: startsWith(github.ref, 'refs/tags/v')
+    # B2 / DEC-317 (a18): always() plus an explicit needs.gate result check so
+    # the ordinary tag route (stage-candidate skipped, gate success) still runs.
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success'
     runs-on: ubuntu-24.04
     outputs:
       stage_plan: ${{ steps.plan.outputs.stage_plan }}
@@ -1097,7 +1108,10 @@ jobs:
   publish:
     name: publish (npm stage, DEC-331 -- credential job, no repository code)
     needs: [gate, preflight, plan]
-    if: startsWith(github.ref, 'refs/tags/v')
+    # B2 / DEC-317 (a18): always() plus an explicit result check for EVERY
+    # need, so the ordinary tag route (stage-candidate skipped) runs and a
+    # failed upstream job still stops the stage.
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'
     runs-on: ubuntu-latest
     environment: npm-release
     permissions:
@@ -1711,7 +1725,10 @@ jobs:
   record:
     name: record (staging context and verification dispatch -- no credential)
     needs: [gate, plan, publish]
-    if: startsWith(github.ref, 'refs/tags/v') && inputs.publish == true
+    # B2 / DEC-317 (a18): always() plus an explicit result check for EVERY
+    # need, so the ordinary tag route (stage-candidate skipped) records and a
+    # failed upstream job still stops it.
+    if: always() && startsWith(github.ref, 'refs/tags/v') && inputs.publish == true && needs.gate.result == 'success' && needs.plan.result == 'success' && needs.publish.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: read

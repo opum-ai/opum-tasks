@@ -38,14 +38,15 @@ name: Release promote
 # S, the candidate run, launcher X and the X-alias integrity. The pair receipt
 # is read in stored-candidate mode (pair-receipt.mjs --candidate-receipt).
 #
-# DEC-317 (a44) (OTSK-684 N1): S may be a PROPER ancestor of M, the release run
-# head. The gate reads the candidate run record, binds its head to the receipt's
-# S, requires the release tag to resolve to S, requires S to be an ancestor of
-# or equal to M, and requires M to be reachable from origin/main. The tag goes
-# at S; npm provenance stays at M, so finalize's G3 takes --source-commit from
-# the receipt's S while GITHUB_SHA is never changed. N1 also binds the gate's
-# launcher/alias integrity outputs to the plan's tarball and to npm's six
-# platform integrities before any dist-tag moves.
+# DEC-317 (a47) (OTSK-684 N1; supersedes (a44)'s proper-ancestor allowance): the
+# release run's head M MUST EQUAL the candidate commit S. The gate reads the
+# candidate run record, binds its head to the receipt's S, requires the release
+# tag to resolve to S, requires M == S by name, and requires M to be reachable
+# from origin/main. The tag goes at S and M = S; any change that must ship means
+# a new candidate. npm provenance stays at M (= S), so finalize's G3 takes
+# --source-commit from the receipt's S while GITHUB_SHA is never changed. N1
+# also binds the gate's launcher/alias integrity outputs to the plan's tarball
+# and to npm's six platform integrities before any dist-tag moves.
 on:
   workflow_dispatch:
     inputs:
@@ -73,7 +74,7 @@ permissions:
 jobs:
   gate:
     name: gate (ref, run proof, pair receipt -- no credential beyond the receipt read)
-    # finalize keeps its own run proof and its own DEC-317 (a44) proofs, plus
+    # finalize keeps its own run proof and its own DEC-317 (a47) proofs, plus
     # its own read of the candidate receipt for S and rc: it has no `needs`, so
     # it never inherits a skipped gate, and its proof is the one that binds the
     # release it cuts. The pair-receipt gate itself lives only here.
@@ -106,10 +107,10 @@ jobs:
       # run of a modified release.yml from a branch, can carry the same job
       # name. Both credential-bearing jobs check out the SHA this proves, so
       # every clause below is a security check and any API error fails closed.
-      # DEC-317 (a44): the release run head M need not equal the release tag
-      # commit S (S may be a proper ancestor of M), so the tag/head equality
-      # and head_branch clauses are relaxed; the tag-at-S and S-ancestor-M
-      # proofs live in the stored-candidate binding below.
+      # DEC-317 (a47): the release run head M MUST EQUAL the candidate commit S
+      # (the tag commit); (a47) supersedes (a44)'s proper-ancestor allowance.
+      # The tag-at-S and M == S proofs live in the stored-candidate binding
+      # below (refused by name there); head_branch is still not the tag name.
       - name: Prove which run this promotes
         id: staging
         env:
@@ -217,12 +218,12 @@ jobs:
       # the stage job only runs when candidate_run_id is set, and OTSK-665's
       # stage job verifies the receipt names the run it was dispatched with.
       #
-      # DEC-317 (a44): read the candidate run record at that receipt.run_id and
-      # require its head to be S (and its path/repository/event/completed
-      # success/attempt/id to match). Require the release tag to resolve to S,
-      # S to be an ancestor of or equal to the release run head M, and M to be
-      # reachable from origin/main. The tag goes at S; npm provenance stays M.
-      - name: Prove the release run staged a stored candidate and bind its retained candidate receipt (Ruling 9, DEC-317 (a44))
+      # DEC-317 (a47) supersedes (a44)'s proper-ancestor allowance: read the
+      # candidate run record at that receipt.run_id and require its head to be S
+      # (and its path/repository/event/completed success/attempt/id to match).
+      # Require the release tag to resolve to S and the release run head M to
+      # EQUAL S; M must be reachable from origin/main. The tag goes at S, M=S.
+      - name: Prove the release run staged a stored candidate and bind its retained candidate receipt (Ruling 9, DEC-317 (a44)/(a47))
         id: candidate
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -727,7 +728,7 @@ jobs:
     runs-on: ubuntu-24.04
     # The release is cut here, so this job holds contents: write -- and nothing
     # that could stage or publish: no environment, no OIDC identity, no npm token.
-    # It keeps its own tag refusal and run proof, its own DEC-317 (a44) proofs
+    # It keeps its own tag refusal and run proof, its own DEC-317 (a47) proofs
     # and its own candidate-receipt read rather than inheriting the gate's,
     # because a skipped `needs` would otherwise skip the release too. It does
     # not re-read the opum-e2e pair receipt: that gate lives only in `gate`.
@@ -848,12 +849,13 @@ jobs:
             echo "::error::the release-candidate-receipt artifact carries no candidate-receipt.json; refusing"
             exit 2
           }
-      # DEC-317 (a44): finalize keeps its own copy of the proofs. Read S and rc
-      # from the retained candidate receipt; the tag goes at S, S may be a
-      # proper ancestor of the release run head M (or equal to it), and M must
-      # be reachable from origin/main. npm provenance stays at M, so G3 below
-      # gets --source-commit S while GITHUB_SHA is never set.
-      - name: Bind the stored candidate receipt and apply DEC-317 (a44)
+      # DEC-317 (a47): finalize keeps its own copy of the proofs and supersedes
+      # (a44)'s proper-ancestor allowance. Read S and rc from the retained
+      # candidate receipt; the tag goes at S, the release run head M MUST EQUAL
+      # S (refused by name), and M must be reachable from origin/main. npm
+      # provenance stays at M (= S), so G3 below gets --source-commit S while
+      # GITHUB_SHA is never set.
+      - name: Bind the stored candidate receipt and apply DEC-317 (a47)
         id: candidate
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -883,11 +885,11 @@ jobs:
           '
           candidate_sha=$(jq -r '.sha // empty' "$CANDIDATE_RECEIPT")
           [ "$TAG_SHA" = "$candidate_sha" ] || {
-            echo "::error::refs/tags/${GITHUB_REF_NAME} resolves to ${TAG_SHA}, not the candidate receipt's S ${candidate_sha}; the tag goes at S (DEC-317 (a44)); refusing"
+            echo "::error::refs/tags/${GITHUB_REF_NAME} resolves to ${TAG_SHA}, not the candidate receipt's S ${candidate_sha}; the tag goes at S (DEC-317 (a47)); refusing"
             exit 2
           }
-          git merge-base --is-ancestor "$candidate_sha" "$RELEASE_SHA" || {
-            echo "::error::the candidate receipt's S ${candidate_sha} is not an ancestor of or equal to the release run head M ${RELEASE_SHA}; refusing"
+          [ "$RELEASE_SHA" = "$candidate_sha" ] || {
+            echo "::error::the release run head M ${RELEASE_SHA} is not the candidate receipt's S ${candidate_sha}; the release run's head M must equal the candidate commit S (DEC-317 (a47)); refusing"
             exit 2
           }
           git merge-base --is-ancestor "$RELEASE_SHA" origin/main || {
@@ -895,7 +897,7 @@ jobs:
             exit 2
           }
           echo "candidate_sha=${candidate_sha}" >> "$GITHUB_OUTPUT"
-          echo "The candidate receipt binds S=${candidate_sha} (rc ${LAUNCHER_RC}); tag at S, S ancestor of or equal to M=${RELEASE_SHA}, M reachable from origin/main"
+          echo "The candidate receipt binds S=${candidate_sha} (rc ${LAUNCHER_RC}); tag at S, M=S, M reachable from origin/main (M=${RELEASE_SHA})"
       - name: Assert the dispatch names the stored candidate X
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -970,9 +972,9 @@ jobs:
       # OTSK-614 RULING 4: the promoted (final) mode -- the source flags every
       # G3 check now needs (ODOC-664 / OTSK-623) plus launcher@X, alias@X and
       # the six platforms@X, the eight packages `latest` now serves.
-      # DEC-317 (a44): provenance is at M, and G3 compares the SLSA gitCommit
-      # exactly, so --source-commit is the candidate receipt's S, never the
-      # release run head M.
+      # DEC-317 (a47): provenance is at M (= S), and G3 compares the SLSA
+      # gitCommit exactly, so --source-commit is the candidate receipt's S,
+      # which equals the release run head M.
       - name: Verify attestations are present, with the 0.6.0 positive control (G3)
         env:
           VERSION: ${{ steps.version.outputs.version }}

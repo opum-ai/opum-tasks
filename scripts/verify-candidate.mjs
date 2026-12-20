@@ -1,11 +1,17 @@
 #!/usr/bin/env node
-// OTSK-665 (DEC-317 (a13) Q2, (a16)/(a17)/(a18), a44). The STORED-candidate
+// OTSK-665 (DEC-317 (a13) Q2, (a16)/(a17)/(a18), (a47)). The STORED-candidate
 // verification half of release.yml's stage-candidate job: it verifies a
 // candidate packed by the pack-only release run against its receipt, the
 // stored tarball bytes, the candidate run record and the release history,
 // then copies the verified tarballs untouched to --out. Under (a17) the release
 // stages only the six platform packages; the launcher X and alias X travel in
 // the receipt/artifact for the existing latest publish.
+//
+// DEC-317 (a47) supersedes (a44)'s proper-ancestor allowance: the release run's
+// head M MUST EQUAL the candidate commit S. --sha carries M (the tag commit),
+// the receipt's S must equal it, and --reachable-from must name the same M,
+// which must be reachable from origin/main (--head-reachable-from). Any change
+// that must ship means a new candidate.
 //
 // Exit codes: 0 verified and staged, 1 refuse, 2 usage.
 import { spawnSync } from "node:child_process";
@@ -143,6 +149,14 @@ export function candidateStagingProblems(
   if (!SHA.test(str(sha)))
     problems.push(
       `the release's proven sha ${JSON.stringify(sha)} is not 40 lowercase hex characters`,
+    );
+  if (!SHA.test(str(receipt.sha)))
+    problems.push(
+      `the receipt's sha ${JSON.stringify(receipt.sha)} is not 40 lowercase hex characters (the candidate commit S)`,
+    );
+  else if (SHA.test(str(sha)) && receipt.sha !== sha)
+    problems.push(
+      `the release run head M ${sha} (the tag commit) is not the candidate receipt's S ${receipt.sha}; the release run's head M must equal the candidate commit S (DEC-317 (a47)); refusing`,
     );
   if (!VERSION.test(str(version)))
     problems.push(
@@ -334,7 +348,7 @@ export function reachableProblems(
   const status = typeof result === "number" ? result : result.status;
   if (status !== 0)
     return [
-      `${label} ${sha} is not reachable from ${ref}; a release stages a candidate whose commit is in the release run's history (or is its head)`,
+      `${label} ${sha} is not reachable from ${ref}; under DEC-317 (a47) a release stages only a candidate whose commit equals the release run's head M, and M must be reachable from origin/main`,
     ];
   return [];
 }
@@ -362,7 +376,7 @@ function main(argv) {
   );
   if (stray.length || required.some((name) => !flag(name))) {
     console.error(
-      "usage: verify-candidate.mjs --receipt <file> --run-json <file> --dir <candidate-dl> --repository <owner/name> --run-id <digits> --sha <M> --version <X> --reachable-from <M> --head-reachable-from origin/main --out <dir>",
+      "usage: verify-candidate.mjs --receipt <file> --run-json <file> --dir <candidate-dl> --repository <owner/name> --run-id <digits> --sha <M> --version <X> --reachable-from <M> --head-reachable-from origin/main --out <dir>\n  (DEC-317 (a47): M is the release run's head and must equal the receipt's candidate commit S; --reachable-from must name the same M)",
     );
     return 2;
   }
@@ -394,7 +408,10 @@ function main(argv) {
   problems.push(
     ...candidateRunProblems(run, { repository: flag("repository"), receipt }),
   );
-  problems.push(...reachableProblems(receipt?.sha, flag("reachable-from")));
+  if (flag("reachable-from") !== flag("sha"))
+    problems.push(
+      `--reachable-from ${flag("reachable-from")} is not --sha ${flag("sha")}; under DEC-317 (a47) both name the release run's head M, which must equal the candidate commit S; refusing`,
+    );
   problems.push(
     ...reachableProblems(
       flag("sha"),

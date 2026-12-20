@@ -1,7 +1,8 @@
-// OTSK-665 (DEC-317 (a13) Q2, (a17), (a44); RULING 9 / (a38)): the
+// OTSK-665 (DEC-317 (a13) Q2, (a17), (a47); RULING 9 / (a38)): the
 // stored-candidate stage path in release.yml, its verifier, the bundle
 // materializer, the receipt-derived stage plan and the retained receipt that
-// release-promote's gate reads as its witness.
+// release-promote's gate reads as its witness. DEC-317 (a47) requires the
+// release run's head M to EQUAL the candidate commit S at every stage gate.
 import { afterAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -47,6 +48,17 @@ const NODE = Bun.which("node") ?? "node";
 const TAG_GATE = "startsWith(github.ref, 'refs/tags/v')";
 const GATE_IF =
   "always() && startsWith(github.ref, 'refs/tags/v') && (needs.stage-candidate.result == 'success' || (inputs.candidate_run_id == '' && needs.stage-candidate.result == 'skipped'))";
+// B2 / DEC-317 (a18): the four jobs downstream of gate pin always() plus an
+// explicit result check for EVERY need, so the ordinary tag route (where
+// stage-candidate is skipped) still runs.
+const PREFLIGHT_IF =
+  "always() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success'";
+const PLAN_IF =
+  "always() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success'";
+const PUBLISH_IF =
+  "always() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'";
+const RECORD_IF =
+  "always() && startsWith(github.ref, 'refs/tags/v') && inputs.publish == true && needs.gate.result == 'success' && needs.plan.result == 'success' && needs.publish.result == 'success'";
 const S = "a".repeat(40);
 const M = "b".repeat(40);
 const X = "1.0.0";
@@ -241,7 +253,9 @@ const stagingInput = (dir: string, over: Record<string, unknown> = {}) => ({
   dir,
   repository: "opum-ai/opum-tasks",
   runId: "4242",
-  sha: M,
+  // DEC-317 (a47): the release run head M equals the receipt's candidate commit
+  // S; the accepted case has M == S.
+  sha: S,
   version: X,
   ...over,
 });
@@ -386,6 +400,23 @@ test("release.yml has the candidate_run_id input, the exact stage job, its retai
       retention: 90,
     },
   ]);
+  // DEC-317 (a47): the verify step (where M == S is enforced) precedes every
+  // upload step, so unverified bytes are never uploaded.
+  const verifyIndex = steps.findIndex(
+    (step) => step.name === "Verify the stored candidate against its receipt",
+  );
+  const uploadIndexes = steps
+    .map((step, index) =>
+      step.uses?.startsWith("actions/upload-artifact@") ? index : -1,
+    )
+    .filter((index) => index >= 0);
+  expect(verifyIndex).toBeGreaterThan(-1);
+  expect(uploadIndexes).toHaveLength(2);
+  for (const index of uploadIndexes)
+    expect(
+      verifyIndex,
+      `verify step must precede upload step ${index}`,
+    ).toBeLessThan(index);
 
   // A branch dispatch (pack-only) refuses candidate_run_id with exit 2.
   const refuse = stepNamed(
@@ -441,6 +472,144 @@ test("gate runs on the ordinary tag dispatch and on a candidate dispatch only wh
   expect(doc.jobs["stage-candidate"].if).toContain(
     "inputs.candidate_run_id != ''",
   );
+});
+
+type NeedsResults = Record<string, string>;
+
+function evaluateJobCondition(
+  expression: string | undefined,
+  {
+    tag,
+    publish,
+    needs,
+  }: { tag: boolean; publish: boolean; needs: NeedsResults },
+): boolean {
+  const conjuncts = String(expression ?? "")
+    .split("&&")
+    .map((conjunct) => conjunct.trim());
+  if (conjuncts.length === 0) return false;
+  return conjuncts.every((conjunct) => {
+    if (conjunct === "always()") return true;
+    if (conjunct === TAG_GATE) return tag;
+    if (conjunct === "inputs.publish == true") return publish;
+    const match = /^needs\.([a-z0-9-]+)\.result == 'success'$/.exec(conjunct);
+    if (match !== null) return needs[match[1]] === "success";
+    // Unknown conjunct: fail closed so an unread condition never passes.
+    return false;
+  });
+}
+
+test("B2: the four jobs downstream of gate run on the ordinary tag route and require every need to succeed", async () => {
+  const { doc } = await release();
+  const jobs = {
+    preflight: doc.jobs.preflight,
+    plan: doc.jobs.plan,
+    publish: doc.jobs.publish,
+    record: doc.jobs.record,
+  };
+  const expected = {
+    preflight: PREFLIGHT_IF,
+    plan: PLAN_IF,
+    publish: PUBLISH_IF,
+    record: RECORD_IF,
+  };
+  for (const [name, job] of Object.entries(jobs)) {
+    expect(job?.if, name).toBe(expected[name as keyof typeof expected]);
+    expect(isTagGated(job?.if), `${name} isTagGated`).toBe(true);
+  }
+  // Needs lists are unchanged.
+  expect(doc.jobs.preflight.needs).toBe("gate");
+  expect(doc.jobs.plan.needs).toBe("gate");
+  expect(doc.jobs.publish.needs).toEqual(["gate", "preflight", "plan"]);
+  expect(doc.jobs.record.needs).toEqual(["gate", "plan", "publish"]);
+  // Every need appears as an explicit result conjunct in its job's if.
+  for (const [name, job] of Object.entries(jobs)) {
+    const needs =
+      job?.needs === undefined
+        ? []
+        : Array.isArray(job.needs)
+          ? job.needs
+          : [job.needs];
+    expect(needs.length, `${name} needs`).toBeGreaterThan(0);
+    const conjuncts = String(job?.if ?? "")
+      .split("&&")
+      .map((conjunct) => conjunct.trim());
+    for (const need of needs)
+      expect(conjuncts, `${name} must check needs.${need}.result`).toContain(
+        `needs.${need}.result == 'success'`,
+      );
+  }
+
+  const evalJob = (
+    name: keyof typeof jobs,
+    env: { tag: boolean; publish: boolean; needs: NeedsResults },
+  ): boolean => evaluateJobCondition(jobs[name]?.if, env);
+  const nameList = ["preflight", "plan", "publish", "record"] as const;
+
+  // Ordinary tag route: stage-candidate was skipped, gate and downstream
+  // succeed, so every downstream job runs.
+  const ordinary = {
+    tag: true,
+    publish: true,
+    needs: {
+      "stage-candidate": "skipped",
+      gate: "success",
+      preflight: "success",
+      plan: "success",
+      publish: "success",
+    },
+  };
+  for (const name of nameList)
+    expect(evalJob(name, ordinary), `ordinary tag route: ${name}`).toBe(true);
+  // record still requires inputs.publish == true.
+  expect(evalJob("record", { ...ordinary, publish: false })).toBe(false);
+
+  // Candidate route: stage-candidate succeeded and gate succeeded.
+  const candidate = {
+    ...ordinary,
+    needs: { ...ordinary.needs, "stage-candidate": "success" },
+  };
+  for (const name of nameList)
+    expect(evalJob(name, candidate), `candidate route: ${name}`).toBe(true);
+
+  const failures = {
+    "stage-candidate failed": {
+      tag: true,
+      publish: true,
+      needs: {
+        "stage-candidate": "failure",
+        gate: "skipped",
+        preflight: "skipped",
+        plan: "skipped",
+        publish: "skipped",
+      },
+    },
+    "gate failed": {
+      tag: true,
+      publish: true,
+      needs: {
+        "stage-candidate": "success",
+        gate: "failure",
+        preflight: "skipped",
+        plan: "skipped",
+        publish: "skipped",
+      },
+    },
+    "branch ref": {
+      tag: false,
+      publish: true,
+      needs: {
+        "stage-candidate": "success",
+        gate: "success",
+        preflight: "success",
+        plan: "success",
+        publish: "success",
+      },
+    },
+  } as const;
+  for (const [label, env] of Object.entries(failures))
+    for (const name of nameList)
+      expect(evalJob(name, env), `${label}: ${name}`).toBe(false);
 });
 
 test("the gate resolve step emits candidate-route and ordinary-route outputs and refuses an inconsistent candidate", async () => {
@@ -641,6 +810,27 @@ test("verify-candidate accepts a stored candidate at X and refuses sha512 mismat
     ).toEqual([]);
   }
   {
+    // DEC-317 (a47): a proper-ancestor S of the release run head M is refused
+    // at stage time; (a44)'s ancestor allowance is gone.
+    const { dir, rows } = candidateDirectory();
+    const problems = candidateStagingProblems(
+      receiptObject(rows),
+      stagingInput(dir, { sha: M }),
+    );
+    expect(problems.join("\n")).toMatch(/\(a47\)/);
+    expect(problems.join("\n")).toMatch(/M must equal the candidate commit S/);
+  }
+  {
+    // A receipt whose S is not 40 lowercase hex is refused outright.
+    const { dir, rows } = candidateDirectory();
+    expect(
+      candidateStagingProblems(
+        receiptObject(rows, { sha: "short" }),
+        stagingInput(dir),
+      ).join("\n"),
+    ).toMatch(/receipt's sha .* is not 40 lowercase hex/);
+  }
+  {
     // sha512 mismatch: the bytes are valid and self-consistent, but the
     // receipt names another integrity.
     const { dir, rows } = candidateDirectory();
@@ -701,6 +891,69 @@ test("verify-candidate accepts a stored candidate at X and refuses sha512 mismat
   }
 });
 
+test("verify-candidate CLI refuses S != M and a --reachable-from that is not --sha M", () => {
+  const { dir, rows } = candidateDirectory();
+  const receiptPath = writeReceipt(dir, receiptObject(rows));
+  const runPath = join(temp("otsk665-run-"), "candidate-run.json");
+  writeFileSync(
+    runPath,
+    JSON.stringify({
+      id: 4242,
+      path: ".github/workflows/release.yml",
+      repository: { full_name: "opum-ai/opum-tasks" },
+      head_repository: { full_name: "opum-ai/opum-tasks" },
+      event: "workflow_dispatch",
+      status: "completed",
+      conclusion: "success",
+      head_sha: S,
+      head_branch: "release/1.0.0",
+      run_attempt: 1,
+    }),
+  );
+  const invoke = (sha: string, reachableFrom: string) =>
+    spawnSync(
+      NODE,
+      [
+        join(ROOT, "scripts", "verify-candidate.mjs"),
+        "--receipt",
+        receiptPath,
+        "--run-json",
+        runPath,
+        "--dir",
+        dir,
+        "--repository",
+        "opum-ai/opum-tasks",
+        "--run-id",
+        "4242",
+        "--sha",
+        sha,
+        "--version",
+        X,
+        "--reachable-from",
+        reachableFrom,
+        "--head-reachable-from",
+        "origin/main",
+        "--out",
+        join(temp("otsk665-out-"), "candidate"),
+      ],
+      { encoding: "utf8" },
+    );
+  {
+    // The release run head M differs from the receipt's S.
+    const result = invoke(M, M);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/\(a47\)/);
+    expect(result.stderr).toMatch(/M must equal the candidate commit S/);
+  }
+  {
+    // --reachable-from names another commit than --sha M.
+    const result = invoke(S, M);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/--reachable-from/);
+    expect(result.stderr).toMatch(/\(a47\)/);
+  }
+});
+
 test("verify-candidate refuses a candidate run whose head or identity is not S, and wrong run record id", () => {
   const { rows } = candidateDirectory();
   const r = receiptObject(rows);
@@ -746,14 +999,18 @@ test("verify-candidate refuses a candidate run whose head or identity is not S, 
     ).toMatch(pattern);
 });
 
-test("verify-candidate accepts equality or proper ancestry: S unreachable from M and M unreachable from origin/main each refuse", () => {
-  // git merge-base --is-ancestor S S exits 0: equality is accepted.
-  expect(reachableProblems(S, S, () => ({ status: 0 }))).toEqual([]);
-  // Proper ancestry and refusal both reported through the injected runner.
-  expect(reachableProblems(S, M, () => ({ status: 0 }))).toEqual([]);
-  expect(reachableProblems(S, M, () => ({ status: 1 })).join("\n")).toMatch(
-    /is not reachable from/,
+test("verify-candidate reachability helper enforces M reachable from origin/main and fails closed; S == M is an equality check", () => {
+  // DEC-317 (a47): the helper is used for M against origin/main. S != M is
+  // refused by equality in candidateStagingProblems, never by an ancestry
+  // test, so a proper ancestor S of M is not accepted here or there.
+  expect(reachableProblems(M, "origin/main", () => ({ status: 0 }))).toEqual(
+    [],
   );
+  expect(
+    reachableProblems(M, "origin/main", () => ({ status: 1 })).join("\n"),
+  ).toMatch(/is not reachable from/);
+  // Equality of the same commit is accepted when a ref names it.
+  expect(reachableProblems(S, S, () => ({ status: 0 }))).toEqual([]);
   expect(
     reachableProblems(
       M,
@@ -762,11 +1019,11 @@ test("verify-candidate accepts equality or proper ancestry: S unreachable from M
       "M, the staging head,",
     ).join("\n"),
   ).toMatch(/M, the staging head/);
-  expect(reachableProblems(S, M, () => undefined as never).join("\n")).toMatch(
-    /returned no result/,
-  );
   expect(
-    reachableProblems(S, M, () => {
+    reachableProblems(M, "origin/main", () => undefined as never).join("\n"),
+  ).toMatch(/returned no result/);
+  expect(
+    reachableProblems(M, "origin/main", () => {
       throw new Error("git missing");
     }).join("\n"),
   ).toMatch(/could not check/);

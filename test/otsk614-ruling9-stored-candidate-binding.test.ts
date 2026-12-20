@@ -21,6 +21,7 @@ import {
   LAUNCHER_NAME,
   a44Problems,
   candidateBindingFromReceipt,
+  headBindingProblems,
   stageJobProblems,
 } from "../scripts/qualification/stored-candidate-binding.mjs";
 
@@ -297,9 +298,9 @@ test("candidate receipt red rows: every binding fact refuses when wrong or absen
   for (const [label, fixture, needle, options] of red)
     refusedWith(label, bindingProblems(fixture, options), needle);
 
-  // Caller-pinned values: the dispatched launcher_rc and version. DEC-317 (a44)
-  // removed the receipt.sha === proven M equality: S may be a proper ancestor
-  // of M, so S is bound to the release tag and to M's history by a44Problems.
+  // Caller-pinned values: the dispatched launcher_rc and version. Under
+  // DEC-317 (a47) the receipt.sha === release run head M binding is enforced by
+  // headBindingProblems / a44Problems, not by candidateBindingFromReceipt.
   refusedWith(
     "launcher_rc mismatch",
     bindingProblems(receipt(), {
@@ -316,7 +317,7 @@ test("candidate receipt red rows: every binding fact refuses when wrong or absen
   );
 });
 
-test("a44: S may equal M or be a proper ancestor of M, never an unrelated or descendant commit", () => {
+test("a47: only S == M is accepted; proper-ancestor, unrelated and descendant S refuse by equality", () => {
   const M = "b".repeat(40);
   // The runner answers `git merge-base --is-ancestor <args[2]> <args[3]>`.
   const git =
@@ -334,39 +335,56 @@ test("a44: S may equal M or be a proper ancestor of M, never an unrelated or des
   expect(accepted(S, { [`${S} ${S}`]: 0, [`${S} origin/main`]: 0 })).toEqual(
     [],
   );
-  // Proper ancestor: S is an ancestor of M, and M is reachable from main.
-  expect(accepted(M, { [`${S} ${M}`]: 0, [`${M} origin/main`]: 0 })).toEqual(
-    [],
-  );
-  // Unrelated S: not an ancestor of M.
+  // DEC-317 (a47): a proper-ancestor S of M is REFUSED by equality; (a44)'s
+  // proper-ancestor allowance is gone.
+  const properAncestor = accepted(M, {
+    [`${S} ${M}`]: 0,
+    [`${M} origin/main`]: 0,
+  });
+  refusedWith("proper ancestor S of M", properAncestor, /\(a47\)/);
   refusedWith(
-    "unrelated S",
-    accepted(M, { [`${S} ${M}`]: 1, [`${M} origin/main`]: 0 }),
-    /is not an ancestor of or equal to/,
+    "proper ancestor S of M",
+    properAncestor,
+    /M must equal the candidate commit S/,
   );
-  // S is not an ancestor of M (for example S is a descendant of M).
-  refusedWith(
-    "S not an ancestor of M",
-    accepted(M, { [`${S} ${M}`]: 1, [`${M} origin/main`]: 0 }),
-    /is not an ancestor of or equal to/,
-  );
-  // M itself not reachable from origin/main.
+  // Unrelated S and a descendant S refuse by the same equality rule.
+  for (const label of ["unrelated S", "descendant S"]) {
+    const problems = accepted(M, {
+      [`${S} ${M}`]: 1,
+      [`${M} origin/main`]: 0,
+    });
+    refusedWith(label, problems, /\(a47\)/);
+    refusedWith(label, problems, /M must equal the candidate commit S/);
+    expect(problems.join("\n"), label).not.toMatch(/ancestor of or equal to/);
+  }
+  // M itself not reachable from origin/main: releaseSha S == receipt S so the
+  // only refusal is reachability.
   refusedWith(
     "M not reachable from origin/main",
-    accepted(M, { [`${S} ${M}`]: 0, [`${M} origin/main`]: 1 }),
+    accepted(S, { [`${S} ${S}`]: 0, [`${S} origin/main`]: 1 }),
     /M, the release run head, .* is not reachable from origin\/main/,
   );
-  // The tag must resolve to S, not to M or any other commit.
+  // The tag must resolve to S, not to M or any other commit (with M == S).
   refusedWith(
     "tag at M not S",
     a44Problems({
       receipt: receipt(),
-      releaseSha: M,
+      releaseSha: S,
       tagSha: M,
-      run: git({ [`${S} ${M}`]: 0, [`${M} origin/main`]: 0 }),
+      run: git({ [`${S} ${S}`]: 0, [`${S} origin/main`]: 0 }),
     }),
     /the tag goes at S/,
   );
+  // headBindingProblems rows: M == S passes; M != S and non-40-hex refuse.
+  expect(headBindingProblems(S, S)).toEqual([]);
+  refusedWith("M != S", headBindingProblems(M, S), /\(a47\)/);
+  refusedWith(
+    "M != S",
+    headBindingProblems(M, S),
+    /M must equal the candidate commit S/,
+  );
+  refusedWith("bad M", headBindingProblems("short", S), /40-hex commit/);
+  refusedWith("bad S", headBindingProblems(S, "short"), /40-hex candidate/);
 });
 
 // --- the pair receipt on the stored-candidate route -------------------------
@@ -635,7 +653,7 @@ test("mutant M1 (drop the stage-job conclusion check): predicted skipped/failure
   expect(flipped).toEqual(["skipped", "failure", "no conclusion"]);
 });
 
-test("mutant M2 (drop the a44 reachability check): predicted only unrelated-S, descendant-S and unreachable-M flip green; a proper ancestor stays accepted", async () => {
+test("mutant M2 (drop the a47 reachability check): predicted only unreachable-M flips green; M != S stays refused by the equality check", async () => {
   const mutantSource = bindingSource.replace("if (status !== 0)", "if (false)");
   expect(mutantSource).not.toBe(bindingSource);
   const mutant = await importMutantFromTmp(mutantSource, "m2");
@@ -664,39 +682,21 @@ test("mutant M2 (drop the a44 reachability check): predicted only unrelated-S, d
       },
     ],
     [
-      "unrelated S",
-      {
-        receipt: receipt(),
-        releaseSha: M,
-        tagSha: S,
-        run: git({ [`${S} ${M}`]: 1, [`${M} origin/main`]: 0 }),
-      },
-    ],
-    [
-      "S not an ancestor of M",
-      {
-        receipt: receipt(),
-        releaseSha: M,
-        tagSha: S,
-        run: git({ [`${S} ${M}`]: 1, [`${M} origin/main`]: 0 }),
-      },
-    ],
-    [
       "M not reachable from origin/main",
       {
         receipt: receipt(),
-        releaseSha: M,
+        releaseSha: S,
         tagSha: S,
-        run: git({ [`${S} ${M}`]: 0, [`${M} origin/main`]: 1 }),
+        run: git({ [`${S} ${S}`]: 0, [`${S} origin/main`]: 1 }),
       },
     ],
     [
       "tag not S",
       {
         receipt: receipt(),
-        releaseSha: M,
+        releaseSha: S,
         tagSha: M,
-        run: git({ [`${S} ${M}`]: 0, [`${M} origin/main`]: 0 }),
+        run: git({ [`${S} ${S}`]: 0, [`${S} origin/main`]: 0 }),
       },
     ],
   ];
@@ -704,16 +704,18 @@ test("mutant M2 (drop the a44 reachability check): predicted only unrelated-S, d
     .filter(([, options]) => a44Problems(options).length > 0)
     .filter(([, options]) => mutant.a44Problems(options).length === 0)
     .map(([label]) => label);
-  // PREDICTION: exactly the three git-status refusal rows flip green.
-  expect(flipped).toEqual([
-    "unrelated S",
-    "S not an ancestor of M",
-    "M not reachable from origin/main",
-  ]);
-  // A proper ancestor is accepted before and after the mutation.
+  // PREDICTION: exactly the git-status refusal row flips green; every S != M
+  // row stays refused by the equality check regardless of git status.
+  expect(flipped).toEqual(["M not reachable from origin/main"]);
+  // A proper ancestor is REFUSED before and after the mutation.
   const properAncestor = cases[1][1];
-  expect(a44Problems(properAncestor)).toEqual([]);
-  expect(mutant.a44Problems(properAncestor)).toEqual([]);
+  const before = a44Problems(properAncestor);
+  const after = mutant.a44Problems(properAncestor);
+  expect(before.length).toBeGreaterThan(0);
+  expect(before.join("\n")).toMatch(/\(a47\)/);
+  expect(before.join("\n")).toMatch(/M must equal the candidate commit S/);
+  expect(after.length).toBeGreaterThan(0);
+  expect(after.join("\n")).toMatch(/M must equal the candidate commit S/);
 });
 
 test("mutant M3 (drop the pair-receipt commit check): predicted only the commit-not-S row flips green", async () => {

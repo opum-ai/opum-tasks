@@ -1,4 +1,4 @@
-// Types for the OTSK-614 Ruling 9 / DEC-317 (a44) stored-candidate binding.
+// Types for the OTSK-614 Ruling 9 / DEC-317 (a47) stored-candidate binding.
 
 export const CANDIDATE_STAGE_JOB_NAME: string;
 export const CANDIDATE_RECEIPT_ARTIFACT: string;
@@ -23,7 +23,9 @@ export interface CandidateBindingOptions {
   readonly launcherRc?: string | number;
   /**
    * Accepted for source compatibility and deliberately not compared with
-   * receipt.sha: DEC-317 (a44) permits S to be a proper ancestor of M.
+   * receipt.sha here; the M == S binding under DEC-317 (a47) is enforced by
+   * headBindingProblems / a44Problems. (a47) supersedes (a44)'s proper-ancestor
+   * allowance.
    */
   readonly sha?: string;
 }
@@ -46,6 +48,16 @@ export function tagBindingProblems(
   tagName?: string,
 ): string[];
 
+/**
+ * DEC-317 (a47): the release run head M must equal the candidate receipt's S.
+ * (a47) supersedes (a44)'s proper-ancestor allowance.
+ */
+export function headBindingProblems(
+  releaseSha: unknown,
+  receiptSha: unknown,
+  label?: string,
+): string[];
+
 export type GitRunner = (
   args: readonly string[],
 ) => number | { status: number | null } | undefined | null;
@@ -60,6 +72,11 @@ export function reachableProblems(
   },
 ): string[];
 
+/**
+ * DEC-317 (a47) proofs: tag at S, M == S (superseding (a44)'s proper-ancestor
+ * allowance), and M reachable from origin/main. The name is kept for
+ * compatibility.
+ */
 export function a44Problems(options?: {
   receipt?: unknown;
   releaseSha?: unknown;

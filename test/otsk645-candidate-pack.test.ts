@@ -331,8 +331,22 @@ test("release.yml has the pack-only mode, and no stage or credential path is rea
   expect(doc.jobs.gate.if).toBe(
     "always() && startsWith(github.ref, 'refs/tags/v') && (needs.stage-candidate.result == 'success' || (inputs.candidate_run_id == '' && needs.stage-candidate.result == 'skipped'))",
   );
-  expect(doc.jobs.plan.if).toBe(TAG_GATE);
-  expect(doc.jobs.record.if).toBe(`${TAG_GATE} && inputs.publish == true`);
+  // B2 / DEC-317 (a18): the four jobs downstream of gate carry always() plus
+  // an explicit result check for EVERY need, so the ordinary tag route (where
+  // stage-candidate is skipped) still runs; each stays tag-gated by the exact
+  // conjunct, so candidateReachableJobs above still excludes them.
+  expect(doc.jobs.preflight.if).toBe(
+    `always() && ${TAG_GATE} && needs.gate.result == 'success'`,
+  );
+  expect(doc.jobs.plan.if).toBe(
+    `always() && ${TAG_GATE} && needs.gate.result == 'success'`,
+  );
+  expect(doc.jobs.publish.if).toBe(
+    `always() && ${TAG_GATE} && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'`,
+  );
+  expect(doc.jobs.record.if).toBe(
+    `always() && ${TAG_GATE} && inputs.publish == true && needs.gate.result == 'success' && needs.plan.result == 'success' && needs.publish.result == 'success'`,
+  );
   const refuseStep = (doc.jobs.pack.steps ?? []).find(
     (step) => step.name === "Refuse a branch dispatch that asks to publish",
   );

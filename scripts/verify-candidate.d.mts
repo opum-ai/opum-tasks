@@ -34,6 +34,10 @@ export function candidateStagingProblems(
     dir?: string;
     repository?: string;
     runId?: string;
+    /**
+     * The release run head M (the tag commit). DEC-317 (a47): the receipt's
+     * candidate commit S must equal it; a proper-ancestor S is refused.
+     */
     sha?: string;
     version?: string;
   },

@@ -89,7 +89,7 @@ export const CREDENTIAL_JOB = Object.freeze({
   runsOn: "ubuntu-latest",
   environment: "npm-release",
   needs: ["gate", "preflight", "plan"],
-  if: "startsWith(github.ref, 'refs/tags/v')",
+  if: "always() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'",
   permissions: { contents: "read", actions: "read", "id-token": "write" },
   steps: [
     {
@@ -154,7 +154,7 @@ export const PREFLIGHT_JOB = Object.freeze({
   keys: ["if", "name", "needs", "permissions", "runs-on", "steps"],
   runsOn: "ubuntu-24.04",
   needs: "gate",
-  if: "startsWith(github.ref, 'refs/tags/v')",
+  if: "always() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success'",
   permissions: { contents: "read" },
   steps: [
     {
