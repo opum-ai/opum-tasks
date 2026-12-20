@@ -272,6 +272,17 @@ export interface TrackerEditPatch {
     | readonly (string | TrackerCheckItem)[]
     | undefined;
   /**
+   * Checklist appends (OTSK-323). Each value adds one unchecked entry at the
+   * end of the corresponding list, leaving existing entries' text, positions
+   * and checked state untouched. They compose with a replacement (the
+   * replacement is the base) and with the index operations below (positions
+   * address the existing list before the append); `clear*` is exclusive with
+   * them, as it is with every other checklist edit. The CLI owns those
+   * collision rules, as it does for the index operations.
+   */
+  readonly addAcceptanceCriteria?: readonly string[];
+  readonly addDefinitionOfDone?: readonly string[];
+  /**
    * Index-addressed checklist operations (QCLI-138, exposed here by QCLI-146).
    * Positions are 1-based, as on the CLI — note that {@link TrackerCheckItem}
    * `index` is 0-based on read, so addressing the item you just read means
@@ -770,8 +781,10 @@ export class QuestTrackerClient {
         mutates: true,
         fields: [
           "acceptanceCriteria",
+          "addAcceptanceCriteria",
           "addAssignees",
           "addComments",
+          "addDefinitionOfDone",
           "addDependencies",
           "addLabels",
           "addModifiedFiles",
@@ -973,6 +986,8 @@ export class QuestTrackerClient {
       );
     if (patch.definitionOfDone !== undefined)
       argv.push("--definition-of-done", JSON.stringify(patch.definitionOfDone));
+    appendRepeated(argv, "--add-ac", patch.addAcceptanceCriteria);
+    appendRepeated(argv, "--add-dod", patch.addDefinitionOfDone);
     appendRepeated(argv, "--check-ac", patch.checkAcceptanceCriteria);
     appendRepeated(argv, "--uncheck-ac", patch.uncheckAcceptanceCriteria);
     appendRepeated(argv, "--remove-ac", patch.removeAcceptanceCriteria);
