@@ -246,17 +246,21 @@ export function requireChangelogHeading(options: {
 
 // OTSK-286 / ruling B + DEC-343 (6): a release-path check that a reachable
 // v<semver> tag exists, CHANGELOG at the commit carries a non-empty Unreleased
-// or version section, and CHANGELOG.md did not stay unchanged while src/
-// changed since the previous release tag.
+// or version section, and CHANGELOG.md did not stay unchanged while a shipped
+// path changed since the previous release tag.
 
 export type ReleaseTagRead =
   | { readonly ok: true; readonly tags: readonly string[] }
   | { readonly ok: false; readonly error: string };
 
+export type ReleaseShippedPathsRead =
+  | { readonly ok: true; readonly paths: readonly string[] }
+  | { readonly ok: false; readonly error: string };
+
 export type ReleaseStalenessRead =
   | {
       readonly ok: true;
-      readonly srcCommits: readonly string[];
+      readonly shippedCommits: readonly string[];
       readonly changelogChanged: boolean;
     }
   | { readonly ok: false; readonly error: string };
@@ -296,6 +300,17 @@ export function readReachableReleaseTags(
     cwd?: string;
   },
 ): Promise<ReleaseTagRead>;
+export function readShippedPaths(
+  commit: string,
+  options?: {
+    execFile?: (
+      command: string,
+      args: readonly string[],
+      options?: Record<string, unknown>,
+    ) => Promise<{ stdout: string; stderr?: string }>;
+    cwd?: string;
+  },
+): Promise<ReleaseShippedPathsRead>;
 export function readReleaseStaleness(
   baseline: string,
   commit: string,
@@ -306,6 +321,7 @@ export function readReleaseStaleness(
       options?: Record<string, unknown>,
     ) => Promise<{ stdout: string; stderr?: string }>;
     cwd?: string;
+    readShipped?: () => Promise<ReleaseShippedPathsRead>;
   },
 ): Promise<ReleaseStalenessRead>;
 export function checkReleaseChangelogBaseline(facts: {

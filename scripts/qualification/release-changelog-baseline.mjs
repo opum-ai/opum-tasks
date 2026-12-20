@@ -14,13 +14,17 @@
 // CHANGELOG read fails closed.
 //
 // DEC-343 (6) adds the staleness rule: with the baseline resolved, if any
-// commit in <baseline>..HEAD touches src/ and `git diff --quiet <baseline>
-// HEAD -- CHANGELOG.md` reports no change, refuse by name -- CHANGELOG.md
-// unchanged since <baseline> while src/ changed. That comparison DOES compare
-// against a tag, so its baseline is the newest reachable v<semver> tag OTHER
-// than the release's own v<package.json version> tag (at a tag dispatch HEAD
-// IS that tag); with no earlier tag it refuses, fail closed. No note content
-// is parsed.
+// commit in <baseline>..HEAD touches a shipped path and `git diff --quiet
+// <baseline> HEAD -- CHANGELOG.md` reports no change, refuse by name --
+// CHANGELOG.md unchanged since <baseline> while shipped paths changed. The
+// shipped paths (opum-doc widening ruling of 2026-12-20, A: "in addition
+// to") are read from HEAD: src/, the root package.json `files` paths, the
+// root package.json itself, and each npm/<pkg>/package.json with its own
+// `files` paths; an unreadable manifest or a missing/empty root `files`
+// refuses, fail closed. That comparison DOES compare against a tag, so its
+// baseline is the newest reachable v<semver> tag OTHER than the release's own
+// v<package.json version> tag (at a tag dispatch HEAD IS that tag); with no
+// earlier tag it refuses, fail closed. No note content is parsed.
 //
 // This gate runs in release.yml's credential-free gate job, directly after
 // the checkout (which fetches tags explicitly: fetch-depth: 0, fetch-tags:

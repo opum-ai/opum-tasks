@@ -420,13 +420,17 @@ changes step 1, which is required either way.
    check compares nothing against it.
 
    DEC-343 (6) adds the staleness rule: with the baseline tag resolved, if
-   any commit in `<baseline>..HEAD` touches `src/` and
+   any commit in `<baseline>..HEAD` touches a shipped path and
    `git diff --quiet <baseline> HEAD -- CHANGELOG.md` reports no change, the
    gate refuses by name (CHANGELOG.md unchanged since `<baseline>` while
-   `src/` changed). That comparison does compare against a tag, so it uses
-   the newest reachable `v<semver>` tag OTHER than the release's own
-   `v<package.json version>` tag (at a tag dispatch HEAD is that tag); with
-   no earlier tag it refuses, fail closed. No note content is parsed.
+   shipped paths changed). The shipped paths are read from HEAD (the opum-doc
+   widening ruling, "in addition to"): `src/`, the root `package.json` `files`
+   paths, `package.json` itself, and each `npm/<pkg>/package.json` with its
+   own `files` paths; an unreadable manifest or a missing or empty root
+   `files` list refuses, fail closed. That comparison does compare against a
+   tag, so it uses the newest reachable `v<semver>` tag OTHER than the
+   release's own `v<package.json version>` tag (at a tag dispatch HEAD is that
+   tag); with no earlier tag it refuses. No note content is parsed.
 
    The empty heading is the step, not a courtesy. Every change that lands
    between this tag and the next one needs somewhere to be written down at

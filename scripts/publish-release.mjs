@@ -676,8 +676,8 @@ export async function requireChangelogHeading({
 /**
  * OTSK-286 / opum-doc rulings 2026-12-20 B and DEC-343 (6): a fail-closed
  * release-path check that CHANGELOG.md at the release commit carries notes
- * for this release, and that the CHANGELOG did not stay unchanged while
- * src/ changed since the previous release.
+ * for this release, and that the CHANGELOG did not stay unchanged while a
+ * shipped path changed since the previous release.
  *
  * The baseline is the newest v<semver> tag reachable from HEAD. Under ruling
  * B(4) the baseline tag is proof that the tags were fetched and the name in
@@ -688,15 +688,22 @@ export async function requireChangelogHeading({
  * is not notes (the same hasNotes rule as OTSK-686 N3).
  *
  * DEC-343 (6) adds the staleness rule: once the baseline tag is resolved, if
- * any commit in <baseline>..HEAD touches src/ and CHANGELOG.md is unchanged
- * between them (`git diff --quiet <baseline> HEAD -- CHANGELOG.md` reports no
- * change), refuse by name -- CHANGELOG.md unchanged since <baseline> while
- * src/ changed. That rule DOES compare against a tag, so its baseline is the
- * newest reachable v<semver> tag OTHER than the release's own
- * v<package.json version> tag: at a tag dispatch HEAD IS the release tag, so
- * including it would make the range empty and pass vacuously; on the local
- * route before tagging the own tag does not exist yet. With no earlier tag
- * it refuses, fail closed. No note content is parsed.
+ * any commit in <baseline>..HEAD touches a shipped path and CHANGELOG.md is
+ * unchanged between them (`git diff --quiet <baseline> HEAD -- CHANGELOG.md`
+ * reports no change), refuse by name -- CHANGELOG.md unchanged since
+ * <baseline> while shipped paths changed. The shipped paths are read from
+ * HEAD (opum-doc widening ruling of 2026-12-20, A: "in addition to", not "in
+ * place of"): `src/`, the root package.json `files` paths, the root
+ * package.json itself, and every npm/<pkg>/package.json with its own `files`
+ * paths. That rule DOES compare against a tag, so its baseline is the newest
+ * reachable v<semver> tag OTHER than the release's own v<package.json
+ * version> tag: at a tag dispatch HEAD IS the release tag, so including it
+ * would make the range empty and pass vacuously; on the local route before
+ * tagging the own tag does not exist yet. With no earlier tag it refuses,
+ * fail closed -- as it does when package.json or an npm package manifest is
+ * unreadable, or the root `files` list is missing or empty. No note content
+ * is parsed (accepted as the ruling's deliberate trade: any byte change to
+ * CHANGELOG.md clears the staleness check).
  */
 
 const RELEASE_TAG = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -738,26 +745,163 @@ export function previousReleaseTag(tags, version) {
 }
 
 /**
+ * The shipped paths whose change makes a release's CHANGELOG stale, read from
+ * HEAD (opum-doc widening ruling of 2026-12-20, A: "in addition to", not "in
+ * place of"): `src/`, the root package.json `files` paths, the root
+ * package.json itself, and every `npm/<pkg>/package.json` with its own
+ * `files` paths (prefixed by its directory). Every manifest is read at
+ * `commit` through git, never from the working tree. Fail closed by name: an
+ * unreadable or unparsable root package.json, a root `files` that is missing
+ * or empty, an unreadable or unparsable npm package manifest, or a malformed
+ * `files` field comes back as `{ ok: false, error }`.
+ */
+export async function readShippedPaths(
+  commit,
+  { execFile: execFileFn = execFile, cwd = root } = {},
+) {
+  const firstLine = (error) =>
+    String(error?.stderr || error?.message || error)
+      .trim()
+      .split("\n")[0];
+  const show = async (file) => {
+    try {
+      const { stdout } = await execFileFn(
+        "git",
+        ["show", `${commit}:${file}`],
+        { cwd, maxBuffer: 16 * 1024 * 1024 },
+      );
+      return { ok: true, text: stdout };
+    } catch (error) {
+      return { ok: false, error: firstLine(error) || "git show failed" };
+    }
+  };
+  const parseManifest = (text) => {
+    try {
+      const manifest = JSON.parse(text);
+      return manifest &&
+        typeof manifest === "object" &&
+        !Array.isArray(manifest)
+        ? { ok: true, manifest }
+        : { ok: false, error: "not a JSON object" };
+    } catch {
+      return { ok: false, error: "not valid JSON" };
+    }
+  };
+  const paths = new Set(["src", "package.json"]);
+
+  const rootRead = await show("package.json");
+  if (!rootRead.ok)
+    return {
+      ok: false,
+      error: `root package.json at ${commit} could not be read (${rootRead.error})`,
+    };
+  const rootParsed = parseManifest(rootRead.text);
+  if (!rootParsed.ok)
+    return {
+      ok: false,
+      error: `root package.json at ${commit} is ${rootParsed.error}`,
+    };
+  const rootFiles = rootParsed.manifest.files;
+  if (
+    !Array.isArray(rootFiles) ||
+    rootFiles.length === 0 ||
+    !rootFiles.every((one) => typeof one === "string" && one.trim() !== "")
+  )
+    return {
+      ok: false,
+      error: `root package.json at ${commit} has a missing or empty "files" list; the shipped-path staleness trigger is read from it, so refusing rather than assuming what ships`,
+    };
+  for (const file of rootFiles) paths.add(file);
+
+  let npmList;
+  try {
+    const { stdout } = await execFileFn(
+      "git",
+      ["ls-tree", "-r", "--name-only", commit, "--", "npm"],
+      { cwd, maxBuffer: 16 * 1024 * 1024 },
+    );
+    npmList = stdout
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+  } catch (error) {
+    return {
+      ok: false,
+      error: `could not list the npm package manifests at ${commit} (${firstLine(error) || "git ls-tree failed"}); refusing rather than assuming which packages ship`,
+    };
+  }
+  for (const file of npmList.filter((one) =>
+    /^npm\/[^/]+\/package\.json$/.test(one),
+  )) {
+    paths.add(file);
+    const read = await show(file);
+    if (!read.ok)
+      return {
+        ok: false,
+        error: `${file} at ${commit} could not be read (${read.error}); refusing rather than assuming what it ships`,
+      };
+    const parsed = parseManifest(read.text);
+    if (!parsed.ok)
+      return {
+        ok: false,
+        error: `${file} at ${commit} is ${parsed.error}; refusing rather than assuming what it ships`,
+      };
+    const files = parsed.manifest.files;
+    if (files !== undefined && !Array.isArray(files))
+      return {
+        ok: false,
+        error: `${file} at ${commit} has a malformed "files" field; refusing rather than assuming what it ships`,
+      };
+    const dir = file.slice(0, file.lastIndexOf("/") + 1);
+    for (const one of files ?? []) {
+      if (typeof one !== "string" || one.trim() === "")
+        return {
+          ok: false,
+          error: `${file} at ${commit} has a malformed "files" entry; refusing rather than assuming what it ships`,
+        };
+      paths.add(`${dir}${one}`);
+    }
+  }
+  return { ok: true, paths: [...paths] };
+}
+
+/**
  * What changed between `baseline` and `commit` for the DEC-343 (6) staleness
- * rule: the commits in `<baseline>..<commit>` that touch `src/` (empty means
- * the code did not change), and whether CHANGELOG.md differs between them
- * (`git diff --quiet <baseline> <commit> -- CHANGELOG.md`: exit 0 means no
- * change, exit 1 means a change, anything else is an error). A git failure
- * comes back as `{ ok: false, error }` -- never thrown, never read as
+ * rule: the commits in `<baseline>..<commit>` that touch a shipped path
+ * (readShippedPaths at HEAD; empty means nothing shipped changed), and
+ * whether CHANGELOG.md differs between them (`git diff --quiet <baseline>
+ * <commit> -- CHANGELOG.md`: exit 0 means no change, exit 1 means a change,
+ * anything else is an error). A git failure, or a manifest that cannot be
+ * read, comes back as `{ ok: false, error }` -- never thrown, never read as
  * "unchanged".
  */
 export async function readReleaseStaleness(
   baseline,
   commit,
-  { execFile: execFileFn = execFile, cwd = root } = {},
+  {
+    execFile: execFileFn = execFile,
+    cwd = root,
+    readShipped = () => readShippedPaths(commit, { execFile: execFileFn, cwd }),
+  } = {},
 ) {
   try {
+    const shipped = await readShipped();
+    if (
+      !shipped ||
+      shipped.ok !== true ||
+      !Array.isArray(shipped.paths) ||
+      shipped.paths.length === 0
+    )
+      return {
+        ok: false,
+        error: shipped?.error ?? "no shipped paths were read",
+      };
     const { stdout } = await execFileFn(
       "git",
-      ["rev-list", `${baseline}..${commit}`, "--", "src"],
+      ["rev-list", `${baseline}..${commit}`, "--", ...shipped.paths],
       { cwd, maxBuffer: 16 * 1024 * 1024 },
     );
-    const srcCommits = stdout
+    const shippedCommits = stdout
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line !== "");
@@ -773,7 +917,7 @@ export async function readReleaseStaleness(
       if (error?.code === 1) changelogChanged = true;
       else throw error;
     }
-    return { ok: true, srcCommits, changelogChanged };
+    return { ok: true, shippedCommits, changelogChanged };
   } catch (error) {
     const detail = String(error?.stderr || error?.message || error)
       .trim()
@@ -870,20 +1014,20 @@ export function checkReleaseChangelogBaseline({
   if (
     !stalenessRead ||
     stalenessRead.ok !== true ||
-    !Array.isArray(stalenessRead.srcCommits) ||
+    !Array.isArray(stalenessRead.shippedCommits) ||
     typeof stalenessRead.changelogChanged !== "boolean"
   )
     return failed(
-      `could not compare src/ and CHANGELOG.md between ${previous.tag} and ${commit} (${stalenessRead?.error ?? "the comparison returned nothing"}); refusing rather than assuming the CHANGELOG is current`,
+      `could not compare the shipped paths and CHANGELOG.md between ${previous.tag} and ${commit} (${stalenessRead?.error ?? "the comparison returned nothing"}); refusing rather than assuming the CHANGELOG is current`,
       baseline,
       previous,
     );
   if (
-    stalenessRead.srcCommits.length > 0 &&
+    stalenessRead.shippedCommits.length > 0 &&
     stalenessRead.changelogChanged === false
   )
     return failed(
-      `CHANGELOG.md unchanged since ${previous.tag} while src/ changed (${stalenessRead.srcCommits.length} commit(s) in ${previous.tag}..${commit} touch src/); refusing: add a CHANGELOG.md entry for this release`,
+      `CHANGELOG.md unchanged since ${previous.tag} while shipped paths changed (${stalenessRead.shippedCommits.length} commit(s) in ${previous.tag}..${commit} touch src/, the package.json files paths, package.json or an npm/*/package.json with its files paths); refusing: add a CHANGELOG.md entry for this release`,
       baseline,
       previous,
     );
@@ -897,7 +1041,7 @@ export function checkReleaseChangelogBaseline({
   };
 }
 
-/** Reads tags, CHANGELOG.md and the src/ staleness comparison at `commit`. */
+/** Reads tags, CHANGELOG.md and the shipped-path staleness comparison at `commit`. */
 export async function requireReleaseChangelogBaseline({
   version,
   commit,

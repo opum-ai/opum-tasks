@@ -10,6 +10,7 @@ import {
   previousReleaseTag,
   readReachableReleaseTags,
   readReleaseStaleness,
+  readShippedPaths,
   releaseTagVersion,
   requireReleaseChangelogBaseline,
 } from "../scripts/publish-release.mjs";
@@ -129,9 +130,20 @@ const readOf = (text: string) => ({ ok: true as const, text });
 // previous tag, and the CHANGELOG did not change either.
 const STALE_CLEAN = {
   ok: true as const,
-  srcCommits: [] as string[],
+  shippedCommits: [] as string[],
   changelogChanged: false,
 };
+
+// OTSK-286 widening: the staleness trigger is read from package.json `files`
+// (plus src/ and package.json itself), so every fixture manifest carries one.
+const manifest = (version: string, files?: string[]) =>
+  JSON.stringify({
+    name: "t",
+    version,
+    ...(files === undefined
+      ? { files: ["src", "bin/opum-tasks.cjs", "README.md", "LICENSE"] }
+      : { files }),
+  });
 
 test("accepts a non-empty ## Unreleased section, or one for the package.json version", () => {
   for (const [label, text, heading] of [
@@ -275,14 +287,14 @@ test("DEC-343 (6): refuses when src/ changed since the previous tag and CHANGELO
     changelogRead: readOf(UNRELEASED),
     stalenessRead: {
       ok: true,
-      srcCommits: ["abc123", "def456"],
+      shippedCommits: ["abc123", "def456"],
       changelogChanged: false,
     },
   });
   expect(stale.ok).toBe(false);
   if (!stale.ok) {
     expect(stale.problem).toContain(
-      "CHANGELOG.md unchanged since v1.0.0 while src/ changed",
+      "CHANGELOG.md unchanged since v1.0.0 while shipped paths changed",
     );
     expect(stale.problem).toContain("2 commit(s) in v1.0.0..");
     expect(stale.previous?.tag).toBe("v1.0.0");
@@ -294,7 +306,11 @@ test("DEC-343 (6): refuses when src/ changed since the previous tag and CHANGELO
     commit: COMMIT,
     tagsRead: TAGS,
     changelogRead: readOf(UNRELEASED),
-    stalenessRead: { ok: true, srcCommits: ["abc123"], changelogChanged: true },
+    stalenessRead: {
+      ok: true,
+      shippedCommits: ["abc123"],
+      changelogChanged: true,
+    },
   });
   expect(fresh.ok).toBe(true);
   if (fresh.ok) expect(fresh.previous?.tag).toBe("v1.0.0");
@@ -319,7 +335,7 @@ test("DEC-343 (6): refuses when src/ changed since the previous tag and CHANGELO
   expect(missing.ok).toBe(false);
   if (!missing.ok)
     expect(missing.problem).toContain(
-      "could not compare src/ and CHANGELOG.md between v1.0.0",
+      "could not compare the shipped paths and CHANGELOG.md between v1.0.0",
     );
   const failedRead = checkReleaseChangelogBaseline({
     version: VERSION,
@@ -342,7 +358,7 @@ test("DEC-343 (6): HEAD tagged with its own version compares from the previous t
     changelogRead: readOf(UNRELEASED),
     stalenessRead: {
       ok: true,
-      srcCommits: ["abc123"],
+      shippedCommits: ["abc123"],
       changelogChanged: false,
     },
   });
@@ -351,7 +367,7 @@ test("DEC-343 (6): HEAD tagged with its own version compares from the previous t
     expect(ownTagged.baseline?.tag).toBe("v1.0.1");
     expect(ownTagged.previous?.tag).toBe("v1.0.0");
     expect(ownTagged.problem).toContain(
-      "CHANGELOG.md unchanged since v1.0.0 while src/ changed",
+      "CHANGELOG.md unchanged since v1.0.0 while shipped paths changed",
     );
   }
 
@@ -433,9 +449,14 @@ test("readReachableReleaseTags asks git for v* tags merged into the commit", asy
   });
 });
 
-test("readReleaseStaleness asks git for src/ commits and the CHANGELOG.md diff, both ways", async () => {
+test("readReleaseStaleness asks git for commits touching the shipped paths and the CHANGELOG.md diff, both ways", async () => {
+  const shipped = {
+    ok: true as const,
+    paths: ["src", "package.json", "bin/opum-tasks.cjs", "README.md"],
+  };
   const calls: Array<{ file: string; args: readonly string[] }> = [];
   const changed = await readReleaseStaleness("v1.0.0", COMMIT, {
+    readShipped: async () => shipped,
     execFile: async (file, args) => {
       calls.push({ file, args: [...args] });
       if (args[0] === "rev-list") return { stdout: "abc123\n" };
@@ -444,7 +465,7 @@ test("readReleaseStaleness asks git for src/ commits and the CHANGELOG.md diff, 
   });
   expect(changed).toEqual({
     ok: true,
-    srcCommits: ["abc123"],
+    shippedCommits: ["abc123"],
     changelogChanged: true,
   });
   expect(calls).toHaveLength(2);
@@ -453,7 +474,7 @@ test("readReleaseStaleness asks git for src/ commits and the CHANGELOG.md diff, 
     "rev-list",
     `v1.0.0..${COMMIT}`,
     "--",
-    "src",
+    ...shipped.paths,
   ]);
   expect(calls[1]?.args).toEqual([
     "diff",
@@ -466,17 +487,19 @@ test("readReleaseStaleness asks git for src/ commits and the CHANGELOG.md diff, 
 
   // Exit 0 from `git diff --quiet` = no CHANGELOG.md change.
   const unchanged = await readReleaseStaleness("v1.0.0", COMMIT, {
+    readShipped: async () => shipped,
     execFile: async (_file, args) =>
       args[0] === "rev-list" ? { stdout: "" } : { stdout: "" },
   });
   expect(unchanged).toEqual({
     ok: true,
-    srcCommits: [],
+    shippedCommits: [],
     changelogChanged: false,
   });
 
   // A git failure of either read fails closed, never "unchanged".
   const revListFailed = await readReleaseStaleness("v1.0.0", COMMIT, {
+    readShipped: async () => shipped,
     execFile: async () => {
       throw Object.assign(new Error("git failed"), {
         stderr: "fatal: bad revision\nmore",
@@ -488,6 +511,7 @@ test("readReleaseStaleness asks git for src/ commits and the CHANGELOG.md diff, 
     error: "fatal: bad revision",
   });
   const diffFailed = await readReleaseStaleness("v1.0.0", COMMIT, {
+    readShipped: async () => shipped,
     execFile: async (_file, args) => {
       if (args[0] === "rev-list") return { stdout: "" };
       throw Object.assign(new Error("git diff failed"), {
@@ -500,6 +524,107 @@ test("readReleaseStaleness asks git for src/ commits and the CHANGELOG.md diff, 
     ok: false,
     error: "fatal: ambiguous argument",
   });
+
+  // An unreadable package.json (readShipped failed) refuses by name.
+  const unreadable = await readReleaseStaleness("v1.0.0", COMMIT, {
+    readShipped: async () => ({
+      ok: false,
+      error: "root package.json at HEAD could not be read (missing)",
+    }),
+    execFile: async () => ({ stdout: "" }),
+  });
+  expect(unreadable).toEqual({
+    ok: false,
+    error: "root package.json at HEAD could not be read (missing)",
+  });
+});
+
+test("readShippedPaths unions src/, package.json, root files and each npm/*/package.json with its files", async () => {
+  const manifests: Record<string, string> = {
+    [`${COMMIT}:package.json`]: JSON.stringify({
+      name: "t",
+      files: ["bin/opum-tasks.cjs", "README.md", "LICENSE"],
+    }),
+    [`${COMMIT}:npm/tasks-linux-x64/package.json`]: JSON.stringify({
+      name: "@t/tasks-linux-x64",
+      files: ["bin/opum-tasks"],
+    }),
+  };
+  const calls: string[][] = [];
+  const read = await readShippedPaths(COMMIT, {
+    execFile: async (_file, args) => {
+      calls.push([...args]);
+      if (args[0] === "ls-tree")
+        return {
+          stdout:
+            "npm/tasks-linux-x64/package.json\nnpm/tasks-linux-x64/bin/opum-tasks\nnpm/tasks-linux-x64/LICENSE\n",
+        };
+      const key = args[1] ?? "";
+      if (key in manifests) return { stdout: manifests[key] };
+      throw Object.assign(new Error("missing"), {
+        stderr: `fatal: path '${key}' does not exist`,
+      });
+    },
+  });
+  expect(read).toEqual({
+    ok: true,
+    paths: [
+      "src",
+      "package.json",
+      "bin/opum-tasks.cjs",
+      "README.md",
+      "LICENSE",
+      "npm/tasks-linux-x64/package.json",
+      "npm/tasks-linux-x64/bin/opum-tasks",
+    ],
+  });
+  expect(calls.some((args) => args[0] === "ls-tree")).toBe(true);
+
+  // Root package.json unreadable -> refuse by name.
+  const unreadable = await readShippedPaths(COMMIT, {
+    execFile: async (_file, args) => {
+      if (args[0] === "ls-tree") return { stdout: "" };
+      throw Object.assign(new Error("missing"), {
+        stderr: "fatal: path 'package.json' does not exist",
+      });
+    },
+  });
+  expect(unreadable.ok).toBe(false);
+  if (!unreadable.ok) expect(unreadable.error).toContain("root package.json");
+
+  // Root files missing or empty -> refuse by name.
+  for (const files of [undefined, []]) {
+    const bad = await readShippedPaths(COMMIT, {
+      execFile: async (_file, args) => {
+        if (args[0] === "ls-tree") return { stdout: "" };
+        return {
+          stdout: JSON.stringify({
+            name: "t",
+            ...(files === undefined ? {} : { files }),
+          }),
+        };
+      },
+    });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.error).toContain('missing or empty "files"');
+  }
+
+  // An unreadable or invalid npm manifest -> refuse by name.
+  const badNpm = await readShippedPaths(COMMIT, {
+    execFile: async (_file, args) => {
+      if (args[0] === "ls-tree")
+        return { stdout: "npm/tasks-linux-x64/package.json\n" };
+      if (
+        (args[1] ?? "").endsWith(":package.json") &&
+        !(args[1] ?? "").includes("/npm/")
+      )
+        return { stdout: JSON.stringify({ name: "t", files: ["src"] }) };
+      return { stdout: "{not json" };
+    },
+  });
+  expect(badNpm.ok).toBe(false);
+  if (!badNpm.ok)
+    expect(badNpm.error).toContain("npm/tasks-linux-x64/package.json");
 });
 
 function git(cwd: string, args: readonly string[]): string {
@@ -536,14 +661,14 @@ test("real git both ways: a reachable tag plus Unreleased/version notes passes; 
   try {
     await initRepo(work);
     const first = await commitFiles(work, "0.1.0", {
-      "package.json": JSON.stringify({ name: "t", version: "0.1.0" }),
+      "package.json": manifest("0.1.0"),
       "CHANGELOG.md": "# Changelog\n\n## 0.1.0\n\nNotes.\n",
     });
     git(work, ["tag", "v0.1.0"]);
 
     // Unreleased notes satisfy the check; the baseline is named in the message.
     const second = await commitFiles(work, "0.2.0 work", {
-      "package.json": JSON.stringify({ name: "t", version: "0.2.0" }),
+      "package.json": manifest("0.2.0"),
       "CHANGELOG.md":
         "# Changelog\n\n## Unreleased\n\n- change\n\n## 0.1.0\n\nNotes.\n",
     });
@@ -568,7 +693,7 @@ test("real git both ways: a reachable tag plus Unreleased/version notes passes; 
 
     // A version section also satisfies it, with no Unreleased heading needed.
     const third = await commitFiles(work, "0.3.0", {
-      "package.json": JSON.stringify({ name: "t", version: "0.3.0" }),
+      "package.json": manifest("0.3.0"),
       "CHANGELOG.md": "# Changelog\n\n## 0.3.0\n\nNotes.\n",
     });
     const versioned = await requireReleaseChangelogBaseline({
@@ -581,7 +706,7 @@ test("real git both ways: a reachable tag plus Unreleased/version notes passes; 
 
     // Neither section carries notes: refused, and the CLI exits 1.
     const fourth = await commitFiles(work, "0.4.0 without notes", {
-      "package.json": JSON.stringify({ name: "t", version: "0.4.0" }),
+      "package.json": manifest("0.4.0"),
       "CHANGELOG.md":
         "# Changelog\n\n## Unreleased\n\n_Nothing yet._\n\n## 0.3.0\n\nNotes.\n",
     });
@@ -615,7 +740,7 @@ test("real git no-tags fixture: a repository with no v<semver> tag refuses by na
   try {
     await initRepo(work);
     const head = await commitFiles(work, "notes but no tag", {
-      "package.json": JSON.stringify({ name: "t", version: "1.0.1" }),
+      "package.json": manifest("1.0.1"),
       "CHANGELOG.md":
         "# Changelog\n\n## Unreleased\n\n- change\n\n## 1.0.0\n\nNotes.\n",
     });
@@ -650,7 +775,7 @@ test("real git DEC-343 (6): src changed since the previous tag with CHANGELOG.md
   try {
     await initRepo(work);
     await commitFiles(work, "baseline with stale notes", {
-      "package.json": JSON.stringify({ name: "t", version: "1.0.1" }),
+      "package.json": manifest("1.0.1"),
       "CHANGELOG.md":
         "# Changelog\n\n## Unreleased\n\n_Nothing yet._\n\n## 1.0.1\n\n- planned\n\n## 1.0.0\n\nNotes.\n",
       "src/a.ts": "export const a = 1;\n",
@@ -670,7 +795,7 @@ test("real git DEC-343 (6): src changed since the previous tag with CHANGELOG.md
     expect(refused.ok).toBe(false);
     if (!refused.ok) {
       expect(refused.problem).toContain(
-        "CHANGELOG.md unchanged since v1.0.0 while src/ changed",
+        "CHANGELOG.md unchanged since v1.0.0 while shipped paths changed",
       );
       expect(refused.problem).toContain("v1.0.0..");
     }
@@ -701,7 +826,7 @@ test("real git DEC-343 (6): HEAD tagged with its own version refuses when src ch
   try {
     await initRepo(work);
     await commitFiles(work, "previous release", {
-      "package.json": JSON.stringify({ name: "t", version: "1.0.1" }),
+      "package.json": manifest("1.0.1"),
       "CHANGELOG.md":
         "# Changelog\n\n## 1.0.1\n\n- planned\n\n## 1.0.0\n\nNotes.\n",
       "src/a.ts": "export const a = 1;\n",
@@ -723,7 +848,7 @@ test("real git DEC-343 (6): HEAD tagged with its own version refuses when src ch
       expect(verdict.baseline?.tag).toBe("v1.0.1");
       expect(verdict.previous?.tag).toBe("v1.0.0");
       expect(verdict.problem).toContain(
-        "CHANGELOG.md unchanged since v1.0.0 while src/ changed",
+        "CHANGELOG.md unchanged since v1.0.0 while shipped paths changed",
       );
     }
 
@@ -748,6 +873,162 @@ test("real git DEC-343 (6): HEAD tagged with its own version refuses when src ch
     expect(mutantVerdict.ok).toBe(true);
   } finally {
     await rm(work, { recursive: true, force: true });
+  }
+});
+
+async function widenBaseline(prefix: string): Promise<string> {
+  const work = await mkdtemp(join(tmpdir(), prefix));
+  await initRepo(work);
+  await commitFiles(work, "baseline with stale notes", {
+    "package.json": manifest("1.0.1"),
+    "CHANGELOG.md":
+      "# Changelog\n\n## 1.0.1\n\n- planned\n\n## 1.0.0\n\nNotes.\n",
+    "bin/opum-tasks.cjs": "// launcher\n",
+    "src/a.ts": "export const a = 1;\n",
+    "docs/guide.md": "# guide\n",
+    "npm/tasks-linux-x64/package.json": JSON.stringify({
+      name: "@t/tasks-linux-x64",
+      version: "1.0.1",
+      files: ["bin/opum-tasks"],
+    }),
+    "npm/tasks-linux-x64/bin/opum-tasks": "binary\n",
+  });
+  git(work, ["tag", "v1.0.0"]);
+  return work;
+}
+
+test("real git widening: launcher-only, package.json-only and platform-binary-only changes refuse; a docs-only change passes", async () => {
+  const red: Array<[string, Record<string, string>]> = [
+    ["launcher-only", { "bin/opum-tasks.cjs": "// launcher changed\n" }],
+    [
+      "package.json-only",
+      {
+        "package.json": JSON.stringify({
+          name: "t",
+          version: "1.0.1",
+          description: "changed",
+          files: ["src", "bin/opum-tasks.cjs", "README.md", "LICENSE"],
+        }),
+      },
+    ],
+    [
+      "platform-binary-only",
+      { "npm/tasks-linux-x64/bin/opum-tasks": "binary changed\n" },
+    ],
+  ];
+  for (const [label, change] of red) {
+    const work = await widenBaseline(`otsk286-widen-${label}-`);
+    try {
+      const head = await commitFiles(work, `${label} change`, change);
+      const verdict = await requireReleaseChangelogBaseline({
+        version: "1.0.1",
+        commit: head,
+        cwd: work,
+      });
+      expect(verdict.ok, label).toBe(false);
+      if (!verdict.ok) {
+        expect(verdict.problem, label).toContain(
+          "CHANGELOG.md unchanged since v1.0.0 while shipped paths changed",
+        );
+      }
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  }
+
+  // A change only to a path outside src/, files or any npm manifest passes.
+  const docs = await widenBaseline("otsk286-widen-docs-");
+  try {
+    const head = await commitFiles(docs, "docs-only change", {
+      "docs/guide.md": "# guide changed\n",
+    });
+    const verdict = await requireReleaseChangelogBaseline({
+      version: "1.0.1",
+      commit: head,
+      cwd: docs,
+    });
+    expect(verdict.ok).toBe(true);
+  } finally {
+    await rm(docs, { recursive: true, force: true });
+  }
+});
+
+test("real git widening: a missing or empty root files list, or an unreadable npm manifest, refuses by name", async () => {
+  // Missing root `files` at HEAD.
+  const missing = await mkdtemp(join(tmpdir(), "otsk286-nofiles-"));
+  try {
+    await initRepo(missing);
+    await commitFiles(missing, "no files list", {
+      "package.json": JSON.stringify({ name: "t", version: "1.0.1" }),
+      "CHANGELOG.md":
+        "# Changelog\n\n## 1.0.1\n\n- planned\n\n## 1.0.0\n\nNotes.\n",
+    });
+    git(missing, ["tag", "v1.0.0"]);
+    const head = await commitFiles(missing, "src change", {
+      "src/a.ts": "export const a = 2;\n",
+    });
+    const verdict = await requireReleaseChangelogBaseline({
+      version: "1.0.1",
+      commit: head,
+      cwd: missing,
+    });
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok) {
+      expect(verdict.problem).toContain('missing or empty "files"');
+      expect(verdict.problem).toContain("root package.json");
+    }
+  } finally {
+    await rm(missing, { recursive: true, force: true });
+  }
+
+  // Empty root `files` at HEAD.
+  const empty = await mkdtemp(join(tmpdir(), "otsk286-emptyfiles-"));
+  try {
+    await initRepo(empty);
+    await commitFiles(empty, "baseline", {
+      "package.json": manifest("1.0.1"),
+      "CHANGELOG.md":
+        "# Changelog\n\n## 1.0.1\n\n- planned\n\n## 1.0.0\n\nNotes.\n",
+    });
+    git(empty, ["tag", "v0.9.0"]);
+    const head = await commitFiles(empty, "empty files", {
+      "package.json": manifest("1.0.1", []),
+    });
+    const verdict = await requireReleaseChangelogBaseline({
+      version: "1.0.1",
+      commit: head,
+      cwd: empty,
+    });
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok)
+      expect(verdict.problem).toContain('missing or empty "files"');
+  } finally {
+    await rm(empty, { recursive: true, force: true });
+  }
+
+  // An unreadable npm/*/package.json at HEAD refuses by name.
+  const badNpm = await mkdtemp(join(tmpdir(), "otsk286-badnpm-"));
+  try {
+    await initRepo(badNpm);
+    await commitFiles(badNpm, "baseline", {
+      "package.json": manifest("1.0.1"),
+      "CHANGELOG.md":
+        "# Changelog\n\n## 1.0.1\n\n- planned\n\n## 1.0.0\n\nNotes.\n",
+    });
+    git(badNpm, ["tag", "v0.9.0"]);
+    const head = await commitFiles(badNpm, "bad npm manifest", {
+      "npm/tasks-linux-x64/package.json": "{not json",
+    });
+    const verdict = await requireReleaseChangelogBaseline({
+      version: "1.0.1",
+      commit: head,
+      cwd: badNpm,
+    });
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok)
+      expect(verdict.problem).toContain("npm/tasks-linux-x64/package.json");
+  } finally {
+    await rm(badNpm, { recursive: true, force: true });
   }
 });
 
