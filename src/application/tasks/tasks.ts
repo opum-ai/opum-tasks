@@ -10,11 +10,13 @@ import {
   createTask,
   createTaskLinkSession,
   demoteTask,
+  type DependencyTargetAmbiguousDetails,
   type DraftInput,
   type DraftLocation,
   type DraftState,
   defaultLifecyclePolicy,
   evaluateReadySet,
+  findDuplicateAliasClaim,
   findTask,
   type LifecyclePolicy,
   pauseTask,
@@ -62,6 +64,34 @@ export {
 } from "../../domain/tasks/vocabulary.ts";
 /** Re-exported so the CLI can validate `--resolution` without importing the domain. */
 export { taskResolutionKinds, type TaskResolutionKind };
+/** Re-exported so the CLI boundary can read structured graph-refusal details
+ * without importing `domain/` directly. */
+export { RecordValidationError };
+export type {
+  DependencyAmbiguousClaim,
+  DependencyCycleDetails,
+  DependencyTargetAmbiguousDetails,
+  DependencyTargetNotFoundDetails,
+  TaskGraphRefusalDetails,
+} from "../../domain/tasks/tasks.ts";
+
+/**
+ * OTSK-691 (DEC-317 (a54)): the committed-store duplicate-ALIAS probe the CLI
+ * runs on the dependency_target_ambiguous refusal path only. `tasks` is every
+ * task record from a fresh read; returns the first alias/key claim collision
+ * with both tasks' stored spellings (`claims`), or undefined when none.
+ * Duplicate canonical ids are deliberately NOT reported here: `readAll()`
+ * throws `RecordDuplicateIdentityError` for them first, and a lifecycle move
+ * (destination written before the source is removed, no lock on reads) can
+ * present a mid-move pair transiently, which must stay the retryable exit-5
+ * conflict rather than exit-6 "hand-edit to remove the duplicate record"
+ * (verdict-tasks113 B1).
+ */
+export function findCommittedDuplicateClaim(
+  tasks: readonly TaskState[],
+): DependencyTargetAmbiguousDetails | undefined {
+  return findDuplicateAliasClaim(tasks);
+}
 
 /**
  * `task close --survivor <id>` named no task in any location (QCLI-331).
@@ -573,7 +603,11 @@ export class TaskService {
     // unresolvable and broke every subsequent create, not just this one.
     const tasks = located.map((record) => record.task);
     // Validation before persistence makes bad references and alias conflicts non-mutating.
-    const canonical = canonicalizeTaskLinks([...tasks, task]);
+    // The candidate is named as proposed so a missing target is reported as
+    // the forward reference it is (create it), not as a stored dangling edge.
+    const canonical = canonicalizeTaskLinks([...tasks, task], {
+      proposed: [{ taskId: task.id }],
+    });
     const persisted = canonical.at(-1);
     if (!persisted) throw new Error("task_canonicalization_failed");
     if (persisted.milestoneId !== undefined)
@@ -1360,6 +1394,19 @@ export class TaskService {
     );
     const canonical = canonicalizeTaskLinks(
       allTasks.map((item) => (item.id === task.id ? next : item)),
+      {
+        proposed: [
+          {
+            taskId: task.id,
+            previous: {
+              dependencies: task.dependencies,
+              ...(task.parentId === undefined
+                ? {}
+                : { parentId: task.parentId }),
+            },
+          },
+        ],
+      },
     );
     const persisted = findTask(canonical, task.id);
     if (persisted.milestoneId !== task.milestoneId) {

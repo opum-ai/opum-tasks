@@ -7,8 +7,21 @@ export class RecordConflictError extends Error {
   readonly kind = "conflict" as const;
 }
 
-export class RecordValidationError extends Error {
+/**
+ * A validation refusal. The message stays the stable machine code callers
+ * branch on; `details`, when present, carries structured facts (the ids and
+ * edge a refusal is about) for the CLI boundary to report in `input`/`hint`
+ * without widening or renaming the message.
+ */
+export class RecordValidationError<
+  Details = Record<string, unknown>,
+> extends Error {
   readonly kind = "validation" as const;
+  readonly details?: Details;
+  constructor(message: string, details?: Details) {
+    super(message);
+    if (details !== undefined) this.details = details;
+  }
 }
 
 /** ASCII-only `<prefix>-<sequence>`. The prefix is workspace-configurable and

@@ -264,6 +264,30 @@ quest task edit <id> --add-dependency <target-id> --actor <actor> --actor-kind h
 Use \`--parent <target-id>\` on that same \`task edit\` instead when the edge is a
 parent, not a dependency.
 
+## Repairing a duplicate alias a merge left behind
+
+An alias is an ordinary string on the task record, compared case-insensitively
+and distinct from the canonical id. A merge can leave two tasks claiming the
+same alias, and the graph operations then refuse with
+\`dependency_target_ambiguous\` naming both task ids, the key and each task's
+stored spelling. When the committed store itself holds the duplicate alias this
+is a validation refusal (exit 6) whose \`input\` carries \`key\`, \`alias\`,
+\`taskIds\`, \`aliasOwnerId\` and \`claims\` (each task's stored spelling and
+whether it is its canonical id or an alias). Repair it by removing the
+duplicate alias from the task the diagnostic names:
+\`quest task edit <id> --remove-alias <alias>\`. Removal matches the stored alias
+exactly and fails loud on a miss (exit 6, nothing removed). A clash the
+committed store does not hold twice -- a transient write race -- keeps exit 5
+conflict and is retried like any other write conflict. Removing an alias never
+removes a task's canonical id -- it stays resolvable even with zero aliases
+left -- and the other task keeps its alias. Known 1.0.0 limit: when the store
+holds two duplicate-alias pairs on different owners, removing one alias still
+leaves the other pair, so the whole-graph validation refuses every repair edit
+and the diagnostic keeps naming the first committed pair -- following the
+hints loops on the same command, and \`task edit-batch\` cannot unlock the store
+either (it validates the graph before applying). Multi-record repair is
+deferred to 1.0.1.
+
 ## Checklist positions renumber after a removal
 
 \`--check-ac\`/\`--uncheck-ac\`/\`--remove-ac\` (and the \`--*-dod\` equivalents)
@@ -529,6 +553,11 @@ Every environment variable this CLI reads has an \`OPUM_TASKS_*\` primary:
 \`OPUM_TASKS_AGENT_PLUGINS_UPDATE_TIMEOUT_MS\` (the plugin list and update
 deadlines), and \`OPUM_TASKS_PROJECTION_RELEASE_DIAGNOSTICS\` (\`1\` emits the
 projection's file-release diagnostics).
+\`OPUM_TASKS_TASK_STORE\` skips the Git id-allocation lock and ledger (a raw
+store has no common Git dir), so concurrent auto-id allocation against one
+override is single-writer only; the record write still takes \`.write.lock\`
+and its revision CAS, so a losing concurrent writer returns exit 5 conflict
+and retries.
 
 The pre-rebrand \`QUEST_*\` names remain honoured until at least 2027-04-01.
 When both the primary and its \`QUEST_*\` twin are set the primary wins. A run

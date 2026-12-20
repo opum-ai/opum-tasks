@@ -103,8 +103,14 @@ import {
   TaskNotFoundAtRefError,
 } from "../application/tasks/read-at-ref.ts";
 import {
+  type DependencyCycleDetails,
+  type DependencyTargetAmbiguousDetails,
+  type DependencyTargetNotFoundDetails,
+  findCommittedDuplicateClaim,
   type LocatedDraft,
+  RecordValidationError,
   SurvivorNotFoundError,
+  type TaskGraphRefusalDetails,
   type TaskResolutionKind,
   type TaskService,
   type TaskVocabularyContext,
@@ -970,8 +976,8 @@ function flagShapedPositional(
 /**
  * QCLI-283 / DEC-172 (4ak). `task create` and `task edit` spell the same list
  * fields differently: create sets a list WHOLESALE with `--label`/`--reference`
- * (and `--assignee`/`--dependency`/`--modified-file`), while edit MUTATES it
- * with the `--add-*`/`--remove-*` flags and, for labels, a wholesale
+ * (and `--assignee`/`--dependency`/`--modified-file`/`--alias`), while edit
+ * MUTATES it with the `--add-*`/`--remove-*` flags and, for labels, a wholesale
  * `--labels`. A caller moving from create to edit met the generic
  * "Unrecognized flag" failure from `usageFailure` below, which named the
  * offending flag but never the edit-side spelling that replaces it -- so the
@@ -991,6 +997,10 @@ const EDIT_FLAG_REDIRECTS: Readonly<Record<string, string>> = {
   "--assignee": "--add-assignee or --remove-assignee",
   "--dependency": "--add-dependency or --remove-dependency",
   "--modified-file": "--add-modified-file or --remove-modified-file",
+  // OTSK-691: edit gained --remove-alias, so the create-only --alias now
+  // redirects to it (removal only; edit never adds or replaces aliases).
+  "--alias":
+    "--remove-alias (task edit removes aliases; it cannot add or replace them)",
 };
 
 /**
@@ -2075,6 +2085,136 @@ async function duplicateIdentityShapeSentence(
     return "";
   }
 }
+
+/** Structured graph-refusal facts travel on `RecordValidationError.details`;
+ * only those three messages attach them, so anything else stays the plain
+ * message-only shape it always was. */
+function graphRefusalDetails(
+  error: unknown,
+): TaskGraphRefusalDetails | undefined {
+  if (!(error instanceof RecordValidationError)) return undefined;
+  const details: unknown = error.details;
+  if (details === undefined || details === null || typeof details !== "object")
+    return undefined;
+  return details as TaskGraphRefusalDetails;
+}
+
+/** OTSK-691: the cycle names every task in it and the one deterministic edge
+ * removal (`--remove-dependency` on an edge that exists in the cycle) that
+ * breaks it. */
+function dependencyCycleFailure(details: DependencyCycleDetails) {
+  return {
+    hint: `Dependency cycle among ${details.tasks.join(", ")}: ${details.cycle.join(" -> ")}. Remove one edge to break it: \`quest task edit ${details.repair.taskId} --remove-dependency ${details.repair.dependencyId}\`.`,
+    input: {
+      tasks: details.tasks,
+      cycle: details.cycle,
+      repair: details.repair,
+    },
+  };
+}
+
+/** OTSK-691: a missing dependency/parent target is either a forward reference
+ * the caller just proposed (create the target first) or a stored dangling edge
+ * locking the workspace (remove the edge). The ids and field are always
+ * echoed; QCLI-163's forward-reference wording stays for the proposed case. */
+function dependencyTargetNotFoundFailure(
+  details: DependencyTargetNotFoundDetails,
+) {
+  const { holderId, field, targetId, origin } = details;
+  const input = { holderId, field, targetId, origin };
+  if (origin === "proposed") {
+    return {
+      hint:
+        field === "dependencies"
+          ? `Task ${holderId} names missing dependency target ${JSON.stringify(targetId)}. The dependency/parent target must already exist -- forward references are not deferred. Create the target first with \`quest task create\`, then set the edge: --dependency at creation, or \`quest task edit ${holderId} --add-dependency ${targetId}\` afterward.`
+          : `Task ${holderId} names missing parentId target ${JSON.stringify(targetId)}. The dependency/parent target must already exist -- forward references are not deferred. Create the target first with \`quest task create\`, then set the edge: --parent at creation, or \`quest task edit ${holderId} --parent ${targetId}\` afterward.`,
+      input,
+    };
+  }
+  if (field === "dependencies") {
+    return {
+      hint: `Task ${holderId} has a dangling dependency on missing task ${JSON.stringify(targetId)}. Repair the stored edge with \`quest task edit ${holderId} --remove-dependency ${targetId}\`.`,
+      input,
+    };
+  }
+  return {
+    hint: `Task ${holderId} has a dangling parentId naming missing task ${JSON.stringify(targetId)}. Repair the stored edge with \`quest task edit ${holderId} --clear-parent\`.`,
+    input,
+  };
+}
+
+/** OTSK-691: an alias/key claim clash names both task ids, each task's STORED
+ * spelling (alias uniqueness folds case; removal matches text exactly, so
+ * both spellings must be visible), and the task holding the removable alias
+ * (`aliasOwnerId`), with the one CLI repair command in `hint`:
+ * `task edit <id> --remove-alias <alias>` (DEC-317 (a53)(ii)). A duplicated
+ * canonical id is a different corruption an alias removal cannot fix, and
+ * says so. */
+function dependencyTargetAmbiguousFailure(
+  details: DependencyTargetAmbiguousDetails,
+) {
+  const { key, alias, taskIds, kind, aliasOwnerId, claims } = details;
+  const input = {
+    key,
+    alias,
+    taskIds,
+    kind,
+    ...(aliasOwnerId === undefined ? {} : { aliasOwnerId }),
+    ...(claims === undefined ? {} : { claims }),
+  };
+  if (kind === "duplicate-id") {
+    return {
+      hint: `Two task records share the canonical id ${taskIds.join(", ")} (identity key ${JSON.stringify(key)}). A canonical id is not an alias: \`--remove-alias\` cannot remove or change it. Hand-edit the task record files to remove the duplicate record, then retry.`,
+      input,
+    };
+  }
+  const described =
+    claims
+      ?.map(
+        (claim) =>
+          `${claim.taskId} (${claim.source === "id" ? "canonical id" : "alias"} ${JSON.stringify(claim.value)})`,
+      )
+      .join(" and ") ?? taskIds.join(" and ");
+  const owner = aliasOwnerId ?? taskIds.at(-1) ?? taskIds[0] ?? "<id>";
+  return {
+    hint: `Tasks ${described} claim the same identity key ${JSON.stringify(key)}. Remove the duplicate alias with \`quest task edit ${owner} --remove-alias ${JSON.stringify(alias)}\`. Removing only that alias leaves every canonical id resolvable.`,
+    input,
+  };
+}
+
+/** OTSK-691 (DEC-317 (a54)): re-read the committed store on the
+ * dependency_target_ambiguous refusal path ONLY. A committed duplicate ALIAS
+ * is settled graph corruption -- each record is written by atomic rename
+ * under `.write.lock` with the revision CAS, so it cannot be a transient
+ * point-in-time state -- and maps to exit 6 validation. Anything else keeps
+ * the retryable exit-5 conflict byte-for-byte as before.
+ *
+ * A fresh-read `RecordDuplicateIdentityError` is deliberately NOT exit 6
+ * (verdict-tasks113 B1): a lifecycle move writes its destination before it
+ * removes its source, and `readAll()` takes no lock, so an auto-id create
+ * racing a `task complete` can see a mid-move pair transiently. (a54) names
+ * duplicate ALIAS only, and telling that caller to hand-remove a record that
+ * is merely mid-move would be wrong and dangerous. */
+async function committedDuplicateClaim(): Promise<
+  DependencyTargetAmbiguousDetails | undefined
+> {
+  try {
+    const reader = await createTaskReader(await taskStoreRoot());
+    const snapshot = await reader.readAll();
+    const records =
+      snapshot.taskRecords ??
+      snapshot.tasks.map((task) => ({ task, location: "tasks" as const }));
+    return findCommittedDuplicateClaim(records.map((record) => record.task));
+  } catch {
+    return undefined;
+  }
+}
+
+const GRAPH_RETRY_MESSAGE =
+  "Task state changed concurrently; the operation was not applied.";
+const GRAPH_RETRY_HINT = "Read the latest task state and retry the operation.";
+const FORWARD_REFERENCE_HINT =
+  "The dependency/parent target must already exist -- forward references are not deferred. Create the target first with `quest task create`, then set the edge: --dependency/--parent at creation, or `quest task edit <id> --add-dependency <target-id>` (or --parent <target-id>) afterward.";
 
 /** Executes the stable public tracker CLI against repository-local task storage. */
 export async function runQuest(
@@ -5137,6 +5277,7 @@ async function runQuestInvocation(
         "--clear-dod",
         "--add-dependency",
         "--remove-dependency",
+        "--remove-alias",
         "--parent",
         "--clear-parent",
         "--milestone",
@@ -5176,6 +5317,7 @@ async function runQuestInvocation(
         "--doc",
         "--add-dependency",
         "--remove-dependency",
+        "--remove-alias",
         "--add-assignee",
         "--remove-assignee",
         "--add-reference",
@@ -5254,6 +5396,7 @@ async function runQuestInvocation(
               parsed.values.has("--clear-dod") || undefined,
             addDependencies: parsed.values.get("--add-dependency"),
             removeDependencies: parsed.values.get("--remove-dependency"),
+            removeAliases: parsed.values.get("--remove-alias"),
             parentId: one(parsed, "--parent"),
             clearParent: parsed.values.has("--clear-parent") || undefined,
             milestoneId: one(parsed, "--milestone"),
@@ -5512,32 +5655,62 @@ async function runQuestInvocation(
                 : {}),
             },
           );
+    // OTSK-691: a dependency cycle is validation (exit 6), and the domain
+    // attaches the cycle's exact task ids and the deterministic edge removal
+    // that breaks it.
+    if (message === "dependency_cycle") {
+      const details = graphRefusalDetails(error);
+      if (details?.code === "dependency_cycle")
+        return failure("validation", message, dependencyCycleFailure(details));
+    }
+    // OTSK-691 (DEC-317 (a54)): on dependency_target_ambiguous ONLY, re-read
+    // the committed store. A committed duplicate ALIAS is settled corruption,
+    // so it is exit 6 validation naming both tasks' stored spellings and the
+    // --remove-alias repair; anything else (a transient race, a mid-move
+    // duplicate-identity pair, or a proposed create colliding with a live
+    // alias) keeps today's retryable exit-5 conflict byte-for-byte.
+    // tracker_write_conflict and task_already_exists below are unchanged.
+    if (message === "dependency_target_ambiguous") {
+      const duplicate = await committedDuplicateClaim();
+      if (duplicate?.kind === "alias")
+        return failure(
+          "validation",
+          message,
+          dependencyTargetAmbiguousFailure(duplicate),
+        );
+      return failure("conflict", GRAPH_RETRY_MESSAGE, {
+        hint: GRAPH_RETRY_HINT,
+      });
+    }
     if (
       message === "tracker_write_conflict" ||
-      message === "dependency_target_ambiguous" ||
       // An auto-allocated id (nextTaskId) racing another writer for the same
       // id surfaces here as task_already_exists (QCLI-223): create() now
       // validates against every location, including one a concurrent
-      // sibling just committed to. That is the same symptom as
-      // dependency_target_ambiguous above, just caught earlier -- retrying
-      // recomputes a fresh id and succeeds.
+      // sibling just committed to. Retrying recomputes a fresh id and
+      // succeeds, so it keeps the retry hint.
       message === "task_already_exists"
     )
-      return failure(
-        "conflict",
-        "Task state changed concurrently; the operation was not applied.",
-        {
-          hint: "Read the latest task state and retry the operation.",
-        },
-      );
+      return failure("conflict", GRAPH_RETRY_MESSAGE, {
+        hint: GRAPH_RETRY_HINT,
+      });
     // QCLI-163: task create's dependency/parent validation runs synchronously
     // at creation, and forward references (naming a not-yet-created task) are
     // deliberately fail-closed (QCLI-62) rather than deferred -- this only
     // adds a next step to that stop, it does not relax the validation.
-    if (message === "dependency_target_not_found")
-      return failure("validation", message, {
-        hint: "The dependency/parent target must already exist -- forward references are not deferred. Create the target first with `quest task create`, then set the edge: --dependency/--parent at creation, or `quest task edit <id> --add-dependency <target-id>` (or --parent <target-id>) afterward.",
-      });
+    // OTSK-691: the domain now names the holder, field and missing target, and
+    // distinguishes a proposed forward reference from a stored dangling edge,
+    // whose one repair command is --remove-dependency / --clear-parent.
+    if (message === "dependency_target_not_found") {
+      const details = graphRefusalDetails(error);
+      if (details?.code === "dependency_target_not_found")
+        return failure(
+          "validation",
+          message,
+          dependencyTargetNotFoundFailure(details),
+        );
+      return failure("validation", message, { hint: FORWARD_REFERENCE_HINT });
+    }
     // QCLI-520 round 1 (MINOR 3): the approved plan's ids moved between this
     // run's peek and its reservation. That is contention, not bad input --
     // nothing was written and a fresh preview resolves it -- so it exits as a
