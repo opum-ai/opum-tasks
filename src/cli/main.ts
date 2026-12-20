@@ -103,8 +103,13 @@ import {
   TaskNotFoundAtRefError,
 } from "../application/tasks/read-at-ref.ts";
 import {
+  type DependencyCycleDetails,
+  type DependencyTargetAmbiguousDetails,
+  type DependencyTargetNotFoundDetails,
   type LocatedDraft,
+  RecordValidationError,
   SurvivorNotFoundError,
+  type TaskGraphRefusalDetails,
   type TaskResolutionKind,
   type TaskService,
   type TaskVocabularyContext,
@@ -2075,6 +2080,89 @@ async function duplicateIdentityShapeSentence(
     return "";
   }
 }
+
+/** Structured graph-refusal facts travel on `RecordValidationError.details`;
+ * only those three messages attach them, so anything else stays the plain
+ * message-only shape it always was. */
+function graphRefusalDetails(
+  error: unknown,
+): TaskGraphRefusalDetails | undefined {
+  if (!(error instanceof RecordValidationError)) return undefined;
+  const details: unknown = error.details;
+  if (details === undefined || details === null || typeof details !== "object")
+    return undefined;
+  return details as TaskGraphRefusalDetails;
+}
+
+/** OTSK-691: the cycle names every task in it and the one deterministic edge
+ * removal (`--remove-dependency` on an edge that exists in the cycle) that
+ * breaks it. */
+function dependencyCycleFailure(details: DependencyCycleDetails) {
+  return {
+    hint: `Dependency cycle among ${details.tasks.join(", ")}: ${details.cycle.join(" -> ")}. Remove one edge to break it: \`quest task edit ${details.repair.taskId} --remove-dependency ${details.repair.dependencyId}\`.`,
+    input: {
+      tasks: details.tasks,
+      cycle: details.cycle,
+      repair: details.repair,
+    },
+  };
+}
+
+/** OTSK-691: a missing dependency/parent target is either a forward reference
+ * the caller just proposed (create the target first) or a stored dangling edge
+ * locking the workspace (remove the edge). The ids and field are always
+ * echoed; QCLI-163's forward-reference wording stays for the proposed case. */
+function dependencyTargetNotFoundFailure(
+  details: DependencyTargetNotFoundDetails,
+) {
+  const { holderId, field, targetId, origin } = details;
+  const input = { holderId, field, targetId, origin };
+  if (origin === "proposed") {
+    return {
+      hint:
+        field === "dependencies"
+          ? `Task ${holderId} names missing dependency target ${JSON.stringify(targetId)}. The dependency/parent target must already exist -- forward references are not deferred. Create the target first with \`quest task create\`, then set the edge: --dependency at creation, or \`quest task edit ${holderId} --add-dependency ${targetId}\` afterward.`
+          : `Task ${holderId} names missing parentId target ${JSON.stringify(targetId)}. The dependency/parent target must already exist -- forward references are not deferred. Create the target first with \`quest task create\`, then set the edge: --parent at creation, or \`quest task edit ${holderId} --parent ${targetId}\` afterward.`,
+      input,
+    };
+  }
+  if (field === "dependencies") {
+    return {
+      hint: `Task ${holderId} has a dangling dependency on missing task ${JSON.stringify(targetId)}. Repair the stored edge with \`quest task edit ${holderId} --remove-dependency ${targetId}\`.`,
+      input,
+    };
+  }
+  return {
+    hint: `Task ${holderId} has a dangling parentId naming missing task ${JSON.stringify(targetId)}. Repair the stored edge with \`quest task edit ${holderId} --clear-parent\`.`,
+    input,
+  };
+}
+
+/** OTSK-691: an alias/key clash is not a concurrency race, so the retry-only
+ * hint is replaced with the truth -- no CLI command can remove or change an
+ * alias -- and the colliding task ids and key are named. */
+function dependencyTargetAmbiguousFailure(
+  details: DependencyTargetAmbiguousDetails,
+) {
+  const { key, alias, taskIds, kind } = details;
+  const input = { key, alias, taskIds, kind };
+  if (kind === "duplicate-id") {
+    return {
+      hint: `Two task records share the canonical id ${taskIds.join(", ")} (identity key ${JSON.stringify(key)}). No quest CLI command can remove or change a task id or alias; hand-edit the task record files to remove the duplicate record, then retry.`,
+      input,
+    };
+  }
+  return {
+    hint: `Tasks ${taskIds.join(" and ")} claim the same identity key ${JSON.stringify(key)} (alias ${JSON.stringify(alias)}). No quest CLI command can remove or change an alias; hand-edit one of those task record files to remove or change the duplicate alias, then retry.`,
+    input,
+  };
+}
+
+const GRAPH_RETRY_MESSAGE =
+  "Task state changed concurrently; the operation was not applied.";
+const GRAPH_RETRY_HINT = "Read the latest task state and retry the operation.";
+const FORWARD_REFERENCE_HINT =
+  "The dependency/parent target must already exist -- forward references are not deferred. Create the target first with `quest task create`, then set the edge: --dependency/--parent at creation, or `quest task edit <id> --add-dependency <target-id>` (or --parent <target-id>) afterward.";
 
 /** Executes the stable public tracker CLI against repository-local task storage. */
 export async function runQuest(
@@ -5512,32 +5600,59 @@ async function runQuestInvocation(
                 : {}),
             },
           );
+    // OTSK-691: a dependency cycle is validation (exit 6), and the domain
+    // attaches the cycle's exact task ids and the deterministic edge removal
+    // that breaks it.
+    if (message === "dependency_cycle") {
+      const details = graphRefusalDetails(error);
+      if (details?.code === "dependency_cycle")
+        return failure("validation", message, dependencyCycleFailure(details));
+    }
+    // OTSK-691: an alias/key clash is graph corruption, not a concurrency
+    // race -- retrying can never fix it, and no CLI command can remove or
+    // change an alias. Keep the conflict's error_type and message stable;
+    // name the colliding ids/key and the hand-edit remedy in the hint.
+    if (message === "dependency_target_ambiguous") {
+      const details = graphRefusalDetails(error);
+      if (details?.code === "dependency_target_ambiguous")
+        return failure(
+          "conflict",
+          GRAPH_RETRY_MESSAGE,
+          dependencyTargetAmbiguousFailure(details),
+        );
+      return failure("conflict", GRAPH_RETRY_MESSAGE, {
+        hint: GRAPH_RETRY_HINT,
+      });
+    }
     if (
       message === "tracker_write_conflict" ||
-      message === "dependency_target_ambiguous" ||
       // An auto-allocated id (nextTaskId) racing another writer for the same
       // id surfaces here as task_already_exists (QCLI-223): create() now
       // validates against every location, including one a concurrent
-      // sibling just committed to. That is the same symptom as
-      // dependency_target_ambiguous above, just caught earlier -- retrying
-      // recomputes a fresh id and succeeds.
+      // sibling just committed to. Retrying recomputes a fresh id and
+      // succeeds, so it keeps the retry hint.
       message === "task_already_exists"
     )
-      return failure(
-        "conflict",
-        "Task state changed concurrently; the operation was not applied.",
-        {
-          hint: "Read the latest task state and retry the operation.",
-        },
-      );
+      return failure("conflict", GRAPH_RETRY_MESSAGE, {
+        hint: GRAPH_RETRY_HINT,
+      });
     // QCLI-163: task create's dependency/parent validation runs synchronously
     // at creation, and forward references (naming a not-yet-created task) are
     // deliberately fail-closed (QCLI-62) rather than deferred -- this only
     // adds a next step to that stop, it does not relax the validation.
-    if (message === "dependency_target_not_found")
-      return failure("validation", message, {
-        hint: "The dependency/parent target must already exist -- forward references are not deferred. Create the target first with `quest task create`, then set the edge: --dependency/--parent at creation, or `quest task edit <id> --add-dependency <target-id>` (or --parent <target-id>) afterward.",
-      });
+    // OTSK-691: the domain now names the holder, field and missing target, and
+    // distinguishes a proposed forward reference from a stored dangling edge,
+    // whose one repair command is --remove-dependency / --clear-parent.
+    if (message === "dependency_target_not_found") {
+      const details = graphRefusalDetails(error);
+      if (details?.code === "dependency_target_not_found")
+        return failure(
+          "validation",
+          message,
+          dependencyTargetNotFoundFailure(details),
+        );
+      return failure("validation", message, { hint: FORWARD_REFERENCE_HINT });
+    }
     // QCLI-520 round 1 (MINOR 3): the approved plan's ids moved between this
     // run's peek and its reservation. That is contention, not bad input --
     // nothing was written and a fresh preview resolves it -- so it exits as a

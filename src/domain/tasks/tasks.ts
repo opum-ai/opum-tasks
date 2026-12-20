@@ -998,6 +998,97 @@ export interface ReadySet {
   readonly excluded: readonly ReadinessReason[];
 }
 
+export type DependencyEdgeField = "dependencies" | "parentId";
+/** Whether a failing edge was already stored (repair by removing it) or is the
+ * edge this write proposes (a forward reference the caller has to create). */
+export type DependencyEdgeOrigin = "existing" | "proposed";
+
+export interface DependencyCycleDetails {
+  readonly code: "dependency_cycle";
+  /** Closed cycle in dependency direction: each entry depends on the next. */
+  readonly cycle: readonly CanonicalId[];
+  /** Every distinct task id taking part in the cycle, sorted. */
+  readonly tasks: readonly CanonicalId[];
+  /** The one deterministic edge removal that breaks this cycle. */
+  readonly repair: {
+    readonly taskId: CanonicalId;
+    readonly dependencyId: CanonicalId;
+  };
+}
+
+export interface DependencyTargetNotFoundDetails {
+  readonly code: "dependency_target_not_found";
+  readonly holderId: CanonicalId;
+  readonly field: DependencyEdgeField;
+  readonly targetId: string;
+  readonly origin: DependencyEdgeOrigin;
+}
+
+export interface DependencyTargetAmbiguousDetails {
+  readonly code: "dependency_target_ambiguous";
+  readonly key: string;
+  readonly alias: string;
+  readonly taskIds: readonly string[];
+  readonly kind: "alias" | "duplicate-id";
+}
+
+export type TaskGraphRefusalDetails =
+  | DependencyCycleDetails
+  | DependencyTargetNotFoundDetails
+  | DependencyTargetAmbiguousDetails;
+
+function dependencyCycleError(
+  cycle: readonly CanonicalId[],
+): RecordValidationError<DependencyCycleDetails> {
+  const nodes = cycle.slice(0, -1);
+  const tasks = [...nodes].sort();
+  const first = tasks[0];
+  const start = first === undefined ? 0 : nodes.indexOf(first);
+  const rotated = [...nodes.slice(start), ...nodes.slice(0, start)];
+  const repairTaskId = rotated[0];
+  const repairDependencyId = rotated[1];
+  // A self edge is refused earlier as dependency_self_edge, so a real cycle
+  // always has two or more distinct nodes and one removable edge.
+  if (repairTaskId === undefined || repairDependencyId === undefined)
+    throw new RecordValidationError("dependency_cycle");
+  return new RecordValidationError("dependency_cycle", {
+    code: "dependency_cycle",
+    cycle,
+    tasks,
+    repair: { taskId: repairTaskId, dependencyId: repairDependencyId },
+  });
+}
+
+function dependencyTargetNotFoundError(
+  holderId: CanonicalId,
+  field: DependencyEdgeField,
+  targetId: string,
+  origin: DependencyEdgeOrigin,
+): RecordValidationError<DependencyTargetNotFoundDetails> {
+  return new RecordValidationError("dependency_target_not_found", {
+    code: "dependency_target_not_found",
+    holderId,
+    field,
+    targetId,
+    origin,
+  });
+}
+
+function dependencyTargetAmbiguousError(
+  key: string,
+  alias: string,
+  taskIds: readonly string[],
+  kind: DependencyTargetAmbiguousDetails["kind"],
+): RecordValidationError<DependencyTargetAmbiguousDetails> {
+  return new RecordValidationError("dependency_target_ambiguous", {
+    code: "dependency_target_ambiguous",
+    key,
+    alias,
+    taskIds,
+    kind,
+  });
+}
+
 function resolver(tasks: readonly TaskState[]): Map<string, CanonicalId> {
   const resolved = new Map<string, CanonicalId>();
   for (const task of tasks) {
@@ -1011,7 +1102,12 @@ function resolver(tasks: readonly TaskState[]): Map<string, CanonicalId> {
       // this right (QCLI-157).
       const claimedBy = resolved.get(key);
       if (claimedBy !== undefined && claimedBy !== task.id)
-        throw new RecordValidationError("dependency_target_ambiguous");
+        throw dependencyTargetAmbiguousError(
+          key,
+          value,
+          [claimedBy, task.id],
+          "alias",
+        );
       resolved.set(key, task.id);
     }
   }
@@ -1027,24 +1123,36 @@ export function validateTaskGraph(
     taskState(task);
     activeBlockers(task.blockers);
     if (byId.has(task.id))
-      throw new RecordValidationError("dependency_target_ambiguous");
+      throw dependencyTargetAmbiguousError(
+        aliasKey(task.id),
+        task.id,
+        [task.id],
+        "duplicate-id",
+      );
     byId.set(task.id, task);
   }
   const aliases = resolver(tasks);
-  const resolve = (raw: string): CanonicalId => {
+  const resolve = (
+    raw: string,
+    holder: CanonicalId,
+    field: DependencyEdgeField,
+  ): CanonicalId => {
     const id = aliases.get(aliasKey(raw));
-    if (!id) throw new RecordValidationError("dependency_target_not_found");
+    if (!id)
+      throw dependencyTargetNotFoundError(holder, field, raw, "existing");
     return id;
   };
   const links = new Map<CanonicalId, readonly CanonicalId[]>();
   for (const task of tasks) {
-    const dependencies = task.dependencies.map(resolve);
+    const dependencies = task.dependencies.map((raw) =>
+      resolve(raw, task.id, "dependencies"),
+    );
     if (dependencies.some((id) => id === task.id))
       throw new RecordValidationError("dependency_self_edge");
     if (new Set(dependencies).size !== dependencies.length)
       throw new RecordValidationError("dependency_duplicate_edge");
     if (task.parentId) {
-      const parent = resolve(task.parentId);
+      const parent = resolve(task.parentId, task.id, "parentId");
       if (parent === task.id)
         throw new RecordValidationError("parent_self_edge");
     }
@@ -1053,7 +1161,8 @@ export function validateTaskGraph(
   // A parent cycle is also invalid even though parenthood is not a readiness edge.
   const parentOf = new Map<CanonicalId, CanonicalId>();
   for (const task of tasks)
-    if (task.parentId) parentOf.set(task.id, resolve(task.parentId));
+    if (task.parentId)
+      parentOf.set(task.id, resolve(task.parentId, task.id, "parentId"));
   for (const task of tasks) {
     const seen = new Set<CanonicalId>();
     let current: CanonicalId | undefined = task.id;
@@ -1065,11 +1174,17 @@ export function validateTaskGraph(
   }
   const visited = new Set<CanonicalId>();
   const visiting = new Set<CanonicalId>();
+  const path: CanonicalId[] = [];
   const walk = (id: CanonicalId): void => {
-    if (visiting.has(id)) throw new RecordValidationError("dependency_cycle");
+    if (visiting.has(id)) {
+      const start = path.indexOf(id);
+      throw dependencyCycleError([...path.slice(start), id]);
+    }
     if (visited.has(id)) return;
     visiting.add(id);
+    path.push(id);
     for (const dependency of links.get(id) ?? []) walk(dependency);
+    path.pop();
     visiting.delete(id);
     visited.add(id);
   };
@@ -1077,22 +1192,71 @@ export function validateTaskGraph(
   return links;
 }
 
+/** The row a write proposes, so a missing target on one of its edges is
+ * reported as a forward reference rather than as stored corruption. */
+export interface ProposedLinkRow {
+  readonly taskId: string;
+  readonly previous?: {
+    readonly dependencies: readonly string[];
+    readonly parentId?: string;
+  };
+}
+
+export interface CanonicalizeTaskLinksOptions {
+  readonly proposed?: readonly ProposedLinkRow[];
+}
+
 /** Canonicalizes aliases before an authored record is persisted. */
 export function canonicalizeTaskLinks(
   tasks: readonly TaskState[],
+  options: CanonicalizeTaskLinksOptions = {},
 ): readonly TaskState[] {
   for (const task of tasks) taskState(task);
   const aliases = resolver(tasks);
-  const resolve = (raw: string): CanonicalId => {
+  const proposedById = new Map(
+    (options.proposed ?? []).map((row) => [row.taskId, row]),
+  );
+  const originFor = (
+    task: TaskState,
+    field: DependencyEdgeField,
+    raw: string,
+  ): DependencyEdgeOrigin => {
+    const proposed = proposedById.get(task.id);
+    if (proposed === undefined) return "existing";
+    const previousValues =
+      field === "dependencies"
+        ? proposed.previous?.dependencies
+        : proposed.previous?.parentId === undefined
+          ? undefined
+          : [proposed.previous.parentId];
+    return previousValues?.some((value) => aliasKey(value) === aliasKey(raw))
+      ? "existing"
+      : "proposed";
+  };
+  const resolve = (
+    raw: string,
+    task: TaskState,
+    field: DependencyEdgeField,
+  ): CanonicalId => {
     const id = aliases.get(aliasKey(raw));
-    if (!id) throw new RecordValidationError("dependency_target_not_found");
+    if (!id)
+      throw dependencyTargetNotFoundError(
+        task.id,
+        field,
+        raw,
+        originFor(task, field, raw),
+      );
     return id;
   };
   const canonical = tasks.map((task) =>
     taskState({
       ...task,
-      dependencies: task.dependencies.map(resolve),
-      parentId: task.parentId ? resolve(task.parentId) : undefined,
+      dependencies: task.dependencies.map((raw) =>
+        resolve(raw, task, "dependencies"),
+      ),
+      parentId: task.parentId
+        ? resolve(task.parentId, task, "parentId")
+        : undefined,
     }),
   );
   validateTaskGraph(canonical);
@@ -1114,30 +1278,51 @@ export function createTaskLinkSession(initial: readonly TaskState[]) {
   const aliases = new Map<string, CanonicalId>();
   const dependenciesMap = new Map<CanonicalId, readonly CanonicalId[]>();
   const parentOf = new Map<CanonicalId, CanonicalId>();
-  const resolveFromAliases = (raw: string): CanonicalId => {
+  const resolveFromAliases = (
+    raw: string,
+    holderId: CanonicalId,
+    field: DependencyEdgeField,
+    origin: DependencyEdgeOrigin,
+  ): CanonicalId => {
     const id = aliases.get(aliasKey(raw));
-    if (!id) throw new RecordValidationError("dependency_target_not_found");
+    if (!id) throw dependencyTargetNotFoundError(holderId, field, raw, origin);
     return id;
   };
   // Phase one seeds identities only; phase two resolves every pre-existing
   // edge once the alias map is complete so nothing is silently dropped.
   const indexIdentity = (task: TaskState): void => {
     if (byId.has(task.id))
-      throw new RecordValidationError("dependency_target_ambiguous");
+      throw dependencyTargetAmbiguousError(
+        aliasKey(task.id),
+        task.id,
+        [task.id],
+        "duplicate-id",
+      );
     byId.set(task.id, task);
     for (const value of [task.id, ...task.aliases]) {
       const key = aliasKey(value);
       const existing = aliases.get(key);
       if (existing !== undefined && existing !== task.id)
-        throw new RecordValidationError("dependency_target_ambiguous");
+        throw dependencyTargetAmbiguousError(
+          key,
+          value,
+          [existing, task.id],
+          "alias",
+        );
       aliases.set(key, task.id);
     }
   };
   for (const task of initial) indexIdentity(task);
   const indexEdges = (task: TaskState): void => {
-    const resolvedDependencies = task.dependencies.map(resolveFromAliases);
+    const resolvedDependencies = task.dependencies.map((raw) =>
+      resolveFromAliases(raw, task.id, "dependencies", "existing"),
+    );
     dependenciesMap.set(task.id, resolvedDependencies);
-    if (task.parentId) parentOf.set(task.id, resolveFromAliases(task.parentId));
+    if (task.parentId)
+      parentOf.set(
+        task.id,
+        resolveFromAliases(task.parentId, task.id, "parentId", "existing"),
+      );
   };
   for (const task of initial) indexEdges(task);
   // The initial collection must arrive already validated (snapshot() does
@@ -1162,14 +1347,21 @@ export function createTaskLinkSession(initial: readonly TaskState[]) {
     unindexRow(previous);
     try {
       indexIdentity(next);
-      const canonicalDependencies = next.dependencies.map(resolveFromAliases);
+      const canonicalDependencies = next.dependencies.map((raw) =>
+        resolveFromAliases(raw, next.id, "dependencies", "proposed"),
+      );
       if (canonicalDependencies.some((id) => id === next.id))
         throw new RecordValidationError("dependency_self_edge");
       if (new Set(canonicalDependencies).size !== canonicalDependencies.length)
         throw new RecordValidationError("dependency_duplicate_edge");
       let parentResolved: CanonicalId | undefined;
       if (next.parentId) {
-        parentResolved = resolveFromAliases(next.parentId);
+        parentResolved = resolveFromAliases(
+          next.parentId,
+          next.id,
+          "parentId",
+          "proposed",
+        );
         if (parentResolved === next.id)
           throw new RecordValidationError("parent_self_edge");
       }
@@ -1195,12 +1387,17 @@ export function createTaskLinkSession(initial: readonly TaskState[]) {
       // through this row's subgraph. A single rooted DFS therefore matches
       // the authoritative full walk while keeping per-operation cost local.
       const visiting = new Set<CanonicalId>();
+      const path: CanonicalId[] = [];
       const walkDependencies = (id: CanonicalId): void => {
-        if (visiting.has(id))
-          throw new RecordValidationError("dependency_cycle");
+        if (visiting.has(id)) {
+          const start = path.indexOf(id);
+          throw dependencyCycleError([...path.slice(start), id]);
+        }
         visiting.add(id);
+        path.push(id);
         for (const dependency of dependenciesMap.get(id) ?? [])
           walkDependencies(dependency);
+        path.pop();
         visiting.delete(id);
       };
       walkDependencies(next.id);

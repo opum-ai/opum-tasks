@@ -62,6 +62,15 @@ export {
 } from "../../domain/tasks/vocabulary.ts";
 /** Re-exported so the CLI can validate `--resolution` without importing the domain. */
 export { taskResolutionKinds, type TaskResolutionKind };
+/** Re-exported so the CLI boundary can read structured graph-refusal details
+ * without importing `domain/` directly. */
+export { RecordValidationError };
+export type {
+  DependencyCycleDetails,
+  DependencyTargetAmbiguousDetails,
+  DependencyTargetNotFoundDetails,
+  TaskGraphRefusalDetails,
+} from "../../domain/tasks/tasks.ts";
 
 /**
  * `task close --survivor <id>` named no task in any location (QCLI-331).
@@ -573,7 +582,11 @@ export class TaskService {
     // unresolvable and broke every subsequent create, not just this one.
     const tasks = located.map((record) => record.task);
     // Validation before persistence makes bad references and alias conflicts non-mutating.
-    const canonical = canonicalizeTaskLinks([...tasks, task]);
+    // The candidate is named as proposed so a missing target is reported as
+    // the forward reference it is (create it), not as a stored dangling edge.
+    const canonical = canonicalizeTaskLinks([...tasks, task], {
+      proposed: [{ taskId: task.id }],
+    });
     const persisted = canonical.at(-1);
     if (!persisted) throw new Error("task_canonicalization_failed");
     if (persisted.milestoneId !== undefined)
@@ -1360,6 +1373,19 @@ export class TaskService {
     );
     const canonical = canonicalizeTaskLinks(
       allTasks.map((item) => (item.id === task.id ? next : item)),
+      {
+        proposed: [
+          {
+            taskId: task.id,
+            previous: {
+              dependencies: task.dependencies,
+              ...(task.parentId === undefined
+                ? {}
+                : { parentId: task.parentId }),
+            },
+          },
+        ],
+      },
     );
     const persisted = findTask(canonical, task.id);
     if (persisted.milestoneId !== task.milestoneId) {
