@@ -8,8 +8,13 @@ import {
   GATE_WORKFLOW,
   ISSUE_LABEL,
   issueBody,
+  issueTitle,
+  readContextDevHead,
   readPin,
+  readSourceRef,
+  readSourceStatus,
   schemaDifferences,
+  SOURCE_REPOSITORY,
   syncIssue,
 } from "../scripts/lore-pin-staleness.mjs";
 
@@ -156,6 +161,151 @@ test("current closes an open issue, and does nothing when none is open", async (
   const none = fakeGh([]);
   expect(await syncIssue(current, none)).toBe("nothing open, nothing to do");
   expect(none.calls).toHaveLength(1); // the list read, and nothing else
+});
+
+test("LORE_SOURCE_REF is read from the gate workflow, and a missing one is null (OTSK-686 N4)", async () => {
+  expect(readSourceRef(await read(GATE_WORKFLOW))).toMatch(/^[0-9a-f]{40}$/);
+  expect(readSourceRef("on: push\njobs: {}\n")).toBeNull();
+  expect(() =>
+    readSourceRef("env:\n  LORE_SOURCE_REF: not-a-commit\n"),
+  ).toThrow(/40-hex commit/);
+  expect(() =>
+    readSourceRef(
+      "env:\n  LORE_SOURCE_REF: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n  LORE_SOURCE_REF: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n",
+    ),
+  ).toThrow(/at most one/);
+});
+
+test("the source build is reported stale when LORE_SOURCE_REF is behind Context dev head (OTSK-686 N4)", async () => {
+  const ref = "1".repeat(40);
+  const head = "2".repeat(40);
+  const workflowText = `jobs:\n  lore:\n    env:\n      LORE_SOURCE_REF: ${ref}\n`;
+  const calls: string[][] = [];
+  const run = async (command: string, args: readonly string[]) => {
+    expect(command).toBe("gh");
+    calls.push([...args]);
+    return { stdout: `${head}\n`, stderr: "" };
+  };
+  const source = await readSourceStatus({ workflowText, run });
+  expect(source).toEqual({
+    sourceRef: ref,
+    sourceHead: head,
+    sourceStale: true,
+  });
+  expect(calls[0]).toEqual([
+    "api",
+    `repos/${SOURCE_REPOSITORY}/commits/dev`,
+    "--jq",
+    ".sha",
+  ]);
+
+  // The npm pin can be current while the source build is stale: still report.
+  const verdict = await evaluate({
+    pin: "1.0.0",
+    newest: "0.15.1",
+    schemasAt: async () => schemas({}),
+    source,
+  });
+  expect(verdict).toMatchObject({
+    state: "current",
+    pin: "1.0.0",
+    newest: "0.15.1",
+    sourceRef: ref,
+    sourceHead: head,
+    sourceStale: true,
+  });
+  expect(issueTitle(verdict)).toContain("stale");
+  expect(issueTitle(verdict)).toContain(ref);
+  expect(issueTitle(verdict)).toContain(head);
+  const body = issueBody(verdict);
+  expect(body).toContain("stale");
+  expect(body).toContain(ref);
+  expect(body).toContain(head);
+
+  const gh = fakeGh([]);
+  expect(await syncIssue(verdict, gh)).toBe("opened a new issue");
+  expect(gh.calls.some(([a, b]) => a === "issue" && b === "create")).toBe(true);
+  expect(gh.calls.some(([a, b]) => a === "issue" && b === "close")).toBe(false);
+});
+
+test("a source build at Context dev head is current and stays quiet (OTSK-686 N4)", async () => {
+  const ref = "1".repeat(40);
+  const workflowText = `jobs:\n  lore:\n    env:\n      LORE_SOURCE_REF: ${ref}\n`;
+  const source = await readSourceStatus({
+    workflowText,
+    run: async () => ({ stdout: `${ref}\n`, stderr: "" }),
+  });
+  expect(source).toEqual({
+    sourceRef: ref,
+    sourceHead: ref,
+    sourceStale: false,
+  });
+  const verdict = await evaluate({
+    pin: "1.0.0",
+    newest: "0.15.1",
+    schemasAt: async () => schemas({}),
+    source,
+  });
+  expect(verdict).toMatchObject({
+    state: "current",
+    sourceRef: ref,
+    sourceHead: ref,
+    sourceStale: false,
+  });
+  expect(issueBody(verdict)).toContain("current");
+  const gh = fakeGh([{ number: 7, title: "x" }]);
+  expect(await syncIssue(verdict, gh)).toBe("closed #7");
+});
+
+test("a workflow without LORE_SOURCE_REF reads no gh head and reports no stale source (OTSK-686 N4)", async () => {
+  let reads = 0;
+  const run = async () => {
+    reads += 1;
+    return { stdout: "", stderr: "" };
+  };
+  const source = await readSourceStatus({ workflowText: "jobs: {}\n", run });
+  expect(source).toEqual({
+    sourceRef: null,
+    sourceHead: null,
+    sourceStale: false,
+  });
+  expect(reads).toBe(0);
+  const verdict = await evaluate({
+    pin: "1.0.0",
+    newest: "0.15.1",
+    schemasAt: async () => schemas({}),
+    source,
+  });
+  expect(verdict).toMatchObject({
+    state: "current",
+    sourceRef: null,
+    sourceHead: null,
+    sourceStale: false,
+  });
+  expect(issueTitle(verdict)).not.toContain("stale");
+  expect(issueBody(verdict)).toContain("no LORE_SOURCE_REF");
+});
+
+test("a gh read failure resolving Context dev head fails closed (OTSK-686 N4)", async () => {
+  const ref = "1".repeat(40);
+  const workflowText = `jobs:\n  lore:\n    env:\n      LORE_SOURCE_REF: ${ref}\n`;
+  await expect(
+    readSourceStatus({
+      workflowText,
+      run: async () => {
+        throw Object.assign(new Error("exit 1"), {
+          stderr: "gh: HTTP 403 Forbidden\nmore",
+        });
+      },
+    }),
+  ).rejects.toThrow(
+    /could not read opum-ai\/opum-context dev head: gh: HTTP 403/,
+  );
+  await expect(
+    readContextDevHead({
+      run: async () => ({ stdout: "not-a-commit\n", stderr: "" }),
+    }),
+  ).rejects.toThrow(/not a commit/);
 });
 
 test("no required context reads the network for this: the workflow is schedule-only", async () => {

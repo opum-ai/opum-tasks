@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   checkBreakingBump,
   checkPairBreakingBump,
+  formatPeerLocation,
   LORE,
   readLoreChangelog,
 } from "../scripts/check-breaking-bump.mjs";
@@ -127,6 +128,76 @@ test("lore's finalized [x.y.z] section is read once it exists", async () => {
     expect(result.lore?.source).toBe("## [1.4.1] - 2026-09-02");
     expect(result.lore?.previous).toBe("1.4.0");
     expect(result.problems.join("\n")).toContain("is a patch bump");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("an empty peer version section refuses, naming the empty section; a non-empty one passes (OTSK-686 N2)", async () => {
+  const directory = await questTree("1.4.1");
+  try {
+    const emptyPeer = [
+      "# Changelog",
+      "",
+      "## [Unreleased]",
+      "",
+      "## [1.4.1] - 2026-09-02",
+      "",
+      "### Fixed",
+      "",
+      "## [1.4.0] - 2026-09-01",
+      "",
+      "### Fixed",
+      "",
+      "- Earlier.",
+    ].join("\n");
+    const red = await checkPairBreakingBump({
+      directory,
+      read: served(emptyPeer),
+    });
+    expect(red.problems).toHaveLength(1);
+    expect(red.problems[0]).toStartWith("lore (");
+    expect(red.problems[0]).toContain(
+      'has an empty "## [1.4.1] - 2026-09-02" section',
+    );
+    expect(red.problems[0]).toContain("nothing was read for 1.4.1");
+
+    const greenPeer = emptyPeer.replace(
+      "## [1.4.1] - 2026-09-02\n\n### Fixed\n",
+      "## [1.4.1] - 2026-09-02\n\n### Fixed\n\n- A real fix.\n",
+    );
+    const green = await checkPairBreakingBump({
+      directory,
+      read: served(greenPeer),
+    });
+    expect(green.problems).toEqual([]);
+    expect(green.lore?.source).toBe("## [1.4.1] - 2026-09-02");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a peer ref that is the sha is named once, not 'sha (sha)' (OTSK-686 N5)", async () => {
+  expect(formatPeerLocation(LORE.repository, SHA, SHA)).toBe(
+    `${LORE.repository}@${SHA}`,
+  );
+  expect(formatPeerLocation(LORE.repository, "dev", SHA)).toBe(
+    `${LORE.repository}@dev (${SHA})`,
+  );
+  expect(formatPeerLocation(LORE.repository, "dev", null)).toBe(
+    `${LORE.repository}@dev`,
+  );
+
+  const directory = await questTree("1.4.1");
+  try {
+    const result = await checkPairBreakingBump({
+      directory,
+      loreRef: SHA,
+      read: async ({ ref }) => ({ text: LORE_BREAKING, ref, sha: SHA }),
+    });
+    expect(result.problems).toHaveLength(1);
+    expect(result.problems[0]).toContain(`${LORE.repository}@${SHA}`);
+    expect(result.problems[0]).not.toContain(`${SHA} (${SHA})`);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
