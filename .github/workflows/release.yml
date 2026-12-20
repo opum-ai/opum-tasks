@@ -727,6 +727,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           QUALIFICATION_RUN_ID: ${{ steps.qualification.outputs.run_id }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
         run: |
           set -euo pipefail
           artifacts=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${QUALIFICATION_RUN_ID}/artifacts")
@@ -749,7 +750,13 @@ jobs:
             echo "${key}_digest=${digest}" >> "$GITHUB_OUTPUT"
           }
           pick native-execution-receipt receipt
-          pick quest-candidate-bundle bundle
+          # OTSK-665 / DEC-317 (a38): on the stored-candidate route the bundle
+          # is stage-candidate's stored-candidate-bundle, not the qualification
+          # run's rc quest-candidate-bundle. Pick the qualification bundle only
+          # on the ordinary tag-dispatched rc route.
+          if [ -z "$CANDIDATE_RUN_ID" ]; then
+            pick quest-candidate-bundle bundle
+          fi
 
       # Fetched BY ID, never by name: the id is what the listing above named,
       # and the hash of the downloaded zip must equal the recorded digest, so
@@ -762,6 +769,11 @@ jobs:
           BUNDLE_DIGEST: ${{ steps.artifacts.outputs.bundle_digest }}
           RECEIPT_ID: ${{ steps.artifacts.outputs.receipt_id }}
           RECEIPT_DIGEST: ${{ steps.artifacts.outputs.receipt_digest }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          STAGE_BUNDLE_ID: ${{ needs.stage-candidate.outputs.bundle_artifact_id }}
+          STAGE_BUNDLE_DIGEST: ${{ needs.stage-candidate.outputs.bundle_digest }}
+          STAGE_RECEIPT_ID: ${{ needs.stage-candidate.outputs.receipt_artifact_id }}
+          STAGE_RECEIPT_DIGEST: ${{ needs.stage-candidate.outputs.receipt_digest }}
         run: |
           set -euo pipefail
           fetch_artifact() {
@@ -783,7 +795,31 @@ jobs:
             unzip -q "$zip" -d "$dir"
           }
           fetch_artifact "$RECEIPT_ID" "$RECEIPT_DIGEST" receipt native-execution-receipt
-          fetch_artifact "$BUNDLE_ID" "$BUNDLE_DIGEST" candidate quest-candidate-bundle
+          if [ -n "$CANDIDATE_RUN_ID" ]; then
+            # OTSK-665 / DEC-317 (a38): the stored-candidate bundle and the
+            # retained candidate receipt come from stage-candidate in this run;
+            # both are fetched by id with their digest binding, never by name.
+            for pair in \
+              "bundle id:${STAGE_BUNDLE_ID}" \
+              "bundle digest:${STAGE_BUNDLE_DIGEST}" \
+              "receipt id:${STAGE_RECEIPT_ID}" \
+              "receipt digest:${STAGE_RECEIPT_DIGEST}"; do
+              label="${pair%%:*}"
+              value="${pair#*:}"
+              if [ -z "$value" ]; then
+                echo "::error::the candidate route requires stage-candidate's ${label}; refusing"
+                exit 2
+              fi
+            done
+            fetch_artifact "$STAGE_BUNDLE_ID" "$STAGE_BUNDLE_DIGEST" candidate stored-candidate-bundle
+            fetch_artifact "$STAGE_RECEIPT_ID" "$STAGE_RECEIPT_DIGEST" candidate-receipt-dl release-candidate-receipt
+            [ "$(ls -A candidate-receipt-dl)" = "candidate-receipt.json" ] || {
+              echo "::error::the candidate-receipt artifact did not unpack to exactly candidate-receipt.json; refusing"
+              exit 1
+            }
+          else
+            fetch_artifact "$BUNDLE_ID" "$BUNDLE_DIGEST" candidate quest-candidate-bundle
+          fi
 
       - name: Gate on the receipt
         run: node scripts/qualification/native-execution-receipt.mjs --require --receipt receipt/native-execution-receipt.json
@@ -803,11 +839,20 @@ jobs:
       # or unreadable", because the job's own token can never read another
       # private repository. This job holds no environment, so per DEC-331
       # (a3)(4) the token is a REPOSITORY secret.
+      # OTSK-665 / DEC-317 (a45) and (a38): on the stored-candidate route the
+      # opum-e2e quest receipt is candidate-shaped (commit S, releaseRunId =
+      # the candidate run, launcherVersion X, the eight X tarballs) and its
+      # top-level aliasIntegrity must equal the candidate receipt's
+      # @opum-ai/quest alias row; a receipt carrying aliasSubstitution is
+      # refused by name. On the ordinary tag-dispatched route the existing rc
+      # receipt command is unchanged.
       - name: Gate on the opum-e2e qualification receipt
         env:
           GH_TOKEN: ${{ secrets.E2E_RECEIPT_READ_TOKEN }}
           # DEC-240 (4): a step output reaches the shell through env:.
           QUALIFICATION_RUN_ID: ${{ steps.qualification.outputs.run_id }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          CANDIDATE_SHA: ${{ needs.stage-candidate.outputs.sha }}
         run: |
           set -euo pipefail
           case "${GH_TOKEN:-}" in
@@ -817,11 +862,29 @@ jobs:
               ;;
           esac
           version="$(node -p "require('./package.json').version")"
-          node scripts/qualification/e2e-receipt.mjs --require \
-            --bundle candidate \
-            --run-id "$QUALIFICATION_RUN_ID" \
-            --commit "${GITHUB_SHA}" \
-            --version "$version"
+          if [ -n "$CANDIDATE_RUN_ID" ]; then
+            [ -n "$CANDIDATE_SHA" ] || {
+              echo "::error::candidate_run_id was declared but stage-candidate reported no sha; refusing"
+              exit 2
+            }
+            [ "$CANDIDATE_SHA" = "${GITHUB_SHA}" ] || {
+              echo "::error::stage-candidate's sha ${CANDIDATE_SHA} is not the dispatched commit ${GITHUB_SHA}; refusing"
+              exit 2
+            }
+            node scripts/qualification/e2e-receipt.mjs --require \
+              --stored-candidate \
+              --bundle candidate \
+              --candidate-receipt candidate-receipt-dl/candidate-receipt.json \
+              --run-id "$CANDIDATE_RUN_ID" \
+              --commit "$CANDIDATE_SHA" \
+              --version "$version"
+          else
+            node scripts/qualification/e2e-receipt.mjs --require \
+              --bundle candidate \
+              --run-id "$QUALIFICATION_RUN_ID" \
+              --commit "${GITHUB_SHA}" \
+              --version "$version"
+          fi
 
       # QCLI-267. The tag, the commit and package.json must agree, and the
       # commit must be reachable from main. A tag outside the mainline is the

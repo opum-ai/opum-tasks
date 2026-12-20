@@ -17,11 +17,17 @@ export function isLauncherVersionOf(
   launcherVersion: unknown,
 ): boolean;
 export function tarballName(pkgName: string, version: string): string;
-/** The seven staged archives: the launcher at its rc, the platforms at X. */
+/** The eight staged archives: the launcher and alias at rc, six platforms at X. */
 export function expectedTarballNames(
   version: string,
   launcherVersion: string,
 ): string[];
+
+/**
+ * OTSK-614 RULING 9 / DEC-317 (a38): the eight X archives a stored candidate
+ * ships (launcher, alias, six platforms). Refuses a non-X version.
+ */
+export function expectedCandidateTarballNames(version: string): string[];
 
 export interface Bundle {
   readonly metadata: Record<string, unknown>;
@@ -71,6 +77,34 @@ export function evaluateReceipt(
   },
 ): ReceiptVerdict;
 
+export interface StoredCandidateReceiptFacts {
+  version: string;
+  commit: string;
+  candidateRunId: string | number;
+  /** The candidate receipt's @opum-ai/quest row integrity (DEC-317 (a45)). */
+  aliasIntegrity: string | null | undefined;
+  tarballs: Record<string, string>;
+}
+
+/**
+ * DEC-317 (a45)/(a49): pure verdict for the stored-candidate (a38) receipt.
+ * Refuses aliasSubstitution by name; requires top-level aliasIntegrity with
+ * EXACTLY the keys {filename, integrity}, bound to the candidate receipt's
+ * @opum-ai/quest row (any other key refuses by name, (a49)); and requires
+ * verdict QUALIFIED, honouring NO override on this route (a49).
+ */
+export function evaluateStoredCandidateReceipt(
+  doc: unknown,
+  facts: StoredCandidateReceiptFacts,
+): ReceiptVerdict;
+
+/**
+ * DEC-317 (a45): a run id is a safe positive integer or a decimal string
+ * matching /^[1-9][0-9]*$/; anything else (arrays, floats, leading zeros,
+ * non-positive) is null.
+ */
+export function releaseRunIdText(value: unknown): string | null;
+
 export interface FetchedReceipt {
   readonly doc: unknown;
   readonly source: string;
@@ -113,6 +147,15 @@ export function requireQualification(options: {
     version: string;
     role?: "launcher" | "alias";
   }) => Promise<{ ok: boolean; problems: string[] }>;
+}): Promise<QualificationResult>;
+
+export function requireStoredCandidateQualification(options: {
+  bundleDir: string;
+  candidateReceiptPath: string;
+  version: string;
+  commit: string;
+  candidateRunId: string | number;
+  fetch?: (version: string) => Promise<FetchedReceipt>;
 }): Promise<QualificationResult>;
 
 export function describeOverride(
