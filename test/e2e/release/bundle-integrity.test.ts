@@ -134,3 +134,26 @@ test("OTSK-594: an alias npm serves differently is refused by name at the rc", a
     "@opum-ai/quest@9.9.9-rc.2: npm serves sha512-y, the qualified bundle file is sha512-x",
   ]);
 });
+
+test("OTSK-684 N1 / a44: stored-candidate mode reads the launcher and alias at X, not X-rc.N", async () => {
+  const asked: string[] = [];
+  const result = await verifyRegistryHoldsBundle({
+    bundleDir: "/b",
+    version: "9.9.9",
+    storedCandidate: true,
+    check: async (name: string, version: string, tarball: string) => {
+      asked.push(`${name}@${version} ${tarball}`);
+      return held;
+    },
+    sleep: async () => {},
+  });
+  expect(result.ok).toBe(true);
+  expect(asked[0]).toBe(
+    "@opum-ai/tasks@9.9.9 /b/tarballs/opum-ai-tasks-9.9.9.tgz",
+  );
+  expect(asked[1]).toBe(
+    "@opum-ai/quest@9.9.9 /b/tarballs/opum-ai-quest-9.9.9.tgz",
+  );
+  expect(asked).toHaveLength(8);
+  expect(asked.every((line) => line.includes("@9.9.9 "))).toBe(true);
+});

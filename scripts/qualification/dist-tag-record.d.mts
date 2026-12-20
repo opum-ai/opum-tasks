@@ -13,9 +13,12 @@ export interface RecordDistTagsOptions {
   recordPath: string;
   version: string;
   launcherVersion: string;
+  /** OTSK-684 N1 / DEC-317 (a17): stored-candidate route (stages six platforms at X). */
+  storedCandidate?: boolean;
   plan?: (options: {
     version: string;
     launcherVersion: string;
+    storedCandidate?: boolean;
   }) => Promise<
     { ok: true; record: PromotionRecord } | { ok: false; problems: string[] }
   >;
