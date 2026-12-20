@@ -8,6 +8,8 @@ export function bumpLevel(
   next: string,
 ): "major" | "minor" | "patch" | null;
 
+export function hasNotes(body: string): boolean;
+
 export interface BreakingBumpResult {
   readonly problems: readonly string[];
   readonly version: string;

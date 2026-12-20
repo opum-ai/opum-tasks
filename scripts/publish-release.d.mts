@@ -244,6 +244,57 @@ export function requireChangelogHeading(options: {
   read?: () => Promise<ChangelogRead>;
 }): Promise<ChangelogHeadingVerdict>;
 
+// OTSK-286 / ruling B: a release-path check that a reachable v<semver> tag
+// exists and CHANGELOG at the commit carries a non-empty Unreleased or
+// version section.
+
+export type ReleaseTagRead =
+  | { readonly ok: true; readonly tags: readonly string[] }
+  | { readonly ok: false; readonly error: string };
+
+export type ReleaseChangelogBaselineVerdict =
+  | {
+      readonly ok: true;
+      readonly problem: null;
+      readonly message: string;
+      readonly baseline: { readonly tag: string; readonly version: string };
+    }
+  | {
+      readonly ok: false;
+      readonly problem: string;
+      readonly message: null;
+      readonly baseline: { readonly tag: string; readonly version: string } | null;
+    };
+
+export function releaseTagVersion(tag: string): string | null;
+export function newestReleaseTag(
+  tags: readonly string[],
+): { readonly tag: string; readonly version: string } | null;
+export function readReachableReleaseTags(
+  commit: string,
+  options?: {
+    execFile?: (
+      command: string,
+      args: readonly string[],
+      options?: Record<string, unknown>,
+    ) => Promise<{ stdout: string; stderr?: string }>;
+    cwd?: string;
+  },
+): Promise<ReleaseTagRead>;
+export function checkReleaseChangelogBaseline(facts: {
+  version: string;
+  commit: string;
+  tagsRead: ReleaseTagRead | null | undefined;
+  changelogRead: ChangelogRead | null | undefined;
+}): ReleaseChangelogBaselineVerdict;
+export function requireReleaseChangelogBaseline(options?: {
+  version: string;
+  commit: string;
+  cwd?: string;
+  readTags?: () => Promise<ReleaseTagRead>;
+  readChangelog?: () => Promise<ChangelogRead>;
+}): Promise<ReleaseChangelogBaselineVerdict>;
+
 /** Constitution Article 3 clause 5 (QCLI-385): every publish stages here. */
 export const STAGE_TAG: "release-candidate";
 export function publishArgs(

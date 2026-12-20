@@ -262,8 +262,8 @@ read at the pull-request head that carries its notes. `release.yml` runs the
 `dev` form right after the version-parity gate and before anything is
 published. It fails closed: a 404, an auth failure, a network error, or a
 CHANGELOG with no version section refuses, and never passes on nothing read
-(OTSK-660 tracks the remaining gap: an empty `## Unreleased` currently
-passes). It stays out of the `breaking_bump` source gate on purpose, because a
+(an empty or template-only `## Unreleased` refuses too; OTSK-660, OTSK-686
+N2-N3). It stays out of the `breaking_bump` source gate on purpose, because a
 network read in the required `source-gates` context would make that context
 flaky. Context runs the mirror check against Tasks.
 
@@ -407,6 +407,17 @@ changes step 1, which is required either way.
    after the tag does not reach the release: the cut reads the tagged bytes and
    refuses rather than shipping the older ones. Finalizing and tagging in the
    same step is what makes the notes true, not merely tidy.
+
+   The release path also gates on notes for this release (OTSK-286, opum-doc
+   ruling B): `release.yml`'s gate job and `scripts/publish-release.mjs`
+   require the newest `v<semver>` tag reachable from HEAD to exist -- the gate
+   checkout fetches tags explicitly (`fetch-depth: 0`, `fetch-tags: true`; run
+   `git fetch --tags` in a local clone) -- and refuse by name when none is
+   reachable (tags were not fetched or have been lost). A non-empty
+   `## Unreleased` section, or a non-empty `## <version>` section, satisfies
+   it; empty or template-only sections do not. Under ruling B(4) the baseline
+   tag is proof that tags were fetched and the name in the message; nothing is
+   compared against it.
 
    The empty heading is the step, not a courtesy. Every change that lands
    between this tag and the next one needs somewhere to be written down at
@@ -780,6 +791,7 @@ rows by hand, or the release ships having silently skipped them.
 | Gate on release provenance | `release-provenance.mjs --pre` -- tag, commit and `package.json` agree, and the commit is reachable from `main` | **Not run -- run it by hand** (below). |
 | Gate on lore/quest version parity | `version-parity.mjs --require` | Covered: `requireVersionParity`. |
 | Gate the pair's bump level on both CHANGELOGs | `check-breaking-bump.mjs --pair` | **Not run -- run it by hand** (below). |
+| Gate the release CHANGELOG baseline | `release-changelog-baseline.mjs --require` -- a reachable `v<semver>` tag exists and CHANGELOG at the commit has a non-empty `## Unreleased` or `## <version>` section | Covered: `requireReleaseChangelogBaseline`, after the OTSK-514 heading check; run `git fetch --tags` in a local clone first. |
 | Preflight the publish credential | `npm whoami` (`continue-on-error`) | Replaced: the local script's `Auth:` line and token shape-check report the credential state instead. |
 | Publish the platform packages | six `npm publish ... --tag release-candidate` | Covered: same staged tarballs, byte-for-byte. |
 | Gate -- all six platform packages must resolve for a consumer | `require-platform-visibility.mjs` | Covered: the script gates the wrapper publish on the same anonymous read. |

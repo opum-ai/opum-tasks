@@ -48,6 +48,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { changelogSection } from "./github-release.mjs";
+import { hasNotes } from "./check-breaking-bump.mjs";
 import {
   registryHoldsTarball,
   verifyRegistryHoldsBundle,
@@ -672,6 +673,144 @@ export async function requireChangelogHeading({
   });
 }
 
+/**
+ * OTSK-286 / opum-doc ruling 2026-12-20 B: a fail-closed release-path check
+ * that CHANGELOG.md at the release commit carries notes for this release.
+ *
+ * The baseline is the newest v<semver> tag reachable from HEAD. Under ruling
+ * B(4) the baseline tag is proof that the tags were fetched and the name in
+ * the message; NOTHING is compared against it, so no exclusion is made for
+ * the release tag itself (at a tag dispatch it is the newest reachable tag).
+ * With no such tag the check refuses by name: tags were not fetched or have
+ * been lost. A non-empty "## Unreleased" section, or a non-empty section for
+ * the package.json version, satisfies the check; notes-free template text is
+ * not notes (the same hasNotes rule as OTSK-686 N3).
+ */
+
+const RELEASE_TAG = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+
+/** The X.Y.Z of a `v<semver>` release tag, or null for any other name. */
+export function releaseTagVersion(tag) {
+  const match = RELEASE_TAG.exec(tag);
+  return match ? `${match[1]}.${match[2]}.${match[3]}` : null;
+}
+
+function compareReleaseVersions(left, right) {
+  const a = left.split(".").map(Number);
+  const b = right.split(".").map(Number);
+  for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) return a[i] - b[i];
+  return 0;
+}
+
+/** The newest `v<semver>` tag in `tags` by semver, or null. */
+export function newestReleaseTag(tags) {
+  let best = null;
+  for (const tag of tags) {
+    const version = releaseTagVersion(tag);
+    if (version === null) continue;
+    if (best === null || compareReleaseVersions(version, best.version) > 0)
+      best = { tag, version };
+  }
+  return best;
+}
+
+/** `v<semver>` tags reachable from `commit`, through git's own reachability. */
+export async function readReachableReleaseTags(
+  commit,
+  { execFile: execFileFn = execFile, cwd = root } = {},
+) {
+  try {
+    const { stdout } = await execFileFn(
+      "git",
+      ["tag", "--merged", commit, "--list", "v*"],
+      { cwd, maxBuffer: 16 * 1024 * 1024 },
+    );
+    return {
+      ok: true,
+      tags: stdout
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line !== ""),
+    };
+  } catch (error) {
+    const detail = String(error?.stderr || error?.message || error)
+      .trim()
+      .split("\n")[0];
+    return { ok: false, error: detail || "git tag failed" };
+  }
+}
+
+function changelogHasNotesFor(changelog, heading) {
+  const section = changelogSection(changelog, heading);
+  return section !== null && hasNotes(section.body);
+}
+
+/**
+ * Pure verdict for OTSK-286. `tagsRead` is `{ ok: true, tags }` or
+ * `{ ok: false, error }`; `changelogRead` is OTSK-514's ChangelogRead.
+ */
+export function checkReleaseChangelogBaseline({
+  version,
+  commit,
+  tagsRead,
+  changelogRead,
+}) {
+  const failed = (problem, baseline = null) => ({
+    ok: false,
+    problem,
+    message: null,
+    baseline,
+  });
+  if (!tagsRead || tagsRead.ok !== true || !Array.isArray(tagsRead.tags))
+    return failed(
+      `could not list release tags reachable from HEAD at ${commit} (${tagsRead?.error ?? "the read returned no tags"}); refusing rather than assuming a baseline`,
+    );
+  const baseline = newestReleaseTag(tagsRead.tags);
+  if (baseline === null)
+    return failed(
+      `no release tag reachable from HEAD at ${commit}: the baseline is the newest v<semver> tag reachable from HEAD, so tags were not fetched or have been lost; refusing`,
+    );
+  if (
+    !changelogRead ||
+    changelogRead.ok !== true ||
+    typeof changelogRead.text !== "string"
+  )
+    return failed(
+      `CHANGELOG.md could not be read at commit ${commit} (${changelogRead?.error ?? "the read returned no text"}); refusing rather than assuming notes exist`,
+      baseline,
+    );
+  const unreleased = changelogHasNotesFor(changelogRead.text, "Unreleased");
+  const versioned = changelogHasNotesFor(changelogRead.text, version);
+  if (!unreleased && !versioned)
+    return failed(
+      `CHANGELOG.md at commit ${commit} has neither a non-empty "## Unreleased" section nor a non-empty "## ${version}" section (release baseline ${baseline.tag}); notes-free template text is not notes`,
+      baseline,
+    );
+  const heading = unreleased ? "## Unreleased" : `## ${version}`;
+  return {
+    ok: true,
+    problem: null,
+    message: `CHANGELOG.md at ${commit.slice(0, 7)} carries a non-empty "${heading}" section (release baseline ${baseline.tag}).`,
+    baseline,
+  };
+}
+
+/** Reads tags and CHANGELOG.md at `commit`, then returns the OTSK-286 verdict. */
+export async function requireReleaseChangelogBaseline({
+  version,
+  commit,
+  cwd = root,
+  readTags = () => readReachableReleaseTags(commit, { cwd }),
+  readChangelog = () => readChangelogAt(commit, { cwd }),
+} = {}) {
+  return checkReleaseChangelogBaseline({
+    version,
+    commit,
+    tagsRead: await readTags(),
+    changelogRead: await readChangelog(),
+  });
+}
+
 async function main(argv) {
   const flag = (name) => {
     const index = argv.indexOf(name);
@@ -717,6 +856,18 @@ async function main(argv) {
     process.exit(1);
   }
   console.log(changelog.message);
+
+  // OTSK-286 / opum-doc ruling 2026-12-20 B: the release-path CHANGELOG
+  // baseline gate -- a reachable v<semver> tag must exist, and CHANGELOG.md
+  // at this commit must carry a non-empty "## Unreleased" or "## <version>"
+  // section. Runs before the receipt, qualification, any credential read or
+  // npm call, and in dry runs too.
+  const notes = await requireReleaseChangelogBaseline({ version, commit });
+  if (!notes.ok) {
+    console.error(`Refusing to publish ${version}: ${notes.problem}`);
+    process.exit(1);
+  }
+  console.log(notes.message);
 
   // Same gate as CI: the receipt must bind THIS commit and version, and every
   // digest is re-derived from the artifact on disk rather than trusted.

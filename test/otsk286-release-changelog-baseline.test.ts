@@ -1,0 +1,487 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+import {
+  checkReleaseChangelogBaseline,
+  newestReleaseTag,
+  readReachableReleaseTags,
+  releaseTagVersion,
+  requireReleaseChangelogBaseline,
+} from "../scripts/publish-release.mjs";
+import { runCommand } from "./helpers/spawn.ts";
+
+/**
+ * OTSK-286 / opum-doc ruling 2026-12-20 B: a fail-closed release-path check
+ * that the release CHANGELOG carries notes for this release. The baseline is
+ * the newest v<semver> tag reachable from HEAD; no such tag refuses by name
+ * (tags were not fetched or have been lost). Under B(4) a non-empty
+ * "## Unreleased" section, or one for the package.json version, satisfies the
+ * check -- the baseline tag is proof that tags were fetched and the name in
+ * the message; nothing is compared against it.
+ */
+
+const repo = join(import.meta.dir, "..");
+const SCRIPT = join(
+  repo,
+  "scripts",
+  "qualification",
+  "release-changelog-baseline.mjs",
+);
+const VERSION = "1.0.1";
+const COMMIT = "a".repeat(40);
+const TAGS = { ok: true as const, tags: ["v1.0.0", "v0.15.1"] };
+const UNRELEASED = [
+  "# Changelog",
+  "",
+  "## Unreleased",
+  "",
+  "- Fixed a thing.",
+  "",
+  "## 1.0.0",
+  "",
+  "Earlier.",
+].join("\n");
+const VERSIONED = [
+  "# Changelog",
+  "",
+  "## Unreleased",
+  "",
+  "_Nothing yet._",
+  "",
+  "## 1.0.1",
+  "",
+  "- Fixed a thing.",
+  "",
+  "## 1.0.0",
+  "",
+  "Earlier.",
+].join("\n");
+const NEITHER = [
+  "# Changelog",
+  "",
+  "## Unreleased",
+  "",
+  "_Nothing yet._",
+  "",
+  "## 1.0.0",
+  "",
+  "Earlier.",
+].join("\n");
+const TEMPLATE_ONLY = [
+  "# Changelog",
+  "",
+  "## Unreleased",
+  "",
+  "<!-- notes go here -->",
+  "",
+  "-",
+  "",
+  "## 1.0.1",
+  "",
+  "<!-- nothing yet -->",
+].join("\n");
+
+const readOf = (text: string) => ({ ok: true as const, text });
+
+test("accepts a non-empty ## Unreleased section, or one for the package.json version", () => {
+  for (const [label, text, heading] of [
+    ["Unreleased", UNRELEASED, "## Unreleased"],
+    ["version section", VERSIONED, "## 1.0.1"],
+  ] as const) {
+    const verdict = checkReleaseChangelogBaseline({
+      version: VERSION,
+      commit: COMMIT,
+      tagsRead: TAGS,
+      changelogRead: readOf(text),
+    });
+    expect(verdict.ok, label).toBe(true);
+    expect(verdict.baseline?.tag, label).toBe("v1.0.0");
+    expect(verdict.message, label).toContain(heading);
+    expect(verdict.message, label).toContain("release baseline v1.0.0");
+  }
+});
+
+test("refuses when neither the Unreleased nor the version section carries notes", () => {
+  for (const [label, text] of [
+    ["no notes at all", NEITHER],
+    ["template-only sections", TEMPLATE_ONLY],
+  ] as const) {
+    const verdict = checkReleaseChangelogBaseline({
+      version: VERSION,
+      commit: COMMIT,
+      tagsRead: TAGS,
+      changelogRead: readOf(text),
+    });
+    expect(verdict.ok, label).toBe(false);
+    expect(verdict.problem, label).toContain(`"## Unreleased"`);
+    expect(verdict.problem, label).toContain(`"## ${VERSION}"`);
+    expect(verdict.problem, label).toContain("release baseline v1.0.0");
+    expect(verdict.problem, label).toContain(COMMIT);
+  }
+});
+
+test("refuses by name when no v<semver> tag is reachable from HEAD (no-tags fixture)", () => {
+  const verdict = checkReleaseChangelogBaseline({
+    version: VERSION,
+    commit: COMMIT,
+    tagsRead: { ok: true, tags: [] },
+    changelogRead: readOf(UNRELEASED),
+  });
+  expect(verdict.ok).toBe(false);
+  expect(verdict.problem).toContain("no release tag reachable");
+  expect(verdict.problem).toContain("tags were not fetched or have been lost");
+  expect(verdict.problem).toContain(COMMIT);
+
+  // Only non-semver names do not form a baseline either.
+  const nonSemver = checkReleaseChangelogBaseline({
+    version: VERSION,
+    commit: COMMIT,
+    tagsRead: { ok: true, tags: ["v1.0.0-rc.1", "release-1"] },
+    changelogRead: readOf(UNRELEASED),
+  });
+  expect(nonSemver.ok).toBe(false);
+  expect(nonSemver.problem).toContain("no release tag reachable");
+});
+
+test("fails closed on an unreadable tag list or CHANGELOG", () => {
+  const tagsFailed = checkReleaseChangelogBaseline({
+    version: VERSION,
+    commit: COMMIT,
+    tagsRead: { ok: false, error: "fatal: not a git repository" },
+    changelogRead: readOf(UNRELEASED),
+  });
+  expect(tagsFailed.ok).toBe(false);
+  expect(tagsFailed.problem).toContain("could not list release tags");
+  expect(tagsFailed.problem).toContain("not a git repository");
+
+  const changelogFailed = checkReleaseChangelogBaseline({
+    version: VERSION,
+    commit: COMMIT,
+    tagsRead: TAGS,
+    changelogRead: { ok: false, error: "fatal: bad object" },
+  });
+  expect(changelogFailed.ok).toBe(false);
+  expect(changelogFailed.problem).toContain("CHANGELOG.md could not be read");
+  expect(changelogFailed.problem).toContain("bad object");
+});
+
+test("newestReleaseTag picks the newest v<X.Y.Z> by semver and ignores other tag names", () => {
+  expect(releaseTagVersion("v0.15.1")).toBe("0.15.1");
+  expect(releaseTagVersion("v1.0.0-rc.1")).toBeNull();
+  expect(releaseTagVersion("v1.0")).toBeNull();
+  expect(newestReleaseTag(["v0.9.0", "v0.15.1", "v1.0.0-rc.1"])).toEqual({
+    tag: "v0.15.1",
+    version: "0.15.1",
+  });
+  expect(newestReleaseTag(["v1.0.0", "v0.15.1", "v0.9.0"])).toEqual({
+    tag: "v1.0.0",
+    version: "1.0.0",
+  });
+  expect(newestReleaseTag(["not-a-tag", "v1.0.0-rc.1"])).toBeNull();
+});
+
+test("readReachableReleaseTags asks git for v* tags merged into the commit", async () => {
+  const calls: Array<{
+    file: string;
+    args: readonly string[];
+    options: Record<string, unknown> | undefined;
+  }> = [];
+  const read = await readReachableReleaseTags(COMMIT, {
+    execFile: async (file, args, options) => {
+      calls.push({ file, args: [...args], options });
+      return { stdout: "v0.1.0\nv0.2.0\n" };
+    },
+  });
+  expect(read).toEqual({ ok: true, tags: ["v0.1.0", "v0.2.0"] });
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.file).toBe("git");
+  expect(calls[0]?.args).toEqual(["tag", "--merged", COMMIT, "--list", "v*"]);
+  expect(calls[0]?.options?.cwd).toBe(repo);
+
+  const failed = await readReachableReleaseTags(COMMIT, {
+    execFile: async () => {
+      throw Object.assign(new Error("git failed"), {
+        stderr: "fatal: not a git repository\nmore",
+      });
+    },
+  });
+  expect(failed).toEqual({
+    ok: false,
+    error: "fatal: not a git repository",
+  });
+});
+
+function git(cwd: string, args: readonly string[]): string {
+  const result = runCommand(["git", ...args], { cwd });
+  if (result.exitCode !== 0)
+    throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+async function initRepo(dir: string): Promise<void> {
+  git(dir, ["init", "--quiet"]);
+  git(dir, ["config", "user.email", "otsk286@example.invalid"]);
+  git(dir, ["config", "user.name", "OTSK-286"]);
+  git(dir, ["config", "commit.gpgsign", "false"]);
+}
+
+async function commitFiles(
+  dir: string,
+  message: string,
+  files: Record<string, string>,
+): Promise<string> {
+  for (const [name, text] of Object.entries(files))
+    await writeFile(join(dir, name), text);
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "--quiet", "-m", message]);
+  return git(dir, ["rev-parse", "HEAD"]);
+}
+
+test("real git both ways: a reachable tag plus Unreleased/version notes passes; no notes or no tag refuses", async () => {
+  const work = await mkdtemp(join(tmpdir(), "otsk286-baseline-"));
+  try {
+    await initRepo(work);
+    const first = await commitFiles(work, "0.1.0", {
+      "package.json": JSON.stringify({ name: "t", version: "0.1.0" }),
+      "CHANGELOG.md": "# Changelog\n\n## 0.1.0\n\nNotes.\n",
+    });
+    git(work, ["tag", "v0.1.0"]);
+
+    // Unreleased notes satisfy the check; the baseline is named in the message.
+    const second = await commitFiles(work, "0.2.0 work", {
+      "package.json": JSON.stringify({ name: "t", version: "0.2.0" }),
+      "CHANGELOG.md":
+        "# Changelog\n\n## Unreleased\n\n- change\n\n## 0.1.0\n\nNotes.\n",
+    });
+    const accepted = await requireReleaseChangelogBaseline({
+      version: "0.2.0",
+      commit: second,
+      cwd: work,
+    });
+    expect(accepted.ok).toBe(true);
+    if (accepted.ok) {
+      expect(accepted.message).toContain("## Unreleased");
+      expect(accepted.message).toContain("release baseline v0.1.0");
+    }
+
+    // CLI end to end: exit 0 on the same accepted state.
+    const cliAccepted = runCommand(
+      [process.execPath, SCRIPT, "--require", "--root", work],
+      { cwd: repo },
+    );
+    expect(cliAccepted.exitCode).toBe(0);
+    expect(cliAccepted.stdout).toContain("## Unreleased");
+
+    // A version section also satisfies it, with no Unreleased heading needed.
+    const third = await commitFiles(work, "0.3.0", {
+      "package.json": JSON.stringify({ name: "t", version: "0.3.0" }),
+      "CHANGELOG.md": "# Changelog\n\n## 0.3.0\n\nNotes.\n",
+    });
+    const versioned = await requireReleaseChangelogBaseline({
+      version: "0.3.0",
+      commit: third,
+      cwd: work,
+    });
+    expect(versioned.ok).toBe(true);
+    if (versioned.ok) expect(versioned.message).toContain("## 0.3.0");
+
+    // Neither section carries notes: refused, and the CLI exits 1.
+    const fourth = await commitFiles(work, "0.4.0 without notes", {
+      "package.json": JSON.stringify({ name: "t", version: "0.4.0" }),
+      "CHANGELOG.md":
+        "# Changelog\n\n## Unreleased\n\n_Nothing yet._\n\n## 0.3.0\n\nNotes.\n",
+    });
+    const refused = await requireReleaseChangelogBaseline({
+      version: "0.4.0",
+      commit: fourth,
+      cwd: work,
+    });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.problem).toContain(`"## 0.4.0"`);
+      expect(refused.problem).toContain("release baseline v0.1.0");
+    }
+    const cliRefused = runCommand(
+      [process.execPath, SCRIPT, "--require", "--root", work],
+      { cwd: repo },
+    );
+    expect(cliRefused.exitCode).toBe(1);
+    expect(cliRefused.stderr).toContain(`"## 0.4.0"`);
+
+    // A commit before the first tag's history? Use a fresh no-tags repo: it
+    // must refuse even with non-empty Unreleased notes.
+    void first;
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+test("real git no-tags fixture: a repository with no v<semver> tag refuses by name, even with notes", async () => {
+  const work = await mkdtemp(join(tmpdir(), "otsk286-notags-"));
+  try {
+    await initRepo(work);
+    const head = await commitFiles(work, "notes but no tag", {
+      "package.json": JSON.stringify({ name: "t", version: "1.0.1" }),
+      "CHANGELOG.md":
+        "# Changelog\n\n## Unreleased\n\n- change\n\n## 1.0.0\n\nNotes.\n",
+    });
+    const verdict = await requireReleaseChangelogBaseline({
+      version: "1.0.1",
+      commit: head,
+      cwd: work,
+    });
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok) {
+      expect(verdict.problem).toContain("no release tag reachable");
+      expect(verdict.problem).toContain(
+        "tags were not fetched or have been lost",
+      );
+    }
+    const cli = runCommand(
+      [process.execPath, SCRIPT, "--require", "--root", work],
+      { cwd: repo },
+    );
+    expect(cli.exitCode).toBe(1);
+    expect(cli.stderr).toContain("no release tag reachable");
+
+    const usage = runCommand([process.execPath, SCRIPT], { cwd: repo });
+    expect(usage.exitCode).toBe(2);
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+const source = await readFile(
+  join(repo, "scripts", "publish-release.mjs"),
+  "utf8",
+);
+
+test("source order: the baseline check runs in main() after the heading check and before receipt, qualification and credentials", () => {
+  const baseline = source.indexOf("await requireReleaseChangelogBaseline(");
+  expect(baseline).toBeGreaterThan(-1);
+  const mainStart = source.indexOf("async function main(");
+  expect(baseline).toBeGreaterThan(mainStart);
+  expect(baseline).toBeGreaterThan(
+    source.indexOf("await requireChangelogHeading("),
+  );
+  for (const later of [
+    "if (!receiptPath)",
+    "const receipt = JSON.parse(await readFile(receiptPath",
+    "validateReceipt(receipt",
+    "await qualifyBundle({",
+    "await resolveToken()",
+    "await publishPlatformsThenWrapper({",
+  ])
+    expect(baseline).toBeLessThan(source.indexOf(later));
+  const refusal = source.indexOf("if (!notes.ok)");
+  expect(refusal).toBeGreaterThan(baseline);
+  expect(source.slice(refusal, refusal + 160)).toContain("process.exit(1)");
+});
+
+test("release.yml's gate checkout fetches tags explicitly and the gate job runs the baseline check before the publish job", async () => {
+  const workflow = await readFile(
+    join(repo, ".github", "workflows", "release.yml"),
+    "utf8",
+  );
+  const gateStart = workflow.indexOf("\n  gate:\n");
+  const gateEnd = workflow.indexOf("\n  preflight:\n", gateStart);
+  expect(gateStart).toBeGreaterThan(-1);
+  expect(gateEnd).toBeGreaterThan(gateStart);
+  const gate = workflow.slice(gateStart, gateEnd);
+  const checkout = gate.slice(
+    gate.indexOf("actions/checkout@"),
+    gate.indexOf("actions/setup-node@"),
+  );
+  expect(checkout).toContain("fetch-depth: 0");
+  expect(checkout).toContain("fetch-tags: true");
+  expect(gate).toContain(
+    "node scripts/qualification/release-changelog-baseline.mjs --require",
+  );
+  const step = workflow.indexOf(
+    "node scripts/qualification/release-changelog-baseline.mjs --require",
+  );
+  const pair = workflow.indexOf(
+    "run: node scripts/check-breaking-bump.mjs --pair",
+  );
+  const publish = workflow.search(/^\s+npmc stage publish "/m);
+  expect(step).toBeGreaterThan(pair);
+  expect(step).toBeLessThan(publish);
+});
+
+async function importMutant(mutatedSource: string, name: string) {
+  const file = join(
+    repo,
+    "scripts",
+    `.otsk286-mutant-${process.pid}-${name}.mjs`,
+  );
+  await writeFile(file, mutatedSource);
+  try {
+    return (await import(pathToFileURL(file).href)) as {
+      checkReleaseChangelogBaseline: typeof checkReleaseChangelogBaseline;
+    };
+  } finally {
+    await rm(file, { force: true });
+  }
+}
+
+test("mutant: removing the notes check from the source makes exactly the predicted refusal rows flip to accepted", async () => {
+  const needle = "if (!unreleased && !versioned)\n    return failed(";
+  expect(source.split(needle).length - 1).toBe(1);
+  const mutatedSource = source.replace(
+    needle,
+    "if (false)\n    return failed(",
+  );
+  expect(mutatedSource).not.toBe(source);
+  const mutant = await importMutant(mutatedSource, "notes");
+  const cases: Array<
+    [string, { ok: boolean; tags: string[] } | object, string]
+  > = [
+    ["Unreleased notes", TAGS, UNRELEASED],
+    ["version notes", TAGS, VERSIONED],
+    ["no notes", TAGS, NEITHER],
+    ["template-only", TAGS, TEMPLATE_ONLY],
+    ["no tags", { ok: true, tags: [] }, UNRELEASED],
+  ];
+  const flipped = cases
+    .filter(
+      ([, tagsRead, text]) =>
+        !checkReleaseChangelogBaseline({
+          version: VERSION,
+          commit: COMMIT,
+          tagsRead: tagsRead as typeof TAGS,
+          changelogRead: readOf(text),
+        }).ok,
+    )
+    .filter(
+      ([, tagsRead, text]) =>
+        mutant.checkReleaseChangelogBaseline({
+          version: VERSION,
+          commit: COMMIT,
+          tagsRead: tagsRead as typeof TAGS,
+          changelogRead: readOf(text),
+        }).ok,
+    )
+    .map(([label]) => label);
+  // PREDICTION: exactly the missing-notes refusals flip; the accepted rows
+  // stay accepted and the no-tags refusal stays refused.
+  expect(flipped).toEqual(["no notes", "template-only"]);
+  expect(
+    mutant.checkReleaseChangelogBaseline({
+      version: VERSION,
+      commit: COMMIT,
+      tagsRead: TAGS,
+      changelogRead: readOf(UNRELEASED),
+    }).ok,
+  ).toBe(true);
+  expect(
+    mutant.checkReleaseChangelogBaseline({
+      version: VERSION,
+      commit: COMMIT,
+      tagsRead: { ok: true, tags: [] },
+      changelogRead: readOf(UNRELEASED),
+    }).ok,
+  ).toBe(false);
+});

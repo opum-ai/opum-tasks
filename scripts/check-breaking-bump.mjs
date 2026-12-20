@@ -150,7 +150,7 @@ function sections(changelog) {
  * the `_Nothing yet._` placeholder (OTSK-686 N3). Hidden comments and empty
  * template scaffolding are not notes.
  */
-function hasNotes(body) {
+export function hasNotes(body) {
   const withoutComments = body.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
   return withoutComments.split("\n").some((line) => {
     const text = line.trim();
