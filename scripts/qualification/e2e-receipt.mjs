@@ -20,6 +20,23 @@
 // byte-for-byte rather than repacking the working tree -- the repack is how
 // the win32 packages came to differ from the qualified bytes (QCLI-368).
 //
+// Two routes share this reader:
+//
+//   - ORDINARY tag dispatch (empty candidate_run_id): the rc-staging route.
+//     The bundle stages the launcher and alias at X-rc.N, and the receipt
+//     carries launcherVersion X-rc.N with launcherSubstitution and
+//     aliasSubstitution. This is evaluateReceipt / requireQualification, kept
+//     unchanged for the ordinary route.
+//   - STORED-CANDIDATE route (candidate_run_id set, OTSK-665): the candidate
+//     bundle is materialized from the stored X tarballs, so no rc launcher or
+//     rc alias exists. The receipt is candidate-shaped (DEC-317 (a38)): commit
+//     = S, releaseRunId = the candidate run id, launcherVersion = X, the eight
+//     X tarballs' sha256. DEC-317 (a45) binds the X alias through the
+//     top-level aliasIntegrity object ({ filename, integrity }) and requires
+//     it EQUAL the candidate receipt's @opum-ai/quest alias row; a receipt
+//     carrying aliasSubstitution is refused by name on this route.
+//     This is evaluateStoredCandidateReceipt / requireStoredCandidateQualification.
+//
 // This file never decides that a missing receipt is fine. A 404, a 403 (the
 // repository is private, so an unprivileged token gets one), a network error
 // and a malformed document all read as NO RECEIPT, and no receipt refuses.
@@ -58,6 +75,12 @@ export const ALIAS = "@opum-ai/quest";
 const OVERRIDE_FIELDS = Object.freeze(["by", "reason", "task", "adr"]);
 const COMMIT_HEX = /^[0-9a-f]{40}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
+const VERSION_X = /^[0-9]+\.[0-9]+\.[0-9]+$/;
+const INTEGRITY_SHA512 = /^sha512-[A-Za-z0-9+/]{86}==$/;
+const ALIAS_INTEGRITY_KEYS = Object.freeze(["filename", "integrity"]);
+
+const isPlainObject = (value) =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
 
 export function receiptPath(version) {
   return `receipts/${PRODUCT}/${version}.json`;
@@ -97,6 +120,25 @@ export function expectedTarballNames(version, launcherVersion) {
   return [
     tarballName(LAUNCHER, launcherVersion),
     tarballName(ALIAS, launcherVersion),
+    ...REQUIRED_PLATFORMS.map((platform) =>
+      tarballName(`${LAUNCHER}-${platform}`, version),
+    ),
+  ];
+}
+
+/**
+ * OTSK-614 RULING 9 (DEC-317 (a38)): the eight archives a stored candidate
+ * ships, all at X -- the launcher, the alias and the six platforms. No rc
+ * launcher and no rc alias exist on this route.
+ */
+export function expectedCandidateTarballNames(version) {
+  if (typeof version !== "string" || !VERSION_X.test(version))
+    throw new Error(
+      `the release version ${JSON.stringify(version)} is not X.Y.Z (a stored candidate carries X, never an rc)`,
+    );
+  return [
+    tarballName(LAUNCHER, version),
+    tarballName(ALIAS, version),
     ...REQUIRED_PLATFORMS.map((platform) =>
       tarballName(`${LAUNCHER}-${platform}`, version),
     ),
@@ -322,6 +364,163 @@ export function evaluateReceipt(
       what: `the ${version} alias`,
     }),
   );
+
+  const verdict = evaluateVerdict(doc);
+  problems.push(...verdict.problems);
+  return {
+    ok: problems.length === 0,
+    problems,
+    override: verdict.override,
+  };
+}
+
+/**
+ * DEC-317 (a45): the pure verdict for the stored-candidate opum-e2e receipt.
+ * The receipt must be candidate-shaped (DEC-317 (a38)):
+ *
+ *   - commit = S (the candidate commit), 40-hex;
+ *   - releaseRunId = the candidate run id (never the qualification run);
+ *   - launcherVersion = X exactly (no X-rc.N launcher or rc alias exists);
+ *   - tarballs = the eight X archives' sha256, equal to the stored bundle's
+ *     recomputed digests in both directions;
+ *   - top-level aliasIntegrity { filename, integrity }: filename is the X
+ *     alias tarball basename and integrity is the npm sha512 integrity of the
+ *     candidate receipt's @opum-ai/quest row.
+ *
+ * A receipt carrying aliasSubstitution is refused BY NAME (DEC-317 (a45)):
+ * the rc-alias substitution is refused on the stored-candidate route. As in
+ * evaluateReceipt, an override waives the VERDICT only; it never waives the
+ * alias binding.
+ */
+export function evaluateStoredCandidateReceipt(
+  doc,
+  { version, commit, candidateRunId, aliasIntegrity, tarballs },
+) {
+  if (!isPlainObject(doc))
+    return {
+      ok: false,
+      problems: ["receipt is not a JSON object"],
+      override: null,
+    };
+  const problems = [];
+  if (doc.schemaVersion !== 1)
+    problems.push(
+      `schemaVersion must be 1, got ${JSON.stringify(doc.schemaVersion)}`,
+    );
+  if (doc.kind !== RECEIPT_KIND)
+    problems.push(
+      `kind must be ${RECEIPT_KIND}, got ${JSON.stringify(doc.kind)}`,
+    );
+  if (doc.product !== PRODUCT)
+    problems.push(
+      `receipt is for product ${JSON.stringify(doc.product)}, not ${PRODUCT}`,
+    );
+  if (doc.version !== version)
+    problems.push(
+      `receipt describes version ${JSON.stringify(doc.version)}, the release is ${version}`,
+    );
+  if (doc.aliasSubstitution !== undefined)
+    problems.push(
+      "receipt carries aliasSubstitution, refused on the stored-candidate route: the rc-alias substitution is refused by name and DEC-317 (a45) binds the X alias through aliasIntegrity, not an rc substitution",
+    );
+  if (!COMMIT_HEX.test(String(doc.commit ?? "")) || doc.commit !== commit)
+    problems.push(
+      `receipt describes commit ${JSON.stringify(doc.commit)}, the release is ${commit}`,
+    );
+  if (
+    doc.releaseRunId === undefined ||
+    doc.releaseRunId === null ||
+    String(doc.releaseRunId) !== String(candidateRunId)
+  )
+    problems.push(
+      `receipt describes run ${JSON.stringify(doc.releaseRunId)}, the candidate run is ${candidateRunId}`,
+    );
+  if (doc.launcherVersion !== version)
+    problems.push(
+      `launcherVersion must be ${version} on the stored-candidate route (no ${version}-rc.N launcher or rc alias exists here; DEC-317 (a38)), got ${JSON.stringify(doc.launcherVersion)}`,
+    );
+
+  // DEC-317 (a45): aliasIntegrity is the top-level object { filename,
+  // integrity }. Keep its key set bounded; an unbounded object is malformed.
+  const aliasFile =
+    typeof version === "string" ? tarballName(ALIAS, version) : null;
+  const recordedAlias = doc.aliasIntegrity;
+  if (recordedAlias === undefined || recordedAlias === null)
+    problems.push(
+      "receipt has no top-level aliasIntegrity object; the stored-candidate contract (OE2E-204, DEC-317 (a45)) requires { filename, integrity }",
+    );
+  else if (!isPlainObject(recordedAlias))
+    problems.push(
+      "receipt aliasIntegrity is not an object; the stored-candidate contract (OE2E-204, DEC-317 (a45)) requires { filename, integrity }",
+    );
+  else {
+    if (
+      Object.keys(recordedAlias).sort().join() !==
+      ALIAS_INTEGRITY_KEYS.slice().sort().join()
+    )
+      problems.push(
+        `aliasIntegrity keys [${Object.keys(recordedAlias)}] are not exactly [${ALIAS_INTEGRITY_KEYS}]`,
+      );
+    if (recordedAlias.filename !== aliasFile)
+      problems.push(
+        `aliasIntegrity.filename is ${JSON.stringify(recordedAlias.filename)}, not the X alias tarball ${JSON.stringify(aliasFile)}`,
+      );
+    if (!INTEGRITY_SHA512.test(String(recordedAlias.integrity ?? "")))
+      problems.push(
+        `aliasIntegrity.integrity is ${JSON.stringify(recordedAlias.integrity)}, not an npm sha512 integrity`,
+      );
+    else if (
+      typeof aliasIntegrity !== "string" ||
+      !INTEGRITY_SHA512.test(aliasIntegrity)
+    )
+      problems.push(
+        `aliasIntegrity.integrity cannot be bound: the candidate receipt's ${ALIAS} row carries no sha512 integrity (got ${JSON.stringify(aliasIntegrity)})`,
+      );
+    else if (recordedAlias.integrity !== aliasIntegrity)
+      problems.push(
+        `aliasIntegrity.integrity is ${JSON.stringify(recordedAlias.integrity)}, the candidate receipt's ${ALIAS} row binds ${JSON.stringify(aliasIntegrity)}`,
+      );
+  }
+
+  let expected = [];
+  if (!VERSION_X.test(String(version ?? "")))
+    problems.push(
+      `the release version ${JSON.stringify(version)} is not X.Y.Z`,
+    );
+  else expected = expectedCandidateTarballNames(version);
+
+  // Set equality in both directions against the eight X archives (a38), with
+  // each digest equal to the stored bundle's recomputed sha256.
+  const recorded = isPlainObject(doc.tarballs) ? doc.tarballs : {};
+  if (recorded !== doc.tarballs)
+    problems.push("receipt has no tarballs object");
+  const bundleTarballs = isPlainObject(tarballs) ? tarballs : {};
+  for (const name of expected)
+    if (!Object.hasOwn(recorded, name))
+      problems.push(`${name}: not in the receipt, so it was never qualified`);
+  for (const name of Object.keys(recorded))
+    if (!expected.includes(name))
+      problems.push(
+        `${name}: named in the receipt but not part of this release`,
+      );
+  for (const name of expected) {
+    if (!Object.hasOwn(recorded, name)) continue;
+    if (!SHA256_HEX.test(String(recorded[name])))
+      problems.push(`${name}: receipt digest is not a sha256 hex digest`);
+    else if (!Object.hasOwn(bundleTarballs, name))
+      problems.push(
+        `${name}: the stored bundle has no recomputed digest for this archive`,
+      );
+    else if (recorded[name] !== bundleTarballs[name])
+      problems.push(
+        `${name}: receipt says ${recorded[name]}, the file being published is ${bundleTarballs[name]}`,
+      );
+  }
+  for (const name of Object.keys(bundleTarballs))
+    if (!expected.includes(name))
+      problems.push(
+        `${name}: in the stored bundle but not part of this release`,
+      );
 
   const verdict = evaluateVerdict(doc);
   problems.push(...verdict.problems);
@@ -583,6 +782,225 @@ export async function requireQualification({
   };
 }
 
+/**
+ * DEC-317 (a38): on the stored-candidate route the bundle's metadata carries
+ * candidate-mode X blocks -- no rc version anywhere -- and the launcher and
+ * alias names are the two that stage at X. final/ copies are optional here;
+ * when present they must be the two X archives and agree with finalSha256.
+ */
+function candidateBundleBlockProblems(bundle, version) {
+  const problems = [];
+  const launcherFile = tarballName(LAUNCHER, version);
+  const aliasFile = tarballName(ALIAS, version);
+  const launcher = bundle.metadata?.launcher;
+  if (!isPlainObject(launcher))
+    problems.push(
+      "bundle metadata has no launcher block; the stored-candidate bundle must carry the X launcher block (DEC-317 (a38))",
+    );
+  else {
+    if (launcher.name !== LAUNCHER)
+      problems.push(
+        `bundle launcher is ${JSON.stringify(launcher.name)}, not ${LAUNCHER}`,
+      );
+    if (launcher.stagedVersion !== version)
+      problems.push(
+        `bundle launcher stages as ${JSON.stringify(launcher.stagedVersion)}, not the stored candidate's launcher X ${JSON.stringify(version)} (no rc launcher exists on this route)`,
+      );
+    if (launcher.finalVersion !== version)
+      problems.push(
+        `bundle launcher's final version is ${JSON.stringify(launcher.finalVersion)}, the release is ${version}`,
+      );
+    if (
+      launcher.stagedTarball !== undefined &&
+      launcher.stagedTarball !== launcherFile
+    )
+      problems.push(
+        `bundle launcher stagedTarball is ${JSON.stringify(launcher.stagedTarball)}, not ${launcherFile}`,
+      );
+  }
+  const alias = bundle.metadata?.alias;
+  if (!isPlainObject(alias))
+    problems.push(
+      "bundle metadata has no alias block; the stored-candidate bundle must carry the X alias block (DEC-317 (a38))",
+    );
+  else {
+    if (alias.name !== ALIAS)
+      problems.push(
+        `bundle alias is ${JSON.stringify(alias.name)}, not ${ALIAS}`,
+      );
+    if (alias.stagedVersion !== version)
+      problems.push(
+        `bundle alias stages as ${JSON.stringify(alias.stagedVersion)}, not the stored candidate's alias X ${JSON.stringify(version)} (no rc alias exists on this route)`,
+      );
+    if (alias.finalVersion !== version)
+      problems.push(
+        `bundle alias's final version is ${JSON.stringify(alias.finalVersion)}, the release is ${version}`,
+      );
+    if (alias.stagedTarball !== undefined && alias.stagedTarball !== aliasFile)
+      problems.push(
+        `bundle alias stagedTarball is ${JSON.stringify(alias.stagedTarball)}, not ${aliasFile}`,
+      );
+  }
+  const finalFiles = Object.keys(bundle.final ?? {}).sort();
+  if (finalFiles.length) {
+    const wantedFinal = [aliasFile, launcherFile].sort();
+    if (JSON.stringify(finalFiles) !== JSON.stringify(wantedFinal))
+      problems.push(
+        `bundle final/ must hold exactly ${wantedFinal.join(" and ")}, holds ${JSON.stringify(finalFiles)}`,
+      );
+    else {
+      for (const [label, block, file] of [
+        ["launcher", launcher, launcherFile],
+        ["alias", alias, aliasFile],
+      ]) {
+        if (!isPlainObject(block) || block.finalSha256 === undefined) continue;
+        const actual = bundle.final?.[file];
+        if (block.finalSha256 !== actual)
+          problems.push(
+            `bundle ${label}.finalSha256 is ${JSON.stringify(block.finalSha256)}, the hashed final/${file} is ${actual}`,
+          );
+      }
+    }
+  }
+  return problems;
+}
+
+/**
+ * The stored-candidate stage gate (OTSK-665): read the stored-candidate bundle
+ * materialized from the eight X tarballs, read the retained candidate receipt
+ * for S, the candidate run and the @opum-ai/quest alias integrity, fetch the
+ * opum-e2e quest receipt, and bind them with evaluateStoredCandidateReceipt.
+ *
+ * DEC-317 (a45): aliasIntegrity must equal the candidate receipt's
+ * @opum-ai/quest row, and a receipt carrying aliasSubstitution is refused by
+ * name. The override still waives the verdict only, never the alias binding.
+ */
+export async function requireStoredCandidateQualification({
+  bundleDir,
+  candidateReceiptPath,
+  version,
+  commit,
+  candidateRunId,
+  fetch = (v) => fetchReceipt(v),
+}) {
+  const problems = [];
+  const bundle = await readBundle(bundleDir);
+  if (bundle.metadata.sourceCommit !== commit)
+    problems.push(
+      `bundle was built from ${bundle.metadata.sourceCommit}, the release is ${commit}`,
+    );
+  if (bundle.metadata.version !== version)
+    problems.push(
+      `bundle is version ${bundle.metadata.version}, the release is ${version}`,
+    );
+  if (bundle.metadata.artifactProvenance !== "committed")
+    problems.push(
+      `bundle provenance is ${JSON.stringify(bundle.metadata.artifactProvenance)}; only a bundle of the committed binaries can be published`,
+    );
+
+  let expected = null;
+  if (!VERSION_X.test(String(version ?? "")))
+    problems.push(
+      `the release version ${JSON.stringify(version)} is not X.Y.Z`,
+    );
+  else expected = expectedCandidateTarballNames(version);
+
+  problems.push(...candidateBundleBlockProblems(bundle, version));
+
+  if (expected !== null) {
+    const present = Object.keys(bundle.tarballs);
+    for (const name of expected)
+      if (!present.includes(name)) problems.push(`bundle is missing ${name}`);
+    for (const name of present)
+      if (!expected.includes(name))
+        problems.push(`bundle carries an unexpected archive ${name}`);
+  }
+
+  let candidateAliasIntegrity = null;
+  let candidateReceipt;
+  try {
+    candidateReceipt = JSON.parse(await readFile(candidateReceiptPath, "utf8"));
+  } catch (error) {
+    problems.push(
+      `candidate receipt at ${candidateReceiptPath} is unreadable: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (candidateReceipt !== undefined) {
+    if (!isPlainObject(candidateReceipt))
+      problems.push("candidate receipt is not a JSON object");
+    else {
+      if (
+        !COMMIT_HEX.test(String(candidateReceipt.sha ?? "")) ||
+        candidateReceipt.sha !== commit
+      )
+        problems.push(
+          `candidate receipt sha is ${JSON.stringify(candidateReceipt.sha)}, the candidate commit S is ${commit}`,
+        );
+      const requestedRun = Number(candidateRunId);
+      if (!/^[1-9][0-9]*$/.test(String(candidateRunId ?? "")))
+        problems.push(
+          `candidate run id ${JSON.stringify(candidateRunId)} is not a positive integer`,
+        );
+      else if (candidateReceipt.run_id !== requestedRun)
+        problems.push(
+          `candidate receipt run_id is ${JSON.stringify(candidateReceipt.run_id)}, not the candidate run ${requestedRun}`,
+        );
+      const rows = Array.isArray(candidateReceipt.tarballs)
+        ? candidateReceipt.tarballs
+        : null;
+      if (rows === null)
+        problems.push("candidate receipt carries no tarballs array");
+      else {
+        const aliasRows = rows.filter(
+          (row) => isPlainObject(row) && row.name === ALIAS,
+        );
+        if (aliasRows.length === 0)
+          problems.push(
+            `candidate receipt has no ${ALIAS} row to bind aliasIntegrity against`,
+          );
+        else if (aliasRows.length > 1)
+          problems.push(
+            `candidate receipt carries ${aliasRows.length} ${ALIAS} rows; expected exactly one`,
+          );
+        else if (!INTEGRITY_SHA512.test(String(aliasRows[0].integrity ?? "")))
+          problems.push(
+            `candidate receipt's ${ALIAS} row integrity ${JSON.stringify(aliasRows[0].integrity)} is not an npm sha512 integrity`,
+          );
+        else candidateAliasIntegrity = aliasRows[0].integrity;
+      }
+    }
+  }
+
+  const fetched = await fetch(version);
+  if (!fetched.doc) {
+    problems.push(
+      `no opum-e2e qualification receipt at ${fetched.source} (${fetched.error ?? "unreadable"})`,
+    );
+    return {
+      ok: false,
+      problems,
+      override: null,
+      bundle,
+      source: fetched.source,
+    };
+  }
+  const verdict = evaluateStoredCandidateReceipt(fetched.doc, {
+    version,
+    commit,
+    candidateRunId,
+    aliasIntegrity: candidateAliasIntegrity,
+    tarballs: bundle.tarballs,
+  });
+  problems.push(...verdict.problems);
+  return {
+    ok: problems.length === 0,
+    problems,
+    override: verdict.override,
+    bundle,
+    source: fetched.source,
+  };
+}
+
 /** Printed verbatim whenever an override is what let a publish proceed. */
 export function describeOverride(override, source) {
   return [
@@ -595,26 +1013,73 @@ export function describeOverride(override, source) {
 }
 
 async function main(argv) {
-  const flag = (name) => {
-    const index = argv.indexOf(name);
-    if (index === -1) return undefined;
+  const usage =
+    "usage: e2e-receipt.mjs --require --bundle <dir> --run-id <id> --commit <sha> --version <v> [--stored-candidate --candidate-receipt <candidate-receipt.json>]";
+  const booleanFlags = new Set(["--require", "--stored-candidate"]);
+  const valueFlags = new Set([
+    "--bundle",
+    "--run-id",
+    "--commit",
+    "--version",
+    "--candidate-receipt",
+  ]);
+  const values = {};
+  const booleans = new Set();
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (booleanFlags.has(arg)) {
+      booleans.add(arg);
+      continue;
+    }
+    if (!valueFlags.has(arg))
+      throw new Error(`unknown option ${JSON.stringify(arg)}; ${usage}`);
     const value = argv[index + 1];
     if (value === undefined || value.startsWith("--"))
-      throw new Error(`${name} requires a value`);
-    return value;
-  };
-  if (!argv.includes("--require"))
-    throw new Error(
-      "usage: e2e-receipt.mjs --require --bundle <dir> --run-id <id> --commit <sha> --version <v>",
-    );
-  const bundleDir = flag("--bundle");
-  const releaseRunId = flag("--run-id");
-  const commit = flag("--commit");
-  const version = flag("--version");
+      throw new Error(`${arg} requires a value`);
+    values[arg] = value;
+    index += 1;
+  }
+  if (!booleans.has("--require")) throw new Error(usage);
+  const bundleDir = values["--bundle"];
+  const releaseRunId = values["--run-id"];
+  const commit = values["--commit"];
+  const version = values["--version"];
   if (!bundleDir || !releaseRunId || !commit || !version)
     throw new Error(
       "--bundle, --run-id, --commit and --version are all required",
     );
+  const storedCandidate = booleans.has("--stored-candidate");
+  const candidateReceiptPath = values["--candidate-receipt"];
+  if (!storedCandidate && candidateReceiptPath !== undefined)
+    throw new Error(
+      "--candidate-receipt is only accepted with --stored-candidate",
+    );
+  if (storedCandidate && !candidateReceiptPath)
+    throw new Error(
+      "--stored-candidate requires --candidate-receipt <candidate-receipt.json>",
+    );
+  if (storedCandidate) {
+    const gate = await requireStoredCandidateQualification({
+      bundleDir,
+      candidateReceiptPath,
+      version,
+      commit,
+      candidateRunId: releaseRunId,
+    });
+    if (!gate.ok) {
+      console.error(
+        `Refusing to publish ${version} at ${commit.slice(0, 7)}: no opum-e2e qualification receipt binds this stored candidate (DEC-317 (a45)).`,
+      );
+      for (const problem of gate.problems) console.error(`  - ${problem}`);
+      process.exit(1);
+    }
+    if (gate.override)
+      console.log(describeOverride(gate.override, gate.source));
+    console.log(
+      `opum-e2e receipt ${gate.source} binds stored candidate ${version} at ${commit.slice(0, 7)}, candidate run ${releaseRunId}, all ${Object.keys(gate.bundle.tarballs).length} X tarballs and the X alias (aliasIntegrity).`,
+    );
+    return;
+  }
   const gate = await requireQualification({
     bundleDir,
     version,

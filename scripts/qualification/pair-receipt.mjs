@@ -15,7 +15,7 @@
 //      pair.quest.commit is what the v<version> tag peels to. npm's gitHead
 //      is not read: it records none for a tarball publish, and G3 binds the
 //      commit on the release route (OTSK-623 AC1)
-//   4. pair.quest.tarballs names exactly the seven archives, and each
+//   4. pair.quest.tarballs names exactly the eight archives, and each
 //      distIntegrity is what npm serves for that package right now
 //   5. (QCLI-399, TASK-126) pair.quest.launcherVersion is <version>-rc.<N>,
 //      and the launcher entry is keyed, read and verified at THAT version:
@@ -189,6 +189,9 @@ export function candidateTarballNames(version) {
  *   - pair.quest.launcherVersion === X (launcher = X, never an rc);
  *   - the eight tarballs at X (no rc alias), each `distIntegrity` equal to the
  *     candidate receipt row for that filename -- the X-alias integrity match;
+ *   - no aliasSubstitution anywhere in the receipt: the rc-alias substitution
+ *     is refused by name (DEC-317 (a45)); the X alias is bound by the
+ *     candidate receipt row above;
  *   - verdict QUALIFIED, or a four-field override (printed by the caller).
  *
  * `installedFrom.quest.source` is not read here: before promotion there is no
@@ -209,6 +212,17 @@ export function evaluateCandidatePairReceipt(doc, { version, candidate = {} }) {
     );
   const quest = isObject(doc.pair?.quest) ? doc.pair.quest : {};
   const lore = isObject(doc.pair?.lore) ? doc.pair.lore : {};
+  // DEC-317 (a45): the stored-candidate route has no rc alias, so a receipt
+  // carrying aliasSubstitution is refused by name even when the X-alias
+  // distIntegrity rows below would otherwise match.
+  for (const [where, substitution] of [
+    ["pair receipt", doc.aliasSubstitution],
+    ["pair.quest", quest.aliasSubstitution],
+  ])
+    if (substitution !== undefined)
+      problems.push(
+        `${where} carries aliasSubstitution, refused on the stored-candidate route: the rc-alias substitution is refused by name and DEC-317 (a45) binds the X alias through the candidate receipt row instead`,
+      );
   if (quest.version !== version)
     problems.push(
       `pair.quest.version is ${JSON.stringify(quest.version)}, the promotion is ${version}`,
