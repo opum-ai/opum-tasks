@@ -1416,16 +1416,17 @@ export const register: Register = (on, options) => {
     // LATER clears the reading on the draw that answers it, so the claim never
     // survives the answer.
     const holding = inFull && awaitingGrant && (!owesFullAsk || isShort);
-    const notice = keptWidthNotice(
-      current,
-      e.props.placement,
-      drawnAxis,
-      holding,
-    );
+    // The engine's `placement` union gained "full" and "widget" (Claude Code
+    // 2.1.353). The board's own model has two seats -- docked across, inline
+    // down -- and everything above already reads any non-dock placement as the
+    // inline one; narrow at this boundary so the model stays two-valued.
+    const placement: Placement =
+      e.props.placement === "dock" ? "dock" : "inline";
+    const notice = keptWidthNotice(current, placement, drawnAxis, holding);
     lastRendered = {
       isFull: current.isFull,
       isCollapsed: current.isCollapsed,
-      placement: e.props.placement,
+      placement,
       drawn: drawnAxis,
       asked: askedAxis,
       granted: askedAxis === null ? null : !isShort,

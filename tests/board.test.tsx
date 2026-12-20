@@ -1486,6 +1486,7 @@ test("the tool's result reports the engine's record, not what its open asked for
  */
 const BAND = {
   hasSurvey: false,
+  isCollapsed: false,
   isWorking: false,
   maxRows: 20,
   bodyColumns: 100,
@@ -1510,7 +1511,11 @@ test("a waiting pane is offered by a band, and its Open press is the person's as
   on("ui.render", { component: "AbovePrompt" }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e);
 
-    return h(Box, null, h(Text, null, "engine band"));
+    return (
+      <Box>
+        <Text>engine band</Text>
+      </Box>
+    );
   });
   await $.session.start({ ...START });
 
@@ -1563,7 +1568,11 @@ test("no band is drawn once the pane is placed", async ($, on) => {
   on("ui.render", { component: "AbovePrompt" }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e);
 
-    return h(Box, null, h(Text, null, "engine band"));
+    return (
+      <Box>
+        <Text>engine band</Text>
+      </Box>
+    );
   });
   await $.session.start({ ...START });
 
@@ -2173,8 +2182,18 @@ test("the batched line points at the dashboard tool, not a retired command", () 
 test("a decision toast names the repository, because the id does not", () => {
   const changes: AlertChanges = {
     waiting: [
-      { repo: "quest-cli", id: "DEC-3", title: "Ship the pair" },
-      { repo: "lore-cli", id: "DEC-3", title: "Ship the pair" },
+      {
+        repo: "quest-cli",
+        id: "DEC-3",
+        title: "Ship the pair",
+        status: "proposed",
+      },
+      {
+        repo: "lore-cli",
+        id: "DEC-3",
+        title: "Ship the pair",
+        status: "proposed",
+      },
     ],
     decided: [{ repo: "quest-cli", id: "DEC-4", status: "accepted" }],
     paused: [],
@@ -2245,7 +2264,7 @@ test("the auto-start gate starts nothing when gated, and a person's session does
 
   const session = async (
     label: string,
-    start: Record<string, unknown>,
+    start: Parameters<typeof $.session.start>[0],
   ): Promise<void> => {
     await $.session.end({
       reason: "clear",
@@ -2341,7 +2360,7 @@ test("an alerts tick counts the child that names the repository (QCLI-494 AC2)",
     requestId: "quest-board",
     props: PANE,
   });
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await clock.settle();
 
   // ONE alerts tick, with the repository newly moved: whatever `asked` holds
   // next is this tick's own children and nothing else.

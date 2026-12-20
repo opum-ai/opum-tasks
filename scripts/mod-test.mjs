@@ -17,6 +17,15 @@
 // one is there, then against the copy the plugin-authoring skill leaves in the
 // machine's temp directory, and when neither exists the run reports that the
 // module was NOT typechecked rather than implying it was.
+//
+// OTSK-451 (opum-doc rulings 2026-12-20 Q1 A / Q2 B, recorded in DEC-343):
+// `claude plugin validate --strict` typechecks the hooks module and the mod's
+// tests with the engine's own types, and its JSON report is judged here (see
+// scripts/mod-validate-report.mjs): ICON_MISSING is the one allowed finding,
+// and the runner plants a TypeScript probe that cannot typecheck so a
+// validator that reports zero TypeScript files checked fails instead of
+// passing by absence. README.md is staged with the plugin, since the plugin
+// directory reads it and its absence is README_MISSING.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -25,10 +34,20 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  TYPECHECK_PROBE_FILE,
+  TYPECHECK_PROBE_SOURCE,
+  modValidateGateProblems,
+} from "./mod-validate-report.mjs";
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // What the opum-tasks plugin ships. Everything here is staged; nothing the CLI
 // owns is, which is the whole point of the stage.
 const SHIPPED = ["hooks", "types", "tests", "skills"];
+// OTSK-451: README.md is part of what the plugin ships (the plugin directory
+// reads it for the listing summary and refuses a plugin without one), so the
+// stage must carry it too.
+const SHIPPED_FILES = ["README.md"];
 const MINIMUM_CLAUDE = [2, 1, 287];
 // The tsconfig the engine's declaration carries for a hooks module, from its
 // own header: `jsxFactory: h` is what a mod's JSX compiles against, and `lib`
@@ -198,7 +217,9 @@ if (!existsSync(tsc)) {
 // throw a bare ENOENT before the guard below could run -- so the entries are
 // named here instead. A run that could not stage is a run that tested nothing,
 // and it must say that rather than end in a stack trace.
-const absent = SHIPPED.filter((entry) => !existsSync(join(root, entry)));
+const absent = [...SHIPPED, ...SHIPPED_FILES].filter(
+  (entry) => !existsSync(join(root, entry)),
+);
 if (absent.length > 0) {
   console.error(
     `Shipped directories are absent from the checkout (${absent.join(", ")}); nothing was tested.`,
@@ -214,6 +235,9 @@ await cp(join(root, ".claude-plugin"), join(staged, ".claude-plugin"), {
 });
 for (const entry of SHIPPED) {
   await cp(join(root, entry), join(staged, entry), { recursive: true });
+}
+for (const entry of SHIPPED_FILES) {
+  await cp(join(root, entry), join(staged, entry));
 }
 if (!existsSync(join(staged, "hooks", "register.tsx"))) {
   // A stage that did not copy is a run that tested nothing, and it would
@@ -243,14 +267,63 @@ console.log(
   `Claude Code: ${claude.stdout} (mods need ${MINIMUM_CLAUDE.join(".")}+)`,
 );
 console.log(`Staged: ${staged}\n`);
-// --strict is the CI arm of the validator: it fails on the unrecognized fields
-// and missing metadata the runtime merely tolerates.
-step("claude plugin validate --strict", "claude", [
-  "plugin",
-  "validate",
-  "--strict",
-  staged,
-]);
+// OTSK-451 (DEC-343 Q1 A / Q2 B): `claude plugin validate --strict --json` is
+// the typecheck; scripts/mod-validate-report.mjs judges its report, allowing
+// only ICON_MISSING by exact code. Then a planted TypeScript probe proves the
+// validator actually typechecked files (Q1 condition 3): a report with zero TS
+// diagnostics for the planted probe is the green-by-absence state this fails on.
+const validateJson = (target) => {
+  const result = spawnSync(
+    "claude",
+    ["plugin", "validate", "--strict", "--json", target],
+    { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+  if (result.error)
+    return {
+      ok: false,
+      problem: `claude plugin validate could not run: ${result.error.message}`,
+    };
+  try {
+    return { ok: true, report: JSON.parse(result.stdout) };
+  } catch {
+    return {
+      ok: false,
+      problem: `claude plugin validate --json printed no parseable JSON (exit ${result.status})`,
+    };
+  }
+};
+
+const mainValidate = validateJson(staged);
+const probeFile = join(staged, "hooks", TYPECHECK_PROBE_FILE);
+await writeFile(probeFile, TYPECHECK_PROBE_SOURCE);
+let probeValidate;
+try {
+  probeValidate = validateJson(staged);
+} finally {
+  await rm(probeFile, { force: true });
+}
+const validationProblems = [];
+if (mainValidate.ok && probeValidate.ok) {
+  validationProblems.push(
+    ...modValidateGateProblems({
+      report: mainValidate.report,
+      probeReport: probeValidate.report,
+    }),
+  );
+} else {
+  if (!mainValidate.ok) validationProblems.push(mainValidate.problem);
+  if (!probeValidate.ok)
+    validationProblems.push(`typecheck proof failed: ${probeValidate.problem}`);
+}
+if (validationProblems.length > 0) {
+  failed = true;
+  console.error("\nclaude plugin validate --strict failed:");
+  for (const problem of validationProblems) console.error(`  ${problem}`);
+} else {
+  console.log(
+    "claude plugin validate --strict: clean (typecheck proved live by the planted probe)",
+  );
+}
 step("claude plugin test", "claude", ["plugin", "test", staged]);
 
 const laid = join(staged, ".claude-plugin", "types", "tsconfig.json");

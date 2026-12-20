@@ -87,12 +87,34 @@ jobs:
       - run: bun install --frozen-lockfile --linker=isolated
       - run: npm install --global @salient-ai/jira-cli@1.0.2
       # QCLI-431: the quest-board hooks module runs only under Claude Code's own
-      # engine, so the `mod` gate below needs the CLI. Pinned to the floor
-      # scripts/mod-test.mjs enforces, which is also the version the module's
-      # typecheck is run against outside CI. Measured on a clean HOME with no
+      # engine, so the `mod` gate below needs the CLI. OTSK-451 (opum-doc
+      # ruling 2026-12-20 Q1 A, recorded in DEC-343): pinned to the measured
+      # current version 2.1.353, whose `claude plugin validate --strict`
+      # typechecks the hooks module and the mod's tests with the engine's own
+      # types -- the old 2.1.287 pin did not typecheck them at all. The pin is
+      # the version PLUS the sha256 of the linux-x64 native binary the
+      # @anthropic-ai/claude-code wrapper's postinstall copies over
+      # bin/claude.exe on this ubuntu-24.04 runner (from
+      # @anthropic-ai/claude-code-linux-x64@2.1.353), asserted below:
+      #   6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399
+      # `bun run test:mod` (the `mod` gate of prepublish.mjs below) proves the
+      # typecheck ran -- a planted TypeScript probe must come back as a TS
+      # diagnostic -- and judges validate's JSON report itself, allowing only
+      # ICON_MISSING by exact code (Q2 B). Measured on a clean HOME with no
       # credentials: `claude plugin validate --strict` and `claude plugin test`
       # both run and need neither.
-      - run: npm install --global @anthropic-ai/claude-code@2.1.287
+      - run: npm install --global @anthropic-ai/claude-code@2.1.353
+      - name: Prove the installed Claude Code binary is the pinned sha256 (OTSK-451)
+        run: |
+          set -euo pipefail
+          binary="$(readlink -f "$(command -v claude)")"
+          actual="$(sha256sum "$binary" | awk '{print $1}')"
+          expected="6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::installed claude binary sha256 ${actual} does not match the recorded pin ${expected} ($(claude --version)); refusing"
+            exit 1
+          fi
+          echo "claude 2.1.353 binary sha256 ${actual} matches the recorded pin"
       - run: bun scripts/qualification/prepublish.mjs
         env:
           QUEST_QUALIFICATION_SOURCE: "1"
