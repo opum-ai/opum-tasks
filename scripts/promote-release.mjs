@@ -787,6 +787,53 @@ export async function verifyTags({
 }
 
 /**
+ * OTSK-465 / QCLI-465: the manual re-measure the dist-tag WARNING prints --
+ * the same pinned read over every release package, once.
+ */
+export function tagsRecheck(version) {
+  // Single-quoted shell string with only double quotes inside, so the
+  // JSON.stringify literal cannot terminate the shell quoting.
+  return `node --input-type=module -e 'const m = await import("./scripts/promote-release.mjs"); console.log(JSON.stringify(await m.verifyTags({ expected: Object.fromEntries(m.RELEASE_PACKAGES.map((n) => [n, ${JSON.stringify(String(version))}])), attempts: 1 })))'`;
+}
+
+/**
+ * OTSK-465 / QCLI-465: what to print when the post-promotion dist-tag
+ * read-back does not settle inside its lag window. Every write has already
+ * returned success (promote() reports ok only after each tag move and
+ * publish), so a still-lagging read is a WARNING, not a failure -- like the
+ * README read-back (QCLI-400) -- and the run still cuts the GitHub Release.
+ * The message names every read, says the writes returned success, and tells
+ * the operator not to re-publish or unpublish.
+ */
+export function tagReadBackWarning(version, check) {
+  return [
+    "",
+    `WARNING: the ${PROMOTE_TAG} dist-tag read-back did not settle after ${check.attempts} read(s): the writes returned success, but npm does not yet serve ${PROMOTE_TAG} = ${version} everywhere:`,
+    ...check.wrong.map((line) => `  - ${line}`),
+    "The writes returned success; do NOT re-publish or unpublish for this, and do NOT roll back or re-run the promote. npm reads lag npm writes (minutes). Re-measure, from the repository root, with the same pinned read and record the result on OTSK-465:",
+    `    ${tagsRecheck(version)}`,
+  ].join("\n");
+}
+
+/**
+ * OTSK-465: the "Promoted:" summary line. A settled read-back states that
+ * latest reads X on all packages; a read-back that did not settle must not
+ * claim that it does -- it names the read count and points at the warning.
+ */
+export function promotedSummary({
+  record,
+  final,
+  aliasFinal,
+  check,
+  recordPath,
+}) {
+  const read = check.ok
+    ? `${PROMOTE_TAG} reads ${record.version} on all ${record.packages.length} packages (anonymous registry read, ${check.attempts} check${check.attempts === 1 ? "" : "s"})`
+    : `${PROMOTE_TAG} had not settled to ${record.version} on all ${record.packages.length} packages after ${check.attempts} read(s) (see the WARNING above)`;
+  return `\nPromoted: ${read}, and npm serves ${LAUNCHER}@${record.version} as the qualified ${final.filename} and ${ALIAS}@${record.version} as the qualified ${aliasFinal.filename}. Rollback: --rollback ${recordPath}`;
+}
+
+/**
  * What to tell the operator when the GitHub Release did not cut after `latest`
  * moved. The repair tool reads the notes at the commit the tag peels to, so for
  * a promotion that took its notes from --notes-from (QCLI-515) it would refuse
@@ -1191,14 +1238,18 @@ async function main(argv) {
       record.packages.map((entry) => [entry.name, record.version]),
     );
     const check = await verifyTags({ expected });
-    for (const line of check.wrong) console.error(`  ${line}`);
-    if (!check.ok) {
-      console.error(
-        `The writes returned success but the registry does not serve ${PROMOTE_TAG} = ${record.version} everywhere after ${check.attempts} reads.`,
-      );
-      process.exit(1);
-    }
-    // Step 7: latest reads X (above), and X is the qualified final launcher.
+    // OTSK-465 / QCLI-465: a read-back that has not settled inside its lag
+    // window WARNS and the run continues (like the README read-back, QCLI-400),
+    // so the GitHub Release, the README read-back and the final exit decision
+    // still run after every write returned success. Never exit 1 here.
+    if (!check.ok) console.warn(tagReadBackWarning(record.version, check));
+    // Step 7: latest reads X (above), and X is the qualified final launcher
+    // (the dist-tag read above warns rather than exits when it lags, OTSK-465).
+    // The failure notes must not claim latest reads X everywhere when the
+    // read-back did not settle.
+    const distTagNote = check.ok
+      ? `${PROMOTE_TAG} reads ${record.version} everywhere, but `
+      : `${PROMOTE_TAG} has not yet settled (see the WARNING above), and `;
     const bytes = await verifyFinalLauncher({
       version: record.version,
       finalTarball: final.path,
@@ -1206,7 +1257,7 @@ async function main(argv) {
     if (!bytes.ok) {
       for (const problem of bytes.problems) console.error(`  ${problem}`);
       console.error(
-        `${PROMOTE_TAG} reads ${record.version} everywhere, but npm does not serve the qualified ${final.filename} as ${LAUNCHER}@${record.version}. Do NOT run npm unpublish.`,
+        `${distTagNote}npm does not serve the qualified ${final.filename} as ${LAUNCHER}@${record.version}. Do NOT run npm unpublish.`,
       );
       process.exit(1);
     }
@@ -1218,12 +1269,12 @@ async function main(argv) {
     if (!aliasBytes.ok) {
       for (const problem of aliasBytes.problems) console.error(`  ${problem}`);
       console.error(
-        `${PROMOTE_TAG} reads ${record.version} everywhere, but npm does not serve the qualified ${aliasFinal.filename} as ${ALIAS}@${record.version}. Do NOT run npm unpublish.`,
+        `${distTagNote}npm does not serve the qualified ${aliasFinal.filename} as ${ALIAS}@${record.version}. Do NOT run npm unpublish.`,
       );
       process.exit(1);
     }
     console.log(
-      `\nPromoted: ${PROMOTE_TAG} reads ${record.version} on all ${record.packages.length} packages (anonymous registry read, ${check.attempts} check${check.attempts === 1 ? "" : "s"}), and npm serves ${LAUNCHER}@${record.version} as the qualified ${final.filename} and ${ALIAS}@${record.version} as the qualified ${aliasFinal.filename}. Rollback: --rollback ${recordPath}`,
+      promotedSummary({ record, final, aliasFinal, check, recordPath }),
     );
   } finally {
     if (npmrcDir) await rm(npmrcDir, { recursive: true, force: true });
