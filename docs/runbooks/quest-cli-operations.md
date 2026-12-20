@@ -79,8 +79,7 @@ operations they advertise.
 
 5. For claims and delegation, keep the accountable human stable for the whole
    lease. Renew only a live generation and treat an expired lease as
-   reclaimable, not silently owned. A gate is satisfied only by eligible
-   evidence; a worker must not self-approve a human-judgement gate.
+   reclaimable, not silently owned.
 
 6. Synchronize through the operation-owned Git path after a bounded change.
    If the branch has moved, re-read the affected authored records and resolve

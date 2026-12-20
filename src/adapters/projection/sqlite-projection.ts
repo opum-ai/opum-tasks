@@ -97,17 +97,6 @@ CREATE TABLE claims (
   task_id TEXT PRIMARY KEY, holder_id TEXT NOT NULL, lease_generation TEXT NOT NULL,
   expires_at TEXT NOT NULL, FOREIGN KEY (task_id) REFERENCES tasks(id)
 );
-CREATE TABLE gates (
-  task_id TEXT NOT NULL, gate_id TEXT NOT NULL, title TEXT NOT NULL,
-  blocking INTEGER NOT NULL, state TEXT NOT NULL, satisfied_by TEXT,
-  PRIMARY KEY (task_id, gate_id), FOREIGN KEY (task_id) REFERENCES tasks(id)
-);
-CREATE TABLE evidence (
-  task_id TEXT NOT NULL, gate_id TEXT NOT NULL, evidence_id TEXT NOT NULL,
-  reference TEXT NOT NULL, actor_id TEXT NOT NULL, submitted_at TEXT NOT NULL,
-  payload TEXT NOT NULL, PRIMARY KEY (task_id, gate_id, evidence_id),
-  FOREIGN KEY (task_id, gate_id) REFERENCES gates(task_id, gate_id)
-);
 CREATE TABLE events (
   event_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL UNIQUE, task_id TEXT NOT NULL,
   stream TEXT NOT NULL, kind TEXT NOT NULL, ordinal INTEGER NOT NULL, payload TEXT NOT NULL,
@@ -199,10 +188,7 @@ function validate(snapshot: AuthoritativeProjectionSnapshot): void {
   const taskIds = new Set(tasks.map((task) => task.id));
   const eventIds = new Set<string>();
   const operationIds = new Set<string>();
-  for (const event of [
-    ...tasks.flatMap((task) => task.gateEvents),
-    ...snapshot.claimEvents,
-  ]) {
+  for (const event of snapshot.claimEvents) {
     if (!taskIds.has(event.taskId))
       throw new Error("projection_authoritative_event_unknown_task");
     if (eventIds.has(event.eventId) || operationIds.has(event.operationId))
@@ -244,17 +230,7 @@ function expectedCounts(
     aliases: tasks.reduce((total, task) => total + task.aliases.length, 0),
     actors: snapshot.actors.length,
     claims: tasks.filter((task) => task.claim).length,
-    gates: tasks.reduce((total, task) => total + task.gates.length, 0),
-    evidence: tasks.reduce(
-      (total, task) =>
-        total +
-        task.gateEvents.filter((event) => event.kind === "evidence-submitted")
-          .length,
-      0,
-    ),
-    events:
-      snapshot.claimEvents.length +
-      tasks.reduce((total, task) => total + task.gateEvents.length, 0),
+    events: snapshot.claimEvents.length,
     source_mappings: allSourceMappings(snapshot).length,
     git_checkpoints: 1 + (snapshot.checkpoints?.length ?? 0),
   };
@@ -297,36 +273,6 @@ function populate(
         task.claim.leaseGeneration,
         task.claim.expiresAt,
       ]);
-    for (const gate of task.gates)
-      insert(db, "INSERT INTO gates VALUES (?, ?, ?, ?, ?, ?)", [
-        task.id,
-        gate.id,
-        gate.title,
-        gate.blocking === false ? 0 : 1,
-        gate.state,
-        gate.satisfiedBy ?? null,
-      ]);
-    for (const [ordinal, event] of task.gateEvents.entries()) {
-      insert(db, "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?)", [
-        event.eventId,
-        event.operationId,
-        task.id,
-        "gate",
-        event.kind,
-        ordinal,
-        JSON.stringify(event),
-      ]);
-      if (event.kind === "evidence-submitted")
-        insert(db, "INSERT INTO evidence VALUES (?, ?, ?, ?, ?, ?, ?)", [
-          task.id,
-          event.gateId,
-          event.evidence.id,
-          event.evidence.reference,
-          event.evidence.actor.id,
-          event.evidence.submittedAt,
-          JSON.stringify(event.evidence),
-        ]);
-    }
   }
   for (const actor of snapshot.actors)
     insert(db, "INSERT INTO actors VALUES (?, ?, ?)", [
@@ -503,8 +449,6 @@ function matchesAuthoritativeSnapshot(
   const dependencyRows: ProjectionRow[] = [];
   const aliasRows: ProjectionRow[] = [];
   const claimRows: ProjectionRow[] = [];
-  const gateRows: ProjectionRow[] = [];
-  const evidenceRows: ProjectionRow[] = [];
   const eventRows: ProjectionRow[] = [];
   for (const task of snapshot.tasks) {
     taskRows.push({
@@ -524,36 +468,6 @@ function matchesAuthoritativeSnapshot(
         lease_generation: task.claim.leaseGeneration,
         expires_at: task.claim.expiresAt,
       });
-    for (const gate of task.gates)
-      gateRows.push({
-        task_id: task.id,
-        gate_id: gate.id,
-        title: gate.title,
-        blocking: gate.blocking === false ? 0 : 1,
-        state: gate.state,
-        satisfied_by: gate.satisfiedBy ?? null,
-      });
-    for (const [ordinal, event] of task.gateEvents.entries()) {
-      eventRows.push({
-        event_id: event.eventId,
-        operation_id: event.operationId,
-        task_id: task.id,
-        stream: "gate",
-        kind: event.kind,
-        ordinal,
-        payload: JSON.stringify(event),
-      });
-      if (event.kind === "evidence-submitted")
-        evidenceRows.push({
-          task_id: task.id,
-          gate_id: event.gateId,
-          evidence_id: event.evidence.id,
-          reference: event.evidence.reference,
-          actor_id: event.evidence.actor.id,
-          submitted_at: event.evidence.submittedAt,
-          payload: JSON.stringify(event.evidence),
-        });
-    }
   }
   for (const [ordinal, event] of snapshot.claimEvents.entries())
     eventRows.push({
@@ -590,16 +504,6 @@ function matchesAuthoritativeSnapshot(
       db,
       "SELECT task_id, holder_id, lease_generation, expires_at FROM claims",
       claimRows,
-    ),
-    rowsMatch(
-      db,
-      "SELECT task_id, gate_id, title, blocking, state, satisfied_by FROM gates",
-      gateRows,
-    ),
-    rowsMatch(
-      db,
-      "SELECT task_id, gate_id, evidence_id, reference, actor_id, submitted_at, payload FROM evidence",
-      evidenceRows,
     ),
     rowsMatch(
       db,

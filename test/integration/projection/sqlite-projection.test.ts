@@ -17,50 +17,11 @@ import {
 } from "../../../src/adapters/projection/sqlite-projection.ts";
 import type { AuthoritativeProjectionSnapshot } from "../../../src/application/projection/projection.ts";
 import {
-  type GateEvent,
-  replayGateHistory,
-} from "../../../src/domain/gates/gates.ts";
-import {
   evaluateReadySet,
   taskState,
 } from "../../../src/domain/tasks/tasks.ts";
 
 function snapshot(): AuthoritativeProjectionSnapshot {
-  const events: readonly GateEvent[] = [
-    {
-      eventId: "gate-1",
-      operationId: "define-1",
-      taskId: "T-1",
-      kind: "gate-defined",
-      definition: {
-        id: "review",
-        title: "Independent review",
-        blocking: true,
-        requiresHumanJudgement: true,
-      },
-    },
-    {
-      eventId: "evidence-1",
-      operationId: "evidence-op-1",
-      taskId: "T-1",
-      kind: "evidence-submitted",
-      gateId: "review",
-      evidence: {
-        id: "proof-1",
-        reference: "https://example.test/proof",
-        actor: { id: "reviewer", kind: "human", roles: ["reviewer"] },
-        submittedAt: "2026-08-15T00:00:00Z",
-      },
-    },
-  ];
-  const gates = replayGateHistory(events).gates.map((gate) => ({
-    id: gate.id,
-    title: gate.title,
-    blocking: gate.blocking,
-    state: gate.state,
-    evidence: gate.evidence.map((item) => item.reference),
-    ...(gate.satisfiedBy ? { satisfiedBy: gate.satisfiedBy } : {}),
-  }));
   const first = taskState({
     id: "T-1",
     aliases: ["one"],
@@ -96,8 +57,6 @@ function snapshot(): AuthoritativeProjectionSnapshot {
     priority: "high",
     type: "feature",
     blockers: [],
-    gates,
-    gateEvents: events,
     claim: {
       holderId: "worker",
       leaseGeneration: "1",
@@ -120,8 +79,6 @@ function snapshot(): AuthoritativeProjectionSnapshot {
     parentId: undefined,
     dependencies: ["T-1"],
     blockers: [],
-    gates: [],
-    gateEvents: [],
   });
   return {
     workspaceId: "workspace-1",
@@ -314,9 +271,7 @@ test("atomic rebuild projects every indexed record family from authoritative enu
       aliases: 2,
       actors: 2,
       claims: 1,
-      gates: 1,
-      evidence: 1,
-      events: 2,
+      events: 0,
       source_mappings: 1,
       git_checkpoints: 2,
     })) {
@@ -407,9 +362,6 @@ test(
     UPDATE aliases SET alias = 'tampered', alias_key = 'tampered';
     UPDATE actors SET payload = '{}' WHERE id = 'reviewer';
     UPDATE claims SET holder_id = 'other-worker';
-    UPDATE gates SET state = 'pending';
-    UPDATE evidence SET reference = 'tampered';
-    UPDATE events SET payload = '{}';
     UPDATE source_mappings SET reference = 'tampered';
     UPDATE git_checkpoints SET observed_at = 'tampered';
   `),
@@ -433,11 +385,11 @@ test(
         ).value,
       ).toBe("workspace-1");
       expect(
-        readDatabaseRow<{ reference: string }>(
+        readDatabaseRow<{ holder_id: string }>(
           rebuilt,
-          "SELECT reference FROM evidence",
-        ).reference,
-      ).toBe("https://example.test/proof");
+          "SELECT holder_id FROM claims WHERE task_id = 'T-1'",
+        ).holder_id,
+      ).toBe("worker");
     } finally {
       rebuilt.close(true);
     }
@@ -474,40 +426,18 @@ test("failed validation leaves the prior projection in place", async () => {
   }
 });
 
-test("SQLite changes cannot satisfy authored gates or release authored claims", async () => {
+test("SQLite changes cannot release authored claims", async () => {
   const path = databasePath();
   const source = snapshot();
   await new SqliteProjectionStore(path).rebuild({
     enumerate: async () => source,
   });
-  mutateDatabase(path, (db) =>
-    db.exec("UPDATE gates SET state = 'pending'; DELETE FROM claims;"),
-  );
+  mutateDatabase(path, (db) => db.exec("DELETE FROM claims;"));
 
   // The evaluator receives only authoritative task records, never this database.
   const first = source.tasks[0];
-  const gate = first?.gates[0];
-  if (!first || !gate) throw new Error("fixture_task_missing");
-  const pending = taskState({
-    ...first,
-    status: "To Do",
-    gateEvents: first.gateEvents.slice(0, 1),
-    gates: [
-      {
-        ...gate,
-        state: "pending",
-        evidence: [],
-        satisfiedBy: undefined,
-      },
-    ],
-  });
+  if (!first) throw new Error("fixture_task_missing");
   const claimed = taskState({ ...first, status: "To Do" });
-  expect(evaluateReadySet([pending], new Date("2026-08-15T12:00:00Z"))).toEqual(
-    {
-      ready: [],
-      excluded: [{ taskId: "T-1", reason: "pending_gate" }],
-    },
-  );
   expect(evaluateReadySet([claimed], new Date("2026-08-15T12:00:00Z"))).toEqual(
     {
       ready: [],

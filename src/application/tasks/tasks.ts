@@ -1298,7 +1298,7 @@ export class TaskService {
   }
   async edit(
     reference: string,
-    patch: Partial<Omit<TaskState, "id" | "gates" | "gateEvents">>,
+    patch: Partial<Omit<TaskState, "id">>,
     operationId: string,
     options?: TaskEditOptions,
   ): Promise<TaskMutationResult> {
@@ -1315,7 +1315,7 @@ export class TaskService {
   async editOn(
     snapshot: TaskReadSnapshot,
     reference: string,
-    patch: Partial<Omit<TaskState, "id" | "gates" | "gateEvents">>,
+    patch: Partial<Omit<TaskState, "id">>,
     operationId: string,
     options?: TaskEditOptions,
   ): Promise<TaskMutationResult> {
@@ -1367,8 +1367,6 @@ export class TaskService {
     }
     const unsafe = patch as Partial<TaskState>;
     const allTasks = records.map((record) => record.task);
-    if ("gates" in unsafe || "gateEvents" in unsafe)
-      throw new RecordValidationError("task_gate_events_managed");
     // Timestamps are stamped by the service on every write, so a patch that
     // sets them would be silently overwritten. Reject rather than no-op.
     if ("createdAt" in unsafe || "updatedAt" in unsafe)
@@ -1591,9 +1589,7 @@ export class TaskService {
   async editBatch(
     items: readonly {
       readonly reference: string;
-      readonly patch?: Partial<
-        Omit<TaskState, "id" | "gates" | "gateEvents"> & EditPatchVocabulary
-      >;
+      readonly patch?: Partial<Omit<TaskState, "id"> & EditPatchVocabulary>;
       readonly operationId?: string;
       /**
        * QCLI-277: the per-item counterpart of {@link TaskEditOptions.ifRevision}.
@@ -1778,8 +1774,6 @@ export class TaskService {
             ) as Partial<TaskState>,
             this.taskVocabulary,
           );
-          if ("gates" in unsafe || "gateEvents" in unsafe)
-            throw new RecordValidationError("task_gate_events_managed");
           if ("resolution" in unsafe)
             throw new RecordValidationError("task_resolution_managed");
           if (unsafe.status !== undefined && unsafe.status !== current.status)

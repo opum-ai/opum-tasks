@@ -1,139 +1,50 @@
 import { expect, test } from "bun:test";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import { GateService } from "../../../src/application/gates/gates.ts";
+import { LocalTaskRepository } from "../../../src/application/tasks/local-task-repository.ts";
+import { TaskService } from "../../../src/application/tasks/tasks.ts";
 import {
-  type TaskRepository,
-  TaskService,
-} from "../../../src/application/tasks/tasks.ts";
-import {
-  replayGateHistory,
-  snapshotEvidenceActor,
-} from "../../../src/domain/gates/gates.ts";
-import type { Actor } from "../../../src/domain/records.ts";
-import { createTask } from "../../../src/domain/tasks/tasks.ts";
+  createTask,
+  evaluateReadySet,
+  type TaskState,
+  taskState,
+  transitionTask,
+} from "../../../src/domain/tasks/tasks.ts";
 
-const author: Actor = { id: "author", kind: "human", roles: [] };
-const reviewer: Actor = { id: "reviewer", kind: "human", roles: ["reviewer"] };
-const agent: Actor = {
-  id: "agent",
-  kind: "delegated-agent",
-  accountableHumanId: "reviewer",
-  roles: ["reviewer"],
-};
+/**
+ * OTSK-253 / opum-doc ruling 2026-12-20, A: the gates/gateEvents write and
+ * enforcement path is removed. The record reader still TOLERATES the legacy
+ * fields -- it ignores them and never rejects a store that carries them --
+ * and nothing reads them for readiness or a terminal transition.
+ */
 
-class MemoryTasks implements TaskRepository {
-  writes = 0;
-  private revision = "r-1";
-  constructor(
-    private tasks = [
-      createTask("T-1", { title: "Gate task", aliases: ["gate"] }),
-    ],
-  ) {}
-  async readAll() {
-    return { revision: this.revision, tasks: this.tasks };
-  }
-  async write(request: Parameters<TaskRepository["write"]>[0]) {
-    if (request.expectedRevision !== this.revision)
-      return {
-        kind: "conflict" as const,
-        expectedRevision: request.expectedRevision,
-        actualRevision: this.revision,
-        operationId: request.operationId,
-        ownedPaths: request.ownedPaths,
-      };
-    this.writes += 1;
-    this.tasks = this.tasks.map((task) =>
-      task.id === request.task.id ? request.task : task,
-    );
-    this.revision = `r-${this.writes + 1}`;
-    return { kind: "success" as const, revision: this.revision };
-  }
-}
-
-test("authored gate and evidence events derive state, and block terminal transitions without mutation", async () => {
-  const store = new MemoryTasks();
-  const gates = new GateService(store, [author, reviewer, agent]);
-  await gates.define({
-    reference: "GATE",
-    definition: {
+/** A legacy record carrying a pending blocking gate and its define event. */
+const legacyRecord = (overrides: Record<string, unknown> = {}) => ({
+  id: "T-1",
+  aliases: ["gate"],
+  title: "Legacy gated task",
+  status: "In Progress",
+  acceptanceCriteria: [],
+  definitionOfDone: [],
+  plan: [],
+  implementationNotes: [],
+  comments: [],
+  labels: [],
+  documentation: [],
+  dependencies: [],
+  blockers: [],
+  gates: [
+    {
       id: "review",
       title: "Independent review",
       blocking: true,
-      separatedFromActorId: "author",
-      requiresHumanJudgement: true,
-      requiredRole: "reviewer",
+      state: "pending",
+      evidence: [],
     },
-    eventId: "g-1",
-    operationId: "define",
-  });
-  const tasks = new TaskService(store);
-  await tasks.transition("T-1", "In Progress", "start");
-  const writesBefore = store.writes;
-  await expect(tasks.transition("T-1", "Done", "finish")).rejects.toThrow(
-    "task_terminal_transition_gate_blocked",
-  );
-  expect(store.writes).toBe(writesBefore);
-  expect((await tasks.view("gate")).status).toBe("In Progress");
-});
-
-test("self evidence and delegated-agent judgement stay pending; a distinct human reviewer satisfies", async () => {
-  const store = new MemoryTasks();
-  const gates = new GateService(store, [author, reviewer, agent]);
-  await gates.define({
-    reference: "gate",
-    definition: {
-      id: "review",
-      title: "Review",
-      blocking: true,
-      separatedFromActorId: "author",
-      requiresHumanJudgement: true,
-      requiredRole: "reviewer",
-    },
-    eventId: "g-1",
-    operationId: "define",
-  });
-  await gates.submitEvidence({
-    reference: "T-1",
-    gateId: "review",
-    evidenceId: "e-self",
-    evidenceReference: "self",
-    actorId: "author",
-    submittedAt: new Date("2026-01-01T00:00:00Z"),
-    eventId: "g-2",
-    operationId: "self",
-  });
-  await gates.submitEvidence({
-    reference: "T-1",
-    gateId: "review",
-    evidenceId: "e-agent",
-    evidenceReference: "agent",
-    actorId: "agent",
-    submittedAt: new Date("2026-01-01T00:01:00Z"),
-    eventId: "g-3",
-    operationId: "agent",
-  });
-  expect((await new TaskService(store).view("gate")).gates[0]).toMatchObject({
-    state: "pending",
-    evidence: ["self", "agent"],
-  });
-  await gates.submitEvidence({
-    reference: "gate",
-    gateId: "review",
-    evidenceId: "e-human",
-    evidenceReference: "human",
-    actorId: "reviewer",
-    submittedAt: new Date("2026-01-01T00:02:00Z"),
-    eventId: "g-4",
-    operationId: "human",
-  });
-  expect((await new TaskService(store).view("T-1")).gates[0]).toMatchObject({
-    state: "satisfied",
-    satisfiedBy: "reviewer",
-  });
-});
-
-test("evidence eligibility is frozen in its event despite later actor declaration changes", () => {
-  const history = replayGateHistory([
+  ],
+  gateEvents: [
     {
       eventId: "g-1",
       operationId: "define",
@@ -141,80 +52,112 @@ test("evidence eligibility is frozen in its event despite later actor declaratio
       kind: "gate-defined",
       definition: {
         id: "review",
-        title: "Review",
+        title: "Independent review",
         blocking: true,
         requiresHumanJudgement: true,
-        requiredRole: "reviewer",
       },
     },
-    {
-      eventId: "g-2",
-      operationId: "evidence",
-      taskId: "T-1",
-      kind: "evidence-submitted",
-      gateId: "review",
-      evidence: {
-        id: "e-1",
-        reference: "proof",
-        actor: snapshotEvidenceActor(reviewer),
-        submittedAt: "2026-01-01T00:00:00Z",
-      },
-    },
-  ]);
-  const laterActorRecord: Actor = { ...reviewer, roles: [] };
-  expect(laterActorRecord.roles).toEqual([]);
-  expect(history.gates[0]).toMatchObject({
-    state: "satisfied",
-    satisfiedBy: "reviewer",
+  ],
+  ...overrides,
+});
+
+test("a record carrying legacy gates and gateEvents is tolerated, ignored and never rejected", async () => {
+  // taskState is the record reader every read path uses. Valid and malformed
+  // legacy field values alike are ignored, never rejected.
+  for (const [label, fields] of [
+    ["a pending blocking gate", legacyRecord()],
+    ["malformed gates", legacyRecord({ gates: "not-an-array" })],
+    ["malformed gateEvents", legacyRecord({ gateEvents: { bad: true } })],
+  ] as const) {
+    const parsed = taskState(JSON.parse(JSON.stringify(fields)) as TaskState);
+    expect(parsed.id, label).toBe("T-1");
+    expect("gates" in parsed, label).toBe(false);
+    expect("gateEvents" in parsed, label).toBe(false);
+  }
+
+  // The real file-backed reader loads the same legacy record without failing.
+  const root = await mkdtemp(join(tmpdir(), "otsk253-legacy-"));
+  try {
+    const directory = join(root, ".quest", "tasks");
+    await mkdir(directory, { recursive: true });
+    await writeFile(
+      join(directory, "T-1.json"),
+      `${JSON.stringify(legacyRecord())}\n`,
+    );
+    const repository = new LocalTaskRepository(directory);
+    const snapshot = await repository.readAll();
+    expect(snapshot.tasks).toHaveLength(1);
+    expect(snapshot.tasks[0]?.id).toBe("T-1");
+    expect("gates" in (snapshot.tasks[0] ?? {})).toBe(false);
+    expect("gateEvents" in (snapshot.tasks[0] ?? {})).toBe(false);
+
+    const service = new TaskService(repository);
+    expect((await service.view("gate")).title).toBe("Legacy gated task");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a pending blocking gate no longer blocks a terminal transition or readiness", () => {
+  const legacy = taskState(legacyRecord() as unknown as TaskState);
+  // In Progress -> Done is the terminal transition that used to throw
+  // task_terminal_transition_gate_blocked.
+  expect(transitionTask(legacy, "Done").status).toBe("Done");
+
+  const toDo = taskState(
+    legacyRecord({ status: "To Do" }) as unknown as TaskState,
+  );
+  expect(evaluateReadySet([toDo], new Date("2026-01-01T00:00:00Z"))).toEqual({
+    ready: ["T-1"],
+    excluded: [],
   });
 });
 
-test("generic task writes cannot erase gate history or inject a satisfied gate", async () => {
-  const store = new MemoryTasks();
-  const gates = new GateService(store, [author, reviewer, agent]);
-  await gates.define({
-    reference: "gate",
-    definition: {
-      id: "review",
-      title: "Review",
-      blocking: true,
-      requiresHumanJudgement: true,
-    },
-    eventId: "g-1",
-    operationId: "define",
-  });
-  const tasks = new TaskService(store);
-  await tasks.transition("gate", "In Progress", "start");
-  const writesBeforeAttack = store.writes;
-  await expect(
-    tasks.edit(
-      "gate",
+test("createTask ignores forged gate fields and stores no gate fields", () => {
+  const forged = createTask("T-2", {
+    title: "forged",
+    gates: [
       {
-        status: "Done",
-        gates: [],
-        gateEvents: [],
-      } as never,
-      "wipe",
-    ),
-  ).rejects.toThrow("task_gate_events_managed");
-  expect(store.writes).toBe(writesBeforeAttack);
-  await expect(tasks.transition("gate", "Done", "finish")).rejects.toThrow(
-    "task_terminal_transition_gate_blocked",
-  );
-  expect(store.writes).toBe(writesBeforeAttack);
+        id: "forged",
+        title: "Forged",
+        state: "satisfied",
+        evidence: ["forged"],
+        satisfiedBy: "attacker",
+      },
+    ],
+    gateEvents: [],
+  } as never);
+  expect("gates" in forged).toBe(false);
+  expect("gateEvents" in forged).toBe(false);
+});
 
-  expect(
-    createTask("T-2", {
-      title: "forged",
-      gates: [
-        {
-          id: "forged",
-          title: "Forged",
-          state: "satisfied",
-          evidence: ["forged"],
-          satisfiedBy: "attacker",
-        },
-      ],
-    } as never).gates,
-  ).toEqual([]);
+test("a TaskService edit of a legacy gated record succeeds and drops the gate fields", async () => {
+  const root = await mkdtemp(join(tmpdir(), "otsk253-edit-"));
+  try {
+    const directory = join(root, ".quest", "tasks");
+    await mkdir(directory, { recursive: true });
+    await writeFile(
+      join(directory, "T-1.json"),
+      `${JSON.stringify(legacyRecord())}\n`,
+    );
+    const service = new TaskService(new LocalTaskRepository(directory));
+    const edited = await service.edit(
+      "T-1",
+      { title: "Renamed" },
+      "edit-legacy",
+    );
+    expect(edited.kind).toBe("success");
+    if (edited.kind !== "success") return;
+    expect(edited.task.title).toBe("Renamed");
+    expect("gates" in edited.task).toBe(false);
+    expect("gateEvents" in edited.task).toBe(false);
+    const onDisk = JSON.parse(
+      await readFile(join(directory, "T-1.json"), "utf8"),
+    ) as Record<string, unknown>;
+    expect(onDisk.title).toBe("Renamed");
+    expect("gates" in onDisk).toBe(false);
+    expect("gateEvents" in onDisk).toBe(false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

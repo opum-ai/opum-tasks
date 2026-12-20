@@ -273,8 +273,6 @@ describe("production ClaimRepository + ClaimService E2E", () => {
       labels: [],
       documentation: [],
       dependencies: [],
-      gateEvents: [],
-      gates: [],
       blockers: [],
     });
     await commitFiles({
@@ -632,8 +630,6 @@ describe("canonical authoritative-task and owned-path hardening", () => {
           labels: [],
           documentation: [],
           dependencies: [],
-          gateEvents: [],
-          gates: [],
           blockers: [],
         }),
       ),
