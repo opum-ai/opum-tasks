@@ -360,7 +360,10 @@ export const commandHelp: Record<
       "--remove-alias removes one stored alias, the repair for a duplicate alias a merge left " +
       "on two tasks; aliases are an ordinary string list with no minimum (a task may hold " +
       "zero), and the task's canonical id is not an alias, so it stays resolvable after any " +
-      "alias is removed. " +
+      "alias is removed. When the committed store itself holds a duplicate alias, graph " +
+      "operations refuse with dependency_target_ambiguous as exit-6 validation naming each " +
+      "task's stored spelling and this repair; a clash the store does not hold twice stays " +
+      "exit-5 conflict. " +
       "A value matching " +
       "nothing is an exit-6 validation error naming the task id and echoing the value " +
       "JSON-delimited (so a miss caused by a trailing space or a tab is visible), and NOTHING is " +

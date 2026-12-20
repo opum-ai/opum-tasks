@@ -1,5 +1,5 @@
 import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
-import { RecordValidationError } from "../../domain/records.ts";
+import { aliasKey, RecordValidationError } from "../../domain/records.ts";
 import {
   activeBlockers,
   canonicalizeTaskLinks,
@@ -10,11 +10,13 @@ import {
   createTask,
   createTaskLinkSession,
   demoteTask,
+  type DependencyTargetAmbiguousDetails,
   type DraftInput,
   type DraftLocation,
   type DraftState,
   defaultLifecyclePolicy,
   evaluateReadySet,
+  findDuplicateAliasClaim,
   findTask,
   type LifecyclePolicy,
   pauseTask,
@@ -66,11 +68,53 @@ export { taskResolutionKinds, type TaskResolutionKind };
  * without importing `domain/` directly. */
 export { RecordValidationError };
 export type {
+  DependencyAmbiguousClaim,
   DependencyCycleDetails,
   DependencyTargetAmbiguousDetails,
   DependencyTargetNotFoundDetails,
   TaskGraphRefusalDetails,
 } from "../../domain/tasks/tasks.ts";
+
+/**
+ * OTSK-691 (DEC-317 (a54)): the committed-store duplicate probe the CLI runs
+ * on the dependency_target_ambiguous refusal path only. `tasks` is every task
+ * record from a fresh read: a duplicated canonical id is reported as kind
+ * "duplicate-id", otherwise the first alias/key claim collision as kind
+ * "alias" with both tasks' stored spellings (`claims`). `undefined` means the
+ * committed store holds no duplicate.
+ */
+export function findCommittedDuplicateClaim(
+  tasks: readonly TaskState[],
+): DependencyTargetAmbiguousDetails | undefined {
+  const seen = new Set<string>();
+  for (const task of tasks) {
+    if (seen.has(task.id))
+      return {
+        code: "dependency_target_ambiguous",
+        key: aliasKey(task.id),
+        alias: task.id,
+        taskIds: [task.id],
+        kind: "duplicate-id",
+      };
+    seen.add(task.id);
+  }
+  return findDuplicateAliasClaim(tasks);
+}
+
+/** Same shape for the cross-location duplicate-id error a fresh read throws. */
+export function duplicateIdentityClaim(
+  duplicates: readonly { readonly id: string }[],
+): DependencyTargetAmbiguousDetails | undefined {
+  const duplicate = duplicates[0];
+  if (duplicate === undefined) return undefined;
+  return {
+    code: "dependency_target_ambiguous",
+    key: aliasKey(duplicate.id),
+    alias: duplicate.id,
+    taskIds: [duplicate.id],
+    kind: "duplicate-id",
+  };
+}
 
 /**
  * `task close --survivor <id>` named no task in any location (QCLI-331).

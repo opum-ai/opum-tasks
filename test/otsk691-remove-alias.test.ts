@@ -220,13 +220,12 @@ test("OTSK-691: a merged duplicate alias is locked and repaired with ONLY task e
       ["task", "list", "--ready", "--json"],
     ] as const) {
       const result = await run(argv);
-      expect(result.exitCode).toBe(5);
+      expect(result.exitCode).toBe(6);
       expect(result.stdout).toBe("");
       const error = diagnostic(result);
       expect(error).toMatchObject({
-        error_type: "conflict",
-        message:
-          "Task state changed concurrently; the operation was not applied.",
+        error_type: "validation",
+        message: "dependency_target_ambiguous",
         input: {
           key: "dup",
           alias: "dup",
@@ -292,7 +291,7 @@ test("OTSK-691: an alias colliding with another task's canonical id names the al
       record.aliases = ["T-5"];
     });
     const blocked = await run(["task", "list", "--ready", "--json"]);
-    expect(blocked.exitCode).toBe(5);
+    expect(blocked.exitCode).toBe(6);
     expect(diagnostic(blocked)).toMatchObject({
       input: {
         key: "t-5",
@@ -328,7 +327,7 @@ test("OTSK-691: an alias colliding with another task's canonical id names the al
       record.aliases = ["win"];
     });
     const caseBlocked = await run(["task", "list", "--ready", "--json"]);
-    expect(caseBlocked.exitCode).toBe(5);
+    expect(caseBlocked.exitCode).toBe(6);
     const caseError = diagnostic(caseBlocked);
     expect(caseError).toMatchObject({
       input: {

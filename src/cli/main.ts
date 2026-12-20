@@ -106,6 +106,8 @@ import {
   type DependencyCycleDetails,
   type DependencyTargetAmbiguousDetails,
   type DependencyTargetNotFoundDetails,
+  duplicateIdentityClaim,
+  findCommittedDuplicateClaim,
   type LocatedDraft,
   RecordValidationError,
   SurvivorNotFoundError,
@@ -2179,6 +2181,29 @@ function dependencyTargetAmbiguousFailure(
     hint: `Tasks ${described} claim the same identity key ${JSON.stringify(key)}. Remove the duplicate alias with \`quest task edit ${owner} --remove-alias ${JSON.stringify(alias)}\`. Removing only that alias leaves every canonical id resolvable.`,
     input,
   };
+}
+
+/** OTSK-691 (DEC-317 (a54)): re-read the committed store on the
+ * dependency_target_ambiguous refusal path ONLY. A committed duplicate alias
+ * or id is settled graph corruption -- records are written by atomic rename
+ * under `.write.lock`, so it cannot be a transient point-in-time state -- and
+ * maps to exit 6 validation. Anything else keeps the retryable exit-5
+ * conflict byte-for-byte as before. */
+async function committedDuplicateClaim(): Promise<
+  DependencyTargetAmbiguousDetails | undefined
+> {
+  try {
+    const reader = await createTaskReader(await taskStoreRoot());
+    const snapshot = await reader.readAll();
+    const records =
+      snapshot.taskRecords ??
+      snapshot.tasks.map((task) => ({ task, location: "tasks" as const }));
+    return findCommittedDuplicateClaim(records.map((record) => record.task));
+  } catch (error) {
+    if (error instanceof RecordDuplicateIdentityError)
+      return duplicateIdentityClaim(error.duplicates);
+    return undefined;
+  }
 }
 
 const GRAPH_RETRY_MESSAGE =
@@ -5634,17 +5659,20 @@ async function runQuestInvocation(
       if (details?.code === "dependency_cycle")
         return failure("validation", message, dependencyCycleFailure(details));
     }
-    // OTSK-691: an alias/key clash is graph corruption, not a concurrency
-    // race -- retrying can never fix it, and no CLI command can remove or
-    // change an alias. Keep the conflict's error_type and message stable;
-    // name the colliding ids/key and the hand-edit remedy in the hint.
+    // OTSK-691 (DEC-317 (a54)): on dependency_target_ambiguous ONLY, re-read
+    // the committed store. A duplicate alias or id the store itself holds is
+    // settled corruption, so it is exit 6 validation naming both tasks'
+    // stored spellings and the --remove-alias repair; anything else (a
+    // transient race, or a proposed create colliding with a live alias) keeps
+    // today's retryable exit-5 conflict byte-for-byte. tracker_write_conflict
+    // and task_already_exists below are unchanged.
     if (message === "dependency_target_ambiguous") {
-      const details = graphRefusalDetails(error);
-      if (details?.code === "dependency_target_ambiguous")
+      const duplicate = await committedDuplicateClaim();
+      if (duplicate !== undefined)
         return failure(
-          "conflict",
-          GRAPH_RETRY_MESSAGE,
-          dependencyTargetAmbiguousFailure(details),
+          "validation",
+          message,
+          dependencyTargetAmbiguousFailure(duplicate),
         );
       return failure("conflict", GRAPH_RETRY_MESSAGE, {
         hint: GRAPH_RETRY_HINT,

@@ -368,7 +368,7 @@ test("OTSK-691: a proposed edge to a missing target keeps the create-first remed
   });
 });
 
-test("OTSK-691: duplicate aliases keep the conflict envelope, name both tasks, the key and the --remove-alias repair", async () => {
+test("OTSK-691: duplicate aliases in the committed store are exit-6 validation, name both tasks, the key and the --remove-alias repair", async () => {
   await withStore(async (run, root) => {
     await createTaskAt(run, "T-2");
     await createTaskAt(run, "T-3");
@@ -386,13 +386,12 @@ test("OTSK-691: duplicate aliases keep the conflict envelope, name both tasks, t
       ["task", "list", "--ready", "--json"],
     ] as const) {
       const result = await run(argv);
-      expect(result.exitCode).toBe(5);
+      expect(result.exitCode).toBe(6);
       expect(result.stdout).toBe("");
       const error = diagnostic(result);
       expect(error).toMatchObject({
-        error_type: "conflict",
-        message:
-          "Task state changed concurrently; the operation was not applied.",
+        error_type: "validation",
+        message: "dependency_target_ambiguous",
         input: {
           key: "dup",
           alias: "dup",
