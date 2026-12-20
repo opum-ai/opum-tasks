@@ -3,10 +3,6 @@ import {
   type TaskRepository,
   TaskService,
 } from "../../../src/application/tasks/tasks.ts";
-import {
-  type GateEvent,
-  replayGateHistory,
-} from "../../../src/domain/gates/gates.ts";
 import { RecordValidationError } from "../../../src/domain/records.ts";
 import {
   closeMilestoneReference,
@@ -29,49 +25,6 @@ function task(
   overrides: Partial<ReturnType<typeof createTask>> = {},
 ) {
   return createTask(id, { title: `Task ${id}`, ...overrides });
-}
-
-function gatedTask(id: string, satisfied = false) {
-  const events: readonly GateEvent[] = [
-    {
-      eventId: `${id}-gate`,
-      operationId: `${id}-define`,
-      taskId: id as `T-${number}`,
-      kind: "gate-defined",
-      definition: {
-        id: "review",
-        title: "Review",
-        blocking: true,
-        requiresHumanJudgement: false,
-      },
-    },
-    ...(satisfied
-      ? [
-          {
-            eventId: `${id}-evidence`,
-            operationId: `${id}-evidence-op`,
-            taskId: id as `T-${number}`,
-            kind: "evidence-submitted" as const,
-            gateId: "review",
-            evidence: {
-              id: "evidence",
-              reference: "https://evidence",
-              actor: { id: "reviewer", kind: "human" as const, roles: [] },
-              submittedAt: "2026-01-01T00:00:00Z",
-            },
-          },
-        ]
-      : []),
-  ];
-  const gates = replayGateHistory(events).gates.map((gate) => ({
-    id: gate.id,
-    title: gate.title,
-    blocking: gate.blocking,
-    state: gate.state,
-    evidence: gate.evidence.map((evidence) => evidence.reference),
-    ...(gate.satisfiedBy ? { satisfiedBy: gate.satisfiedBy } : {}),
-  }));
-  return taskState({ ...task(id), gateEvents: events, gates });
 }
 
 class MemoryTasks implements TaskRepository {
@@ -497,7 +450,7 @@ test("invalid references, hierarchy cycles, and blocker histories fail before ap
   ).toThrow("blocker_clear_requires_evidence");
 });
 
-test("service canonicalizes alias links, rejects status jumps without a write, and gates exclude readiness", async () => {
+test("service canonicalizes alias links and rejects status jumps without a write", async () => {
   const first = task("T-1", { aliases: ["first"] });
   const store = new MemoryTasks([first]);
   const service = new TaskService(store);
@@ -514,13 +467,6 @@ test("service canonicalizes alias links, rejects status jumps without a write, a
     "Illegal task transition",
   );
   expect(store.writes).toBe(1);
-  const pending = gatedTask("T-3");
-  expect(evaluateReadySet([pending], new Date())).toEqual({
-    ready: [],
-    excluded: [{ taskId: "T-3", reason: "pending_gate" }],
-  });
-  const satisfied = gatedTask("T-4", true);
-  expect(evaluateReadySet([satisfied], new Date()).ready).toEqual(["T-4"]);
 });
 
 test("a repository CAS conflict includes its observed basis and never reports a lost write as success", async () => {

@@ -1,10 +1,5 @@
 import { z } from "zod";
 
-import {
-  blockingGatesSatisfied,
-  type GateEvent,
-  replayGateHistory,
-} from "../gates/gates.ts";
 import { isQuestionId, type QuestionStatus } from "../questions/questions.ts";
 import {
   aliasKey,
@@ -251,15 +246,6 @@ export interface MilestoneTaskSide {
 
 const milestoneIdPattern = /^M-[1-9][0-9]*$/;
 
-export interface TaskGate {
-  readonly id: string;
-  readonly title: string;
-  readonly blocking?: boolean;
-  readonly state: "pending" | "satisfied";
-  readonly evidence: readonly string[];
-  readonly satisfiedBy?: string;
-}
-
 export interface TaskState {
   readonly id: CanonicalId;
   readonly aliases: readonly string[];
@@ -287,9 +273,15 @@ export interface TaskState {
   readonly finalSummary?: string;
   readonly milestoneId?: string;
   readonly blockers: readonly BlockerEvent[];
-  readonly gates: readonly TaskGate[];
-  /** Append-only authored gate history; `gates` is its materialized projection. */
-  readonly gateEvents: readonly GateEvent[];
+  /**
+   * OTSK-253 / opum-doc ruling 2026-12-20 Q1 A: the retired legacy
+   * `gates`/`gateEvents` fields are ignored for every decision and nothing
+   * writes them anew, but the reader carries their bytes through verbatim on
+   * rewrite so a legacy record keeps its exact bytes. Never read by logic and
+   * never settable by a command.
+   */
+  readonly gates?: unknown;
+  readonly gateEvents?: unknown;
   readonly claim?: TaskClaim;
   readonly source?: SourceProvenance;
   /**
@@ -434,17 +426,12 @@ const taskSchema = z.object({
       evidence: z.array(z.string()).optional(),
     }),
   ),
-  gates: z.array(
-    z.object({
-      id: z.string().min(1),
-      title: z.string().min(1),
-      blocking: z.boolean().optional(),
-      state: z.enum(["pending", "satisfied"]),
-      evidence: z.array(z.string()),
-      satisfiedBy: z.string().min(1).optional(),
-    }),
-  ),
-  gateEvents: z.array(z.unknown()),
+  // OTSK-253 / opum-doc ruling 2026-12-20 Q1 A: legacy fields are accepted at
+  // any value (including malformed) and carried through verbatim on rewrite;
+  // placed here to keep the stored key order of legacy records. Ignored by
+  // every decision and never written anew.
+  gates: z.unknown().optional(),
+  gateEvents: z.unknown().optional(),
   claim: z
     .object({
       holderId: z.string().min(1),
@@ -605,30 +592,6 @@ export function taskState(value: TaskState): TaskState {
     "Comment ids",
   );
   unique(state.aliases.map(aliasKey), "Aliases");
-  unique(
-    state.gates.map((gate) => gate.id),
-    "Gate ids",
-  );
-  if (!state.gateEvents.length) {
-    if (state.gates.length)
-      throw new RecordValidationError("gate_materialization_drift");
-  } else {
-    const replayed = replayGateHistory(state.gateEvents);
-    if (replayed.taskId !== state.id)
-      throw new RecordValidationError("gate_task_mismatch");
-    const gates: readonly TaskGate[] = replayed.gates.map((gate) => ({
-      id: gate.id,
-      title: gate.title,
-      blocking: gate.blocking,
-      state: gate.state,
-      evidence: gate.evidence.map((item) => item.reference),
-      ...(gate.satisfiedBy ? { satisfiedBy: gate.satisfiedBy } : {}),
-    }));
-    // A projection is never separately authored when a gate event stream exists.
-    if (JSON.stringify(state.gates) !== JSON.stringify(gates))
-      throw new RecordValidationError("gate_materialization_drift");
-    state = { ...state, gates };
-  }
   return state;
 }
 
@@ -642,8 +605,14 @@ export function createTask(
     input.status === undefined
       ? configured.statuses[0]
       : resolveConfiguredStatus(input.status, policy);
+  // OTSK-253: gates/gateEvents are legacy bytes carried through only on
+  // rewrite of a record that already holds them; a fresh task never writes
+  // them anew, even when a forged input names them.
+  const fresh = { ...input } as Record<string, unknown>;
+  delete fresh.gates;
+  delete fresh.gateEvents;
   return taskState({
-    ...input,
+    ...(fresh as unknown as TaskInput),
     id: canonicalId(id),
     status,
     aliases: input.aliases ?? [],
@@ -656,8 +625,6 @@ export function createTask(
     documentation: input.documentation ?? [],
     dependencies: input.dependencies ?? [],
     blockers: input.blockers ?? [],
-    gates: [],
-    gateEvents: [],
   });
 }
 
@@ -724,22 +691,6 @@ export function transitionTask(
           ? ` To retire a task that was never worked (a duplicate, superseded, or won't-do), use \`quest task close ${task.id} --resolution <${taskResolutionKinds.join("|")}>\`.`
           : ""),
     );
-  if (
-    configured.terminalStatuses.includes(resolved) &&
-    !blockingGatesSatisfied(
-      task.gateEvents.length
-        ? replayGateHistory(task.gateEvents).gates
-        : task.gates.map((gate) => ({
-            id: gate.id,
-            title: gate.title,
-            blocking: gate.blocking ?? true,
-            state: gate.state,
-            evidence: [],
-            ...(gate.satisfiedBy ? { satisfiedBy: gate.satisfiedBy } : {}),
-          })),
-    )
-  )
-    throw new RecordValidationError("task_terminal_transition_gate_blocked");
   return taskState({ ...task, status: resolved });
 }
 
@@ -802,9 +753,6 @@ export function startTask(
  * In Progress step that would claim someone started it. Refused from a
  * terminal status (Done, or already closed): Done asserts the outcome
  * happened, and closing it would contradict that rather than retire it.
- *
- * Blocking gates do NOT block this. A gate gates completion EVIDENCE, and
- * closing asserts no completion, so there is nothing for a gate to hold.
  *
  * Callers own survivor existence (it needs the whole collection) and the
  * storage move; this validates the resolution's own shape and returns the
@@ -1664,10 +1612,6 @@ export function evaluateReadySet(
       ).length
     ) {
       excluded.push({ taskId: task.id, reason: "explicitly_blocked" });
-      continue;
-    }
-    if (task.gates.some((gate) => gate.state === "pending")) {
-      excluded.push({ taskId: task.id, reason: "pending_gate" });
       continue;
     }
     if (claimState(task, now) === "live") {

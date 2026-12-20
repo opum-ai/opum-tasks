@@ -1367,8 +1367,6 @@ export class TaskService {
     }
     const unsafe = patch as Partial<TaskState>;
     const allTasks = records.map((record) => record.task);
-    if ("gates" in unsafe || "gateEvents" in unsafe)
-      throw new RecordValidationError("task_gate_events_managed");
     // Timestamps are stamped by the service on every write, so a patch that
     // sets them would be silently overwritten. Reject rather than no-op.
     if ("createdAt" in unsafe || "updatedAt" in unsafe)
@@ -1377,6 +1375,11 @@ export class TaskService {
     // patch could set one the strict close-time rules never saw.
     if ("resolution" in unsafe)
       throw new RecordValidationError("task_resolution_managed");
+    // OTSK-253 / opum-doc ruling 2026-12-20 Q1 A: the legacy gates/gateEvents
+    // bytes are carried through verbatim on rewrite of a record that already
+    // holds them; no command may write the fields anew or change them.
+    if ("gates" in unsafe || "gateEvents" in unsafe)
+      throw new RecordValidationError("task_gate_events_read_only");
     // QCLI-330: only a type/priority this edit WRITES is checked, so an edit
     // to anything else on a record holding a legacy value still lands.
     const authorizedPatch = resolveVocabularyPatch(unsafe, this.taskVocabulary);
@@ -1778,10 +1781,10 @@ export class TaskService {
             ) as Partial<TaskState>,
             this.taskVocabulary,
           );
-          if ("gates" in unsafe || "gateEvents" in unsafe)
-            throw new RecordValidationError("task_gate_events_managed");
           if ("resolution" in unsafe)
             throw new RecordValidationError("task_resolution_managed");
+          if ("gates" in unsafe || "gateEvents" in unsafe)
+            throw new RecordValidationError("task_gate_events_read_only");
           if (unsafe.status !== undefined && unsafe.status !== current.status)
             transitionTask(current, unsafe.status, this.lifecycle);
           const rawNext = this.stamped(

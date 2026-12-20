@@ -4989,7 +4989,6 @@ async function runQuestInvocation(
       ) as { fields?: readonly string[] } | undefined;
       const allowedPatchKeys = new Set(manifestEntry?.fields ?? []);
       if (allowedPatchKeys.size === 0) allowedPatchKeys.add("__unavailable__"); // defensive: no-op semantics
-      const managedKeys = new Set(["gates", "gateEvents"]);
       const seenOperationIds = new Set<string>();
       const items: unknown[] = [];
       for (const [index, line] of lines.entries()) {
@@ -5067,10 +5066,10 @@ async function runQuestInvocation(
           );
         const patchObject = (patchValue as Record<string, unknown>) ?? {};
         for (const [patchKey, fieldValue] of Object.entries(patchObject)) {
-          if (managedKeys.has(patchKey) || !allowedPatchKeys.has(patchKey))
+          if (!allowedPatchKeys.has(patchKey))
             return failure(
               "usage",
-              `${managedKeys.has(patchKey) ? "Managed" : "Unknown"} patch key ${patchKey} in operations item at line ${index + 1}.`,
+              `Unknown patch key ${patchKey} in operations item at line ${index + 1}.`,
             );
           // QCLI-122 third pass #6: value types must match the published
           // vocabulary — a string never silently char-iterates into a list.

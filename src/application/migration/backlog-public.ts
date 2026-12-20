@@ -406,8 +406,6 @@ function importedTask(
     dependencies: record.dependencies,
     milestoneId,
     blockers: [],
-    gates: [],
-    gateEvents: [],
     source: { system: "backlog", reference: record.sourceIdentifier },
   });
 }

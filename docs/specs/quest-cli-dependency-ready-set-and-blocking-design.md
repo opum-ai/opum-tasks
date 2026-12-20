@@ -287,9 +287,10 @@ request according to the policies above instead of appearing as another false cl
 
 The lifecycle module remains the owner of the full stage enum and of which one terminal
 state satisfies `dependencyComplete`; this Spec binds the scheduler to those explicit
-predicates so it cannot substitute string matching. Gates remain lifecycle constraints:
-if a pending gate makes `lifecycleEligibleToClaim` false, readiness is false without
-inventing a duplicate explicit blocker.
+predicates so it cannot substitute string matching. Task-level gates and gate events
+were removed (opum-doc ruling 2026-12-20, A, OTSK-253): neither readiness nor a
+terminal transition reads them, and a record that still carries legacy `gates` or
+`gateEvents` fields is tolerated and ignored.
 
 ### Isolated tasks and topological layers
 
