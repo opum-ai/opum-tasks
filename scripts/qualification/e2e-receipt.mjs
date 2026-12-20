@@ -77,6 +77,7 @@ const COMMIT_HEX = /^[0-9a-f]{40}$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const VERSION_X = /^[0-9]+\.[0-9]+\.[0-9]+$/;
 const INTEGRITY_SHA512 = /^sha512-[A-Za-z0-9+/]{86}==$/;
+const ALIAS_INTEGRITY_KEYS = Object.freeze(["filename", "integrity"]);
 
 const isPlainObject = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -396,14 +397,15 @@ export function evaluateReceipt(
  *   - launcherVersion = X exactly (no X-rc.N launcher or rc alias exists);
  *   - tarballs = the eight X archives' sha256, equal to the stored bundle's
  *     recomputed digests in both directions;
- *   - top-level aliasIntegrity { filename, integrity }: filename is the X
- *     alias tarball basename and integrity is the npm sha512 integrity of the
- *     candidate receipt's @opum-ai/quest row.
+ *   - top-level aliasIntegrity { filename, integrity }, EXACTLY those two
+ *     keys: filename is the X alias tarball basename and integrity is the npm
+ *     sha512 integrity of the candidate receipt's @opum-ai/quest row. Any other
+ *     key refuses by name (DEC-317 (a49));
+ *   - verdict = QUALIFIED, with NO override honoured on this route: a flaky
+ *     leg is re-run, never waived (DEC-317 (a49)).
  *
  * A receipt carrying aliasSubstitution is refused BY NAME (DEC-317 (a45)):
- * the rc-alias substitution is refused on the stored-candidate route. As in
- * evaluateReceipt, an override waives the VERDICT only; it never waives the
- * alias binding.
+ * the rc-alias substitution is refused on the stored-candidate route.
  */
 export function evaluateStoredCandidateReceipt(
   doc,
@@ -455,11 +457,9 @@ export function evaluateStoredCandidateReceipt(
       `launcherVersion must be ${version} on the stored-candidate route (no ${version}-rc.N launcher or rc alias exists here; DEC-317 (a38)), got ${JSON.stringify(doc.launcherVersion)}`,
     );
 
-  // DEC-317 (a45): aliasIntegrity is the top-level object { filename,
-  // integrity }. Its key set is OPEN: a consumer must tolerate an extra key it
-  // does not recognize (Context's reader does), and the binding comes from the
-  // filename equality plus the integrity equality below, which still refuse a
-  // missing or malformed key.
+  // DEC-317 (a45)/(a49): aliasIntegrity is the top-level object { filename,
+  // integrity } with EXACTLY those two keys; any other key is refused by name
+  // (the (a45) emitter writes exactly those two; both modules adopted this).
   const aliasFile =
     typeof version === "string" ? tarballName(ALIAS, version) : null;
   const recordedAlias = doc.aliasIntegrity;
@@ -472,6 +472,17 @@ export function evaluateStoredCandidateReceipt(
       "receipt aliasIntegrity is not an object; the stored-candidate contract (OE2E-204, DEC-317 (a45)) requires { filename, integrity }",
     );
   else {
+    const aliasKeys = Object.keys(recordedAlias);
+    const unexpectedKeys = aliasKeys.filter(
+      (key) => !ALIAS_INTEGRITY_KEYS.includes(key),
+    );
+    const missingKeys = ALIAS_INTEGRITY_KEYS.filter(
+      (key) => !aliasKeys.includes(key),
+    );
+    if (unexpectedKeys.length || missingKeys.length)
+      problems.push(
+        `aliasIntegrity keys [${aliasKeys.join(", ")}] are not exactly [${ALIAS_INTEGRITY_KEYS.join(", ")}]${unexpectedKeys.length ? `; unexpected key(s) ${unexpectedKeys.map((key) => `aliasIntegrity.${key}`).join(", ")}` : ""}${missingKeys.length ? `; missing key(s) ${missingKeys.map((key) => `aliasIntegrity.${key}`).join(", ")}` : ""}; DEC-317 (a49) requires exactly those two keys and refuses any other key; refusing`,
+      );
     if (recordedAlias.filename !== aliasFile)
       problems.push(
         `aliasIntegrity.filename is ${JSON.stringify(recordedAlias.filename)}, not the X alias tarball ${JSON.stringify(aliasFile)}`,
@@ -533,12 +544,16 @@ export function evaluateStoredCandidateReceipt(
         `${name}: in the stored bundle but not part of this release`,
       );
 
-  const verdict = evaluateVerdict(doc);
-  problems.push(...verdict.problems);
+  // DEC-317 (a49): the stored-candidate route honours NO verdict override.
+  // It stages only on QUALIFIED; a flaky leg is re-run, never waived.
+  if (doc.verdict !== "QUALIFIED")
+    problems.push(
+      `verdict is ${JSON.stringify(doc.verdict)}, not "QUALIFIED"; the stored-candidate route honours no verdict override (DEC-317 (a49)): a flaky leg is re-run, never waived; refusing`,
+    );
   return {
     ok: problems.length === 0,
     problems,
-    override: verdict.override,
+    override: null,
   };
 }
 
@@ -882,9 +897,10 @@ function candidateBundleBlockProblems(bundle, version) {
  * for S, the candidate run and the @opum-ai/quest alias integrity, fetch the
  * opum-e2e quest receipt, and bind them with evaluateStoredCandidateReceipt.
  *
- * DEC-317 (a45): aliasIntegrity must equal the candidate receipt's
- * @opum-ai/quest row, and a receipt carrying aliasSubstitution is refused by
- * name. The override still waives the verdict only, never the alias binding.
+ * DEC-317 (a45)/(a49): aliasIntegrity (exactly { filename, integrity }) must
+ * equal the candidate receipt's @opum-ai/quest row, a receipt carrying
+ * aliasSubstitution is refused by name, and no verdict override is honoured on
+ * this route (QUALIFIED only; a flaky leg is re-run, never waived).
  */
 export async function requireStoredCandidateQualification({
   bundleDir,
@@ -1084,8 +1100,6 @@ async function main(argv) {
       for (const problem of gate.problems) console.error(`  - ${problem}`);
       process.exit(1);
     }
-    if (gate.override)
-      console.log(describeOverride(gate.override, gate.source));
     console.log(
       `opum-e2e receipt ${gate.source} binds stored candidate ${version} at ${commit.slice(0, 7)}, candidate run ${releaseRunId}, all ${Object.keys(gate.bundle.tarballs).length} X tarballs and the X alias (aliasIntegrity).`,
     );

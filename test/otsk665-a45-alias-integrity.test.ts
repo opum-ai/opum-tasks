@@ -317,7 +317,7 @@ test("aliasSubstitution is refused by name on the stored-candidate route (DEC-31
   expect(named(gated.problems)).toBe(true);
 });
 
-test("missing or malformed aliasIntegrity is refused (OE2E-204, DEC-317 (a45))", () => {
+test("missing or malformed aliasIntegrity is refused; the key set is exactly {filename, integrity} (OE2E-204, DEC-317 (a45)/(a49))", () => {
   const missing = evaluate(storedReceipt({ aliasIntegrity: undefined }));
   expect(missing.ok).toBe(false);
   refused(missing.problems, /aliasIntegrity/);
@@ -337,6 +337,15 @@ test("missing or malformed aliasIntegrity is refused (OE2E-204, DEC-317 (a45))",
       { filename: ALIAS_FILE },
       /aliasIntegrity\.integrity/,
     ],
+    [
+      "unexpected key",
+      {
+        filename: ALIAS_FILE,
+        integrity: aliasIntegrity,
+        sha256: "e".repeat(64),
+      },
+      /unexpected key\(s\) aliasIntegrity\.sha256/,
+    ],
   ];
   for (const [label, value, pattern] of red) {
     const result = evaluate(storedReceipt({ aliasIntegrity: value }));
@@ -344,19 +353,19 @@ test("missing or malformed aliasIntegrity is refused (OE2E-204, DEC-317 (a45))",
     refused(result.problems, pattern);
   }
 
-  // The key set is OPEN (Context's reader tolerates an extra key; the binding
-  // is filename + integrity equality): an extra key such as sha256 still passes.
+  // DEC-317 (a49): the refusal names the unexpected key and cites (a49).
   const extraKey = evaluate(
     storedReceipt({
       aliasIntegrity: {
         filename: ALIAS_FILE,
         integrity: aliasIntegrity,
-        sha256: "e".repeat(64),
+        extra: "x",
       },
     }),
   );
-  expect(extraKey.problems).toEqual([]);
-  expect(extraKey.ok).toBe(true);
+  expect(extraKey.ok).toBe(false);
+  refused(extraKey.problems, /unexpected key\(s\) aliasIntegrity\.extra/);
+  refused(extraKey.problems, /DEC-317 \(a49\)/);
 });
 
 test("aliasIntegrity filename, shape and value bind separately to the candidate receipt's @opum-ai/quest row", async () => {
@@ -515,14 +524,26 @@ test("the stored receipt is candidate-shaped: commit S, candidate run id, launch
   refused(noTarballs.problems, /receipt has no tarballs object/);
 });
 
-test("an override waives the verdict only, never the alias binding", () => {
-  const waived = evaluate(
+test("the stored-candidate route honours no verdict override: NOT QUALIFIED refuses even with a valid four-field override (DEC-317 (a49))", async () => {
+  // A valid four-field override is still refused on this route: QUALIFIED only.
+  const refusedOverride = evaluate(
     storedReceipt({ verdict: "NOT QUALIFIED", override: OPERATOR_OVERRIDE }),
   );
-  expect(waived.problems).toEqual([]);
-  expect(waived.ok).toBe(true);
-  expect(waived.override).toEqual(OPERATOR_OVERRIDE);
+  expect(refusedOverride.ok).toBe(false);
+  expect(refusedOverride.override).toBeNull();
+  refused(refusedOverride.problems, /not "QUALIFIED"/);
+  refused(refusedOverride.problems, /honours no verdict override/);
+  refused(refusedOverride.problems, /DEC-317 \(a49\)/);
 
+  // The same refusal through the gate (no override honoured there either).
+  const gatedOverride = await gate(
+    storedReceipt({ verdict: "NOT QUALIFIED", override: OPERATOR_OVERRIDE }),
+  );
+  expect(gatedOverride.ok).toBe(false);
+  expect(gatedOverride.override).toBeNull();
+  refused(gatedOverride.problems, /DEC-317 \(a49\)/);
+
+  // The alias binding is still refused alongside the verdict.
   const stillBound = evaluate(
     storedReceipt({
       verdict: "NOT QUALIFIED",
