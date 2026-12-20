@@ -2142,21 +2142,24 @@ function dependencyTargetNotFoundFailure(
   };
 }
 
-/** OTSK-691: an alias/key claim clash names both task ids, the colliding key
- * and stored alias, and the task holding that alias (`aliasOwnerId`), with the
- * one CLI repair command in `hint`: `task edit <id> --remove-alias <alias>`
- * (DEC-317 (a53)(ii)). A duplicated canonical id is a different corruption an
- * alias removal cannot fix, and says so. */
+/** OTSK-691: an alias/key claim clash names both task ids, each task's STORED
+ * spelling (alias uniqueness folds case; removal matches text exactly, so
+ * both spellings must be visible), and the task holding the removable alias
+ * (`aliasOwnerId`), with the one CLI repair command in `hint`:
+ * `task edit <id> --remove-alias <alias>` (DEC-317 (a53)(ii)). A duplicated
+ * canonical id is a different corruption an alias removal cannot fix, and
+ * says so. */
 function dependencyTargetAmbiguousFailure(
   details: DependencyTargetAmbiguousDetails,
 ) {
-  const { key, alias, taskIds, kind, aliasOwnerId } = details;
+  const { key, alias, taskIds, kind, aliasOwnerId, claims } = details;
   const input = {
     key,
     alias,
     taskIds,
     kind,
     ...(aliasOwnerId === undefined ? {} : { aliasOwnerId }),
+    ...(claims === undefined ? {} : { claims }),
   };
   if (kind === "duplicate-id") {
     return {
@@ -2164,9 +2167,16 @@ function dependencyTargetAmbiguousFailure(
       input,
     };
   }
+  const described =
+    claims
+      ?.map(
+        (claim) =>
+          `${claim.taskId} (${claim.source === "id" ? "canonical id" : "alias"} ${JSON.stringify(claim.value)})`,
+      )
+      .join(" and ") ?? taskIds.join(" and ");
   const owner = aliasOwnerId ?? taskIds.at(-1) ?? taskIds[0] ?? "<id>";
   return {
-    hint: `Tasks ${taskIds.join(" and ")} claim the same identity key ${JSON.stringify(key)} (alias ${JSON.stringify(alias)}, held by ${owner}). Remove the duplicate alias with \`quest task edit ${owner} --remove-alias ${JSON.stringify(alias)}\`. Removing only that alias leaves every canonical id resolvable.`,
+    hint: `Tasks ${described} claim the same identity key ${JSON.stringify(key)}. Remove the duplicate alias with \`quest task edit ${owner} --remove-alias ${JSON.stringify(alias)}\`. Removing only that alias leaves every canonical id resolvable.`,
     input,
   };
 }

@@ -52,6 +52,16 @@ function diagnostic(result: { stderr: string }): Refusal {
   return JSON.parse(result.stderr) as Refusal;
 }
 
+/** The `quest ...` repair command the hint prints, as argv -- run verbatim so
+ * a hint that cannot be copied and executed fails the test. */
+function repairArgv(hint: string | undefined): readonly string[] {
+  const match = (hint ?? "").match(/`quest (task edit [^`]+)`/);
+  if (!match) throw new Error(`hint names no repair command: ${hint}`);
+  return (match[1] ?? "")
+    .match(/(?:[^\s'"]|"[^"]*")+/g)!
+    .map((token) => token.replace(/^"|"$/g, ""));
+}
+
 async function createTaskAt(
   run: Run,
   id: string,
@@ -203,6 +213,7 @@ test("OTSK-691: a merged duplicate alias is locked and repaired with ONLY task e
       record.aliases = ["dup"];
     });
 
+    let repairFromHint: readonly string[] = [];
     for (const argv of [
       ["task", "create", "Blocked by alias", ...ACTOR, "--json"],
       ["task", "edit", "T-2", "--add-label", "probe", ...ACTOR, "--json"],
@@ -222,21 +233,21 @@ test("OTSK-691: a merged duplicate alias is locked and repaired with ONLY task e
           taskIds: ["T-2", "T-3"],
           kind: "alias",
           aliasOwnerId: "T-3",
+          claims: [
+            { taskId: "T-2", value: "dup", source: "alias" },
+            { taskId: "T-3", value: "dup", source: "alias" },
+          ],
         },
       });
+      expect(error.hint).toContain('T-2 (alias "dup")');
+      expect(error.hint).toContain('T-3 (alias "dup")');
       expect(error.hint).toContain('quest task edit T-3 --remove-alias "dup"');
+      repairFromHint = repairArgv(error.hint);
     }
 
-    // ONLY the repair command: no hand edit, no doctor, nothing else.
-    const repaired = await run([
-      "task",
-      "edit",
-      "T-3",
-      "--remove-alias",
-      "dup",
-      ...ACTOR,
-      "--json",
-    ]);
+    // ONLY the repair command the hint printed: no hand edit, no doctor,
+    // nothing else.
+    const repaired = await run([...repairFromHint, ...ACTOR, "--json"]);
     expect(repaired.exitCode).toBe(0);
     expect(JSON.parse(repaired.stdout).data.aliases).toEqual([]);
 
@@ -291,6 +302,8 @@ test("OTSK-691: an alias colliding with another task's canonical id names the al
         aliasOwnerId: "T-4",
       },
     });
+    expect(diagnostic(blocked).hint).toContain('T-4 (alias "T-5")');
+    expect(diagnostic(blocked).hint).toContain('T-5 (canonical id "T-5")');
     expect(diagnostic(blocked).hint).toContain(
       'quest task edit T-4 --remove-alias "T-5"',
     );
@@ -306,8 +319,9 @@ test("OTSK-691: an alias colliding with another task's canonical id names the al
     expect(repairedIdCollision.exitCode).toBe(0);
     expect((await run(["task", "view", "T-5", "--json"])).exitCode).toBe(0);
 
-    // Alias-vs-alias differing only in case: the hint names the later task's
-    // stored spelling, and that exact command repairs the store.
+    // Alias-vs-alias differing only in case: alias keys fold case, removal
+    // matches text exactly -- so the hint must print BOTH stored spellings,
+    // and the command copied from it must repair the store verbatim.
     await createTaskAt(run, "T-6", "--alias", "Win");
     await createTaskAt(run, "T-7");
     await mutateTask(root, "T-7", (record) => {
@@ -315,29 +329,37 @@ test("OTSK-691: an alias colliding with another task's canonical id names the al
     });
     const caseBlocked = await run(["task", "list", "--ready", "--json"]);
     expect(caseBlocked.exitCode).toBe(5);
-    expect(diagnostic(caseBlocked)).toMatchObject({
+    const caseError = diagnostic(caseBlocked);
+    expect(caseError).toMatchObject({
       input: {
         key: "win",
         alias: "win",
         taskIds: ["T-6", "T-7"],
         kind: "alias",
         aliasOwnerId: "T-7",
+        claims: [
+          { taskId: "T-6", value: "Win", source: "alias" },
+          { taskId: "T-7", value: "win", source: "alias" },
+        ],
       },
     });
-    expect(diagnostic(caseBlocked).hint).toContain(
+    expect(caseError.hint).toContain('T-6 (alias "Win")');
+    expect(caseError.hint).toContain('T-7 (alias "win")');
+    expect(caseError.hint).toContain(
       'quest task edit T-7 --remove-alias "win"',
     );
     const repairedCase = await run([
-      "task",
-      "edit",
-      "T-7",
-      "--remove-alias",
-      "win",
+      ...repairArgv(caseError.hint),
       ...ACTOR,
       "--json",
     ]);
     expect(repairedCase.exitCode).toBe(0);
+    expect(JSON.parse(repairedCase.stdout).data.aliases).toEqual([]);
     expect((await run(["task", "list", "--ready", "--json"])).exitCode).toBe(0);
+    expect(
+      JSON.parse((await run(["task", "view", "T-6", "--json"])).stdout).data
+        .aliases,
+    ).toEqual(["Win"]);
   });
 });
 
@@ -360,5 +382,9 @@ test("OTSK-691: createTaskLinkSession.apply names the alias owner for a proposed
     taskIds: ["T-1", "T-2"],
     kind: "alias",
     aliasOwnerId: "T-2",
+    claims: [
+      { taskId: "T-1", value: "shared", source: "alias" },
+      { taskId: "T-2", value: "shared", source: "alias" },
+    ],
   });
 });

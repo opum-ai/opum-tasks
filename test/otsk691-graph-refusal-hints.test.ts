@@ -398,6 +398,11 @@ test("OTSK-691: duplicate aliases keep the conflict envelope, name both tasks, t
           alias: "dup",
           taskIds: ["T-2", "T-3"],
           kind: "alias",
+          aliasOwnerId: "T-3",
+          claims: [
+            { taskId: "T-2", value: "dup", source: "alias" },
+            { taskId: "T-3", value: "dup", source: "alias" },
+          ],
         },
       });
       expect(error.hint).toContain("T-2");

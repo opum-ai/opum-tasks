@@ -1024,6 +1024,16 @@ export interface DependencyTargetNotFoundDetails {
   readonly origin: DependencyEdgeOrigin;
 }
 
+/** One task's claim on an identity key: the stored string that produces the
+ * folded `key` and whether it came from the task's canonical id or its
+ * `aliases` list (OTSK-691: alias keys fold case, removal matches text, so the
+ * refusal hint must print every colliding task's stored spelling). */
+export interface DependencyAmbiguousClaim {
+  readonly taskId: string;
+  readonly value: string;
+  readonly source: "id" | "alias";
+}
+
 export interface DependencyTargetAmbiguousDetails {
   readonly code: "dependency_target_ambiguous";
   readonly key: string;
@@ -1036,6 +1046,9 @@ export interface DependencyTargetAmbiguousDetails {
    * `quest task edit <id> --remove-alias <alias>`. Absent for "duplicate-id",
    * which an alias removal cannot repair (OTSK-691). */
   readonly aliasOwnerId?: CanonicalId;
+  /** For kind "alias": both colliding claims in first-claim order, each with
+   * its stored spelling and source. Absent for "duplicate-id". */
+  readonly claims?: readonly DependencyAmbiguousClaim[];
 }
 
 export type TaskGraphRefusalDetails =
@@ -1086,6 +1099,7 @@ function dependencyTargetAmbiguousError(
   taskIds: readonly string[],
   kind: DependencyTargetAmbiguousDetails["kind"],
   aliasOwnerId?: CanonicalId,
+  claims?: readonly DependencyAmbiguousClaim[],
 ): RecordValidationError<DependencyTargetAmbiguousDetails> {
   return new RecordValidationError("dependency_target_ambiguous", {
     code: "dependency_target_ambiguous",
@@ -1094,17 +1108,32 @@ function dependencyTargetAmbiguousError(
     taskIds,
     kind,
     ...(aliasOwnerId === undefined ? {} : { aliasOwnerId }),
+    ...(claims === undefined ? {} : { claims }),
   });
 }
 
-function resolver(tasks: readonly TaskState[]): Map<string, CanonicalId> {
+interface IdentityClaimScan {
+  readonly resolved: Map<string, CanonicalId>;
+  readonly collision?: DependencyTargetAmbiguousDetails;
+}
+
+/** First-claim-wins identity scan shared by the graph resolver and the
+ * committed-store duplicate probe (OTSK-691, DEC-317 (a54)). */
+function scanIdentityClaims(tasks: readonly TaskState[]): IdentityClaimScan {
   const resolved = new Map<string, CanonicalId>();
-  // The stored spelling of the value that first claimed each key, so a
-  // collision with a task's canonical id still names the alias the earlier
-  // task actually stores (OTSK-691: the repair command must match it exactly).
-  const claimedValue = new Map<string, string>();
+  const claimed = new Map<string, DependencyAmbiguousClaim>();
   for (const task of tasks) {
-    for (const value of [task.id, ...task.aliases]) {
+    const entries: readonly {
+      readonly value: string;
+      readonly source: DependencyAmbiguousClaim["source"];
+    }[] = [
+      { value: task.id, source: "id" },
+      ...task.aliases.map((value) => ({
+        value,
+        source: "alias" as const,
+      })),
+    ];
+    for (const { value, source } of entries) {
       const key = aliasKey(value);
       // Only a DIFFERENT task already claiming this key is ambiguous; a
       // task's own id legitimately reappearing among its own aliases (e.g.
@@ -1112,27 +1141,56 @@ function resolver(tasks: readonly TaskState[]): Map<string, CanonicalId> {
       // minted canonical id) is redundant, not a collision. This mirrors
       // createTaskLinkSession's indexIdentity below, which already gets
       // this right (QCLI-157).
-      const claimedBy = resolved.get(key);
-      if (claimedBy !== undefined && claimedBy !== task.id) {
+      const existing = claimed.get(key);
+      if (existing !== undefined && existing.taskId !== task.id) {
+        const mine: DependencyAmbiguousClaim = {
+          taskId: task.id,
+          value,
+          source,
+        };
         // Remove from whichever task's `aliases` list holds the colliding
         // value: usually this task's own alias; when this task's canonical
         // id collides with an earlier task's alias, the earlier task owns it.
-        const ownsValue = task.aliases.includes(value);
-        throw dependencyTargetAmbiguousError(
-          key,
-          ownsValue ? value : (claimedValue.get(key) ?? value),
-          [claimedBy, task.id],
-          "alias",
-          ownsValue ? task.id : claimedBy,
-        );
+        const ownerClaim = source === "alias" ? mine : existing;
+        return {
+          resolved,
+          collision: {
+            code: "dependency_target_ambiguous",
+            key,
+            alias: ownerClaim.value,
+            taskIds: [existing.taskId, task.id],
+            kind: "alias",
+            aliasOwnerId: ownerClaim.taskId,
+            claims: [existing, mine],
+          },
+        };
       }
-      if (claimedBy === undefined) {
+      if (existing === undefined) {
+        claimed.set(key, { taskId: task.id, value, source });
         resolved.set(key, task.id);
-        claimedValue.set(key, value);
       }
     }
   }
+  return { resolved };
+}
+
+function resolver(tasks: readonly TaskState[]): Map<string, CanonicalId> {
+  const { resolved, collision } = scanIdentityClaims(tasks);
+  if (collision !== undefined)
+    throw new RecordValidationError("dependency_target_ambiguous", collision);
   return resolved;
+}
+
+/**
+ * OTSK-691 (DEC-317 (a54)): the committed-store duplicate-alias scan the CLI
+ * runs on the dependency_target_ambiguous refusal path only. Returns the same
+ * details the resolver refuses with for the first colliding claim, including
+ * each task's stored spelling (`claims`).
+ */
+export function findDuplicateAliasClaim(
+  tasks: readonly TaskState[],
+): DependencyTargetAmbiguousDetails | undefined {
+  return scanIdentityClaims(tasks).collision;
 }
 
 /** Validates all dependency and parent links as one authoritative workspace graph. */
@@ -1297,9 +1355,10 @@ export function canonicalizeTaskLinks(
 export function createTaskLinkSession(initial: readonly TaskState[]) {
   const byId = new Map<string, TaskState>();
   const aliases = new Map<string, CanonicalId>();
-  // The stored spelling of the value that first claimed each key (OTSK-691:
-  // the repair command must match the owning record's alias exactly).
-  const aliasClaimValues = new Map<string, string>();
+  // The first claim on each key, with its stored spelling and source (OTSK-691:
+  // the repair command must match the owning record's alias exactly, and the
+  // hint prints both colliding tasks' stored spellings).
+  const aliasClaims = new Map<string, DependencyAmbiguousClaim>();
   const dependenciesMap = new Map<CanonicalId, readonly CanonicalId[]>();
   const parentOf = new Map<CanonicalId, CanonicalId>();
   const resolveFromAliases = (
@@ -1323,22 +1382,41 @@ export function createTaskLinkSession(initial: readonly TaskState[]) {
         "duplicate-id",
       );
     byId.set(task.id, task);
-    for (const value of [task.id, ...task.aliases]) {
+    const entries: readonly {
+      readonly value: string;
+      readonly source: DependencyAmbiguousClaim["source"];
+    }[] = [
+      { value: task.id, source: "id" },
+      ...task.aliases.map((value) => ({
+        value,
+        source: "alias" as const,
+      })),
+    ];
+    for (const { value, source } of entries) {
       const key = aliasKey(value);
       const existing = aliases.get(key);
       if (existing !== undefined && existing !== task.id) {
-        const ownsValue = task.aliases.includes(value);
+        const existingClaim = aliasClaims.get(key);
+        const mine: DependencyAmbiguousClaim = {
+          taskId: task.id,
+          value,
+          source,
+        };
+        const ownerClaim = source === "alias" ? mine : (existingClaim ?? mine);
+        const claims =
+          existingClaim === undefined ? [mine] : [existingClaim, mine];
         throw dependencyTargetAmbiguousError(
           key,
-          ownsValue ? value : (aliasClaimValues.get(key) ?? value),
+          ownerClaim.value,
           [existing, task.id],
           "alias",
-          ownsValue ? task.id : existing,
+          ownerClaim.taskId,
+          claims,
         );
       }
       if (existing === undefined) {
         aliases.set(key, task.id);
-        aliasClaimValues.set(key, value);
+        aliasClaims.set(key, { taskId: task.id, value, source });
       }
     }
   };
@@ -1366,7 +1444,7 @@ export function createTaskLinkSession(initial: readonly TaskState[]) {
       const key = aliasKey(value);
       if (aliases.get(key) === task.id) {
         aliases.delete(key);
-        aliasClaimValues.delete(key);
+        aliasClaims.delete(key);
       }
     }
     dependenciesMap.delete(task.id);
