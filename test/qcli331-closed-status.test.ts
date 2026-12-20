@@ -498,12 +498,32 @@ test("a record without a resolution still parses and round-trips byte-stable", a
     if (entry === undefined) throw new Error(`no frozen fixture for ${id}`);
     fixtures.push(entry.raw);
   }
-  // Positive control: all five were actually read.
+  // Positive control: all five were actually read, and the four frozen
+  // records carry the legacy gates/gateEvents fields under test.
   expect(fixtures.length).toBe(5);
+  expect(
+    fixtures.filter((raw) => {
+      const parsed = JSON.parse(raw);
+      return "gates" in parsed && "gateEvents" in parsed;
+    }).length,
+  ).toBe(4);
+  // OTSK-253 / opum-doc ruling 2026-12-20, A, and DEC-322 (iii): the record
+  // reader tolerates the retired legacy gates/gateEvents fields, ignores them,
+  // and never writes them back. The frozen bytes still carry them; the
+  // round-trip therefore drops only those two fields and leaves every other
+  // field byte-stable.
   for (const raw of fixtures) {
     const parsed = JSON.parse(raw);
     expect("resolution" in parsed).toBe(false);
-    expect(`${JSON.stringify(taskState(parsed))}\n`).toBe(raw);
+    const state = taskState(parsed);
+    expect("gates" in state).toBe(false);
+    expect("gateEvents" in state).toBe(false);
+    const withoutLegacyGates = { ...parsed };
+    delete withoutLegacyGates.gates;
+    delete withoutLegacyGates.gateEvents;
+    expect(`${JSON.stringify(state)}\n`).toBe(
+      `${JSON.stringify(withoutLegacyGates)}\n`,
+    );
   }
 });
 
