@@ -60,6 +60,11 @@ on:
         type: string
         default: "1"
         required: true
+      candidate_run_id:
+        description: "the stored-candidate route (DEC-317 (a13) Q2, OTSK-665): the id of the release.yml pack-only run on a branch whose retained candidate-tarballs and candidate-receipt this tag stages. Empty (the default) keeps the tag-dispatched rc stage path; release-mode (tag) only."
+        type: string
+        default: ""
+        required: false
 
 permissions:
   contents: read
@@ -89,10 +94,15 @@ jobs:
       - name: Refuse a branch dispatch that asks to publish
         env:
           PUBLISH_INPUT: ${{ inputs.publish }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
         run: |
           set -euo pipefail
           if [ "$PUBLISH_INPUT" = "true" ]; then
             echo "::error::publish=true on a branch dispatch. The pack-only mode never stages; dispatch the release tag to stage."
+            exit 2
+          fi
+          if [ -n "$CANDIDATE_RUN_ID" ]; then
+            echo "::error::candidate_run_id='${CANDIDATE_RUN_ID}' on a branch dispatch. candidate_run_id is release-mode (a v* tag) only; a branch dispatch packs and attests its own candidate."
             exit 2
           fi
 
@@ -253,18 +263,340 @@ jobs:
           overwrite: true
           retention-days: 90
 
-  gate:
-    name: gate (ref proof, receipts, bundle binding -- no credential)
-    if: startsWith(github.ref, 'refs/tags/v')
+  # OTSK-665 (DEC-317 (a13) Q2, (a17), (a44); RULING 9 / (a38)): the
+  # stored-candidate stage job. A release dispatched with candidate_run_id
+  # stages the CANDIDATE's stored bytes, never a re-pack: it verifies the
+  # candidate's retained tarballs and receipt against each other, the candidate
+  # run record, its attestation, and the release history (S ancestor-or-equal of
+  # M; M reachable from origin/main), then materializes the bundle the plan,
+  # credential job and record job read. Credential-free: no environment, no
+  # id-token, no npm token; attestations: read is only for `gh attestation
+  # verify`. Its conclusion success is release-promote's Ruling 9 witness, and
+  # the retained release-candidate-receipt artifact carries the receipt.
+  stage-candidate:
+    name: stage from a stored candidate (verify; no credential)
+    if: startsWith(github.ref, 'refs/tags/v') && inputs.candidate_run_id != ''
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
     outputs:
-      sha: ${{ steps.tag.outputs.sha }}
+      sha: ${{ steps.verified.outputs.sha }}
       version: ${{ steps.version.outputs.version }}
-      run_id: ${{ steps.qualification.outputs.run_id }}
+      candidate_run_id: ${{ steps.verified.outputs.candidate_run_id }}
+      candidate_rc: ${{ steps.verified.outputs.candidate_rc }}
+      launcher_integrity: ${{ steps.verified.outputs.launcher_integrity }}
+      alias_integrity: ${{ steps.verified.outputs.alias_integrity }}
       bundle_artifact_id: ${{ steps.artifacts.outputs.bundle_id }}
       bundle_digest: ${{ steps.artifacts.outputs.bundle_digest }}
       receipt_artifact_id: ${{ steps.artifacts.outputs.receipt_id }}
       receipt_digest: ${{ steps.artifacts.outputs.receipt_digest }}
+    steps:
+      # Full history: S (the candidate's commit) is checked against this run's
+      # head M with `git merge-base --is-ancestor`, and M against a fresh
+      # origin/main, which a shallow clone cannot answer.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 24
+
+      - name: Prove the dispatched commit, tag and candidate run id
+        id: version
+        env:
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+        run: |
+          set -euo pipefail
+          head_sha=$(git rev-parse HEAD)
+          [ "$head_sha" = "${GITHUB_SHA}" ] || {
+            echo "::error::checkout HEAD ${head_sha} is not the dispatched commit ${GITHUB_SHA}; refusing"
+            exit 2
+          }
+          case "$CANDIDATE_RUN_ID" in
+            ""|*[!0-9]*|0*)
+              echo "::error::candidate_run_id must be a positive integer with no leading zero, got '${CANDIDATE_RUN_ID}'; refusing"
+              exit 2
+              ;;
+          esac
+          version=$(node -p "require('./package.json').version")
+          [ "refs/tags/v${version}" = "${GITHUB_REF}" ] || {
+            echo "::error::dispatched at ${GITHUB_REF} but the commit declares ${version}; refusing"
+            exit 2
+          }
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: List the candidate run artifacts
+        id: list
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+        run: |
+          set -euo pipefail
+          artifacts=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${CANDIDATE_RUN_ID}/artifacts") || {
+            echo "::error::could not list the artifacts of candidate run ${CANDIDATE_RUN_ID}; refusing"
+            exit 2
+          }
+          pick() {
+            name="$1"
+            key="$2"
+            count=$(printf '%s' "$artifacts" | jq --arg n "$name" '[.artifacts[] | select(.name == $n)] | length')
+            if [ "$count" != "1" ]; then
+              echo "::error::expected exactly one ${name} artifact in candidate run ${CANDIDATE_RUN_ID}, found ${count}; refusing"
+              exit 1
+            fi
+            entry=$(printf '%s' "$artifacts" | jq -c --arg n "$name" '[.artifacts[] | select(.name == $n)][0]')
+            id=$(printf '%s' "$entry" | jq -r '.id')
+            digest=$(printf '%s' "$entry" | jq -r '.digest // ""')
+            if [ -z "$digest" ]; then
+              echo "::error::the ${name} artifact in candidate run ${CANDIDATE_RUN_ID} records no digest; refusing, because an unbound artifact cannot be shown to be the bytes that were verified"
+              exit 1
+            fi
+            echo "${key}_id=${id}" >> "$GITHUB_OUTPUT"
+            echo "${key}_digest=${digest}" >> "$GITHUB_OUTPUT"
+          }
+          pick candidate-tarballs tarballs
+          pick candidate-receipt receipt
+
+      - name: Download the candidate artifacts by id, bind them, and unpack
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARBALLS_ID: ${{ steps.list.outputs.tarballs_id }}
+          TARBALLS_DIGEST: ${{ steps.list.outputs.tarballs_digest }}
+          RECEIPT_ID: ${{ steps.list.outputs.receipt_id }}
+          RECEIPT_DIGEST: ${{ steps.list.outputs.receipt_digest }}
+        run: |
+          set -euo pipefail
+          fetch_artifact() {
+            id="$1"
+            digest="$2"
+            dir="$3"
+            name="$4"
+            zip="$RUNNER_TEMP/${name}.zip"
+            meta="$RUNNER_TEMP/${name}.json"
+            gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}" > "$meta"
+            gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" > "$zip"
+            downloaded="sha256:$(sha256sum "$zip" | cut -d' ' -f1)"
+            node scripts/qualification/require-artifact-binding.mjs \
+              --expected-id "$id" --expected-digest "$digest" \
+              --artifact-id "$(jq -r '.id // ""' "$meta")" \
+              --artifact-digest "$(jq -r '.digest // ""' "$meta")" \
+              --downloaded-digest "$downloaded"
+            rm -rf "$dir"
+            unzip -q "$zip" -d "$dir"
+          }
+          fetch_artifact "$TARBALLS_ID" "$TARBALLS_DIGEST" candidate-dl candidate-tarballs
+          fetch_artifact "$RECEIPT_ID" "$RECEIPT_DIGEST" candidate-receipt-dl candidate-receipt
+          [ "$(ls -A candidate-receipt-dl)" = "candidate-receipt.json" ] || {
+            echo "::error::the candidate-receipt artifact did not unpack to exactly candidate-receipt.json; refusing"
+            exit 1
+          }
+
+      - name: Fetch origin/main and read the candidate run record
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main" || {
+            echo "::error::could not fetch origin/main; the staging head M cannot be proved reachable from main"
+            exit 2
+          }
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${CANDIDATE_RUN_ID}" > candidate-run.json || {
+            echo "::error::could not read the candidate run record ${CANDIDATE_RUN_ID}; refusing"
+            exit 2
+          }
+
+      - name: Verify the stored candidate against its receipt
+        id: verify
+        env:
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/verify-candidate.mjs \
+            --receipt candidate-receipt-dl/candidate-receipt.json \
+            --run-json candidate-run.json \
+            --dir candidate-dl \
+            --repository "${GITHUB_REPOSITORY}" \
+            --run-id "${CANDIDATE_RUN_ID}" \
+            --sha "${GITHUB_SHA}" \
+            --version "${VERSION}" \
+            --reachable-from "${GITHUB_SHA}" \
+            --head-reachable-from origin/main \
+            --out verified-tarballs
+
+      - name: Verify every stored tarball's attestation
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+        run: |
+          set -euo pipefail
+          receipt="candidate-receipt-dl/candidate-receipt.json"
+          source_ref=$(jq -r '.ref' "$receipt")
+          source_digest=$(jq -r '.sha' "$receipt")
+          run_attempt=$(jq -r '.run_attempt' "$receipt")
+          expected_uri="https://github.com/${GITHUB_REPOSITORY}/actions/runs/${CANDIDATE_RUN_ID}/attempts/${run_attempt}"
+          attestation="$RUNNER_TEMP/attestation.json"
+          count=0
+          for tarball in verified-tarballs/*.tgz; do
+            [ -f "$tarball" ] || {
+              echo "::error::no verified tarball to attest; refusing"
+              exit 1
+            }
+            if ! gh attestation verify "$tarball" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
+              --source-ref "${source_ref}" \
+              --source-digest "${source_digest}" \
+              --deny-self-hosted-runners \
+              --format json > "$attestation"; then
+              echo "::error::the stored tarball ${tarball} has no attestation that verifies against ${GITHUB_REPOSITORY}/.github/workflows/release.yml at ${source_ref} ${source_digest}; refusing"
+              exit 1
+            fi
+            jq -e --arg uri "$expected_uri" \
+              'type == "array" and length >= 1 and any(.[]; .verificationResult.signature.certificate.runInvocationURI == $uri)' \
+              "$attestation" >/dev/null || {
+              echo "::error::the attestation for ${tarball} does not name candidate run ${CANDIDATE_RUN_ID} attempt ${run_attempt}; refusing"
+              exit 1
+            }
+            count=$((count + 1))
+          done
+          [ "$count" = "8" ] || {
+            echo "::error::verified ${count} stored tarball attestations, expected exactly 8; refusing"
+            exit 1
+          }
+
+      - name: Record the verified candidate identity
+        id: verified
+        env:
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          RECEIPT: candidate-receipt-dl/candidate-receipt.json
+        run: |
+          set -euo pipefail
+          sha=$(jq -r '.sha // ""' "$RECEIPT")
+          rc=$(jq -r '.rc // ""' "$RECEIPT")
+          launcher_integrity=$(jq -r '.tarballs[]? | select(.name == "@opum-ai/tasks") | .integrity' "$RECEIPT")
+          alias_integrity=$(jq -r '.tarballs[]? | select(.name == "@opum-ai/quest") | .integrity' "$RECEIPT")
+          case "$sha" in
+            *[!0-9a-f]*|"")
+              echo "::error::the verified receipt carries no 40-hex sha"
+              exit 2
+              ;;
+          esac
+          [ "${#sha}" -eq 40 ] || {
+            echo "::error::the verified receipt sha is not 40-hex"
+            exit 2
+          }
+          case "$rc" in
+            ""|*[!0-9]*|0*)
+              echo "::error::the verified receipt rc '${rc}' is not a positive integer"
+              exit 2
+              ;;
+          esac
+          for pair in "launcher:${launcher_integrity}" "alias:${alias_integrity}"; do
+            label="${pair%%:*}"
+            value="${pair#*:}"
+            lines=$(printf '%s\n' "$value" | grep -Ec '^sha512-[A-Za-z0-9+/]{86}==$' || true)
+            [ "$lines" = "1" ] || {
+              echo "::error::the verified receipt carries no single well-formed ${label} integrity, got '${value}'"
+              exit 2
+            }
+          done
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "candidate_run_id=${CANDIDATE_RUN_ID}" >> "$GITHUB_OUTPUT"
+          echo "candidate_rc=${rc}" >> "$GITHUB_OUTPUT"
+          echo "launcher_integrity=${launcher_integrity}" >> "$GITHUB_OUTPUT"
+          echo "alias_integrity=${alias_integrity}" >> "$GITHUB_OUTPUT"
+
+      - name: Materialize the stored candidate bundle without re-packing
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/qualification/stage-candidate-bundle.mjs \
+            --tarballs verified-tarballs \
+            --receipt candidate-receipt-dl/candidate-receipt.json \
+            --version "$VERSION" \
+            --out candidate
+
+      - id: upload_bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: stored-candidate-bundle
+          path: candidate
+          if-no-files-found: error
+          retention-days: 30
+      - id: upload_receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-candidate-receipt
+          path: candidate-receipt-dl/candidate-receipt.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Record the artifact ids and digests for the gate
+        id: artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUNDLE_ID: ${{ steps.upload_bundle.outputs.artifact-id }}
+          RECEIPT_ID: ${{ steps.upload_receipt.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          record() {
+            id="$1"
+            name="$2"
+            key="$3"
+            meta=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}") || {
+              echo "::error::could not read artifact ${id}; refusing"
+              exit 2
+            }
+            recorded_id=$(printf '%s' "$meta" | jq -r '.id // ""')
+            recorded_name=$(printf '%s' "$meta" | jq -r '.name // ""')
+            digest=$(printf '%s' "$meta" | jq -r '.digest // ""')
+            [ "$recorded_id" = "$id" ] || {
+              echo "::error::the artifact API returned id '${recorded_id}', not '${id}'; refusing"
+              exit 1
+            }
+            [ "$recorded_name" = "$name" ] || {
+              echo "::error::artifact ${id} is named '${recorded_name}', not '${name}'; refusing"
+              exit 1
+            }
+            [ -n "$digest" ] || {
+              echo "::error::the ${name} artifact records no digest; refusing"
+              exit 1
+            }
+            echo "${key}_id=${id}" >> "$GITHUB_OUTPUT"
+            echo "${key}_digest=${digest}" >> "$GITHUB_OUTPUT"
+          }
+          record "$BUNDLE_ID" stored-candidate-bundle bundle
+          record "$RECEIPT_ID" release-candidate-receipt receipt
+
+  gate:
+    name: gate (ref proof, receipts, bundle binding -- no credential)
+    # OTSK-665: gate runs on an ordinary tag dispatch (stage-candidate skipped)
+    # and on a candidate dispatch only when stage-candidate succeeded. always()
+    # is required so a skipped stage-candidate does not skip the ordinary path.
+    needs: [stage-candidate]
+    if: "always() && startsWith(github.ref, 'refs/tags/v') && (needs.stage-candidate.result == 'success' || (inputs.candidate_run_id == '' && needs.stage-candidate.result == 'skipped'))"
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.tag.outputs.sha }}
+      version: ${{ steps.version.outputs.version }}
+      run_id: ${{ steps.resolved.outputs.run_id }}
+      qualification_run_id: ${{ steps.resolved.outputs.qualification_run_id }}
+      bundle_artifact_id: ${{ steps.resolved.outputs.bundle_artifact_id }}
+      bundle_digest: ${{ steps.resolved.outputs.bundle_digest }}
+      receipt_artifact_id: ${{ steps.artifacts.outputs.receipt_id }}
+      receipt_digest: ${{ steps.artifacts.outputs.receipt_digest }}
+      candidate_sha: ${{ steps.resolved.outputs.candidate_sha }}
+      candidate_run_id: ${{ steps.resolved.outputs.candidate_run_id }}
+      candidate_rc: ${{ steps.resolved.outputs.candidate_rc }}
+      candidate_receipt_artifact_id: ${{ steps.resolved.outputs.candidate_receipt_artifact_id }}
+      candidate_receipt_digest: ${{ steps.resolved.outputs.candidate_receipt_digest }}
     # DEC-331 (a4)(ii): no environment, no id-token and no npm token, so the
     # receipt token cannot reach one. E2E_RECEIPT_READ_TOKEN is read here on
     # the single receipt step; per (a3)(4) a job with no environment stores it
@@ -550,6 +882,64 @@ jobs:
           OPUM_CONTEXT_SHA: ${{ steps.peer.outputs.sha }}
         run: node scripts/check-breaking-bump.mjs --pair
 
+      # OTSK-665: on the candidate route the bundle, its run id and the retained
+      # receipt come from stage-candidate (the bundle lives in THIS release run,
+      # so publish downloads it by github.run_id); the qualification run stays
+      # the one the preflight receipt and staging context name. On the ordinary
+      # route every value is the qualification run's, exactly as before.
+      - name: Resolve the stage source (stored candidate or tag-dispatched rc)
+        id: resolved
+        env:
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          STAGE_RESULT: ${{ needs.stage-candidate.result }}
+          STAGE_SHA: ${{ needs.stage-candidate.outputs.sha }}
+          STAGE_CANDIDATE_RUN_ID: ${{ needs.stage-candidate.outputs.candidate_run_id }}
+          STAGE_CANDIDATE_RC: ${{ needs.stage-candidate.outputs.candidate_rc }}
+          STAGE_BUNDLE_ID: ${{ needs.stage-candidate.outputs.bundle_artifact_id }}
+          STAGE_BUNDLE_DIGEST: ${{ needs.stage-candidate.outputs.bundle_digest }}
+          STAGE_RECEIPT_ID: ${{ needs.stage-candidate.outputs.receipt_artifact_id }}
+          STAGE_RECEIPT_DIGEST: ${{ needs.stage-candidate.outputs.receipt_digest }}
+          RUN_ID: ${{ github.run_id }}
+          QUALIFICATION_RUN_ID: ${{ steps.qualification.outputs.run_id }}
+          ORDINARY_BUNDLE_ID: ${{ steps.artifacts.outputs.bundle_id }}
+          ORDINARY_BUNDLE_DIGEST: ${{ steps.artifacts.outputs.bundle_digest }}
+        run: |
+          set -euo pipefail
+          echo "qualification_run_id=${QUALIFICATION_RUN_ID}" >> "$GITHUB_OUTPUT"
+          if [ -n "$CANDIDATE_RUN_ID" ]; then
+            [ "$STAGE_RESULT" = "success" ] || {
+              echo "::error::candidate_run_id was declared but stage-candidate concluded '${STAGE_RESULT}', not success; refusing"
+              exit 2
+            }
+            for pair in \
+              "sha:${STAGE_SHA}" \
+              "candidate_run_id:${STAGE_CANDIDATE_RUN_ID}" \
+              "candidate_rc:${STAGE_CANDIDATE_RC}" \
+              "bundle_artifact_id:${STAGE_BUNDLE_ID}" \
+              "bundle_digest:${STAGE_BUNDLE_DIGEST}" \
+              "candidate_receipt_artifact_id:${STAGE_RECEIPT_ID}" \
+              "candidate_receipt_digest:${STAGE_RECEIPT_DIGEST}"; do
+              key="${pair%%:*}"
+              value="${pair#*:}"
+              if [ -z "$value" ]; then
+                echo "::error::stage-candidate succeeded but reported no ${key}; refusing"
+                exit 2
+              fi
+            done
+            echo "run_id=${RUN_ID}" >> "$GITHUB_OUTPUT"
+            echo "bundle_artifact_id=${STAGE_BUNDLE_ID}" >> "$GITHUB_OUTPUT"
+            echo "bundle_digest=${STAGE_BUNDLE_DIGEST}" >> "$GITHUB_OUTPUT"
+            echo "candidate_sha=${STAGE_SHA}" >> "$GITHUB_OUTPUT"
+            echo "candidate_run_id=${STAGE_CANDIDATE_RUN_ID}" >> "$GITHUB_OUTPUT"
+            echo "candidate_rc=${STAGE_CANDIDATE_RC}" >> "$GITHUB_OUTPUT"
+            echo "candidate_receipt_artifact_id=${STAGE_RECEIPT_ID}" >> "$GITHUB_OUTPUT"
+            echo "candidate_receipt_digest=${STAGE_RECEIPT_DIGEST}" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_id=${QUALIFICATION_RUN_ID}" >> "$GITHUB_OUTPUT"
+            echo "bundle_artifact_id=${ORDINARY_BUNDLE_ID}" >> "$GITHUB_OUTPUT"
+            echo "bundle_digest=${ORDINARY_BUNDLE_DIGEST}" >> "$GITHUB_OUTPUT"
+          fi
+
 
   # DEC-331 (a7): the environment preflight runs here, in a job with no
   # credential, and the credential job `needs` it. An environment with no
@@ -634,6 +1024,9 @@ jobs:
           BUNDLE_DIGEST: ${{ needs.gate.outputs.bundle_digest }}
           RECEIPT_ID: ${{ needs.gate.outputs.receipt_artifact_id }}
           RECEIPT_DIGEST: ${{ needs.gate.outputs.receipt_digest }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          CANDIDATE_RECEIPT_ID: ${{ needs.gate.outputs.candidate_receipt_artifact_id }}
+          CANDIDATE_RECEIPT_DIGEST: ${{ needs.gate.outputs.candidate_receipt_digest }}
         run: |
           set -euo pipefail
           fetch_artifact() {
@@ -656,18 +1049,29 @@ jobs:
           }
           fetch_artifact "$RECEIPT_ID" "$RECEIPT_DIGEST" receipt native-execution-receipt
           fetch_artifact "$BUNDLE_ID" "$BUNDLE_DIGEST" candidate quest-candidate-bundle
+          if [ -n "$CANDIDATE_RUN_ID" ]; then
+            fetch_artifact "$CANDIDATE_RECEIPT_ID" "$CANDIDATE_RECEIPT_DIGEST" candidate-receipt release-candidate-receipt
+          fi
 
       # What gets staged, and which of it is already live. A real stage reads
       # the registry here (stub present, version not live); a dry run does not.
+      # OTSK-665: on the stored-candidate route the plan is the six platform
+      # specs at X derived from the candidate receipt, never the launcher or
+      # the alias (DEC-317 (a17)).
       - name: Compute the stage plan
         id: plan
         env:
           VERSION: ${{ needs.gate.outputs.version }}
           MODE: ${{ inputs.publish == true && 'decide' || 'dry' }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
         run: |
           set -euo pipefail
           launcher=$(node -p "require('./candidate/evidence/package-metadata.json').launcher.stagedVersion")
-          plan=$(node scripts/qualification/stage-plan.mjs --bundle candidate --version "$VERSION" --launcher "$launcher" --mode "$MODE")
+          if [ -n "$CANDIDATE_RUN_ID" ]; then
+            plan=$(node scripts/qualification/stage-plan.mjs --bundle candidate --version "$VERSION" --launcher "$launcher" --mode "$MODE" --receipt candidate-receipt/candidate-receipt.json)
+          else
+            plan=$(node scripts/qualification/stage-plan.mjs --bundle candidate --version "$VERSION" --launcher "$launcher" --mode "$MODE")
+          fi
           printf '%s\n' "$plan"
           echo "stage_plan=${plan}" >> "$GITHUB_OUTPUT"
 
@@ -1352,7 +1756,10 @@ jobs:
 
       - name: Record the staging context
         env:
-          QUALIFICATION_RUN_ID: ${{ needs.gate.outputs.run_id }}
+          # OTSK-665: run_id is the release run on the stored-candidate route
+          # (and the qualification run on the ordinary route); the staging
+          # context always names the qualification run that built the commit.
+          QUALIFICATION_RUN_ID: ${{ needs.gate.outputs.qualification_run_id }}
         run: |
           set -euo pipefail
           node -e '
@@ -1384,8 +1791,16 @@ jobs:
           retention-days: 30
 
       - name: Print the post-approval verification dispatch
+        env:
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          CANDIDATE_RC: ${{ needs.gate.outputs.candidate_rc }}
         run: |
           set -euo pipefail
+          if [ -n "$CANDIDATE_RUN_ID" ]; then
+            echo "::notice::A stored candidate (run ${CANDIDATE_RUN_ID}, N=${CANDIDATE_RC}) was staged at X. Nothing staged is live yet. The operator approves the staged versions on npmjs.com (Staged Packages) with 2FA. After that, run:"
+            echo "gh workflow run release-promote.yml --repo ${GITHUB_REPOSITORY} --ref ${GITHUB_REF_NAME} -f phase=promote -f run_id=${GITHUB_RUN_ID} -f launcher_rc=${CANDIDATE_RC}"
+            exit 0
+          fi
           launcher=$(node -p "require('./candidate/evidence/package-metadata.json').launcher.stagedVersion")
           rc=${launcher##*-rc.}
           echo "::notice::Nothing staged is live yet. The operator approves the staged versions on npmjs.com (Staged Packages) with 2FA. After that, run:"

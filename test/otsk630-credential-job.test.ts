@@ -664,9 +664,12 @@ test("OTSK-630 red: the scalar `permissions` spelling, workflow defaults/env, th
     "write-all at the workflow level",
   );
   refused(
+    // OTSK-665: the stage-candidate job also has a contents/actions read
+    // block (with attestations: read); scope the mutation to the gate job so
+    // the first matching permissions block is the gate's.
     releaseText.replace(
-      "    permissions:\n      contents: read\n      actions: read\n",
-      "    permissions: write-all\n",
+      /(  gate:[\s\S]*?)    permissions:\n      contents: read\n      actions: read\n/,
+      "$1    permissions: write-all\n",
     ),
     "job gate sets permissions",
     "write-all on the gate",
@@ -879,7 +882,7 @@ test("OTSK-630 red: the trigger is exactly workflow_dispatch", () => {
       "        required: true\n",
       "        required: true\n      other:\n        type: string\n",
     ),
-    'not exactly ["publish","rc"]',
+    'not exactly ["candidate_run_id","publish","rc"]',
     "a second input",
   );
 });

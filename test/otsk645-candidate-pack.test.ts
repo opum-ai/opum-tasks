@@ -325,8 +325,12 @@ test("release.yml has the pack-only mode, and no stage or credential path is rea
   ).toContain("pack: if is not the branch gate");
 
   // N4: the stage jobs keep EXACT tag gates, and the branch refusal exits 2.
+  // OTSK-665: gate additionally needs stage-candidate's success on the
+  // stored-candidate route, and runs when it was skipped on the ordinary one.
   expect(isTagGated(doc.jobs.gate.if)).toBe(true);
-  expect(doc.jobs.gate.if).toBe(TAG_GATE);
+  expect(doc.jobs.gate.if).toBe(
+    "always() && startsWith(github.ref, 'refs/tags/v') && (needs.stage-candidate.result == 'success' || (inputs.candidate_run_id == '' && needs.stage-candidate.result == 'skipped'))",
+  );
   expect(doc.jobs.plan.if).toBe(TAG_GATE);
   expect(doc.jobs.record.if).toBe(`${TAG_GATE} && inputs.publish == true`);
   const refuseStep = (doc.jobs.pack.steps ?? []).find(
