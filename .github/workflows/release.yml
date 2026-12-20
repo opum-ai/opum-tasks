@@ -584,10 +584,11 @@ jobs:
   gate:
     name: gate (ref proof, receipts, bundle binding -- no credential)
     # OTSK-665: gate runs on an ordinary tag dispatch (stage-candidate skipped)
-    # and on a candidate dispatch only when stage-candidate succeeded. always()
-    # is required so a skipped stage-candidate does not skip the ordinary path.
+    # and on a candidate dispatch only when stage-candidate succeeded.
+    # !cancelled() (not always()) is required so a skipped stage-candidate does
+    # not skip the ordinary path while a cancelled run still stops.
     needs: [stage-candidate]
-    if: "always() && startsWith(github.ref, 'refs/tags/v') && (needs.stage-candidate.result == 'success' || (inputs.candidate_run_id == '' && needs.stage-candidate.result == 'skipped'))"
+    if: "!cancelled() && startsWith(github.ref, 'refs/tags/v') && (needs.stage-candidate.result == 'success' || (inputs.candidate_run_id == '' && needs.stage-candidate.result == 'skipped'))"
     runs-on: ubuntu-24.04
     outputs:
       sha: ${{ steps.tag.outputs.sha }}
@@ -917,6 +918,12 @@ jobs:
               echo "::error::candidate_run_id was declared but stage-candidate concluded '${STAGE_RESULT}', not success; refusing"
               exit 2
             }
+            # DEC-317 (a47): a second witness before the credential job that
+            # the release run head M (GITHUB_SHA) equals the stage candidate S.
+            [ "$STAGE_SHA" = "${GITHUB_SHA}" ] || {
+              echo "::error::stage-candidate reported candidate commit S=${STAGE_SHA}, not this release run head M=${GITHUB_SHA}; the release run's head M must equal the candidate commit S (DEC-317 (a47)); refusing"
+              exit 2
+            }
             for pair in \
               "sha:${STAGE_SHA}" \
               "candidate_run_id:${STAGE_CANDIDATE_RUN_ID}" \
@@ -954,10 +961,11 @@ jobs:
   preflight:
     name: preflight (npm-release deployment policy -- no credential)
     needs: gate
-    # B2 / DEC-317 (a18): always() plus an explicit needs.gate result check so
-    # the ordinary tag route (stage-candidate skipped, gate success) still runs
-    # instead of being skipped by an implicit success() over the skipped job.
-    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success'
+    # B2 / DEC-317 (a18): !cancelled() plus an explicit needs.gate result check
+    # so the ordinary tag route (stage-candidate skipped, gate success) still
+    # runs instead of being skipped by an implicit success() over the skipped
+    # job, while a cancelled run stops (always() stays true on cancel).
+    if: "!cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success'"
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -1011,9 +1019,10 @@ jobs:
   plan:
     name: plan (stage list and tarball digests -- no credential)
     needs: gate
-    # B2 / DEC-317 (a18): always() plus an explicit needs.gate result check so
-    # the ordinary tag route (stage-candidate skipped, gate success) still runs.
-    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success'
+    # B2 / DEC-317 (a18): !cancelled() plus an explicit needs.gate result check
+    # so the ordinary tag route (stage-candidate skipped, gate success) still
+    # runs, while a cancelled run stops (always() stays true on cancel).
+    if: "!cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success'"
     runs-on: ubuntu-24.04
     outputs:
       stage_plan: ${{ steps.plan.outputs.stage_plan }}
@@ -1108,10 +1117,11 @@ jobs:
   publish:
     name: publish (npm stage, DEC-331 -- credential job, no repository code)
     needs: [gate, preflight, plan]
-    # B2 / DEC-317 (a18): always() plus an explicit result check for EVERY
-    # need, so the ordinary tag route (stage-candidate skipped) runs and a
-    # failed upstream job still stops the stage.
-    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'
+    # B2 / DEC-317 (a18): !cancelled() plus an explicit result check for EVERY
+    # need, so the ordinary tag route (stage-candidate skipped) runs, a failed
+    # upstream job stops the stage, and a cancelled run stops it too (always()
+    # stays true on cancel and would let this credential job stage after Cancel).
+    if: "!cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'"
     runs-on: ubuntu-latest
     environment: npm-release
     permissions:
@@ -1725,10 +1735,10 @@ jobs:
   record:
     name: record (staging context and verification dispatch -- no credential)
     needs: [gate, plan, publish]
-    # B2 / DEC-317 (a18): always() plus an explicit result check for EVERY
-    # need, so the ordinary tag route (stage-candidate skipped) records and a
-    # failed upstream job still stops it.
-    if: always() && startsWith(github.ref, 'refs/tags/v') && inputs.publish == true && needs.gate.result == 'success' && needs.plan.result == 'success' && needs.publish.result == 'success'
+    # B2 / DEC-317 (a18): !cancelled() plus an explicit result check for EVERY
+    # need, so the ordinary tag route (stage-candidate skipped) records, a
+    # failed upstream job stops it, and a cancelled run stops it too.
+    if: "!cancelled() && startsWith(github.ref, 'refs/tags/v') && inputs.publish == true && needs.gate.result == 'success' && needs.plan.result == 'success' && needs.publish.result == 'success'"
     runs-on: ubuntu-24.04
     permissions:
       contents: read

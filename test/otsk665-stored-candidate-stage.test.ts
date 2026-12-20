@@ -47,18 +47,19 @@ const NODE = Bun.which("node") ?? "node";
 
 const TAG_GATE = "startsWith(github.ref, 'refs/tags/v')";
 const GATE_IF =
-  "always() && startsWith(github.ref, 'refs/tags/v') && (needs.stage-candidate.result == 'success' || (inputs.candidate_run_id == '' && needs.stage-candidate.result == 'skipped'))";
-// B2 / DEC-317 (a18): the four jobs downstream of gate pin always() plus an
-// explicit result check for EVERY need, so the ordinary tag route (where
-// stage-candidate is skipped) still runs.
+  "!cancelled() && startsWith(github.ref, 'refs/tags/v') && (needs.stage-candidate.result == 'success' || (inputs.candidate_run_id == '' && needs.stage-candidate.result == 'skipped'))";
+// B2 / DEC-317 (a18): the four jobs downstream of gate pin !cancelled() plus
+// an explicit result check for EVERY need, so the ordinary tag route (where
+// stage-candidate is skipped) still runs, a failed upstream job stops it, and
+// a cancelled run stops it too (always() stays true on cancel).
 const PREFLIGHT_IF =
-  "always() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success'";
+  "!cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success'";
 const PLAN_IF =
-  "always() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success'";
+  "!cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success'";
 const PUBLISH_IF =
-  "always() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'";
+  "!cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'";
 const RECORD_IF =
-  "always() && startsWith(github.ref, 'refs/tags/v') && inputs.publish == true && needs.gate.result == 'success' && needs.plan.result == 'success' && needs.publish.result == 'success'";
+  "!cancelled() && startsWith(github.ref, 'refs/tags/v') && inputs.publish == true && needs.gate.result == 'success' && needs.plan.result == 'success' && needs.publish.result == 'success'";
 const S = "a".repeat(40);
 const M = "b".repeat(40);
 const X = "1.0.0";
@@ -482,14 +483,24 @@ function evaluateJobCondition(
     tag,
     publish,
     needs,
-  }: { tag: boolean; publish: boolean; needs: NeedsResults },
+    cancelled = false,
+  }: {
+    tag: boolean;
+    publish: boolean;
+    needs: NeedsResults;
+    cancelled?: boolean;
+  },
 ): boolean {
   const conjuncts = String(expression ?? "")
     .split("&&")
     .map((conjunct) => conjunct.trim());
   if (conjuncts.length === 0) return false;
   return conjuncts.every((conjunct) => {
+    // GitHub's always() is true even on a cancelled run; !cancelled() is true
+    // when a need was skipped and false once the run is cancelled. Modelling
+    // both is what lets a row see the always()-on-cancel defect.
     if (conjunct === "always()") return true;
+    if (conjunct === "!cancelled()") return !cancelled;
     if (conjunct === TAG_GATE) return tag;
     if (conjunct === "inputs.publish == true") return publish;
     const match = /^needs\.([a-z0-9-]+)\.result == 'success'$/.exec(conjunct);
@@ -542,7 +553,12 @@ test("B2: the four jobs downstream of gate run on the ordinary tag route and req
 
   const evalJob = (
     name: keyof typeof jobs,
-    env: { tag: boolean; publish: boolean; needs: NeedsResults },
+    env: {
+      tag: boolean;
+      publish: boolean;
+      needs: NeedsResults;
+      cancelled?: boolean;
+    },
   ): boolean => evaluateJobCondition(jobs[name]?.if, env);
   const nameList = ["preflight", "plan", "publish", "record"] as const;
 
@@ -610,6 +626,30 @@ test("B2: the four jobs downstream of gate run on the ordinary tag route and req
   for (const [label, env] of Object.entries(failures))
     for (const name of nameList)
       expect(evalJob(name, env), `${label}: ${name}`).toBe(false);
+
+  // Cancellation: !cancelled() is false on a cancelled run even when every
+  // need succeeded, so preflight, plan, publish (the npm credential job) and
+  // record stop. always() would stay true here and let publish stage after
+  // Cancel; the control below shows the evaluator can see that defect.
+  const cancelledRun = {
+    tag: true,
+    publish: true,
+    cancelled: true,
+    needs: {
+      "stage-candidate": "skipped",
+      gate: "success",
+      preflight: "success",
+      plan: "success",
+      publish: "success",
+    },
+  };
+  for (const name of nameList)
+    expect(evalJob(name, cancelledRun), `cancelled run: ${name}`).toBe(false);
+  expect(
+    evaluateJobCondition(PUBLISH_IF.replace("!cancelled()", "always()"), {
+      ...cancelledRun,
+    }),
+  ).toBe(true);
 });
 
 test("the gate resolve step emits candidate-route and ordinary-route outputs and refuses an inconsistent candidate", async () => {
@@ -623,6 +663,7 @@ test("the gate resolve step emits candidate-route and ordinary-route outputs and
   expect(step.run).not.toContain("${{");
   const base = {
     GITHUB_REPOSITORY: "opum-ai/opum-tasks",
+    GITHUB_SHA: S,
     RUN_ID: "777",
     QUALIFICATION_RUN_ID: "555",
     ORDINARY_BUNDLE_ID: "333",
@@ -697,6 +738,7 @@ test("the gate resolve step emits candidate-route and ordinary-route outputs and
     { ...candidateEnv, STAGE_RESULT: "skipped" },
     { ...candidateEnv, STAGE_BUNDLE_ID: "" },
     { ...candidateEnv, STAGE_SHA: "" },
+    { ...candidateEnv, STAGE_SHA: M },
     { ...candidateEnv, STAGE_RECEIPT_DIGEST: "" },
   ]) {
     const result = run(broken);

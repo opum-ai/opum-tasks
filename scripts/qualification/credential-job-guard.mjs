@@ -89,7 +89,7 @@ export const CREDENTIAL_JOB = Object.freeze({
   runsOn: "ubuntu-latest",
   environment: "npm-release",
   needs: ["gate", "preflight", "plan"],
-  if: "always() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'",
+  if: "!cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'",
   permissions: { contents: "read", actions: "read", "id-token": "write" },
   steps: [
     {
@@ -154,7 +154,7 @@ export const PREFLIGHT_JOB = Object.freeze({
   keys: ["if", "name", "needs", "permissions", "runs-on", "steps"],
   runsOn: "ubuntu-24.04",
   needs: "gate",
-  if: "always() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success'",
+  if: "!cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success'",
   permissions: { contents: "read" },
   steps: [
     {
@@ -493,6 +493,13 @@ export function preflightProblems(job, pins = PREFLIGHT_JOB) {
     problems.push(
       `preflight's job condition is ${JSON.stringify(job.if)}, not ${JSON.stringify(pins.if)}`,
     );
+  // always() stays true when a run is cancelled, so a cancelled run would keep
+  // the preflight (and the credential job behind it) alive; !cancelled() is
+  // true on a skipped need and false on cancel.
+  if (/\balways\s*\(\s*\)/.test(String(job.if)))
+    problems.push(
+      "preflight's job condition uses always(), which stays true on a cancelled run; use !cancelled() with explicit needs checks (DEC-317 (a18))",
+    );
   if (!same(job.permissions, pins.permissions))
     problems.push(
       `preflight permissions are ${JSON.stringify(job.permissions)}, not exactly ${JSON.stringify(pins.permissions)}`,
@@ -704,6 +711,12 @@ export function credentialJobProblems(text, options = {}) {
   if (job.if !== pins.if)
     problems.push(
       `the job condition is ${JSON.stringify(job.if)}, not ${JSON.stringify(pins.if)}`,
+    );
+  // always() stays true on a cancelled run and would let the credential job
+  // stage after Cancel; !cancelled() is true on a skipped need and false on cancel.
+  if (/\balways\s*\(\s*\)/.test(String(job.if)))
+    problems.push(
+      "the credential job condition uses always(), which stays true on a cancelled run; use !cancelled() with explicit needs checks (DEC-317 (a18))",
     );
   if (!same(job.permissions, pins.permissions))
     problems.push(
