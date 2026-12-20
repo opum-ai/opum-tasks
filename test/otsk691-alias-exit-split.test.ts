@@ -4,18 +4,26 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  duplicateIdentityClaim,
-  findCommittedDuplicateClaim,
-} from "../src/application/tasks/tasks.ts";
+  LocalTaskRepository,
+  RecordDuplicateIdentityError,
+} from "../src/application/tasks/local-task-repository.ts";
+import { findCommittedDuplicateClaim } from "../src/application/tasks/tasks.ts";
 import { runQuest } from "../src/cli/main.ts";
 import { createTask } from "../src/domain/tasks/tasks.ts";
 
 /**
  * OTSK-691 (DEC-317 (a54)): on dependency_target_ambiguous ONLY, the CLI
- * re-reads the committed store. A duplicate alias the store itself holds is
- * settled corruption -> exit 6 validation naming the alias and the
- * --remove-alias repair; anything else keeps exit 5 conflict byte-for-byte as
- * before (tracker_write_conflict and task_already_exists are unchanged).
+ * re-reads the committed store. A committed duplicate ALIAS is settled
+ * corruption -> exit 6 validation naming the alias and the --remove-alias
+ * repair; anything else keeps exit 5 conflict byte-for-byte as before
+ * (tracker_write_conflict and task_already_exists are unchanged).
+ *
+ * Verdict-tasks113 B1: a fresh-read RecordDuplicateIdentityError is NOT a
+ * committed duplicate alias. A lifecycle move writes its destination before
+ * removing its source and readAll() takes no lock, so an auto-id create racing
+ * a complete can see such an error transiently; it must stay exit 5, never
+ * advise hand-removing a mid-move record. A CLI-level control below fails if
+ * the fresh-read catch is removed.
  */
 
 const ACTOR = ["--actor", "person-1", "--actor-kind", "human"] as const;
@@ -192,7 +200,7 @@ test("OTSK-691: an explicit --id already in use keeps its QCLI-346 validation ma
   });
 });
 
-test("OTSK-691: the committed-store duplicate probe covers alias collisions and duplicate ids", () => {
+test("OTSK-691: the committed-store duplicate probe reports alias collisions only", () => {
   // Aliases differing only in case collide on the folded key while each stored
   // spelling is reported; the later task's alias is the removable one.
   expect(
@@ -237,26 +245,64 @@ test("OTSK-691: the committed-store duplicate probe covers alias collisions and 
       createTask("T-2", { title: "B", aliases: ["two"] }),
     ]),
   ).toBeUndefined();
-  // Duplicate canonical ids are reported as kind "duplicate-id".
+  // Duplicate canonical ids are NOT an alias claim: readAll() throws for them
+  // first (each duplicate-alias pair above; verdict-tasks113 B1), so the probe
+  // deliberately reports nothing.
   expect(
     findCommittedDuplicateClaim([
       createTask("T-7", { title: "A" }),
       createTask("T-7", { title: "B" }),
     ]),
-  ).toEqual({
-    code: "dependency_target_ambiguous",
-    key: "t-7",
-    alias: "T-7",
-    taskIds: ["T-7"],
-    kind: "duplicate-id",
+  ).toBeUndefined();
+});
+
+test("OTSK-691: a fresh-read RecordDuplicateIdentityError stays exit-5 conflict (B1 CLI-level control)", async () => {
+  await withStore(async (run, root) => {
+    await createTaskAt(run, "T-2");
+    await createTaskAt(run, "T-3");
+    await mutateAliases(root, "T-2", ["dup"]);
+    await mutateAliases(root, "T-3", ["dup"]);
+
+    // The command's own read sees the committed duplicate alias and refuses
+    // with dependency_target_ambiguous. Between that read and the probe's
+    // fresh read, simulate a lifecycle move that wrote its destination before
+    // removing its source: the second readAll throws the mid-move
+    // duplicate-identity conflict readAll() reports.
+    const originalReadAll = LocalTaskRepository.prototype.readAll;
+    let reads = 0;
+    LocalTaskRepository.prototype.readAll = async function (
+      this: LocalTaskRepository,
+    ) {
+      reads += 1;
+      if (reads >= 2)
+        throw new RecordDuplicateIdentityError(
+          "task_lifecycle_duplicate_identity",
+          [
+            {
+              id: "T-2",
+              paths: [
+                join(root, ".opum", "tasks", "tasks", "T-2.json"),
+                join(root, ".opum", "tasks", "completed", "T-2.json"),
+              ],
+            },
+          ],
+        );
+      return originalReadAll.call(this);
+    };
+    try {
+      const refused = await run(["task", "list", "--ready", "--json"]);
+      expect(reads).toBe(2);
+      expect(refused.exitCode).toBe(5);
+      expect(refused.stdout).toBe("");
+      expect(JSON.parse(refused.stderr)).toEqual({
+        error_type: "conflict",
+        message:
+          "Task state changed concurrently; the operation was not applied.",
+        hint: "Read the latest task state and retry the operation.",
+        principal: null,
+      });
+    } finally {
+      LocalTaskRepository.prototype.readAll = originalReadAll;
+    }
   });
-  // The cross-location duplicate-id error from a fresh read uses the same shape.
-  expect(duplicateIdentityClaim([{ id: "T-9" }])).toEqual({
-    code: "dependency_target_ambiguous",
-    key: "t-9",
-    alias: "T-9",
-    taskIds: ["T-9"],
-    kind: "duplicate-id",
-  });
-  expect(duplicateIdentityClaim([])).toBeUndefined();
 });

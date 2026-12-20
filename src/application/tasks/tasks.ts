@@ -1,5 +1,5 @@
 import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
-import { aliasKey, RecordValidationError } from "../../domain/records.ts";
+import { RecordValidationError } from "../../domain/records.ts";
 import {
   activeBlockers,
   canonicalizeTaskLinks,
@@ -76,44 +76,21 @@ export type {
 } from "../../domain/tasks/tasks.ts";
 
 /**
- * OTSK-691 (DEC-317 (a54)): the committed-store duplicate probe the CLI runs
- * on the dependency_target_ambiguous refusal path only. `tasks` is every task
- * record from a fresh read: a duplicated canonical id is reported as kind
- * "duplicate-id", otherwise the first alias/key claim collision as kind
- * "alias" with both tasks' stored spellings (`claims`). `undefined` means the
- * committed store holds no duplicate.
+ * OTSK-691 (DEC-317 (a54)): the committed-store duplicate-ALIAS probe the CLI
+ * runs on the dependency_target_ambiguous refusal path only. `tasks` is every
+ * task record from a fresh read; returns the first alias/key claim collision
+ * with both tasks' stored spellings (`claims`), or undefined when none.
+ * Duplicate canonical ids are deliberately NOT reported here: `readAll()`
+ * throws `RecordDuplicateIdentityError` for them first, and a lifecycle move
+ * (destination written before the source is removed, no lock on reads) can
+ * present a mid-move pair transiently, which must stay the retryable exit-5
+ * conflict rather than exit-6 "hand-edit to remove the duplicate record"
+ * (verdict-tasks113 B1).
  */
 export function findCommittedDuplicateClaim(
   tasks: readonly TaskState[],
 ): DependencyTargetAmbiguousDetails | undefined {
-  const seen = new Set<string>();
-  for (const task of tasks) {
-    if (seen.has(task.id))
-      return {
-        code: "dependency_target_ambiguous",
-        key: aliasKey(task.id),
-        alias: task.id,
-        taskIds: [task.id],
-        kind: "duplicate-id",
-      };
-    seen.add(task.id);
-  }
   return findDuplicateAliasClaim(tasks);
-}
-
-/** Same shape for the cross-location duplicate-id error a fresh read throws. */
-export function duplicateIdentityClaim(
-  duplicates: readonly { readonly id: string }[],
-): DependencyTargetAmbiguousDetails | undefined {
-  const duplicate = duplicates[0];
-  if (duplicate === undefined) return undefined;
-  return {
-    code: "dependency_target_ambiguous",
-    key: aliasKey(duplicate.id),
-    alias: duplicate.id,
-    taskIds: [duplicate.id],
-    kind: "duplicate-id",
-  };
 }
 
 /**

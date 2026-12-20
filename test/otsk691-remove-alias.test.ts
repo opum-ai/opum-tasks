@@ -84,8 +84,9 @@ async function mutateTask(
   root: string,
   id: string,
   patch: (record: Record<string, unknown>) => void,
+  location = "tasks",
 ): Promise<void> {
-  const path = join(root, ".opum", "tasks", "tasks", `${id}.json`);
+  const path = join(root, ".opum", "tasks", location, `${id}.json`);
   const record = JSON.parse(await readFile(path, "utf8")) as Record<
     string,
     unknown
@@ -359,6 +360,166 @@ test("OTSK-691: an alias colliding with another task's canonical id names the al
       JSON.parse((await run(["task", "view", "T-6", "--json"])).stdout).data
         .aliases,
     ).toEqual(["Win"]);
+  });
+});
+
+test("OTSK-691: a redundantly stored own-id alias (the migration shape) is removable and the canonical id stays resolvable", async () => {
+  await withStore(async (run) => {
+    // A migrated record can carry its own canonical id among its aliases
+    // (e.g. OPAG-1 holding "OPAG-1"); it is redundant, not protected.
+    await createTaskAt(run, "OPAG-1", "--alias", "OPAG-1", "--alias", "legacy");
+    expect(
+      JSON.parse((await run(["task", "view", "OPAG-1", "--json"])).stdout).data
+        .aliases,
+    ).toEqual(["OPAG-1", "legacy"]);
+
+    const removedOwnId = await run([
+      "task",
+      "edit",
+      "OPAG-1",
+      "--remove-alias",
+      "OPAG-1",
+      ...ACTOR,
+      "--json",
+    ]);
+    expect(removedOwnId.exitCode).toBe(0);
+    expect(JSON.parse(removedOwnId.stdout).data.aliases).toEqual(["legacy"]);
+    expect((await run(["task", "view", "OPAG-1", "--json"])).exitCode).toBe(0);
+
+    // Removing the last alias still leaves the canonical id resolvable.
+    const removedLast = await run([
+      "task",
+      "edit",
+      "OPAG-1",
+      "--remove-alias",
+      "legacy",
+      ...ACTOR,
+      "--json",
+    ]);
+    expect(removedLast.exitCode).toBe(0);
+    expect(JSON.parse(removedLast.stdout).data.aliases).toEqual([]);
+    expect((await run(["task", "view", "OPAG-1", "--json"])).exitCode).toBe(0);
+  });
+});
+
+test("OTSK-691: repair removes an alias from an owner in completed/ or archive/tasks in place", async () => {
+  await withStore(async (run, root) => {
+    // Owner in completed/: T-3 is completed, then given the colliding alias
+    // its branch introduced before the merge.
+    await createTaskAt(run, "T-2");
+    await createTaskAt(run, "T-3");
+    expect(
+      (
+        await run([
+          "task",
+          "edit",
+          "T-3",
+          "--status",
+          "In Progress",
+          ...ACTOR,
+          "--json",
+        ])
+      ).exitCode,
+    ).toBe(0);
+    expect(
+      (await run(["task", "complete", "T-3", ...ACTOR, "--json"])).exitCode,
+    ).toBe(0);
+    await mutateTask(root, "T-2", (record) => {
+      record.aliases = ["dup"];
+    });
+    await mutateTask(
+      root,
+      "T-3",
+      (record) => {
+        record.aliases = ["dup"];
+      },
+      "completed",
+    );
+    const completedBlocked = await run(["task", "list", "--ready", "--json"]);
+    expect(completedBlocked.exitCode).toBe(6);
+    const completedError = diagnostic(completedBlocked);
+    expect(completedError.input).toMatchObject({
+      alias: "dup",
+      taskIds: ["T-2", "T-3"],
+      aliasOwnerId: "T-3",
+    });
+    const repairedCompleted = await run([
+      ...repairArgv(completedError.hint),
+      ...ACTOR,
+      "--json",
+    ]);
+    expect(repairedCompleted.exitCode).toBe(0);
+    // The record stays in completed/ (edited in place, not relocated).
+    const completedRecord = JSON.parse(
+      await readFile(
+        join(root, ".opum", "tasks", "completed", "T-3.json"),
+        "utf8",
+      ),
+    ) as Record<string, unknown>;
+    expect(completedRecord.aliases).toEqual([]);
+    await expect(
+      readFile(join(root, ".opum", "tasks", "tasks", "T-3.json"), "utf8"),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await run(["task", "list", "--ready", "--json"])).exitCode).toBe(0);
+
+    // Owner in archive/tasks/: T-5 is completed then archived.
+    await createTaskAt(run, "T-4");
+    await createTaskAt(run, "T-5");
+    expect(
+      (
+        await run([
+          "task",
+          "edit",
+          "T-5",
+          "--status",
+          "In Progress",
+          ...ACTOR,
+          "--json",
+        ])
+      ).exitCode,
+    ).toBe(0);
+    expect(
+      (await run(["task", "complete", "T-5", ...ACTOR, "--json"])).exitCode,
+    ).toBe(0);
+    expect(
+      (await run(["task", "archive", "T-5", ...ACTOR, "--json"])).exitCode,
+    ).toBe(0);
+    await mutateTask(root, "T-4", (record) => {
+      record.aliases = ["arch-dup"];
+    });
+    await mutateTask(
+      root,
+      "T-5",
+      (record) => {
+        record.aliases = ["arch-dup"];
+      },
+      "archive/tasks",
+    );
+    const archivedBlocked = await run(["task", "list", "--ready", "--json"]);
+    expect(archivedBlocked.exitCode).toBe(6);
+    const archivedError = diagnostic(archivedBlocked);
+    expect(archivedError.input).toMatchObject({
+      alias: "arch-dup",
+      taskIds: ["T-4", "T-5"],
+      aliasOwnerId: "T-5",
+    });
+    const repairedArchived = await run([
+      ...repairArgv(archivedError.hint),
+      ...ACTOR,
+      "--json",
+    ]);
+    expect(repairedArchived.exitCode).toBe(0);
+    const archivedRecord = JSON.parse(
+      await readFile(
+        join(root, ".opum", "tasks", "archive", "tasks", "T-5.json"),
+        "utf8",
+      ),
+    ) as Record<string, unknown>;
+    expect(archivedRecord.aliases).toEqual([]);
+    await expect(
+      readFile(join(root, ".opum", "tasks", "tasks", "T-5.json"), "utf8"),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await run(["task", "list", "--ready", "--json"])).exitCode).toBe(0);
   });
 });
 

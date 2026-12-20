@@ -106,7 +106,6 @@ import {
   type DependencyCycleDetails,
   type DependencyTargetAmbiguousDetails,
   type DependencyTargetNotFoundDetails,
-  duplicateIdentityClaim,
   findCommittedDuplicateClaim,
   type LocatedDraft,
   RecordValidationError,
@@ -2184,11 +2183,18 @@ function dependencyTargetAmbiguousFailure(
 }
 
 /** OTSK-691 (DEC-317 (a54)): re-read the committed store on the
- * dependency_target_ambiguous refusal path ONLY. A committed duplicate alias
- * or id is settled graph corruption -- records are written by atomic rename
- * under `.write.lock`, so it cannot be a transient point-in-time state -- and
- * maps to exit 6 validation. Anything else keeps the retryable exit-5
- * conflict byte-for-byte as before. */
+ * dependency_target_ambiguous refusal path ONLY. A committed duplicate ALIAS
+ * is settled graph corruption -- each record is written by atomic rename
+ * under `.write.lock` with the revision CAS, so it cannot be a transient
+ * point-in-time state -- and maps to exit 6 validation. Anything else keeps
+ * the retryable exit-5 conflict byte-for-byte as before.
+ *
+ * A fresh-read `RecordDuplicateIdentityError` is deliberately NOT exit 6
+ * (verdict-tasks113 B1): a lifecycle move writes its destination before it
+ * removes its source, and `readAll()` takes no lock, so an auto-id create
+ * racing a `task complete` can see a mid-move pair transiently. (a54) names
+ * duplicate ALIAS only, and telling that caller to hand-remove a record that
+ * is merely mid-move would be wrong and dangerous. */
 async function committedDuplicateClaim(): Promise<
   DependencyTargetAmbiguousDetails | undefined
 > {
@@ -2199,9 +2205,7 @@ async function committedDuplicateClaim(): Promise<
       snapshot.taskRecords ??
       snapshot.tasks.map((task) => ({ task, location: "tasks" as const }));
     return findCommittedDuplicateClaim(records.map((record) => record.task));
-  } catch (error) {
-    if (error instanceof RecordDuplicateIdentityError)
-      return duplicateIdentityClaim(error.duplicates);
+  } catch {
     return undefined;
   }
 }
@@ -5660,15 +5664,15 @@ async function runQuestInvocation(
         return failure("validation", message, dependencyCycleFailure(details));
     }
     // OTSK-691 (DEC-317 (a54)): on dependency_target_ambiguous ONLY, re-read
-    // the committed store. A duplicate alias or id the store itself holds is
-    // settled corruption, so it is exit 6 validation naming both tasks'
-    // stored spellings and the --remove-alias repair; anything else (a
-    // transient race, or a proposed create colliding with a live alias) keeps
-    // today's retryable exit-5 conflict byte-for-byte. tracker_write_conflict
-    // and task_already_exists below are unchanged.
+    // the committed store. A committed duplicate ALIAS is settled corruption,
+    // so it is exit 6 validation naming both tasks' stored spellings and the
+    // --remove-alias repair; anything else (a transient race, a mid-move
+    // duplicate-identity pair, or a proposed create colliding with a live
+    // alias) keeps today's retryable exit-5 conflict byte-for-byte.
+    // tracker_write_conflict and task_already_exists below are unchanged.
     if (message === "dependency_target_ambiguous") {
       const duplicate = await committedDuplicateClaim();
-      if (duplicate !== undefined)
+      if (duplicate?.kind === "alias")
         return failure(
           "validation",
           message,
