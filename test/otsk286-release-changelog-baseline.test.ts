@@ -11,6 +11,7 @@ import {
   releaseTagVersion,
   requireReleaseChangelogBaseline,
 } from "../scripts/publish-release.mjs";
+import { changelogSection } from "../scripts/github-release.mjs";
 import { runCommand } from "./helpers/spawn.ts";
 
 /**
@@ -83,6 +84,43 @@ const TEMPLATE_ONLY = [
   "",
   "<!-- nothing yet -->",
 ].join("\n");
+const BRACKETED_UNRELEASED = [
+  "# Changelog",
+  "",
+  "## [Unreleased]",
+  "",
+  "- Fixed a thing.",
+  "",
+  "## [1.0.0] - 2026-12-01",
+  "",
+  "Earlier.",
+].join("\n");
+const BRACKETED_VERSIONED = [
+  "# Changelog",
+  "",
+  "## [Unreleased]",
+  "",
+  "_Nothing yet._",
+  "",
+  "## [1.0.1] - 2026-12-20",
+  "",
+  "- Fixed a thing.",
+  "",
+  "## [1.0.0] - 2026-12-01",
+  "",
+  "Earlier.",
+].join("\n");
+const BRACKETED_EMPTY = [
+  "# Changelog",
+  "",
+  "## [Unreleased]",
+  "",
+  "<!-- nothing yet -->",
+  "",
+  "## [1.0.1] - 2026-12-20",
+  "",
+  "_Nothing yet._",
+].join("\n");
 
 const readOf = (text: string) => ({ ok: true as const, text });
 
@@ -102,6 +140,50 @@ test("accepts a non-empty ## Unreleased section, or one for the package.json ver
     expect(verdict.message, label).toContain(heading);
     expect(verdict.message, label).toContain("release baseline v1.0.0");
   }
+});
+
+test("accepts bracketed Keep a Changelog headings (## [Unreleased], ## [<version>] - date), both ways", () => {
+  for (const [label, text, heading] of [
+    ["bracketed Unreleased", BRACKETED_UNRELEASED, "## Unreleased"],
+    ["bracketed version", BRACKETED_VERSIONED, "## 1.0.1"],
+  ] as const) {
+    const verdict = checkReleaseChangelogBaseline({
+      version: VERSION,
+      commit: COMMIT,
+      tagsRead: TAGS,
+      changelogRead: readOf(text),
+    });
+    expect(verdict.ok, label).toBe(true);
+    expect(verdict.baseline?.tag, label).toBe("v1.0.0");
+    expect(verdict.message, label).toContain(heading);
+    expect(verdict.message, label).toContain("release baseline v1.0.0");
+  }
+
+  // Refusal side: bracketed headings carrying no notes refuse by name.
+  const empty = checkReleaseChangelogBaseline({
+    version: VERSION,
+    commit: COMMIT,
+    tagsRead: TAGS,
+    changelogRead: readOf(BRACKETED_EMPTY),
+  });
+  expect(empty.ok).toBe(false);
+  if (!empty.ok) {
+    expect(empty.problem).toContain('"## Unreleased"');
+    expect(empty.problem).toContain(`"## ${VERSION}"`);
+  }
+
+  // changelogSection itself: both spellings accepted, an empty bracketed
+  // section still returns null, and the unbracketed form is unchanged.
+  expect(changelogSection(BRACKETED_VERSIONED, VERSION)?.body).toBe(
+    "- Fixed a thing.",
+  );
+  expect(changelogSection(BRACKETED_UNRELEASED, "Unreleased")?.body).toBe(
+    "- Fixed a thing.",
+  );
+  expect(changelogSection(VERSIONED, VERSION)?.body).toBe("- Fixed a thing.");
+  expect(
+    changelogSection("## [1.0.1] - 2026-12-20\n\n## [1.0.0]\n\nOld.", VERSION),
+  ).toBeNull();
 });
 
 test("refuses when neither the Unreleased nor the version section carries notes", () => {
@@ -381,7 +463,7 @@ test("source order: the baseline check runs in main() after the heading check an
   expect(source.slice(refusal, refusal + 160)).toContain("process.exit(1)");
 });
 
-test("release.yml's gate checkout fetches tags explicitly and the gate job runs the baseline check before the publish job", async () => {
+test("release.yml's gate checkout fetches tags explicitly and the gate job runs the baseline check before every credential read and the publish job", async () => {
   const workflow = await readFile(
     join(repo, ".github", "workflows", "release.yml"),
     "utf8",
@@ -397,18 +479,29 @@ test("release.yml's gate checkout fetches tags explicitly and the gate job runs 
   );
   expect(checkout).toContain("fetch-depth: 0");
   expect(checkout).toContain("fetch-tags: true");
-  expect(gate).toContain(
-    "node scripts/qualification/release-changelog-baseline.mjs --require",
-  );
-  const step = workflow.indexOf(
-    "node scripts/qualification/release-changelog-baseline.mjs --require",
-  );
-  const pair = workflow.indexOf(
-    "run: node scripts/check-breaking-bump.mjs --pair",
-  );
+  const needle =
+    "node scripts/qualification/release-changelog-baseline.mjs --require";
+  expect(gate).toContain(needle);
+  const step = workflow.indexOf(needle);
   const publish = workflow.search(/^\s+npmc stage publish "/m);
-  expect(step).toBeGreaterThan(pair);
   expect(step).toBeLessThan(publish);
+
+  // OTSK-286 review follow-up: the step sits directly after the checkout and
+  // node setup, before every credential read that follows the checkout in
+  // the gate job (the qualification lookup, artifact reads and the
+  // E2E_RECEIPT_READ_TOKEN step) -- not only before the npm token.
+  const inGate = gate.indexOf(needle);
+  const checkoutAt = gate.indexOf("actions/checkout@");
+  const setupNode = gate.indexOf("actions/setup-node@");
+  expect(checkoutAt).toBeGreaterThan(-1);
+  expect(setupNode).toBeGreaterThan(checkoutAt);
+  expect(inGate).toBeGreaterThan(setupNode);
+  const firstCredentialAfterCheckout = gate.indexOf("secrets.", checkoutAt);
+  expect(firstCredentialAfterCheckout).toBeGreaterThan(-1);
+  expect(inGate).toBeLessThan(firstCredentialAfterCheckout);
+  const e2eToken = gate.indexOf("secrets.E2E_RECEIPT_READ_TOKEN");
+  expect(e2eToken).toBeGreaterThan(-1);
+  expect(inGate).toBeLessThan(e2eToken);
 });
 
 async function importMutant(mutatedSource: string, name: string) {

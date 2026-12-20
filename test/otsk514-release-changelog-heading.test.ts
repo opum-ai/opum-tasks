@@ -72,6 +72,25 @@ test("acceptance: a dated `## <version>` heading at the commit is accepted and n
   expect(verdict.message).toContain(COMMIT.slice(0, 7));
 });
 
+test("acceptance: a bracketed `## [<version>]` heading (Keep a Changelog) is accepted too", () => {
+  const bracketed = [
+    "# Changelog",
+    "",
+    "## [1.0.0] - 2026-12-20",
+    "",
+    "First.",
+  ].join("\n");
+  const verdict = checkChangelogHeading({
+    version: VERSION,
+    commit: COMMIT,
+    changelogRead: readOf(bracketed),
+  });
+  expect(verdict.ok).toBe(true);
+  if (!verdict.ok) return;
+  expect(verdict.message).toContain(`## ${VERSION}`);
+  expect(verdict.message).toContain(COMMIT.slice(0, 7));
+});
+
 test("refusal: a missing, empty, fenced or near-miss heading names the missing heading and the commit", () => {
   const red: Array<[string, string]> = [
     ["missing heading", MISSING],

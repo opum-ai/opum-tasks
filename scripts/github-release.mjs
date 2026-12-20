@@ -83,10 +83,12 @@ function fencedLines(lines) {
 /**
  * The body of `## <version>` in CHANGELOG.md, up to the next `## ` heading
  * that is not inside a fence, trimmed. The heading may carry a suffix
- * (`## 0.11.0 - 2026-09-27`), but `0.1.0` never matches `0.1.01`. Returns
- * null when there is no such section, when it is empty, or when the only
- * matching heading is inside a fence: a release with no notes is refused,
- * not cut.
+ * (`## 0.11.0 - 2026-09-27`) or Keep a Changelog brackets (`## [0.11.0]` /
+ * `## [0.11.0] - 2026-09-27`), the form opum-context writes and
+ * check-breaking-bump.mjs already accepts (VERSION_HEADING), but `0.1.0`
+ * never matches `0.1.01`. Returns null when there is no such section, when
+ * it is empty, or when the only matching heading is inside a fence: a
+ * release with no notes is refused, not cut.
  *
  * Line endings are normalised to LF before anything is split, so the same
  * bytes give the same body whatever the file's line endings are, and the
@@ -101,7 +103,12 @@ function fencedLines(lines) {
  * stopping early ships a short body silently.
  */
 export function changelogSection(changelog, version) {
-  const heading = new RegExp(`^## ${escapeRegExp(version)}(?:\\s.*)?$`);
+  // OTSK-286: bracketed headings (`## [Unreleased]`, `## [1.0.1] - date`) are
+  // the Keep a Changelog form opum-context writes; check-breaking-bump.mjs
+  // VERSION_HEADING / UNRELEASED_HEADING accept both spellings, and this
+  // reader must agree with them or a valid bracketed CHANGELOG would be
+  // refused at release time.
+  const heading = new RegExp(`^## \\[?${escapeRegExp(version)}\\]?(?:\\s.*)?$`);
   const lines = changelog.replace(/\r\n/g, "\n").split("\n");
   const fenced = fencedLines(lines);
   const start = lines.findIndex((line, i) => !fenced[i] && heading.test(line));

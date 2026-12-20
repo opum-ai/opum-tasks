@@ -651,6 +651,18 @@ jobs:
         with:
           node-version: 24
 
+      # OTSK-286 / opum-doc ruling 2026-12-20 B: a fail-closed release-path
+      # check that CHANGELOG.md at this commit carries notes for this release
+      # (a non-empty "## Unreleased" or "## <version>" section), with the
+      # newest v<semver> tag reachable from HEAD as the baseline; the checkout
+      # above fetches tags explicitly (fetch-depth: 0, fetch-tags: true). It
+      # needs only the checkout and node, so it runs here -- before every
+      # credential read that follows the checkout in this job (the
+      # qualification lookup, the artifact reads and the
+      # E2E_RECEIPT_READ_TOKEN step) and before the credential publish job.
+      - name: Gate the release CHANGELOG baseline (OTSK-286)
+        run: node scripts/qualification/release-changelog-baseline.mjs --require
+
       - name: Assert the tag names this version
         id: version
         run: |
@@ -957,15 +969,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPUM_CONTEXT_SHA: ${{ steps.peer.outputs.sha }}
         run: node scripts/check-breaking-bump.mjs --pair
-
-      # OTSK-286 / opum-doc ruling 2026-12-20 B: a fail-closed release-path
-      # check that CHANGELOG.md at this commit carries notes for this release
-      # (a non-empty "## Unreleased" or "## <version>" section), with the
-      # newest v<semver> tag reachable from HEAD as the baseline; the gate
-      # checkout above fetches tags explicitly (fetch-depth: 0, fetch-tags:
-      # true). Runs before the credential publish job.
-      - name: Gate the release CHANGELOG baseline (OTSK-286)
-        run: node scripts/qualification/release-changelog-baseline.mjs --require
 
       # OTSK-665: on the candidate route the bundle, its run id and the retained
       # receipt come from stage-candidate (the bundle lives in THIS release run,
