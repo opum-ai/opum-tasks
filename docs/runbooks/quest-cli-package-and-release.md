@@ -1176,7 +1176,10 @@ LCLI-621, and the receipt fields are opum-cli-e2e's (TASK-126,
    the qcli385 test holds it to one call site. It re-reads `latest` on every
    release package for a bounded lag window; if the re-read has not settled
    when the window ends it WARNS, and the run still cuts the GitHub Release
-   and runs the README read-back (OTSK-465, the QCLI-400 shape). The run
+   and runs the README read-back (OTSK-465, the QCLI-400 shape). That
+   read-back writes `settled=true` on the normal path and `settled=false`
+   when it never settles to `$GITHUB_OUTPUT` when that file is set, and
+   emits a `::warning::` annotation so the run summary shows it. The run
    passes only when npm serves X with `final/`'s integrity. A rerun after X
    already landed confirms npm holds those exact bytes, then moves the tag
    instead of republishing. The record

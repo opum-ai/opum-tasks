@@ -184,5 +184,26 @@ export function postCutWording(check: { ok: boolean }): {
   readmeLead: string;
 };
 
+/** OTSK-465 ruling 2026-12-20: the single-line ::warning:: annotation. */
+export function distTagWarningAnnotation(
+  version: string,
+  check: { ok: boolean; attempts: number; wrong: string[] },
+): string;
+
+/**
+ * OTSK-465 ruling 2026-12-20: write settled=true/false to $GITHUB_OUTPUT when
+ * set and emit the warning annotation when unsettled; returns the value.
+ */
+export function recordDistTagSettlement(
+  version: string,
+  check: { ok: boolean; attempts: number; wrong: string[] },
+  options?: {
+    env?: Record<string, string | undefined>;
+    append?: (path: string, data: string) => void;
+    log?: (line: string) => void;
+    warn?: (line: string) => void;
+  },
+): "true" | "false";
+
 /** QCLI-515: what to tell the operator when the GitHub Release did not cut. */
 export function repairHint(version: string, notesFrom?: string): string;

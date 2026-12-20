@@ -1,11 +1,15 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
   PROMOTE_TAG,
   RELEASE_PACKAGES,
+  distTagWarningAnnotation,
   postCutWording,
   promotedSummary,
+  recordDistTagSettlement,
   tagReadBackWarning,
   tagsRecheck,
 } from "../scripts/promote-release.mjs";
@@ -80,6 +84,10 @@ function continuationProblems(source: string): string[] {
     );
   if (!readBackHandler.includes("tagReadBackWarning"))
     problems.push("the post-promotion read-back does not warn on !check.ok");
+  if (!readBackHandler.includes("recordDistTagSettlement"))
+    problems.push(
+      "the post-promotion read-back does not record settled in $GITHUB_OUTPUT",
+    );
   const afterCut = mainSource.slice(cutIndex);
   if (!afterCut.includes("readBackReadme()"))
     problems.push("readBackReadme() is not after ensureGitHubRelease");
@@ -188,14 +196,108 @@ test("post-cut wording never claims a verified promotion unconditionally", () =>
   expect(settled.cutLead).toBe(`npm ${PROMOTE_TAG} moved and is verified`);
   expect(settled.readmeLead).toBe("The promotion is complete and verified");
 
-  // An unsettled read-back says the writes returned success and the launcher
-  // dist-tag read has not yet settled instead.
+  // An unsettled read-back says the writes returned success and the dist-tag
+  // read-back has not yet settled instead.
   const unsettled = postCutWording({ ok: false });
   for (const lead of [unsettled.cutLead, unsettled.readmeLead]) {
     expect(lead).not.toContain("verified");
     expect(lead.toLowerCase()).toContain("the writes returned success");
-    expect(lead).toContain("launcher dist-tag read has not yet settled");
+    expect(lead).toContain("dist-tag read-back has not yet settled");
     expect(lead).toContain("(see the WARNING above)");
+  }
+});
+
+test("recordDistTagSettlement writes settled=true on the normal path and settled=false plus a ::warning:: annotation when unsettled", () => {
+  const dir = mkdtempSync(join(tmpdir(), "otsk465-settled-"));
+  try {
+    // Settled path: appends (never truncates) settled=true; no annotation.
+    const settledOutput = join(dir, "settled-output");
+    writeFileSync(settledOutput, "existing=1\n");
+    const settledLog: string[] = [];
+    expect(
+      recordDistTagSettlement(
+        VERSION,
+        { ok: true, attempts: 3, wrong: [] },
+        {
+          env: { GITHUB_OUTPUT: settledOutput },
+          log: (line: string) => settledLog.push(line),
+        },
+      ),
+    ).toBe("true");
+    expect(readFileSync(settledOutput, "utf8")).toBe(
+      "existing=1\nsettled=true\n",
+    );
+    expect(settledLog).toEqual([]);
+
+    // Unsettled path: writes settled=false and emits one ::warning:: line.
+    const unsettledOutput = join(dir, "unsettled-output");
+    const unsettledLog: string[] = [];
+    expect(
+      recordDistTagSettlement(
+        VERSION,
+        { ok: false, attempts: 10, wrong: [`@opum-ai/tasks: lagging`] },
+        {
+          env: { GITHUB_OUTPUT: unsettledOutput },
+          log: (line: string) => unsettledLog.push(line),
+        },
+      ),
+    ).toBe("false");
+    expect(readFileSync(unsettledOutput, "utf8")).toBe("settled=false\n");
+    expect(unsettledLog).toHaveLength(1);
+    const annotation = unsettledLog[0] ?? "";
+    expect(annotation).toBe(
+      distTagWarningAnnotation(VERSION, {
+        ok: false,
+        attempts: 10,
+        wrong: [],
+      }),
+    );
+    expect(annotation.startsWith("::warning::")).toBe(true);
+    expect(annotation).not.toContain("\n");
+    expect(annotation).toContain(VERSION);
+    expect(annotation).toContain("10 read(s)");
+    expect(annotation).toContain("the writes returned success");
+    expect(annotation).toContain("do NOT re-publish or unpublish");
+
+    // A local run has no GITHUB_OUTPUT: no file write is attempted and the
+    // value is still returned.
+    expect(
+      recordDistTagSettlement(
+        VERSION,
+        { ok: true, attempts: 1, wrong: [] },
+        {
+          env: {},
+          append: () => {
+            throw new Error("must not write without GITHUB_OUTPUT");
+          },
+          log: () => {},
+        },
+      ),
+    ).toBe("true");
+
+    // A failed output write warns and never stops the run.
+    const warnings: string[] = [];
+    const fallbackLog: string[] = [];
+    expect(
+      recordDistTagSettlement(
+        VERSION,
+        { ok: false, attempts: 10, wrong: [] },
+        {
+          env: { GITHUB_OUTPUT: unsettledOutput },
+          append: () => {
+            throw new Error("disk full");
+          },
+          log: (line: string) => fallbackLog.push(line),
+          warn: (line: string) => warnings.push(line),
+        },
+      ),
+    ).toBe("false");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("could not write settled=false");
+    expect(warnings[0]).toContain("disk full");
+    expect(fallbackLog).toHaveLength(1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

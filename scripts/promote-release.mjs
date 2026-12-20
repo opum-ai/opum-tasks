@@ -59,7 +59,7 @@
 
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
-import { realpathSync, rmSync } from "node:fs";
+import { appendFileSync, realpathSync, rmSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -834,12 +834,57 @@ export function promotedSummary({
 }
 
 /**
+ * OTSK-465 ruling (opum-doc 2026-12-20), item 2: the single-line GitHub
+ * Actions annotation emitted when the post-promotion dist-tag read-back never
+ * settles, so the run summary shows the warning. One line (this text carries
+ * no newline or `%`, both of which an annotation command would require
+ * escaped), because an annotation ends at the line break.
+ */
+export function distTagWarningAnnotation(version, check) {
+  return `::warning::${PROMOTE_TAG} dist-tag read-back did not settle to ${version} after ${check.attempts} read(s) (settled=false): the writes returned success; do NOT re-publish or unpublish.`;
+}
+
+/**
+ * OTSK-465 ruling (opum-doc 2026-12-20), item 1: record the read-back verdict
+ * as `settled=true` on the normal (settled) path and `settled=false` when it
+ * never settles, in $GITHUB_OUTPUT when that file is set. A manual local run
+ * has no GITHUB_OUTPUT, and that is not an error. The unsettled path also
+ * emits the ::warning:: annotation on the run summary. Never throws for a
+ * reporting failure: every write already returned success and the release
+ * must still be cut (OTSK-465's whole point).
+ */
+export function recordDistTagSettlement(
+  version,
+  check,
+  {
+    env = process.env,
+    append = appendFileSync,
+    log = console.log,
+    warn = console.warn,
+  } = {},
+) {
+  const settled = check.ok ? "true" : "false";
+  const output = env.GITHUB_OUTPUT;
+  if (typeof output === "string" && output !== "") {
+    try {
+      append(output, `settled=${settled}\n`);
+    } catch (error) {
+      warn(
+        `WARNING: could not write settled=${settled} to $GITHUB_OUTPUT at ${output} (${error instanceof Error ? error.message : String(error)}); continuing.`,
+      );
+    }
+  }
+  if (!check.ok) log(distTagWarningAnnotation(version, check));
+  return settled;
+}
+
+/**
  * OTSK-465 / B1: wording for the two reports printed after the promotion's
  * finally. They run after every write returned success, whether or not
  * verifyTags settled, so only a settled read-back may call the promotion
  * verified -- an unsettled one says the writes returned success and the
- * launcher dist-tag read has not yet settled. The surrounding reports keep
- * their do-not-roll-back instruction in every branch.
+ * dist-tag read-back has not yet settled. The surrounding reports keep their
+ * do-not-roll-back instruction in every branch.
  */
 export function postCutWording(check) {
   if (check.ok)
@@ -848,9 +893,9 @@ export function postCutWording(check) {
       readmeLead: "The promotion is complete and verified",
     };
   return {
-    cutLead: `npm ${PROMOTE_TAG} moved and the writes returned success, but the launcher dist-tag read has not yet settled (see the WARNING above)`,
+    cutLead: `npm ${PROMOTE_TAG} moved and the writes returned success, but the dist-tag read-back has not yet settled (see the WARNING above)`,
     readmeLead:
-      "The writes returned success, but the launcher dist-tag read has not yet settled (see the WARNING above)",
+      "The writes returned success, but the dist-tag read-back has not yet settled (see the WARNING above)",
   };
 }
 
@@ -1264,6 +1309,9 @@ async function main(argv) {
     // window WARNS and the run continues (like the README read-back, QCLI-400),
     // so the GitHub Release, the README read-back and the final exit decision
     // still run after every write returned success. Never exit 1 here.
+    // OTSK-465 ruling 2026-12-20: record settled=true/false in $GITHUB_OUTPUT
+    // and emit a ::warning:: annotation on the run summary when unsettled.
+    recordDistTagSettlement(record.version, check);
     if (!check.ok) console.warn(tagReadBackWarning(record.version, check));
     // Step 7: latest reads X (above), and X is the qualified final launcher
     // (the dist-tag read above warns rather than exits when it lags, OTSK-465).
