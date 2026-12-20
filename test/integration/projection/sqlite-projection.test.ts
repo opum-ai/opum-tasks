@@ -91,7 +91,18 @@ function snapshot(): AuthoritativeProjectionSnapshot {
       { id: "reviewer", kind: "human", roles: ["reviewer"] },
       { id: "worker", kind: "human", roles: [] },
     ],
-    claimEvents: [],
+    claimEvents: [
+      {
+        eventId: "claim-1",
+        operationId: "claim-op-1",
+        taskId: "T-1",
+        kind: "claimed",
+        generation: "1",
+        holderId: "worker",
+        accountableHumanId: "worker",
+        at: "2026-08-15T00:00:00Z",
+      },
+    ],
   };
 }
 
@@ -271,7 +282,7 @@ test("atomic rebuild projects every indexed record family from authoritative enu
       aliases: 2,
       actors: 2,
       claims: 1,
-      events: 0,
+      events: 1,
       source_mappings: 1,
       git_checkpoints: 2,
     })) {
@@ -362,6 +373,7 @@ test(
     UPDATE aliases SET alias = 'tampered', alias_key = 'tampered';
     UPDATE actors SET payload = '{}' WHERE id = 'reviewer';
     UPDATE claims SET holder_id = 'other-worker';
+    UPDATE events SET payload = '{}';
     UPDATE source_mappings SET reference = 'tampered';
     UPDATE git_checkpoints SET observed_at = 'tampered';
   `),
@@ -390,6 +402,12 @@ test(
           "SELECT holder_id FROM claims WHERE task_id = 'T-1'",
         ).holder_id,
       ).toBe("worker");
+      expect(
+        readDatabaseRow<{ payload: string }>(
+          rebuilt,
+          "SELECT payload FROM events WHERE event_id = 'claim-1'",
+        ).payload,
+      ).toBe(JSON.stringify(source.claimEvents[0]));
     } finally {
       rebuilt.close(true);
     }

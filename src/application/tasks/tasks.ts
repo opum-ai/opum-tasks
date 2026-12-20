@@ -1773,18 +1773,24 @@ export class TaskService {
             );
           const current = workingTasks[slot];
           const location = workingLocations[slot];
+          // OTSK-253 / opum-doc ruling 2026-12-20 Q1 A: no command may set or
+          // alter the legacy gates/gateEvents bytes. foldEditPatch builds its
+          // result from the known vocabulary and silently drops any other
+          // key, so the refusal must read the caller's RAW patch -- a
+          // post-fold `"gates" in unsafe` test can never fire. A direct
+          // service caller naming them is refused here; the CLI refuses them
+          // earlier as an unknown patch key.
+          const rawPatch = (item.patch ?? {}) as Record<string, unknown>;
+          if ("gates" in rawPatch || "gateEvents" in rawPatch)
+            throw new RecordValidationError("task_gate_events_read_only");
           const unsafe = resolveVocabularyPatch(
-            foldEditPatch(
-              current,
-              (item.patch ?? {}) as EditPatchVocabulary,
-              (status) => this.resolveStatus(status),
+            foldEditPatch(current, rawPatch as EditPatchVocabulary, (status) =>
+              this.resolveStatus(status),
             ) as Partial<TaskState>,
             this.taskVocabulary,
           );
           if ("resolution" in unsafe)
             throw new RecordValidationError("task_resolution_managed");
-          if ("gates" in unsafe || "gateEvents" in unsafe)
-            throw new RecordValidationError("task_gate_events_read_only");
           if (unsafe.status !== undefined && unsafe.status !== current.status)
             transitionTask(current, unsafe.status, this.lifecycle);
           const rawNext = this.stamped(

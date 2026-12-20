@@ -187,3 +187,48 @@ test("no task edit can set or alter gates/gateEvents", async () => {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("no task edit-batch item can set or alter gates/gateEvents", async () => {
+  const root = await mkdtemp(join(tmpdir(), "otsk253-batch-gates-"));
+  try {
+    const directory = join(root, ".quest", "tasks");
+    await mkdir(directory, { recursive: true });
+    const original = `${JSON.stringify(legacyRecord())}\n`;
+    await writeFile(join(directory, "T-1.json"), original);
+    const repository = new LocalTaskRepository(directory);
+    const service = new TaskService(
+      repository,
+      undefined,
+      undefined,
+      undefined,
+      repository,
+    );
+    for (const patch of [
+      { gates: [] },
+      { gateEvents: [] },
+      { title: "Renamed", gates: [] },
+    ]) {
+      const result = await service.editBatch([
+        {
+          reference: "T-1",
+          operationId: "forged-gates",
+          patch: patch as never,
+        },
+      ]);
+      expect(result.kind).toBe("success");
+      if (result.kind !== "success") return;
+      expect(result.items).toEqual([
+        {
+          kind: "error",
+          reference: "T-1",
+          operationId: "forged-gates",
+          message: "task_gate_events_read_only",
+        },
+      ]);
+    }
+    // The refused batches wrote nothing.
+    expect(await readFile(join(directory, "T-1.json"), "utf8")).toBe(original);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

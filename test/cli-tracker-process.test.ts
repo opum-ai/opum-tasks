@@ -2579,6 +2579,88 @@ test("every key a task read emits is manifest-declared, and every declared field
       (await quest(store, ["question", "list", "--json"])).stdout,
     ).data[0];
 
+    // OTSK-253 (preserve-on-rewrite): `gates`/`gateEvents` are legacy bytes.
+    // A record that still carries them is read, listed and searched with both
+    // keys still emitted, so the three READ field lists must declare them --
+    // while `task create`/`task edit`/`task edit-batch` must NOT, because no
+    // command may set them anew. The record is written straight to the store
+    // because no command can produce one any more.
+    const legacyDirectory = join(store, ".opum", "tasks", "tasks");
+    await mkdir(legacyDirectory, { recursive: true });
+    const legacyRecord = {
+      id: "T-99",
+      aliases: ["LEGACY"],
+      title: "Legacy gated record",
+      status: "In Progress",
+      acceptanceCriteria: [],
+      definitionOfDone: [],
+      plan: [],
+      implementationNotes: [],
+      comments: [],
+      labels: [],
+      documentation: [],
+      dependencies: [],
+      blockers: [],
+      gates: [
+        {
+          id: "review",
+          title: "Independent review",
+          blocking: true,
+          state: "pending",
+          evidence: [],
+        },
+      ],
+      gateEvents: [
+        {
+          eventId: "gate-1",
+          operationId: "define-1",
+          taskId: "T-99",
+          kind: "gate-defined",
+          definition: {
+            id: "review",
+            title: "Independent review",
+            blocking: true,
+            requiresHumanJudgement: true,
+          },
+        },
+      ],
+    };
+    await writeFile(
+      join(legacyDirectory, "T-99.json"),
+      `${JSON.stringify(legacyRecord)}\n`,
+    );
+    const legacyView = JSON.parse(
+      (await quest(store, ["task", "view", "T-99", "--json"])).stdout,
+    ).data;
+    const legacyListed = JSON.parse(
+      (await quest(store, ["task", "list", "--json"])).stdout,
+    ).data.find((task: { id: string }) => task.id === "T-99");
+    const legacySearched = JSON.parse(
+      (await quest(store, ["search", "Legacy gated", "--json"])).stdout,
+    ).data.find((task: { id: string }) => task.id === "T-99");
+    expect(legacyView.gates).toEqual(legacyRecord.gates);
+    expect(legacyView.gateEvents).toEqual(legacyRecord.gateEvents);
+    expect(legacyListed.gates).toEqual(legacyRecord.gates);
+    expect(legacySearched.gateEvents).toEqual(legacyRecord.gateEvents);
+    for (const name of ["task list", "task view", "search"]) {
+      const declared =
+        manifest.find((entry) => entry.name === name)?.fields ?? [];
+      expect({
+        name,
+        gates: declared.includes("gates"),
+        gateEvents: declared.includes("gateEvents"),
+      }).toEqual({ name, gates: true, gateEvents: true });
+    }
+    for (const name of ["task create", "task edit", "task edit-batch"]) {
+      const declared =
+        manifest.find((entry) => entry.name === name)?.fields ?? [];
+      expect({
+        name,
+        gates: declared.includes("gates"),
+        gateEvents: declared.includes("gateEvents"),
+      }).toEqual({ name, gates: false, gateEvents: false });
+    }
+
     // Only the read surfaces. `task create` and `task edit` also carry a
     // `fields` list, but theirs is the settable-input vocabulary — it holds
     // `addLabels` and `clearParent` and omits `id` and `status` — so an
@@ -2599,8 +2681,11 @@ test("every key a task read emits is manifest-declared, and every declared field
       ["task view", viewedWithMaxNotes],
       ["task view", unresolvedView],
       ["task view", closedView],
+      ["task view", legacyView],
       ["task list", listed],
+      ["task list", legacyListed],
       ["search", searched],
+      ["search", legacySearched],
       ["question view", questionViewed],
       ["question list", questionListed],
     ];
@@ -2659,6 +2744,9 @@ test("every key a task read emits is manifest-declared, and every declared field
       searched,
       unresolvedView,
       closedView,
+      legacyView,
+      legacyListed,
+      legacySearched,
     ])
       for (const field of Object.keys(payload as object)) reached.add(field);
     const reachableElsewhere = ["claim", "source"];
@@ -3040,6 +3128,69 @@ test("board export writes a readable Markdown artifact (QCLI-143)", async () => 
     const board = await quest(store, ["board", "--json"]);
     expect(board.exitCode).toBe(0);
     expect(JSON.parse(board.stdout).kind).toBe("project.board");
+  } finally {
+    await rm(store, { recursive: true, force: true });
+  }
+});
+
+test("task edit-batch refuses the legacy gates/gateEvents keys by name (OTSK-253)", async () => {
+  const store = await mkdtemp(join(tmpdir(), "quest-edit-batch-gates-"));
+  const human = ["--actor", "h", "--actor-kind", "human", "--json"];
+  try {
+    const created = JSON.parse(
+      (await quest(store, ["task", "create", "Legacy target", ...human]))
+        .stdout,
+    ).data as { id: string };
+    const recordPath = join(
+      store,
+      ".opum",
+      "tasks",
+      "tasks",
+      `${created.id}.json`,
+    );
+    const written = {
+      ...(JSON.parse(await readFile(recordPath, "utf8")) as object),
+      gates: [
+        {
+          id: "review",
+          title: "Independent review",
+          blocking: true,
+          state: "pending",
+          evidence: [],
+        },
+      ],
+      gateEvents: [],
+    };
+    const original = `${JSON.stringify(written)}\n`;
+    await writeFile(recordPath, original);
+    for (const key of ["gates", "gateEvents"] as const) {
+      const operations = join(store, `ops-${key}.jsonl`);
+      await writeFile(
+        operations,
+        JSON.stringify({
+          reference: created.id,
+          operationId: `op-${key}`,
+          patch: { [key]: [] },
+        }),
+      );
+      const refused = await quest(store, [
+        "task",
+        "edit-batch",
+        "--file",
+        operations,
+        ...human,
+      ]);
+      expect({ key, exitCode: refused.exitCode }).toEqual({
+        key,
+        exitCode: 2,
+      });
+      expect(JSON.parse(refused.stderr)).toMatchObject({
+        error_type: "usage",
+        message: `Unknown patch key ${key} in operations item at line 1.`,
+      });
+    }
+    // Neither refused batch changed the legacy record.
+    expect(await readFile(recordPath, "utf8")).toBe(original);
   } finally {
     await rm(store, { recursive: true, force: true });
   }
