@@ -437,6 +437,34 @@ test("(a45)/(a49)/(a55) both readers refuse aliasSubstitution, launcherSubstitut
     refusedWith(label, evalPair(doc), needle);
 });
 
+test("the opum-e2e dry-run document shape (dryRun true, no harness/counts/qualifiedAt) is refused", () => {
+  // dryRunStoredCandidateReceipt (opum-e2e lib/stored-candidate-receipt.mjs)
+  // writes exactly the reader fields plus dryRun: true; it carries no harness,
+  // counts or qualifiedAt. That document passed the old reader (B2).
+  const dryRun = {
+    schemaVersion: 1,
+    kind: RECEIPT_KIND,
+    product: "quest",
+    version: X,
+    commit: S,
+    releaseRunId: CANDIDATE_RUN,
+    runAttempt: 2,
+    tarballs: {},
+    verdict: "QUALIFIED",
+    launcherVersion: X,
+    aliasIntegrity: { filename: ALIAS_FILE, integrity: INTEGRITY },
+    dryRun: true,
+  };
+  const result = evalStored(dryRun);
+  expect(result.ok).toBe(false);
+  expect(result.override).toBeNull();
+  const text = result.problems.join("\n");
+  expect(text).toMatch(/carries dryRun true at dryRun.*DEC-317 \(a55\)/);
+  expect(text).toMatch(/no complete harness block/);
+  expect(text).toMatch(/no complete counts block/);
+  expect(text).toMatch(/no qualifiedAt timestamp/);
+});
+
 // --- mutation control: disable one check; exactly its rows flip green
 
 const root = join(import.meta.dir, "..");
