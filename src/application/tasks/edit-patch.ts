@@ -111,8 +111,8 @@ export interface EditPatchVocabulary {
    *   old length is `check_index_out_of_range`), and the survivors keep their
    *   relative order with the appended entries after them.
    * - with `clear*`: refused with `check_operation_conflict`, because clear is
-   *   exclusive with every other checklist edit, as it already was with
-   *   replacement and index operations.
+   *   exclusive with every other edit to the same checklist, as it already was
+   *   with replacement and index operations.
    * - with a replacement AND index operations: still refused with
    *   `check_operation_conflict` even when an append is also present.
    *
@@ -419,7 +419,7 @@ function foldCheckList(
     (checked?.length ?? 0) > 0 ||
     (unchecked?.length ?? 0) > 0;
   const additions = appended ?? [];
-  // Clear is mutually exclusive with every other checklist edit: silently
+  // Clear is mutually exclusive with every other edit to this checklist: silently
   // merging it with a replacement, index operations or an append would hand
   // back a list neither editor asked for, which is exactly the lost-update
   // shape this vocabulary exists to remove.

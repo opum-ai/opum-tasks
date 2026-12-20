@@ -5411,9 +5411,9 @@ async function runQuestInvocation(
     if (message === "check_operation_conflict")
       return failure(
         "usage",
-        "Checklist replacement cannot be combined with --check-*/--uncheck-*/--remove-*, and --clear-ac/--clear-dod cannot be combined with any other checklist edit.",
+        "Checklist replacement cannot be combined with --check-*/--uncheck-*/--remove-*, and --clear-ac/--clear-dod cannot be combined with any other edit to the same checklist.",
         {
-          hint: "Use --clear-ac or --clear-dod on its own. Keep --acceptance-criteria/--definition-of-done in a separate edit from --check-ac/--uncheck-ac/--remove-ac (and the --*-dod equivalents). --add-ac/--add-dod may accompany a replacement or index operations.",
+          hint: "Use --clear-ac with no other acceptance-criteria edit, or --clear-dod with no other definition-of-done edit. Keep --acceptance-criteria/--definition-of-done in a separate edit from --check-ac/--uncheck-ac/--remove-ac (and the --*-dod equivalents). --add-ac/--add-dod may accompany a replacement or index operations.",
         },
       );
     // QCLI-313 / DEC-5. `validation` on exit 6, NOT `usage` on exit 2 like the

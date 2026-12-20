@@ -336,7 +336,7 @@ export const commandHelp: Record<
       "replacement supplies the base and the appended entries follow it) and with " +
       "--check-*/--uncheck-*/--remove-* (positions resolve against the existing list before the " +
       "append; appended entries are not addressable by position in the same edit). " +
-      "--clear-ac/--clear-dod is exclusive with every other checklist edit, and a replacement " +
+      "--clear-ac/--clear-dod is exclusive with any other edit to the same checklist, and a replacement " +
       "cannot be combined with index operations (even when an append is also present). " +
       "--acceptance-criteria/--definition-of-done REPLACE the whole list, and take a JSON array " +
       "whose entries may be bare strings or " +

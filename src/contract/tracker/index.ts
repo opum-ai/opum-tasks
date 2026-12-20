@@ -277,7 +277,7 @@ export interface TrackerEditPatch {
    * and checked state untouched. They compose with a replacement (the
    * replacement is the base) and with the index operations below (positions
    * address the existing list before the append); `clear*` is exclusive with
-   * them, as it is with every other checklist edit. The CLI owns those
+   * them, as it is with every other edit to the same checklist. The CLI owns those
    * collision rules, as it does for the index operations.
    */
   readonly addAcceptanceCriteria?: readonly string[];
