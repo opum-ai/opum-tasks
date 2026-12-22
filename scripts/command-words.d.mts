@@ -1,8 +1,8 @@
 export interface CommandContract {
   readonly paths: ReadonlySet<string>;
   readonly groups: ReadonlySet<string>;
-  readonly positional: ReadonlySet<string>;
-  readonly booleanFlags: ReadonlySet<string>;
+  readonly positional: ReadonlyMap<string, number>;
+  readonly flags: ReadonlyMap<string, ReadonlyMap<string, string>>;
   readonly literals: ReadonlyMap<string, ReadonlySet<string>>;
   readonly guides: ReadonlySet<string>;
 }
@@ -21,11 +21,18 @@ export function commandContract(
   guides: readonly string[],
 ): CommandContract;
 
-export function readCommand(
-  rest: string,
-  contract: CommandContract,
-): {
+export interface ReadCommand {
   readonly path: string;
   readonly words: readonly string[];
   readonly refusal: string | null;
-} | null;
+}
+
+export function readCommand(
+  rest: string,
+  contract: CommandContract,
+): ReadCommand | null;
+
+export function readCommands(
+  rest: string,
+  contract: CommandContract,
+): readonly (ReadCommand & { readonly name: string | null })[];

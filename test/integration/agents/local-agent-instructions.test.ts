@@ -185,7 +185,7 @@ test("a leftover Backlog.md guidelines block is a real drift even when the Quest
   expect(checkQuestAgentInstructions(withBacklogBlock)).toEqual({
     state: "drift",
     message:
-      "This file still carries the Backlog.md installer's guidelines block, which the Quest migration this workspace completed is meant to retire. Run `opum-tasks agents --update-instructions` to remove it.",
+      "This file still carries the Backlog.md installer's guidelines block, which the Quest migration this workspace completed is meant to retire. Run `opum-tasks agents --update-instructions --target codex` to remove it.",
   });
 });
 

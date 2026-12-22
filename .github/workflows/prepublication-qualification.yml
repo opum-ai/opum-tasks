@@ -35,6 +35,7 @@ on:
       - "bunfig.toml"
       - "scripts/test-packed-packages.mjs"
       - "scripts/test-command-names.mjs"
+      - "scripts/command-words.mjs"
       - "scripts/build-platform-packages.mjs"
       - "bin/**"
       - "npm/**"

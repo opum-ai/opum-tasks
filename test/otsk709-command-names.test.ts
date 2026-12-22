@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { commandContract, readCommand } from "../scripts/command-words.mjs";
+import { commandContract, readCommands } from "../scripts/command-words.mjs";
 import {
   applyQuestAgentInstructions,
   questAgentInstructions,
@@ -91,15 +91,24 @@ interface NamedCommand {
   readonly refusal: string | null;
 }
 
-/** The command named after `opum-tasks `, with every one of its words read. */
-function fromOpumSpan(content: string): NamedCommand {
+/** The commands named after `opum-tasks `, with every word and option read. */
+function fromOpumSpan(content: string): readonly NamedCommand[] {
   const rest = content.slice("opum-tasks ".length);
-  const read = readCommand(rest, CONTRACT);
-  return {
+  const reads = readCommands(rest, CONTRACT);
+  if (reads.length === 0) {
+    return [
+      {
+        span: content,
+        command: rest.trim().split(/\s+/u)[0] ?? "",
+        refusal: null,
+      },
+    ];
+  }
+  return reads.map((read) => ({
     span: content,
-    command: read?.path ?? rest.trim().split(/\s+/u)[0] ?? "",
-    refusal: read?.refusal ?? null,
-  };
+    command: read.path,
+    refusal: read.refusal,
+  }));
 }
 
 /**
@@ -120,12 +129,13 @@ function bareCommands(content: string): readonly NamedCommand[] {
       : [token];
     spans = spans.flatMap((span) => parts.map((part) => `${span} ${part}`));
   }
-  return spans.flatMap((span) => {
-    const read = readCommand(span, CONTRACT);
-    return read === null
-      ? []
-      : [{ span: content, command: read.path, refusal: read.refusal }];
-  });
+  return spans.flatMap((span) =>
+    readCommands(span, CONTRACT).map((read) => ({
+      span: content,
+      command: read.path,
+      refusal: read.refusal,
+    })),
+  );
 }
 
 /**
@@ -148,7 +158,7 @@ function namedCommandsIn(text: string): readonly NamedCommand[] {
     const raw = match[1] ?? "";
     const content = raw.replace(/\s+/gu, " ").trim();
     if (content.startsWith("opum-tasks ")) {
-      found.push(fromOpumSpan(content));
+      found.push(...fromOpumSpan(content));
       continue;
     }
     const named = bareCommands(content);
@@ -157,8 +167,7 @@ function namedCommandsIn(text: string): readonly NamedCommand[] {
       match.index,
     );
     const unknown = named.some(
-      ({ command, refusal }) =>
-        refusal !== null || !COMMAND_PATHS.has(command),
+      ({ command, refusal }) => refusal !== null || !COMMAND_PATHS.has(command),
     );
     if (unknown && /\bno\s+$/u.test(before)) continue;
     found.push(...named);
@@ -173,7 +182,7 @@ function namedCommandsIn(text: string): readonly NamedCommand[] {
     const trimmed = raw.trim();
     const line = trimmed.startsWith("$ ") ? trimmed.slice(2).trim() : trimmed;
     if (line.startsWith("opum-tasks ")) {
-      found.push(fromOpumSpan(line.replace(/\s+/gu, " ")));
+      found.push(...fromOpumSpan(line.replace(/\s+/gu, " ")));
     }
   }
   return found;
@@ -297,6 +306,41 @@ test("a command with an id, options and quoted text passes", () => {
   expect(refused("opum-tasks task view otsk-1 --max-notes 3")).toBe(false);
   expect(refused('opum-tasks task create "<title>" --actor <id>')).toBe(false);
   expect(refused("opum-tasks completion bash")).toBe(false);
+});
+
+test("every leftover word is refused, `_` and `/` words included", () => {
+  expect(refused("opum-tasks instructions task_creation")).toBe(true);
+  expect(refused("opum-tasks help task/finish")).toBe(true);
+  expect(refused("opum-tasks task create/edit")).toBe(true);
+  expect(refused("opum-tasks task_finish")).toBe(true);
+  expect(refused("opum-tasks doctor NOW")).toBe(true);
+  expect(refused("opum-tasks task view OTSK-1 finish")).toBe(true);
+});
+
+test("an option the command does not have is refused", () => {
+  expect(refused("opum-tasks migrate --source backlog")).toBe(true);
+  expect(refused("opum-tasks task view OTSK-1 --finish")).toBe(true);
+  expect(refused("opum-tasks migrate [--source <path>]")).toBe(true);
+});
+
+test("a further command after &&, ||, ; or | is read as well", () => {
+  for (const operator of [" && ", " || ", "; ", " | "])
+    expect(refused(`opum-tasks migrate${operator}opum-tasks task finish`)).toBe(
+      true,
+    );
+});
+
+test("a right line with options, a pipe, a further command and an id passes", () => {
+  expect(
+    refused(
+      "opum-tasks task view OTSK-1 --json --max-notes=3 | jq .data && opum-tasks migrate --dry-run",
+    ),
+  ).toBe(false);
+  expect(
+    refused(
+      'opum-tasks task list [--status "To Do"] [--assignee <id> | --unassigned]',
+    ),
+  ).toBe(false);
 });
 
 test("a bare span that begins with a command group and names no command is reported", () => {
@@ -555,6 +599,58 @@ test("no printed text names the other command under either started name", async 
     }
   }
   expect(problems).toEqual([]);
+}, 60_000);
+
+test("the printed agents remedies run as printed", async () => {
+  const root = await mkdtemp(join(tmpdir(), "otsk709-remedy-"));
+  roots.push(root);
+  runCommand(["git", "init", "-q"], { cwd: root });
+  const run = (...argv: readonly string[]) =>
+    runCommand([process.execPath, MAIN, ...argv], {
+      cwd: root,
+      env: cleanEnv(),
+    });
+  expect(run("init", "--skill-source", "none", "--json").exitCode).toBe(0);
+  const printedRemedy = (stderr: string) =>
+    /`opum-tasks (agents [^`]+)`/u.exec(stderr)?.[1]?.split(" ") ?? [];
+  const block = (target: "claude" | "antigravity") =>
+    applyQuestAgentInstructions("", target);
+  const cases = [
+    {
+      target: "claude",
+      file: "CLAUDE.md",
+      content: block("claude"),
+      skill: ".claude/skills/tasks",
+    },
+    {
+      target: "antigravity",
+      file: "GEMINI.md",
+      content: block("antigravity"),
+      skill: ".agents/skills/tasks",
+    },
+    {
+      target: "claude",
+      file: "CLAUDE.md",
+      content: `${block("claude")}<!-- BACKLOG.MD GUIDELINES START -->\nold\n<!-- BACKLOG.MD GUIDELINES END -->\n`,
+      skill: undefined,
+    },
+  ] as const;
+  for (const { target, file, content, skill } of cases) {
+    await writeFile(join(root, file), content);
+    if (skill !== undefined) {
+      await mkdir(join(root, skill), { recursive: true });
+      await writeFile(join(root, skill, "SKILL.md"), questSkillDoc("repo"));
+    }
+    const check = () => run("agents", "--check", "--target", target, "--json");
+    const drift = check();
+    expect(drift.exitCode).toBe(6);
+    const remedy = printedRemedy(drift.stderr);
+    expect(remedy).toContain("--target");
+    expect(remedy).toContain(target);
+    expect(run(...remedy).exitCode).toBe(0);
+    expect(check().exitCode).toBe(0);
+    await rm(join(root, file));
+  }
 }, 60_000);
 
 test("drift messages and leftover-skill hints follow the started name", async () => {

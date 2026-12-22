@@ -140,7 +140,7 @@ export function checkQuestAgentInstructions(
   ) {
     return {
       state: "drift",
-      message: `This file still carries the Backlog.md installer's guidelines block, which the Quest migration this workspace completed is meant to retire. Run \`${COMMAND_NAME} agents --update-instructions\` to remove it.`,
+      message: `This file still carries the Backlog.md installer's guidelines block, which the Quest migration this workspace completed is meant to retire. Run \`${COMMAND_NAME} agents --update-instructions --target ${target}\` to remove it.`,
     };
   }
   return result;
@@ -423,6 +423,9 @@ export function checkQuestSkillFile(
   content: string | undefined,
   skillSource: AgentSkillSource = "repo",
   path: string = questSkillPath,
+  // The printed remedy names a target. Codex and antigravity share one path,
+  // so a caller that knows which it is passes it.
+  target: AgentInstructionTarget = path === questSkillPath ? "claude" : "codex",
 ): AgentInstructionCheck {
   if (!generatesQuestSkillFile(skillSource)) {
     if (content === undefined) return { state: "current" };
@@ -432,7 +435,7 @@ export function checkQuestSkillFile(
         : 'this workspace\'s agents.skillSource is "none", so it generates no tasks skill file and none ships from anywhere else';
     return {
       state: "orphaned",
-      message: `${path} should not exist: ${reason}. Delete it, or run \`${COMMAND_NAME} agents --force\` to remove it if it exactly matches the generated content.`,
+      message: `${path} should not exist: ${reason}. Delete it, or run \`${COMMAND_NAME} agents --update-instructions --target ${target} --force\` to remove it if it exactly matches the generated content.`,
     };
   }
   if (content === undefined) return { state: "missing" };
@@ -456,9 +459,10 @@ export async function updateQuestSkillFile(
   path = questSkillPath,
   skillSource: AgentSkillSource = "repo",
   force = false,
+  target?: AgentInstructionTarget,
 ): Promise<AgentInstructionCheck> {
   const current = await port.read(path);
-  const check = checkQuestSkillFile(current, skillSource, path);
+  const check = checkQuestSkillFile(current, skillSource, path, target);
   if (!generatesQuestSkillFile(skillSource)) {
     if (check.state === "orphaned" && force && current === questSkillContent) {
       await port.remove(path);
@@ -476,6 +480,7 @@ export async function inspectQuestSkillFile(
   port: AgentInstructionPort,
   path = questSkillPath,
   skillSource: AgentSkillSource = "repo",
+  target?: AgentInstructionTarget,
 ): Promise<AgentInstructionCheck> {
-  return checkQuestSkillFile(await port.read(path), skillSource, path);
+  return checkQuestSkillFile(await port.read(path), skillSource, path, target);
 }

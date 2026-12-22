@@ -99,7 +99,7 @@ history before the rename follows in full under "Quest history" below
   command it was started under (`opum-tasks`, or `quest` through the alias).
   **A repository that already carries the pre-1.0.0 managed block reports
   `drift`: `opum-tasks agents --check` exits 6 until the block is refreshed
-  with `opum-tasks agents --update-instructions`, using the target of the file
+  with `opum-tasks agents --update-instructions`; use the target of the file
   that holds the block (`--target claude` for CLAUDE.md, `--target codex` for
   AGENTS.md, `--target antigravity` for GEMINI.md)**;
   `migrate` alone does not repair it, because it rewrites paths only. If a

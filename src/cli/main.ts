@@ -2798,12 +2798,14 @@ async function runQuestInvocation(
             agentInstructionPort,
             skillPath,
             agentSkillSource,
+            target,
           )
         : await updateQuestSkillFile(
             agentInstructionPort,
             skillPath,
             agentSkillSource,
             force,
+            target,
           );
       // A skill file left behind in a workspace is reported, never deleted
       // (opum-doc ruling, ODOC-556). The current Claude path is a leftover for

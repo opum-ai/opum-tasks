@@ -38,7 +38,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { commandContract, readCommand } from "./command-words.mjs";
+import { commandContract, readCommands } from "./command-words.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const rootPackage = JSON.parse(
@@ -470,17 +470,17 @@ function extractCommands(source, text, contract) {
   for (const span of spans) {
     const match = /^(opum-tasks|quest)\s+(.+)$/u.exec(span);
     if (!match) continue;
-    const name = match[1];
-    const parsed = readCommand(match[2], contract);
-    if (!parsed) continue;
-    if (name === "quest") {
-      violations.push(`${source}: old command named: ${span}`);
+    for (const parsed of readCommands(match[2], contract)) {
+      const name = parsed.name ?? match[1];
+      if (name === "quest") {
+        violations.push(`${source}: old command named: ${span}`);
+      }
+      // A command that is not in the manifest at all is reported by `validate`.
+      if (parsed.refusal && contract.paths.has(parsed.path)) {
+        violations.push(`${source}: ${parsed.refusal}: ${span}`);
+      }
+      commands.push({ source, ...parsed, name });
     }
-    // A command that is not in the manifest at all is reported by `validate`.
-    if (parsed.refusal && contract.paths.has(parsed.path)) {
-      violations.push(`${source}: ${parsed.refusal}: ${span}`);
-    }
-    commands.push({ source, name, ...parsed });
   }
   return { commands, violations };
 }
