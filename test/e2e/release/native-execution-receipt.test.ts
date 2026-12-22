@@ -49,6 +49,11 @@ const successfulJobs = REQUIRED_JOBS.map((name: string) => ({
   conclusion: "success",
 }));
 
+const CI_RUN = {
+  runEvent: "workflow_dispatch",
+  runRef: "refs/heads/dev",
+};
+
 test("the receipt records the run faithfully, excluding only the job writing it", async () => {
   const directory = await fixture();
   try {
@@ -56,6 +61,7 @@ test("the receipt records the run faithfully, excluding only the job writing it"
       commit: COMMIT,
       version: "9.9.9",
       runId: 1234,
+      ...CI_RUN,
       // The emitting job has not concluded at the moment it writes this
       // document, so recording it as successful would be an assertion about
       // the future. Any OTHER job the workflow grows is recorded as it was.
@@ -81,6 +87,7 @@ test("a red job is never hidden, required or not", async () => {
       buildReceipt({
         commit: COMMIT,
         runId: 1,
+        ...CI_RUN,
         jobs: [
           ...successfulJobs,
           { name: "flaky-extra", conclusion: "failure" },
@@ -103,6 +110,7 @@ test("an unconcluded or skipped sibling job does not block the release", async (
     const receipt = await buildReceipt({
       commit: COMMIT,
       runId: 1,
+      ...CI_RUN,
       jobs: [
         ...successfulJobs,
         { name: "docs-lint", conclusion: null },
@@ -125,6 +133,7 @@ test("a receipt cannot be built from a run that skipped or failed a platform", a
       buildReceipt({
         commit: COMMIT,
         runId: 1,
+        ...CI_RUN,
         jobs: successfulJobs.filter((job) => job.name !== "win32-arm64"),
         directory,
       }),
@@ -134,6 +143,7 @@ test("a receipt cannot be built from a run that skipped or failed a platform", a
       buildReceipt({
         commit: COMMIT,
         runId: 1,
+        ...CI_RUN,
         jobs: successfulJobs.map((job) =>
           job.name === "linux-x64"
             ? { name: job.name, conclusion: "failure" }
@@ -161,6 +171,7 @@ test("a manifest that disagrees with the binary beside it never reaches a receip
       buildReceipt({
         commit: COMMIT,
         runId: 1,
+        ...CI_RUN,
         jobs: successfulJobs,
         directory,
       }),
@@ -177,6 +188,7 @@ test("the gate refuses a receipt bound to a different commit or version", async 
       commit: COMMIT,
       version: "1.0.0",
       runId: 7,
+      ...CI_RUN,
       jobs: successfulJobs,
       directory,
     });
@@ -218,6 +230,7 @@ test("the gate re-derives digests from disk, so a self-consistent receipt is not
       commit: COMMIT,
       version: "1.0.0",
       runId: 7,
+      ...CI_RUN,
       jobs: successfulJobs,
       directory,
     });
@@ -247,6 +260,7 @@ test("the emitted document satisfies the downstream validator's rules", async ()
       version: "1.0.0",
       runId: 42,
       runEvent: "push",
+      runRef: "refs/tags/v1.0.0",
       jobs: successfulJobs,
       directory,
     });
@@ -255,8 +269,13 @@ test("the emitted document satisfies the downstream validator's rules", async ()
     // repository cannot validate is one it should not have published.
     expect(receipt.schemaVersion).toBe(1);
     expect(receipt.kind).toBe("opum.native-execution-receipt.v1");
+    expect(receipt.ciRun.event).toBe("push");
+    expect(receipt.ciRun.ref).toBe("refs/tags/v1.0.0");
     expect(receipt.ciRun.headSha).toBe(receipt.source.commit);
     expect(receipt.ciRun.conclusion).toBe("success");
+    expect(receipt.coverageClaim.join(" ")).toContain(
+      "the committed programs were executed",
+    );
     expect(receipt.ciRun.url).toMatch(/\/actions\/runs\/42$/);
     expect(
       receipt.platforms.map((row: { platform: string }) => row.platform).sort(),

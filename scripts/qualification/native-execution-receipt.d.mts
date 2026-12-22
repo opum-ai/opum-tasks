@@ -27,6 +27,7 @@ export interface NativeExecutionReceipt {
     readonly id: number;
     readonly url: string;
     readonly event: string;
+    readonly ref: string;
     readonly headSha: string;
     readonly conclusion: string;
     readonly jobs: readonly CiJob[];
@@ -57,7 +58,8 @@ export function buildReceipt(options: {
   version?: string;
   runId: number;
   runUrl?: string;
-  runEvent?: string;
+  runEvent: string;
+  runRef: string;
   jobs: readonly CiJob[];
   selfJobName?: string;
   directory?: string;
@@ -65,7 +67,12 @@ export function buildReceipt(options: {
 
 export function validateReceipt(
   doc: unknown,
-  options?: { commit?: string; version?: string; directory?: string },
+  options?: {
+    commit?: string;
+    version?: string;
+    directory?: string;
+    ref?: string;
+  },
 ): Promise<ValidationResult>;
 
 export function verifyPublished(

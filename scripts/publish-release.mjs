@@ -260,6 +260,18 @@ export async function qualifyBundle({
     problems.push(
       `run ${runId} concluded ${JSON.stringify(run.conclusion)}, not success`,
     );
+  // OTSK-712: a dev dispatch with committed_programs=true also emits a
+  // native-execution receipt at the same commit. Only the run on the release
+  // tag is the tag's.
+  if (run.event !== "push" && run.event !== "workflow_dispatch")
+    problems.push(
+      `run ${runId} was triggered by ${JSON.stringify(run.event)}, not a tag push or dispatch, so its artifacts cannot qualify the release`,
+    );
+  const releaseTag = `v${version}`;
+  if (run.head_branch !== releaseTag)
+    problems.push(
+      `run ${runId} was made at ${JSON.stringify(run.head_branch)}, not the release tag ${releaseTag}; a dev run's artifacts cannot qualify the release`,
+    );
   if (problems.length) return { ok: false, problems };
   await gh([
     "run",
@@ -636,7 +648,13 @@ async function main(argv) {
       "--receipt <path> is required: publishing without a native-execution receipt is the failure this tooling exists to prevent",
     );
   const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
-  const gate = await validateReceipt(receipt, { commit, version });
+  // OTSK-712: the receipt must be the one made by the release tag's run, not
+  // a dev dispatch at the same commit and version.
+  const gate = await validateReceipt(receipt, {
+    commit,
+    version,
+    ref: `refs/tags/v${version}`,
+  });
   if (!gate.ok) {
     console.error(`Refusing to publish ${version} at ${commit.slice(0, 7)}:`);
     for (const problem of gate.problems) console.error(`  - ${problem}`);

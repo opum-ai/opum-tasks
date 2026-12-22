@@ -488,6 +488,13 @@ succeed.
    only that a binary built from this source executes on each target, not that
    the bytes about to be published do.
 
+   Before the tag exists, a dispatch on `dev` at the candidate's exact commit
+   with `gh workflow run prepublication-qualification.yml --ref dev -f committed_programs=true`
+   skips the rebuild, attests and executes the committed programs, and emits
+   its own `native-execution-receipt` artifact. After the tag has moved, the
+   tag run makes its own receipt; the two must name the same package digests,
+   otherwise nothing is staged.
+
 6. Immediately before a separately authorized publish, recheck the registry
    name and conflicts, the repository identity, current Lore release gate, and
    package metadata. If any fact changed, stop for an owner decision; do not

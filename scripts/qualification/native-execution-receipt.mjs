@@ -130,6 +130,7 @@ export async function buildReceipt({
   runId,
   runUrl,
   runEvent,
+  runRef,
   jobs,
   selfJobName = "native-execution-receipt",
   directory = root,
@@ -138,6 +139,16 @@ export async function buildReceipt({
     throw new Error(`source commit is not a 40-hex commit id: ${commit}`);
   if (!Number.isInteger(runId))
     throw new Error(`CI run id must be an integer, got ${runId}`);
+  // The receipt must say truthfully how the run was made. Never default the
+  // event or the ref: a fabricated default describes a different run.
+  if (typeof runEvent !== "string" || runEvent.trim() === "")
+    throw new Error(
+      "the CI run event is required; the receipt must say what triggered the run",
+    );
+  if (typeof runRef !== "string" || !runRef.startsWith("refs/"))
+    throw new Error(
+      `the CI run ref must be a full ref (refs/...), got ${JSON.stringify(runRef)}`,
+    );
 
   const present = (jobs ?? []).filter((job) => job.name !== selfJobName);
 
@@ -180,7 +191,8 @@ export async function buildReceipt({
       id: runId,
       url:
         runUrl ?? `https://github.com/opum-ai/opum-tasks/actions/runs/${runId}`,
-      event: runEvent ?? "workflow_dispatch",
+      event: runEvent,
+      ref: runRef,
       headSha: commit,
       // Derived from the jobs the claim rests on, every one of which has
       // concluded successfully by the time this runs. The run's own conclusion
@@ -195,7 +207,7 @@ export async function buildReceipt({
     coverageClaim: [
       `each of the ${REQUIRED_JOBS.length} required jobs (${REQUIRED_JOBS.join(", ")}) executed bun scripts/qualification/prepublish.mjs against the pinned commit on its own target and reported success;`,
       "any further job recorded above succeeded in the same run, but this receipt makes no claim about what it did;",
-      "on a release ref each platform job executed the COMMITTED artifact rather than a rebuild, attested byte-identical to the blob at this ref before running, so the executed bytes are the bytes this receipt names;",
+      "the committed programs were executed rather than a rebuild: each platform job attested its binary byte-identical to the blob committed at this ref before running it, so the bytes this receipt names are the bytes that ran;",
       "every executableSha256 below was re-derived from the tracked binary beside its manifest, not copied from the manifest alone.",
     ],
     notClaimed: [
@@ -336,7 +348,7 @@ export async function waitForPublished(
  */
 export async function validateReceipt(
   doc,
-  { commit, version, directory = root } = {},
+  { commit, version, directory = root, ref } = {},
 ) {
   const problems = [];
   if (!doc || typeof doc !== "object" || Array.isArray(doc))
@@ -356,6 +368,14 @@ export async function validateReceipt(
   if (version && doc.source?.version !== version)
     problems.push(
       `receipt describes version ${doc.source?.version}, but the release is ${version}`,
+    );
+  if (typeof doc.ciRun?.ref !== "string" || !doc.ciRun.ref.startsWith("refs/"))
+    problems.push(
+      `ciRun.ref must be the full ref the run was made at (refs/...), got ${JSON.stringify(doc.ciRun?.ref)}`,
+    );
+  else if (ref !== undefined && doc.ciRun.ref !== ref)
+    problems.push(
+      `receipt describes a run at ${doc.ciRun.ref}, but the release is at ${ref}`,
     );
   if (doc.ciRun?.headSha !== doc.source?.commit)
     problems.push("ciRun.headSha does not equal the source commit");
@@ -509,7 +529,12 @@ async function main(argv) {
       );
       process.exit(1);
     }
-    const structural = await validateReceipt(doc, { commit, version });
+    const expectedRef = flag("--ref");
+    const structural = await validateReceipt(doc, {
+      commit,
+      version,
+      ...(expectedRef === undefined ? {} : { ref: expectedRef }),
+    });
     if (!structural.ok) {
       console.error(`Refusing to publish ${version} at ${commit.slice(0, 7)}:`);
       for (const problem of structural.problems)
@@ -565,6 +590,7 @@ async function main(argv) {
       ? `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${runId}`
       : undefined,
     runEvent: process.env.GITHUB_EVENT_NAME,
+    runRef: process.env.GITHUB_REF,
     jobs,
     selfJobName: process.env.GITHUB_JOB ?? "native-execution-receipt",
   });

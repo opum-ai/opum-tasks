@@ -727,7 +727,8 @@ test("every workflow release build step carries the option right after a frozen 
   }
   const installLine = "bun install --frozen-lockfile --linker=isolated";
   const buildLine = `bun run build:packages -- ${CARRY_BUILD_DIGEST_OPTION}`;
-  const buildCondition = "${{ !startsWith(github.ref, 'refs/tags/v') }}";
+  const buildCondition =
+    "${{ !(startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.committed_programs == true)) }}";
   // The repository pins its tool setup actions by commit. Any other owner or
   // ref is not the setup the repository uses.
   const setupActions = new Set([
