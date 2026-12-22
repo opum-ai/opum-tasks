@@ -15,8 +15,7 @@
     "actor": {
       "type": "string",
       "title": "Quest actor id",
-      "description": "Who edits made in the pane are recorded as (--actor, kind human)",
-      "default": "jdnewhouse"
+      "description": "Who edits made in the pane are recorded as (--actor, kind human). Empty: your git user.name."
     },
     "alerts": {
       "type": "string",

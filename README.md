@@ -41,7 +41,7 @@ an explicit actor declaration:
 
 ```bash
 quest task edit QCLI-1 --status "In Progress" \
-  --actor jdnewhouse --actor-kind human
+  --actor alex --actor-kind human
 ```
 
 or, when the actor performing the write is an agent rather than the human it
@@ -50,7 +50,7 @@ answers to:
 ```bash
 quest task edit QCLI-1 --status "In Progress" \
   --actor my-agent-session --actor-kind delegated-agent \
-  --accountable-human jdnewhouse
+  --accountable-human alex
 ```
 
 A missing `--actor-kind` is rejected outright ("Tracker writes require an
@@ -117,19 +117,19 @@ quest init --name "My Project" --task-id-prefix ABC
 quest task create "Fix the flaky retry loop" \
   --description "Retries don't back off; a burst of failures thundering-herds the API." \
   --acceptance-criteria '["Retry loop applies exponential backoff with jitter"]' \
-  --actor jdnewhouse --actor-kind human
+  --actor alex --actor-kind human
 
 # 3. Move it forward.
-quest task edit ABC-1 --status "In Progress" --actor jdnewhouse --actor-kind human
+quest task edit ABC-1 --status "In Progress" --actor alex --actor-kind human
 
 # 4. See what's actually ready to work — dependencies resolved, blockers respected.
 quest task list --ready --json
 
 # 5. Finish it with evidence, not on faith.
-quest task edit ABC-1 --check-ac 1 --actor jdnewhouse --actor-kind human
+quest task edit ABC-1 --check-ac 1 --actor alex --actor-kind human
 quest task edit ABC-1 --final-summary "Added exponential backoff with jitter; verified via the retry-storm test." \
-  --actor jdnewhouse --actor-kind human
-quest task complete ABC-1 --actor jdnewhouse --actor-kind human
+  --actor alex --actor-kind human
+quest task complete ABC-1 --actor alex --actor-kind human
 ```
 
 `--json` is the additive-only machine contract:

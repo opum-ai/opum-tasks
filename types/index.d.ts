@@ -66,9 +66,14 @@ export type View = {
   pending: "complete" | null;
 };
 
+export type ActorChoice =
+  | { id: string; from: string; refusal: null }
+  | { id: null; refusal: string };
+
 export type Edits = {
   isWriting: boolean;
   uncommitted: number;
+  actor: ActorChoice | null;
 };
 
 export type TaskDetail = {
