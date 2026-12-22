@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { COMMAND_NAME } from "../command-name.ts";
 import {
   blockingGatesSatisfied,
   type GateEvent,
@@ -504,7 +505,7 @@ export function resolveConfiguredStatus(
     statusKey(configured.closedStatus) === statusKey(requested)
   )
     throw new RecordValidationError(
-      `"${configured.closedStatus}" is reached only through \`quest task close <id> --resolution <${taskResolutionKinds.join("|")}>\`, never a status edit.`,
+      `"${configured.closedStatus}" is reached only through \`${COMMAND_NAME} task close <id> --resolution <${taskResolutionKinds.join("|")}>\`, never a status edit.`,
     );
   if (!match) throw new RecordValidationError("Task status is not configured.");
   return match;
@@ -700,13 +701,13 @@ export function transitionTask(
       isRetiredPausedStatus(task.status, configured))
   )
     throw new RecordValidationError(
-      `Task ${task.id} is "${task.status}", ${task.status === configured.pausedStatus ? "the paused status" : "a retired paused status"}, which is off the status ladder. Bring it back with \`quest task start ${task.id}\`, then retry.`,
+      `Task ${task.id} is "${task.status}", ${task.status === configured.pausedStatus ? "the paused status" : "a retired paused status"}, which is off the status ladder. Bring it back with \`${COMMAND_NAME} task start ${task.id}\`, then retry.`,
     );
   // QCLI-331: the closed status is terminal and off the ladder; demote is
   // its one exit, exactly as start is the paused status's.
   if (position < 0 && task.status === configured.closedStatus)
     throw new RecordValidationError(
-      `Task ${task.id} is "${task.status}", a terminal status reached by \`quest task close\`, which is off the status ladder. Reopen it with \`quest task demote ${task.id} --to "${configured.statuses[0]}"\`, then retry.`,
+      `Task ${task.id} is "${task.status}", a terminal status reached by \`${COMMAND_NAME} task close\`, which is off the status ladder. Reopen it with \`${COMMAND_NAME} task demote ${task.id} --to "${configured.statuses[0]}"\`, then retry.`,
     );
   if (position < 0)
     throw new RecordValidationError(
@@ -721,7 +722,7 @@ export function transitionTask(
         // In-Progress-then-Done workaround, so name the real way out here.
         (configured.terminalStatuses.includes(resolved) &&
         configured.closedStatus !== undefined
-          ? ` To retire a task that was never worked (a duplicate, superseded, or won't-do), use \`quest task close ${task.id} --resolution <${taskResolutionKinds.join("|")}>\`.`
+          ? ` To retire a task that was never worked (a duplicate, superseded, or won't-do), use \`${COMMAND_NAME} task close ${task.id} --resolution <${taskResolutionKinds.join("|")}>\`.`
           : ""),
     );
   if (
@@ -821,8 +822,8 @@ export function closeTask(
   if (allTerminalStatuses(configured).includes(task.status))
     throw new RecordValidationError(
       task.status === closed
-        ? `Task ${task.id} is already "${closed}". To change its resolution, reopen it with \`quest task demote ${task.id} --to "${configured.statuses[0]}"\`, then close it again.`
-        : `Task ${task.id} is "${task.status}", a terminal status that asserts its outcome happened; \`quest task close\` retires only a task that has not finished. If it should not have been completed, reopen it with \`quest task demote ${task.id} --to "<status>"\` first.`,
+        ? `Task ${task.id} is already "${closed}". To change its resolution, reopen it with \`${COMMAND_NAME} task demote ${task.id} --to "${configured.statuses[0]}"\`, then close it again.`
+        : `Task ${task.id} is "${task.status}", a terminal status that asserts its outcome happened; \`${COMMAND_NAME} task close\` retires only a task that has not finished. If it should not have been completed, reopen it with \`${COMMAND_NAME} task demote ${task.id} --to "<status>"\` first.`,
     );
   const onLadder =
     configured.statuses.includes(task.status) ||

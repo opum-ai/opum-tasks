@@ -1,3 +1,4 @@
+import { COMMAND_NAME } from "../../domain/command-name.ts";
 import {
   type Decision,
   decision,
@@ -233,8 +234,8 @@ function vocabularyIssues(
         hint:
           `${task.id} has ${drift.field} ${JSON.stringify(drift.value)}, outside the configured set (${allowed.join(", ")}). ` +
           (drift.normalizesTo === undefined
-            ? `Nothing rewrites it. \`quest task edit ${task.id} --${drift.field} <value>\` sets an allowed one, or add the value to [tasks] in workspace.toml.`
-            : `Only case differs; \`quest task edit ${task.id} --${drift.field} ${drift.normalizesTo}\` stores the configured spelling. Nothing rewrites it for you.`),
+            ? `Nothing rewrites it. \`${COMMAND_NAME} task edit ${task.id} --${drift.field} <value>\` sets an allowed one, or add the value to [tasks] in workspace.toml.`
+            : `Only case differs; \`${COMMAND_NAME} task edit ${task.id} --${drift.field} ${drift.normalizesTo}\` stores the configured spelling. Nothing rewrites it for you.`),
       });
     }
   return issues;
@@ -270,8 +271,8 @@ function resolutionIssues(
         hint:
           `${task.id} ${problem}. ` +
           (task.status === lifecycle.closedStatus
-            ? `Reopen it with \`quest task demote ${task.id} --to "${lifecycle.statuses[0]}"\`, then close it again with \`quest task close ${task.id} --resolution <duplicate|superseded|wont-do>\`.`
-            : "Only `quest task close` writes a resolution; the field was edited by hand, and doctor does not guess which half is right."),
+            ? `Reopen it with \`${COMMAND_NAME} task demote ${task.id} --to "${lifecycle.statuses[0]}"\`, then close it again with \`${COMMAND_NAME} task close ${task.id} --resolution <duplicate|superseded|wont-do>\`.`
+            : `Only \`${COMMAND_NAME} task close\` writes a resolution; the field was edited by hand, and doctor does not guess which half is right.`),
       });
       continue;
     }
@@ -282,7 +283,7 @@ function resolutionIssues(
         taskId: task.id,
         status: task.status,
         survivor,
-        hint: `${task.id}'s survivor ${survivor} names no task in any location. Reopen it with \`quest task demote ${task.id} --to "${lifecycle.statuses[0]}"\` and close it again naming a survivor that exists.`,
+        hint: `${task.id}'s survivor ${survivor} names no task in any location. Reopen it with \`${COMMAND_NAME} task demote ${task.id} --to "${lifecycle.statuses[0]}"\` and close it again naming a survivor that exists.`,
       });
   }
   return issues;
@@ -668,10 +669,10 @@ export class PlanningService {
         status: task.status,
         hint: isRetiredPausedStatus(task.status, lifecycle)
           ? `"${task.status}" is the paused status of an earlier release; ` +
-            `\`quest task start ${task.id} --actor <name> --actor-kind human\` ` +
+            `\`${COMMAND_NAME} task start ${task.id} --actor <name> --actor-kind human\` ` +
             `resumes it` +
             (lifecycle.pausedStatus
-              ? `, and \`quest task pause ${task.id}\` then parks it at "${lifecycle.pausedStatus}".`
+              ? `, and \`${COMMAND_NAME} task pause ${task.id}\` then parks it at "${lifecycle.pausedStatus}".`
               : ".")
           : `"${task.status}" is on neither the configured status ladder ` +
             `(${lifecycle.statuses.join(", ")})` +

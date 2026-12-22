@@ -169,7 +169,7 @@ test("a digest from a changed source is refused, and the current one applies (QC
     // migration_id_block_moved -- and still exits validation.
     expect(refused.exitCode).toBe(6);
     expect(refused.stderr).toContain(
-      "Re-run `quest migration backlog preview` and apply the digest it prints",
+      "Re-run `opum-tasks migration backlog preview` and apply the digest it prints",
     );
     // The refusal left the tree alone: a guard that refuses after writing is
     // not a guard.

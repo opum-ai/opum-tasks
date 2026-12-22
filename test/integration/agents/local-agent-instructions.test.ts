@@ -185,7 +185,7 @@ test("a leftover Backlog.md guidelines block is a real drift even when the Quest
   expect(checkQuestAgentInstructions(withBacklogBlock)).toEqual({
     state: "drift",
     message:
-      "This file still carries the Backlog.md installer's guidelines block, which the Quest migration this workspace completed is meant to retire. Run `quest agents --update-instructions` to remove it.",
+      "This file still carries the Backlog.md installer's guidelines block, which the Quest migration this workspace completed is meant to retire. Run `opum-tasks agents --update-instructions` to remove it.",
   });
 });
 
@@ -397,9 +397,9 @@ test("skillSource=none: every file operation matches plugin, and only the messag
     const message = (orphaned as { message: string }).message;
     // The one thing that distinguishes "none" from "plugin": it asserts
     // nothing about a plugin, which is the false declaration QCLI-309 exists
-    // to remove. The plugin variant of this same message says "opum-tasks".
+    // to remove. The plugin variant of this same message says "ships from".
     expect(message).toContain('agents.skillSource is "none"');
-    expect(message).not.toContain("opum-tasks");
+    expect(message).not.toContain("Claude Code plugin");
     expect(message).not.toContain("plugin");
 
     // Non-force update leaves it; --force removes a byte-exact leftover.

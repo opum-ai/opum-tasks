@@ -948,7 +948,7 @@ test("agents strict checks pin missing, current, drift, and malformed exit seman
     expect(JSON.parse(strictMissing.stderr)).toMatchObject({
       error_type: "validation",
       message:
-        "Quest agent instruction block is missing. Run quest agents --update-instructions.",
+        "Quest agent instruction block is missing. Run opum-tasks agents --update-instructions.",
     });
     await expect(stat(file)).rejects.toThrow();
 

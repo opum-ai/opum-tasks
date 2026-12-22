@@ -223,7 +223,9 @@ test("closing a Done task is refused and names demote", async () => {
   edit(root, "T-1", "Done");
   const result = close(root, "T-1", "--resolution", "wont-do");
   expect(result.exitCode).toBe(6);
-  expect(JSON.parse(result.stderr).message).toContain("quest task demote T-1");
+  expect(JSON.parse(result.stderr).message).toContain(
+    "opum-tasks task demote T-1",
+  );
   expect(view(root, "T-1").status).toBe("Done");
   expect("resolution" in view(root, "T-1")).toBe(false);
 });
@@ -251,7 +253,7 @@ test("task edit --status Closed is refused and names task close", async () => {
       "--json",
     ]),
     6,
-    "quest task close",
+    "opum-tasks task close",
   );
 });
 
@@ -274,7 +276,7 @@ test("the To Do -> Done refusal names quest task close", async () => {
     "Illegal task transition: To Do -> Done.",
   );
   expect(JSON.parse(result.stderr).message).toContain(
-    "quest task close T-1 --resolution",
+    "opum-tasks task close T-1 --resolution",
   );
 });
 
@@ -300,7 +302,7 @@ test("edit-batch cannot set Closed, and its refusal names task close", async () 
   expect(result.exitCode, result.stderr).toBe(2);
   const refusal = JSON.parse(result.stderr);
   expect(refusal.message).toContain("Invalid status value");
-  expect(refusal.hint).toContain("quest task close");
+  expect(refusal.hint).toContain("opum-tasks task close");
   expect(view(root, "T-1").status).toBe("To Do");
 });
 
