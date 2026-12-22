@@ -305,6 +305,28 @@ new user-visible surface adds a probe for it in
 `scripts/release-binary-probe.mjs`; otherwise a binary stale in exactly that
 surface still passes.
 
+### The build digest
+
+Every compiled program embeds a SHA-256 `buildInputs` marker computed from
+git objects: `src/**`, `bun.lock`, `scripts/build-platform-packages.mjs`,
+`scripts/derive-build-version.ts`, `scripts/build-input-digest.mjs`,
+`tsconfig.json`, `bunfig.toml`, `package.json` without its
+`taskPlatformPackages` map, and the Bun version (at build time the running
+`Bun.version`; at packing time the pin in `packageManager`). Committed files
+are read from git objects, never from working-tree copies, so a CRLF checkout
+gives the same digest. `manifest --json` reports the marker as
+`data.buildInputs`, or `null` when run from source.
+
+Packing refuses unless all six platform programs report the digest of the
+commit being packed. When packing committed bytes (`releaseRef` or
+`fromCommitted`), packing also refuses if the committed `taskPlatformPackages`
+checksums disagree with the programs, or if `package.json` on disk differs
+from the committed one. The `source-gates` `check:packages` run prints one
+informational line saying how many of the six programs report this commit's
+inputs; it does not fail during development. Any change to an input listed
+above requires rebuilding all six platform programs before packing can
+succeed.
+
 That is the intermediate state a bump needs, because of a CI dependency that
 is otherwise a trap. `check:packages` runs inside `source-gates`;
 `immutable-candidates` -- the job that rebuilds the six platforms -- declares
@@ -347,12 +369,17 @@ The way through is two commits:
    bun run install:platform-candidates -- --run <qualification-run-id> --dry-run
    ```
 
-   Then commit the real binaries, manifests and checksums.
+   Then commit the real binaries, manifests and checksums, only when
+   `check:packages` reports 6 of 6 platform programs carrying this commit's
+   inputs.
 
 A local `build:packages` run is a legitimate substitute for step 2 on a host
 that can cross-compile all six targets; run it with `QUEST_RELEASE_BUILD=1`, the
 same release signal the candidate build sets, so it embeds the bare version
 rather than a `-dev.<N>.g<sha>` suffix the candidate-version gate would reject.
+A release build also refuses a working tree that differs from HEAD in any
+build input (source, `package.json` outside the checksum map, lockfile or
+build script), because the digest must come from git objects.
 It is not available on a host that cannot cross-compile, and on macOS it
 additionally risks the code-signing hazard documented below. Neither route
 changes step 1, which is required either way.

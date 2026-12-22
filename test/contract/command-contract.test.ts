@@ -918,6 +918,17 @@ test("the live manifest is non-empty and matches its result golden", () => {
   ).toBe(false);
 });
 
+test("the manifest reports buildInputs, null in a source run", () => {
+  const result = manifestResult();
+  expect(result.data.buildInputs).toBeNull();
+  expect(Object.keys(result.data)).toEqual([
+    "commands",
+    "exitCodes",
+    "taskVocabulary",
+    "buildInputs",
+  ]);
+});
+
 test("manifest conformance rejects unknown, missing, and drifted command entries", () => {
   const withUnknown = {
     ...commandManifest,

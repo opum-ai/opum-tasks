@@ -17,3 +17,10 @@ export const QUEST_VERSION: string =
   typeof __OPUM_TASKS_BUILD_VERSION__ === "string"
     ? __OPUM_TASKS_BUILD_VERSION__
     : "1.0.0";
+
+declare const __OPUM_TASKS_BUILD_INPUTS__: string;
+/** The digest marker of the inputs this program was built from; null in a source run. */
+export const BUILD_INPUTS: string | null =
+  typeof __OPUM_TASKS_BUILD_INPUTS__ === "string"
+    ? __OPUM_TASKS_BUILD_INPUTS__
+    : null;

@@ -10,6 +10,7 @@ import {
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { markerForBuild, programProblem } from "./build-input-digest.mjs";
 import { deriveBuildVersion } from "./derive-build-version.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -42,6 +43,11 @@ const buildVersion = deriveBuildVersion({
   baseVersion: version,
   describeLong:
     describeLong.exitCode === 0 ? describeLong.stdout.toString().trim() : null,
+  releaseBuild,
+});
+const inputMarker = markerForBuild({
+  directory: root,
+  bunVersion: Bun.version,
   releaseBuild,
 });
 const checksums = { ...(rootPackage.taskPlatformPackages ?? {}) };
@@ -87,6 +93,11 @@ for (const [os, cpu] of selectedPlatforms) {
         ? [`--compile-executable-path=${targetExecutable}`]
         : []),
       `--define=__OPUM_TASKS_BUILD_VERSION__=${JSON.stringify(buildVersion)}`,
+      ...(inputMarker
+        ? [
+            `--define=__OPUM_TASKS_BUILD_INPUTS__=${JSON.stringify(inputMarker)}`,
+          ]
+        : []),
       "src/cli/main.ts",
       `--outfile=${binary}`,
     ],
@@ -94,9 +105,13 @@ for (const [os, cpu] of selectedPlatforms) {
   );
   if (result.exitCode !== 0) process.exit(result.exitCode);
   if (os !== "win32") await chmod(binary, 0o755);
-  const sha256 = createHash("sha256")
-    .update(await readFile(binary))
-    .digest("hex");
+  const bytes = await readFile(binary);
+  if (inputMarker) {
+    const problem = programProblem({ bytes, expected: inputMarker });
+    if (problem)
+      throw new Error(`tasks-${os}-${cpu}: the compiled program ${problem}`);
+  }
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
   const name = `@opum-ai/tasks-${os}-${cpu}`;
   checksums[name] = sha256;
   await writeFile(
