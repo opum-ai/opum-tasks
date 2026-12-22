@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmod,
   cp,
   mkdir,
   mkdtemp,
@@ -264,6 +265,19 @@ test("the build digest needs --carry-build-digest together with QUEST_RELEASE_BU
     ).toBeNull();
     expect(foreignWarnings[0]).toContain("QUEST_BUN_TARGETS_DIR");
     expect(foreignWarnings[0]).toContain("cannot be packed");
+    // A compiler named by npm_execpath that is not the running Bun cannot
+    // carry the digest: the digest records the running Bun's version.
+    expect(() =>
+      markerForBuild({
+        directory: repo,
+        bunVersion: "1.4.2",
+        carryBuildDigest: true,
+        releaseBuild: true,
+        foreignCompiler: true,
+      }),
+    ).toThrow(
+      /--carry-build-digest.*npm_execpath.*another program.*running Bun/,
+    );
 
     await writeFile(join(repo, "src", "cli", "main.ts"), "// dirty\n");
     expect(() =>
@@ -287,6 +301,16 @@ test("a marker is read from 8-bit and from UTF-16 bytes", () => {
   expect(readProgramMarker(eight)).toEqual({ marker, problem: null });
   const sixteen = Buffer.from(`prefix ${marker} suffix`, "utf16le");
   expect(readProgramMarker(sixteen)).toEqual({ marker, problem: null });
+});
+
+test("a documentation mention of the prefix beside one marker is ignored", () => {
+  const marker = `${MARKER_PREFIX}${"a".repeat(64)}`;
+  const bytes = Buffer.from(
+    `help names ${MARKER_PREFIX} followed by 64 hex digits\n${marker}\n`,
+    "latin1",
+  );
+  expect(readProgramMarker(bytes)).toEqual({ marker, problem: null });
+  expect(programProblem({ bytes, expected: marker })).toBeNull();
 });
 
 test("two markers are refused, also one of each encoding", () => {
@@ -532,6 +556,28 @@ test("the real build script embeds the digest only with --carry-build-digest and
     });
     expect(foreign).toMatch(/--carry-build-digest with QUEST_BUN_TARGETS_DIR/);
 
+    // A compiler named by npm_execpath that is not the running Bun refuses
+    // the digest, because the digest records the running Bun's version.
+    const otherBun = join(repo, "other-bun");
+    await writeFile(
+      otherBun,
+      process.platform === "win32"
+        ? "@echo off\r\nexit /b 7\r\n"
+        : "#!/bin/sh\nexit 7\n",
+    );
+    if (process.platform !== "win32") await chmod(otherBun, 0o755);
+    const foreignCompiler = await failureOf(
+      [script, CARRY_BUILD_DIGEST_OPTION],
+      {
+        ...env,
+        QUEST_RELEASE_BUILD: "1",
+        npm_execpath: otherBun,
+      },
+    );
+    expect(foreignCompiler).toMatch(
+      /--carry-build-digest.*npm_execpath.*another program.*running Bun/,
+    );
+
     // A source line changed without a commit refuses a release build.
     await writeFile(join(repo, "src", "cli", "main.ts"), "// changed\n");
     const failure = await failureOf([script, CARRY_BUILD_DIGEST_OPTION], {
@@ -553,6 +599,7 @@ test("every workflow release build step carries the option right after a frozen 
     uses?: string;
     run?: string;
     env?: Record<string, unknown>;
+    with?: Record<string, unknown>;
   }
   interface Job {
     env?: Record<string, unknown>;
@@ -562,6 +609,8 @@ test("every workflow release build step carries the option right after a frozen 
     env?: Record<string, unknown>;
     jobs?: Record<string, Job>;
   }
+  const installLine = "bun install --frozen-lockfile --linker=isolated";
+  const buildLine = `bun run build:packages -- ${CARRY_BUILD_DIGEST_OPTION}`;
   const workflowsDir = join(repoRoot, ".github", "workflows");
   const files = (await readdir(workflowsDir))
     .filter((file) => /\.ya?ml$/.test(file))
@@ -575,30 +624,87 @@ test("every workflow release build step carries the option right after a frozen 
     if (!parsed || typeof parsed !== "object")
       throw new Error(`${file} did not parse as a YAML mapping`);
     const workflowEnv = parsed.env ?? {};
+    const workflowSetsRelease = Object.hasOwn(
+      workflowEnv,
+      "QUEST_RELEASE_BUILD",
+    );
     for (const [jobName, job] of Object.entries(parsed.jobs ?? {})) {
+      const jobLabel = `${file} :: ${jobName}`;
       const jobEnv = { ...workflowEnv, ...(job.env ?? {}) };
       const steps = job.steps ?? [];
+      const mentionsReleaseBuild =
+        workflowSetsRelease ||
+        Object.hasOwn(job.env ?? {}, "QUEST_RELEASE_BUILD") ||
+        JSON.stringify(job).includes("QUEST_RELEASE_BUILD");
+      if (!mentionsReleaseBuild) continue;
+      if (workflowSetsRelease)
+        violations.push(
+          `${jobLabel} inherits QUEST_RELEASE_BUILD from workflow env`,
+        );
+      if (Object.hasOwn(job.env ?? {}, "QUEST_RELEASE_BUILD"))
+        violations.push(`${jobLabel} sets QUEST_RELEASE_BUILD at job level`);
+      let checkedSteps = 0;
       for (const [index, step] of steps.entries()) {
-        const env = { ...jobEnv, ...(step.env ?? {}) };
-        if (String(env.QUEST_RELEASE_BUILD ?? "") !== "1") continue;
         const label = `${file} :: ${jobName} :: step ${index + 1}`;
-        releaseBuilds.push(label);
         const run = typeof step.run === "string" ? step.run : "";
-        if (!run.includes("build:packages"))
+        const stepEnv = step.env ?? {};
+        const inline = run.includes("QUEST_RELEASE_BUILD");
+        const stepSetsRelease = Object.hasOwn(stepEnv, "QUEST_RELEASE_BUILD");
+        const value = { ...jobEnv, ...stepEnv }.QUEST_RELEASE_BUILD;
+        if (!stepSetsRelease && !inline && value === undefined) continue;
+        checkedSteps += 1;
+        releaseBuilds.push(label);
+        if (inline)
+          violations.push(`${label} sets QUEST_RELEASE_BUILD inline in run`);
+        if (!stepSetsRelease)
           violations.push(
-            `${label} sets QUEST_RELEASE_BUILD=1 without running build:packages`,
+            `${label} does not set QUEST_RELEASE_BUILD in the step env`,
           );
-        if (!run.includes(CARRY_BUILD_DIGEST_OPTION))
-          violations.push(`${label} lacks ${CARRY_BUILD_DIGEST_OPTION}`);
+        if (value !== "1")
+          violations.push(
+            `${label} sets QUEST_RELEASE_BUILD to ${JSON.stringify(value ?? null)}, not "1"`,
+          );
+        if (run.trim() !== buildLine)
+          violations.push(`${label} run is not exactly: ${buildLine}`);
         const previous = index > 0 ? steps[index - 1] : undefined;
-        if (
-          !previous ||
-          typeof previous.run !== "string" ||
-          !/^\s*bun install --frozen-lockfile(?:\s|$)/.test(previous.run)
-        )
+        if (!previous || typeof previous.run !== "string")
+          violations.push(`${label} has no install step before it`);
+        else if (previous.run.trim() !== installLine)
           violations.push(
-            `${label} is not immediately after bun install --frozen-lockfile`,
+            `${label} is not immediately after the line: ${installLine}`,
           );
+        let hasCheckout = false;
+        for (let before = 0; before < index - 1; before += 1) {
+          const earlier = steps[before];
+          const earlierLabel = `${file} :: ${jobName} :: step ${before + 1}`;
+          const earlierRun =
+            typeof earlier.run === "string" ? earlier.run.trim() : "";
+          const uses = typeof earlier.uses === "string" ? earlier.uses : "";
+          if (earlierRun !== "")
+            violations.push(`${earlierLabel} runs before the install`);
+          if (/^actions\/checkout@/.test(uses)) hasCheckout = true;
+          else if (!/^[^/]+\/setup-[^@]+@/.test(uses))
+            violations.push(
+              `${earlierLabel} is not a checkout or tool setup before the install (uses: ${JSON.stringify(earlier.uses ?? null)})`,
+            );
+        }
+        if (!hasCheckout)
+          violations.push(`${label} has no checkout before the install`);
+      }
+      if (checkedSteps === 0)
+        violations.push(
+          `${jobLabel} mentions QUEST_RELEASE_BUILD without a checked release build step`,
+        );
+      for (const [index, step] of steps.entries()) {
+        const label = `${file} :: ${jobName} :: step ${index + 1}`;
+        const uses = typeof step.uses === "string" ? step.uses : "";
+        if (!/cache/i.test(uses)) continue;
+        const path = step.with?.path;
+        const paths = Array.isArray(path)
+          ? path.map(String)
+          : [String(path ?? "")];
+        if (paths.some((entry) => entry.includes("node_modules")))
+          violations.push(`${label} caches node_modules`);
       }
     }
   }

@@ -129,7 +129,9 @@ export function workingTreeDrift({ directory }) {
  * The digest is carried ONLY when the build was explicitly given
  * --carry-build-digest AND QUEST_RELEASE_BUILD=1 (opum-doc's ruling). It is
  * never inferred from a CI environment variable: many tools set those, and a
- * local build's node_modules is not checked against bun.lock.
+ * local build's node_modules is not checked against bun.lock. The compiler
+ * must be the running Bun, whose version the digest records; a foreign
+ * compiler refuses rather than naming a version it did not use.
  */
 export function markerForBuild({
   directory,
@@ -137,6 +139,7 @@ export function markerForBuild({
   carryBuildDigest = false,
   releaseBuild = false,
   foreignRuntime = false,
+  foreignCompiler = false,
   warn = console.warn,
 }) {
   if (!carryBuildDigest) {
@@ -155,6 +158,10 @@ export function markerForBuild({
     throw new Error(
       `refusing ${CARRY_BUILD_DIGEST_OPTION} with QUEST_BUN_TARGETS_DIR: a program compiled with another Bun runtime cannot be packed`,
     );
+  if (foreignCompiler)
+    throw new Error(
+      `refusing ${CARRY_BUILD_DIGEST_OPTION} when npm_execpath names another program than the running Bun: the digest records the running Bun's version, and that program is the compiler`,
+    );
   let reason;
   try {
     const drift = workingTreeDrift({ directory });
@@ -169,7 +176,8 @@ export function markerForBuild({
 
 /** Find the marker in a program's bytes, as 8-bit or UTF-16 text. */
 export function readProgramMarker(bytes) {
-  const hits = [];
+  const markers = [];
+  let mentions = 0;
   for (const [encoding, width] of [
     ["latin1", 1],
     ["utf16le", 2],
@@ -179,20 +187,29 @@ export function readProgramMarker(bytes) {
     while (at !== -1) {
       const start = at + needle.length;
       const hex = bytes.subarray(start, start + 64 * width).toString(encoding);
-      hits.push(/^[0-9a-f]{64}$/.test(hex) ? `${MARKER_PREFIX}${hex}` : null);
+      // The prefix also appears in the CLI's own help and guide text, which
+      // is compiled into the binary. A suffix that does not even begin with an
+      // alphanumeric character (the docs put the prefix in a code span) is a
+      // mention, not a malformed digest.
+      if (/^[0-9a-f]{64}$/.test(hex)) markers.push(`${MARKER_PREFIX}${hex}`);
+      else if (/^[0-9A-Za-z]$/.test(hex[0] ?? "")) mentions += 1;
       at = bytes.indexOf(needle, start);
     }
   }
-  if (hits.length === 0)
-    return { marker: null, problem: "reports no build digest" };
-  if (hits.length > 1)
+  if (markers.length === 0)
     return {
       marker: null,
-      problem: `carries ${hits.length} build digests, expected exactly one`,
+      problem:
+        mentions === 0
+          ? "reports no build digest"
+          : "carries a malformed build digest",
     };
-  if (hits[0] === null)
-    return { marker: null, problem: "carries a malformed build digest" };
-  return { marker: hits[0], problem: null };
+  if (markers.length > 1)
+    return {
+      marker: null,
+      problem: `carries ${markers.length} build digests, expected exactly one`,
+    };
+  return { marker: markers[0], problem: null };
 }
 
 /** One sentence saying why a program is refused, or null. */

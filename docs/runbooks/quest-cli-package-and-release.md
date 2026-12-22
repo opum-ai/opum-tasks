@@ -40,22 +40,21 @@ release does not complete.
   exact pin.
 - Package checks that prove root/platform version and SHA-256 agreement,
   platform constraints, license, repository identity, and published-file
-  contents. This is why platform binaries get built **locally, before any
-  commit**, not via a CI dispatch on the branch: `check:packages` runs as
-  part of `source-gates`, and `immutable-candidates` (the job that actually
-  rebuilds the six platforms) `needs: source-gates` — so a commit whose
-  platform packages don't yet match the bumped root version fails the very
-  gate that would let CI fix it. That is expected, not a runbook gap: build
-  locally with the matched Bun version first (previous bullet), commit
-  root and platform changes together as one reviewed commit, and only then
-  let CI validate it.
+  contents. The six platform programs come from the CI build only:
+  `immutable-candidates` builds them with the build digest carried, and
+  `install:platform-candidates` installs its artifacts. An ordinary local
+  build carries no digest and packing refuses it. `check:packages` runs as
+  part of `source-gates`, and `immutable-candidates` `needs: source-gates`,
+  so the version strings move in an earlier commit (see "Why strings first,
+  then bytes" below): a commit whose platform packages don't yet match the
+  bumped root version fails the very gate that would let CI fix it.
 
   **Qualified by "Why strings first, then bytes" below (QCLI-294).** The
-  dependency this bullet describes is real, but "not via a CI dispatch" is
-  too strong: a CI dispatch *can* produce the binaries, provided the version
-  strings are synced in an earlier commit so `source-gates` stays green. On a
-  host that cannot cross-compile all six targets, that is the only available
-  route.
+  dependency this bullet describes is real: a CI dispatch produces the
+  binaries only when the version strings are synced in an earlier commit so
+  `source-gates` stays green. A local build is not a route: its `node_modules`
+  is not checked against `bun.lock`, and packing refuses a program without a
+  digest.
 - A native-execution receipt emitted by the tagged CI run, binding that exact
   commit and version. A receipt made by hand after the fact is not acceptable
   evidence: the one that existed before QCLI-135 outlived the release it
@@ -269,10 +268,10 @@ flaky. Context runs the mirror check against Tasks.
 
 ### Why strings first, then bytes
 
-The Prerequisites bullet above says platform binaries are built "locally,
-before any commit, not via a CI dispatch on the branch," and the first
+The Prerequisites bullet above used to say platform binaries are built
+"locally, before any commit, not via a CI dispatch on the branch," and the first
 version of this section said a CI dispatch was simply the normal procedure.
-**Both were incomplete, and the disagreement was real rather than a wording
+**Both were retired, and the disagreement was real rather than a wording
 difference** -- recorded here rather than silently resolved, because the
 mechanism underneath is what a bump actually has to obey.
 
@@ -366,17 +365,21 @@ git objects: `src/**`, `bun.lock`, `scripts/build-platform-packages.mjs`,
 `scripts/derive-build-version.ts`, `scripts/build-input-digest.mjs`,
 `tsconfig.json`, `bunfig.toml`, `package.json` without its
 `taskPlatformPackages` map, and the Bun version (at build time the running
-`Bun.version`; at packing time the pin in `packageManager`). Committed files
-are read from git objects, never from working-tree copies, so a CRLF checkout
-gives the same digest. `manifest --json` reports the marker as
-`data.buildInputs`, or `null` when run from source or built without carrying a
-digest.
+`Bun.version`; `--carry-build-digest` refuses when `npm_execpath` names
+another program than the running Bun; at packing time the pin in
+`packageManager`). Committed files are read from git objects, never from
+working-tree copies, so a CRLF checkout gives the same digest.
+`manifest --json` reports the marker as `data.buildInputs`, or `null` when run
+from source or built without carrying a digest.
 
 The marker is put into a program only when the build is given the explicit
 `--carry-build-digest` option together with `QUEST_RELEASE_BUILD=1`; the option
 without the release variable is an error. A build without the option prints
 that the program carries no digest and cannot be packed. `deliver:packages`
-and every package script build without the option.
+and every package script build without the option. **Never pass
+`--carry-build-digest` on your own machine**: a local build with an old
+`node_modules` can still carry a valid digest, and only the CI candidate build
+should carry one.
 
 Packing refuses unless all six platform programs report the digest of the
 commit being packed. When packing committed bytes (`releaseRef` or

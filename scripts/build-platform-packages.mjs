@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import {
   chmod,
   copyFile,
@@ -30,6 +31,27 @@ const version = rootPackage.version;
 // `process.execPath` fallback covers a direct `bun <file>` launch.
 const BUN = process.env.npm_execpath ?? process.execPath;
 
+function canonicalPath(path) {
+  const resolved = realpathSync(path);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function sameProgram(left, right) {
+  try {
+    return canonicalPath(left) === canonicalPath(right);
+  } catch {
+    return false;
+  }
+}
+
+// The digest records the running Bun's version, so the program that compiles
+// must be that same Bun. `npm_execpath` names the compiler (`BUN`); when it is
+// set to another program (or cannot be resolved), a build carrying the digest
+// refuses rather than recording a version the compiler did not use.
+const npmExecPath = process.env.npm_execpath;
+const foreignCompiler =
+  npmExecPath !== undefined && !sameProgram(npmExecPath, process.execPath);
+
 // The reported version is derived once, here, from the checkout's git state
 // (QCLI-296). It is injected as a build-time define so a dev binary reports a
 // version distinguishable from the last published one without introducing a
@@ -59,6 +81,7 @@ const inputMarker = markerForBuild({
   carryBuildDigest,
   releaseBuild,
   foreignRuntime: Boolean(targetDirectory),
+  foreignCompiler,
 });
 const checksums = { ...(rootPackage.taskPlatformPackages ?? {}) };
 const requestedTarget = process.env.QUEST_BUN_TARGET;

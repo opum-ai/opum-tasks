@@ -24,6 +24,7 @@ export function markerForBuild(options: {
   carryBuildDigest?: boolean;
   releaseBuild?: boolean;
   foreignRuntime?: boolean;
+  foreignCompiler?: boolean;
   warn?: (message: string) => void;
 }): string | null;
 
