@@ -399,7 +399,7 @@ function commonDirLockTimeoutMessage(
           ? `A break file EXISTS at ${details.breakPath}, but reading it failed with "${details.breakReadError}" (${breakAgeClause}); the ${seconds(details.staleAfterMs)} age backstop is the only route past it, and only if it can then be removed.`
           : `A break file EXISTS at ${details.breakPath} and its holder cannot be read (${breakAgeClause}); the ${seconds(details.staleAfterMs)} age backstop is the only route past it, and only if it can then be removed.`;
 
-  return `Timed out after ${Math.round(details.waitedMs)}ms waiting for the common-directory lock at ${details.lockPath} (${held}). ${breakClause} This lock is advisory: the caller may proceed without it, and concurrent runs then duplicate the ref read and nothing else. If you prefer to clear it by hand: remove ${details.breakPath} only when no breaker is running; and if the holder${details.holder === null ? "" : ` (pid ${details.holder.pid})`} is not a running quest process (a reused pid or a stopped process is never broken by age on its own host), remove the LOCK file ${details.lockPath} itself.`;
+  return `Timed out after ${Math.round(details.waitedMs)}ms waiting for the common-directory lock at ${details.lockPath} (${held}). ${breakClause} This lock is advisory: the caller may proceed without it, and concurrent runs then duplicate the ref read and nothing else. If you prefer to clear it by hand: remove ${details.breakPath} only when no breaker is running; and if the holder${details.holder === null ? "" : ` (pid ${details.holder.pid})`} is not a running \`opum-tasks\` or \`quest\` process (a reused pid or a stopped process is never broken by age on its own host), remove the LOCK file ${details.lockPath} itself.`;
 }
 
 /**

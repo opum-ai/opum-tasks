@@ -140,8 +140,7 @@ export function checkQuestAgentInstructions(
   ) {
     return {
       state: "drift",
-      message:
-        "This file still carries the Backlog.md installer's guidelines block, which the Quest migration this workspace completed is meant to retire. Run `quest agents --update-instructions` to remove it.",
+      message: `This file still carries the Backlog.md installer's guidelines block, which the Quest migration this workspace completed is meant to retire. Run \`${COMMAND_NAME} agents --update-instructions\` to remove it.`,
     };
   }
   return result;
@@ -313,8 +312,8 @@ export function checkLeftoverQuestSkill(
   const describe = (stale: string) => ({
     state: "drift" as const,
     message: generatesSkill
-      ? `${stale} is a leftover: quest now writes its ${name} skill to ${expected}. Move or delete it by hand; quest never deletes it.`
-      : `${stale} is a leftover: ${article} target reads its skill from ${expected} and this workspace generates none. Move or delete it by hand; quest never deletes it, --force included.`,
+      ? `${stale} is a leftover: ${COMMAND_NAME} now writes its ${name} skill to ${expected}. Move or delete it by hand; ${COMMAND_NAME} never deletes it.`
+      : `${stale} is a leftover: ${article} target reads its skill from ${expected} and this workspace generates none. Move or delete it by hand; ${COMMAND_NAME} never deletes it, --force included.`,
   });
   // The current Claude path is a claude target's own file. For a codex or
   // antigravity target it is a leftover -- but only when a claude target is
@@ -429,11 +428,11 @@ export function checkQuestSkillFile(
     if (content === undefined) return { state: "current" };
     const reason =
       skillSource === "plugin"
-        ? 'this workspace\'s agents.skillSource is "plugin", so the quest skill ships from the opum-tasks Claude Code plugin instead of this repository'
-        : 'this workspace\'s agents.skillSource is "none", so it generates no quest skill file and none ships from anywhere else';
+        ? 'this workspace\'s agents.skillSource is "plugin", so the tasks skill ships from the opum-tasks Claude Code plugin instead of this repository'
+        : 'this workspace\'s agents.skillSource is "none", so it generates no tasks skill file and none ships from anywhere else';
     return {
       state: "orphaned",
-      message: `${path} should not exist: ${reason}. Delete it, or run \`quest agents --force\` to remove it if it exactly matches the generated content.`,
+      message: `${path} should not exist: ${reason}. Delete it, or run \`${COMMAND_NAME} agents --force\` to remove it if it exactly matches the generated content.`,
     };
   }
   if (content === undefined) return { state: "missing" };

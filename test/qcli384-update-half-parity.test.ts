@@ -110,7 +110,7 @@ test("a bare call names no runtime, and says which call would update it", async 
     state: "installed",
     update: "not-run",
     updateDetail:
-      "this call named no runtime, so it updates none; `quest agents --update-instructions --target codex` updates this one",
+      "this call named no runtime, so it updates none; `opum-tasks agents --update-instructions --target codex` updates this one",
   });
   expect(await calls()).toEqual(["codex plugin list --json"]);
 });
@@ -121,7 +121,7 @@ test("a disabled plugin is never enabled, and the detail says so", async () => {
     state: "disabled",
     update: "not-run",
     updateDetail:
-      "quest agents never enables a disabled plugin; enable it with the remedy, then update",
+      "opum-tasks agents never enables a disabled plugin; enable it with the remedy, then update",
   });
   expect(await calls()).toEqual(["claude plugin list --json"]);
 });
@@ -132,7 +132,7 @@ test("a missing plugin is never installed, and the detail says so", async () => 
     state: "not-installed",
     update: "not-run",
     updateDetail:
-      "quest agents never installs a plugin; install it with the remedy",
+      "opum-tasks agents never installs a plugin; install it with the remedy",
   });
   expect(await calls()).toEqual(["claude plugin list --json"]);
 });

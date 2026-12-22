@@ -257,7 +257,7 @@ test("the unnamable-scope remedy is lore-cli's at 46133fc0 with the names swappe
   expect(unnamableScopeRemedy).toBe(
     lore
       .replace("opum-lore@opum", "opum-tasks@opum")
-      .replace("so lore", "so quest"),
+      .replace("so lore", "so opum-tasks"),
   );
 });
 

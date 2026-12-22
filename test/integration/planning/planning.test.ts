@@ -383,7 +383,7 @@ test("doctor names an active task parked at an off-flow status with its repair, 
         taskId: "T-3",
         status: "Blocked",
         hint: expect.stringContaining(
-          "`quest task start T-3 --actor <name> --actor-kind human` resumes it",
+          "`opum-tasks task start T-3 --actor <name> --actor-kind human` resumes it",
         ),
       },
       {

@@ -1,3 +1,4 @@
+import { COMMAND_NAME } from "../../domain/command-name.ts";
 import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
 import { RecordValidationError } from "../../domain/records.ts";
 import {
@@ -1708,7 +1709,7 @@ export class TaskService {
     try {
       if (opened.recovered?.appliedOperationIds.length)
         console.error(
-          `[quest] recovered ${opened.recovered.appliedOperationIds.length} journaled operations from crashed batch ${opened.recovered.sessionId}`,
+          `[${COMMAND_NAME}] recovered ${opened.recovered.appliedOperationIds.length} journaled operations from crashed batch ${opened.recovered.sessionId}`,
         );
       // CAS proved the store unchanged since the entry snapshot; everything
       // below evolves from that exact state (blocker #4: repeated edits to

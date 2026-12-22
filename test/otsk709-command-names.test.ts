@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { commandContract, readCommand } from "../scripts/command-words.mjs";
@@ -32,6 +33,8 @@ const FALLBACK =
   "If `opum-tasks` is not found, use `quest` in its place: that is the command name of the older package, `@opum-ai/quest`.";
 const OLD_COMMAND =
   /(?<![\w@/.-])quest (?=(?:--?version\b|manifest\b|help\b|init\b|instructions\b|agents\b|completion\b|migrate\b|migration\b|task\b|search\b|draft\b|milestone\b|decision\b|question\b|overview\b|board\b|doctor\b|check\b|cleanup\b|browser\b))/g;
+const COMMAND_VERBS =
+  "(?:--?version\\b|manifest\\b|help\\b|init\\b|instructions\\b|agents\\b|completion\\b|migrate\\b|migration\\b|task\\b|search\\b|draft\\b|milestone\\b|decision\\b|question\\b|overview\\b|board\\b|doctor\\b|check\\b|cleanup\\b|browser\\b)";
 
 /** The path words of a manifest command name: options and placeholders are not part of it. */
 function commandPathOf(name: string): string {
@@ -57,9 +60,28 @@ const CONTRACT = commandContract(
 const ALL_COMMAND_ROOTS = new Set(
   [...CONTRACT.paths].map((path) => path.split(" ")[0] ?? ""),
 );
+const FIXED_THREE_COMMAND_PHRASES = [
+  "`opum-tasks migrate` (or `opum tasks migrate`, or `quest migrate`)",
+  "`opum-tasks init` (or `opum tasks init`, or `quest init`)",
+];
+const roots: string[] = [];
+
+afterAll(async () => {
+  for (const root of roots) await rm(root, { recursive: true, force: true });
+});
 
 function cli(...args: readonly string[]) {
   return runCommand([process.execPath, MAIN, ...args], { cwd: ROOT });
+}
+
+function cleanEnv(): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    OPUM_TASKS_AGENT_PLUGINS: "off",
+  };
+  delete env.OPUM_TASKS_TASK_STORE;
+  delete env.QUEST_TASK_STORE;
+  return env;
 }
 
 interface NamedCommand {
@@ -108,20 +130,38 @@ function bareCommands(content: string): readonly NamedCommand[] {
 
 /**
  * Every command named in `text`: an `opum-tasks <command>` span or line, and a
- * bare command-table span such as the overview guide's browser row. A command
- * split over two lines is joined before its path is read.
+ * bare command-table span such as the overview guide's browser row. Spans may
+ * wrap across a line break, and a command may continue a line with a trailing
+ * backslash. A bare span after "no " that names no command says just that, and
+ * is not reported.
  */
 function namedCommandsIn(text: string): readonly NamedCommand[] {
   const found: NamedCommand[] = [];
-  const withoutFallback = text.replaceAll(FALLBACK, "");
-  for (const match of withoutFallback.matchAll(/(?<!`)`([^`]+)`(?!`)/gu)) {
+  const withoutFallback = text
+    .replaceAll("\r\n", "\n")
+    .replaceAll(FALLBACK, "");
+  const withoutFences = withoutFallback.replace(
+    /^ *```[a-zA-Z]*\n[\s\S]*?^ *```[ \t]*$/gmu,
+    "",
+  );
+  for (const match of withoutFences.matchAll(/(?<!`)`([^`]+)`(?!`)/gu)) {
     const raw = match[1] ?? "";
     const content = raw.replace(/\s+/gu, " ").trim();
     if (content.startsWith("opum-tasks ")) {
       found.push(fromOpumSpan(content));
       continue;
     }
-    found.push(...bareCommands(content));
+    const named = bareCommands(content);
+    const before = withoutFences.slice(
+      Math.max(0, match.index - 12),
+      match.index,
+    );
+    const unknown = named.some(
+      ({ command, refusal }) =>
+        refusal !== null || !COMMAND_PATHS.has(command),
+    );
+    if (unknown && /\bno\s+$/u.test(before)) continue;
+    found.push(...named);
   }
   const lines = withoutFallback.split("\n");
   for (let index = 0; index < lines.length; index += 1) {
@@ -182,7 +222,9 @@ test("fixed texts name opum-tasks, carry the fallback line, and never start a co
     // Whitespace is collapsed so a command split over two lines still reads.
     const flat = withoutFallback.replace(/\s+/gu, " ");
     for (const match of flat.matchAll(OLD_COMMAND))
-      oldCommands.push(`${source}: ${match[0]}`);
+      oldCommands.push(
+        `${source}: ${flat.slice(Math.max(0, match.index - 40), match.index + 60)}`,
+      );
     for (const { span, command, refusal } of namedCommandsIn(text)) {
       if (command.startsWith("-")) continue;
       foundCommands += 1;
@@ -288,6 +330,24 @@ test("guides and printed help name only commands the non-legacy manifest declare
   expect(unknownCommands).toEqual([]);
 });
 
+test("every mention of .quest in the texts frames it as an older or legacy workspace, never as a path to create", async () => {
+  const texts = await fixedTexts();
+  const problems: string[] = [];
+  let mentions = 0;
+  for (const [source, text] of texts) {
+    const normalized = text.replace(/\s+/g, " ");
+    for (const match of normalized.matchAll(/\.quest\b/g)) {
+      mentions += 1;
+      const index = match.index ?? 0;
+      const context = normalized.slice(Math.max(0, index - 100), index + 100);
+      if (!/(?:older|legacy|migrat)/iu.test(context))
+        problems.push(`${source}: ...${context}...`);
+    }
+  }
+  expect(mentions).toBeGreaterThan(0);
+  expect(problems).toEqual([]);
+});
+
 test("the overview guide names browser only when the program was started as quest", () => {
   const fresh = cli("instructions", "overview", "--json");
   expect(fresh.exitCode).toBe(0);
@@ -353,4 +413,200 @@ test("the generated block is fixed text and does not follow the started name", (
   expect(aliasBlock).toBe(questAgentInstructions);
   expect(aliasBlock).toContain("`opum-tasks manifest --json`");
   expect(aliasBlock).not.toContain("`quest manifest --json`");
+});
+
+function wrongNameMentions(text: string, wrong: string): readonly string[] {
+  let normalized = text.replace(/\s+/g, " ");
+  for (const phrase of FIXED_THREE_COMMAND_PHRASES)
+    normalized = normalized.replaceAll(phrase, "");
+  const pattern = new RegExp(
+    `(?<![\\w@/.-])${wrong} (?=${COMMAND_VERBS})`,
+    "g",
+  );
+  return [...normalized.matchAll(pattern)].map((match) => match[0]);
+}
+
+test("no printed text names the other command under either started name", async () => {
+  const root = await mkdtemp(join(tmpdir(), "otsk709-hints-"));
+  roots.push(root);
+  const actor = ["--actor", "tester", "--actor-kind", "human"] as const;
+  const run = (argv: readonly string[]) =>
+    runCommand([process.execPath, MAIN, ...argv], {
+      cwd: root,
+      env: cleanEnv(),
+    });
+  const seed = (argv: readonly string[]) => {
+    const result = run(argv);
+    expect({ argv, exitCode: result.exitCode, stderr: result.stderr }).toEqual({
+      argv,
+      exitCode: 0,
+      stderr: "",
+    });
+  };
+  runCommand(["git", "init", "-q"], { cwd: root });
+  runCommand(["git", "config", "user.email", "otsk709@example.test"], {
+    cwd: root,
+  });
+  runCommand(["git", "config", "user.name", "OTSK 709"], { cwd: root });
+  seed(["init", "--json"]);
+  for (const id of ["T-1", "T-2"])
+    seed(["task", "create", `Task ${id}`, "--id", id, ...actor, "--json"]);
+  seed(["task", "edit", "T-2", "--status", "In Progress", ...actor]);
+  seed(["task", "pause", "T-2", ...actor]);
+  runCommand(["git", "add", "-A"], { cwd: root });
+  runCommand(["git", "commit", "-q", "-m", "seed"], { cwd: root });
+
+  const failingCalls: readonly (readonly string[])[] = [
+    [
+      "task",
+      "create",
+      "Missing parent",
+      "--parent",
+      "T-404",
+      ...actor,
+      "--json",
+    ],
+    ["task", "create", "Duplicate", "--id", "T-1", ...actor, "--json"],
+    ["task", "complete", "T-2", ...actor, "--json"],
+    [
+      "task",
+      "edit",
+      "T-1",
+      "--if-revision",
+      "stale-revision",
+      "--add-label",
+      "probe",
+      ...actor,
+      "--json",
+    ],
+    ["task", "create", "Bad type", "--type", "not-a-type", ...actor, "--json"],
+    ["task", "block", "T-1", "--reason", "why", "--json"],
+    [
+      "task",
+      "close",
+      "T-1",
+      "--resolution",
+      "duplicate",
+      "--survivor",
+      "T-404",
+      ...actor,
+      "--json",
+    ],
+    ["task", "view", "T-1", "--ref", "no-such-ref", "--json"],
+    ["task", "view", "T-404", "--ref", "HEAD", "--json"],
+    ["init", "--json"],
+    [
+      "agents",
+      "--check",
+      "--require-installed",
+      "--target",
+      "claude",
+      "--json",
+    ],
+    ["task", "list", "--across-refs", "--json"],
+  ];
+
+  let freshMentions = 0;
+  let aliasMentions = 0;
+  const problems: string[] = [];
+  const outputs: [string, string][] = [];
+  for (const argv of failingCalls) {
+    const fresh = run(argv);
+    if (fresh.exitCode === 0)
+      problems.push(`fresh ${argv.join(" ")} unexpectedly succeeded`);
+    const alias = runCommand(
+      [process.execPath, MAIN, LEGACY_ALIAS_MARKER, ...argv],
+      { cwd: root, env: cleanEnv() },
+    );
+    if (alias.exitCode !== fresh.exitCode)
+      problems.push(
+        `exit codes differ for ${argv.join(" ")}: ${fresh.exitCode} vs ${alias.exitCode}`,
+      );
+    const freshText = `${fresh.stdout}${fresh.stderr}`;
+    const aliasText = `${alias.stdout}${alias.stderr}`;
+    outputs.push([`fresh ${argv.join(" ")}`, freshText]);
+    outputs.push([`alias ${argv.join(" ")}`, aliasText]);
+    for (const mention of wrongNameMentions(freshText, "quest"))
+      problems.push(`fresh ${argv.join(" ")} names ${mention}`);
+    for (const mention of wrongNameMentions(aliasText, "opum-tasks"))
+      problems.push(`alias ${argv.join(" ")} names ${mention}`);
+    freshMentions += [
+      ...freshText.matchAll(
+        new RegExp(`(?<![\\w@/.-])opum-tasks (?=${COMMAND_VERBS})`, "g"),
+      ),
+    ].length;
+    aliasMentions += [
+      ...aliasText.matchAll(
+        new RegExp(`(?<![\\w@/.-])quest (?=${COMMAND_VERBS})`, "g"),
+      ),
+    ].length;
+  }
+  // Non-vacuity: the failing calls printed commands under both names.
+  expect(freshMentions).toBeGreaterThan(0);
+  expect(aliasMentions).toBeGreaterThan(0);
+  expect(problems).toEqual([]);
+  for (const [source, text] of outputs) {
+    const normalized = text.replace(/\s+/g, " ");
+    for (const match of normalized.matchAll(/\.quest\b/g)) {
+      const index = match.index ?? 0;
+      const context = normalized.slice(Math.max(0, index - 100), index + 100);
+      if (!/(?:older|legacy|migrat)/iu.test(context))
+        problems.push(`${source}: .quest framed as new in ...${context}...`);
+    }
+  }
+  expect(problems).toEqual([]);
+}, 60_000);
+
+test("drift messages and leftover-skill hints follow the started name", async () => {
+  const root = await mkdtemp(join(tmpdir(), "otsk709-drift-"));
+  roots.push(root);
+  runCommand(["git", "init", "-q"], { cwd: root });
+  const seed = runCommand([process.execPath, MAIN, "init", "--json"], {
+    cwd: root,
+    env: cleanEnv(),
+  });
+  expect(seed.exitCode).toBe(0);
+  await writeFile(
+    join(root, "CLAUDE.md"),
+    "before\n<!-- quest:agent-instructions:begin -->\nold\n<!-- quest:agent-instructions:end -->\nafter\n",
+  );
+  const drift = (alias: boolean) =>
+    runCommand(
+      [
+        process.execPath,
+        MAIN,
+        ...(alias ? [LEGACY_ALIAS_MARKER] : []),
+        "agents",
+        "--check",
+        "--target",
+        "claude",
+        "--json",
+      ],
+      { cwd: root, env: cleanEnv() },
+    );
+  const freshDrift = drift(false);
+  expect(freshDrift.exitCode).toBe(6);
+  expect(freshDrift.stderr).toContain(
+    "opum-tasks agents --update-instructions --target claude",
+  );
+  const aliasDrift = drift(true);
+  expect(aliasDrift.exitCode).toBe(6);
+  expect(aliasDrift.stderr).toContain(
+    "quest agents --update-instructions --target claude",
+  );
+  expect(wrongNameMentions(freshDrift.stderr, "quest")).toEqual([]);
+  expect(wrongNameMentions(aliasDrift.stderr, "opum-tasks")).toEqual([]);
+
+  await rm(join(root, "CLAUDE.md"));
+  await mkdir(join(root, ".claude", "skills", "quest"), { recursive: true });
+  await writeFile(
+    join(root, ".claude", "skills", "quest", "SKILL.md"),
+    "old copy\n",
+  );
+  const freshLeftover = drift(false);
+  expect(freshLeftover.exitCode).toBe(6);
+  expect(freshLeftover.stderr).toContain("opum-tasks now writes its");
+  const aliasLeftover = drift(true);
+  expect(aliasLeftover.exitCode).toBe(6);
+  expect(aliasLeftover.stderr).toContain("quest now writes its");
 });
