@@ -125,6 +125,13 @@ that does not resolve to a commit exits \`3\` (\`ref_not_resolvable\`).
 Quest never retries a write conflict for you. On exit \`5\`, re-read the latest
 record and perform your own bounded retry rather than resubmitting a stale write.
 
+An exit \`5\` whose JSON carries \`input.reason: "write_lock_held"\` is not a
+stale record: nothing was changed, and another write held the lock or was cut
+off. \`input.lockPath\` names the lock folder and \`input.lockSince\` says when it
+appeared. Try once more; if the same lock folder is still there, remove it only
+when no other \`${COMMAND_NAME}\` command is running. Do not retry this error in a
+loop.
+
 ## Other guides
 
 \`${COMMAND_NAME} instructions --list\` enumerates them. Read the one that matches what you

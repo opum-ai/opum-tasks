@@ -47,6 +47,10 @@ import type { QuestionRepository } from "../../ports/questions.ts";
  * application). Before this, the migration kept its own copy of this list and
  * the CLI's id scanner held another, so either could drift from the domain. */
 export { TASK_LOCATIONS } from "../../domain/tasks/tasks.ts";
+export {
+  WriteLockHeldError,
+  writeLockHeldHint,
+} from "../../ports/write-lock.ts";
 import type { MigrationTransactionRepository } from "../../ports/backlog-import.ts";
 import type { PlanningRepository } from "../../ports/planning.ts";
 import {
@@ -221,7 +225,6 @@ export interface BatchTaskRepository extends LifecycleTaskRepository {
         readonly expectedRevision: string;
         readonly actualRevision: string;
       }
-    | { readonly kind: "unrecoverable_lock"; readonly message: string }
   >;
 }
 export type TaskMutationResult =
@@ -1697,14 +1700,6 @@ export class TaskService {
         ownedPaths: [],
       };
     // Blocker #3: bounded error receipt instead of recursion.
-    if (opened.kind === "unrecoverable_lock")
-      return {
-        kind: "conflict",
-        expectedRevision: initial.revision,
-        actualRevision: initial.revision,
-        operationId: "task-edit-batch",
-        ownedPaths: [],
-      };
     const session = opened.session;
     try {
       if (opened.recovered?.appliedOperationIds.length)

@@ -120,6 +120,8 @@ import {
   TASK_LOCATIONS,
   taskResolutionKinds,
   VocabularyValueError,
+  WriteLockHeldError,
+  writeLockHeldHint,
 } from "../application/tasks/tasks.ts";
 import {
   type AgentSkillSource,
@@ -5628,6 +5630,19 @@ async function runQuestInvocation(
                 breakFileAgeMilliseconds: error.breakFileAgeMilliseconds,
               }
             : {}),
+        },
+      });
+    // OTSK-714: a busy `.write.lock` is contention, not a stale record: the
+    // typed error says nothing was changed and names the lock folder and its
+    // mtime. A real revision conflict never reaches here and keeps the
+    // TrackerWriteConflictError wording and JSON below.
+    if (error instanceof WriteLockHeldError)
+      return failure("conflict", error.message, {
+        hint: writeLockHeldHint(error),
+        input: {
+          reason: "write_lock_held",
+          lockPath: error.lockPath,
+          ...(error.lockSince !== null ? { lockSince: error.lockSince } : {}),
         },
       });
     // QCLI-495 round 1, finding 5: an empty worktree list is a failed read, and

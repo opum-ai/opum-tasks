@@ -29,6 +29,11 @@ import type {
   MigrationTransactionRequest,
 } from "../../ports/backlog-import.ts";
 import type { PlanningRepository } from "../../ports/planning.ts";
+import {
+  acquireWriteLock,
+  releaseWriteLock,
+  WriteLockHeldError,
+} from "../../ports/write-lock.ts";
 import type {
   LifecycleTaskRepository,
   LifecycleWriteRequest,
@@ -540,20 +545,6 @@ export class LocalTaskRepository
     };
   }
 
-  private async acquireLock(lock: string): Promise<boolean> {
-    const deadline = Date.now() + LOCK_WAIT_MS;
-    while (Date.now() < deadline) {
-      try {
-        await mkdir(lock);
-        return true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-      await Bun.sleep(5);
-    }
-    return false;
-  }
-
   async readAll() {
     const snapshot = await this.snapshot();
     return {
@@ -589,86 +580,44 @@ export class LocalTaskRepository
         readonly expectedRevision: string;
         readonly actualRevision: string;
       }
-    | {
-        readonly kind: "unrecoverable_lock";
-        readonly message: string;
-      }
   > {
     await mkdir(this.directory, { recursive: true });
     const lock = join(this.directory, ".write.lock");
-    const lockAcquired = await this.acquireLock(lock);
-    if (!lockAcquired) {
+    let recoveredReceipt:
+      | {
+          readonly sessionId: string;
+          readonly appliedOperationIds: readonly string[];
+        }
+      | undefined;
+    try {
+      await acquireWriteLock(lock, LOCK_WAIT_MS);
+    } catch (error) {
+      if (!(error instanceof WriteLockHeldError)) throw error;
       // Real stale-lock recovery: an orphaned journal proves the previous
       // holder crashed before finishing. Bounded single retry — never
-      // recursion — and the recovered receipt travels to the caller.
+      // recursion — and the recovered receipt travels to the caller. Without
+      // that proof the typed busy-lock error is what the caller receives.
       const orphan = await this.readOrphanJournal();
-      if (!orphan)
-        return {
-          kind: "unrecoverable_lock",
-          message:
-            "Another writer holds .write.lock and no crash evidence exists.",
-        };
+      if (!orphan) throw error;
       // Window A (crash before any marked write) still carries the session
       // id with an EMPTY operation receipt; windows B/C list what was
       // durably marked before death.
-      const recoveredReceipt = {
+      recoveredReceipt = {
         sessionId: orphan.sessionId,
         appliedOperationIds: orphan.appliedOperationIds,
       };
       await rm(lock, { recursive: true, force: true });
-      const retried = await this.acquireLock(lock);
-      if (!retried)
-        return {
-          kind: "unrecoverable_lock",
-          message: "Recovered journal but failed to reclaim the freed lock.",
-        };
-      // Blocker #2 (fourth pass): the REACQUIRED lock belongs to this call
-      // — every non-transfer exit (stale-revision conflict, read failure)
-      // releases it through one bounded cleanup, matching main-path rules.
-      let reacquisitionReleased = false;
-      const releaseReacquired = async (): Promise<void> => {
-        if (!reacquisitionReleased) {
-          reacquisitionReleased = true;
-          await rm(lock, { recursive: true, force: true });
-        }
-      };
-      try {
-        let current: Awaited<ReturnType<LocalTaskRepository["readAll"]>>;
-        try {
-          current = await this.readAll();
-        } catch (error) {
-          await releaseReacquired();
-          throw error;
-        }
-        if (current.revision !== expectedRevision) {
-          await releaseReacquired();
-          return {
-            kind: "conflict",
-            expectedRevision,
-            actualRevision: current.revision,
-          };
-        }
-        const session = new LocalTaskBatchSession(
-          this,
-          lock,
-          crypto.randomUUID(),
-        );
-        await session.journalReady();
-        return { kind: "locked", session, recovered: recoveredReceipt };
-      } catch (error) {
-        await releaseReacquired();
-        throw error;
-      }
+      await acquireWriteLock(lock, LOCK_WAIT_MS);
     }
-    // From here on this process owns the freshly-created lock: EVERY exit
-    // path that does not hand ownership to a returned session must remove
-    // it exactly once. released tracks whether an early return cleaned up;
-    // a throw falls through to the same cleanup before rethrowing.
+    // From here on this process owns the newly-created lock: EVERY exit path
+    // that does not hand ownership to a returned session must release it
+    // exactly once. released tracks whether an early return cleaned up; a
+    // throw falls through to the same cleanup before rethrowing.
     let released = false;
     const releaseOwnedLock = async (): Promise<void> => {
       if (!released) {
         released = true;
-        await rm(lock, { recursive: true, force: true });
+        await releaseWriteLock(lock);
       }
     };
     try {
@@ -697,7 +646,13 @@ export class LocalTaskRepository
         },
       );
       await session.journalReady();
-      return { kind: "locked", session };
+      return {
+        kind: "locked",
+        session,
+        ...(recoveredReceipt === undefined
+          ? {}
+          : { recovered: recoveredReceipt }),
+      };
     } catch (error) {
       await releaseOwnedLock();
       throw error;
@@ -707,16 +662,7 @@ export class LocalTaskRepository
   async write(request: TaskWriteRequest) {
     await mkdir(this.directory, { recursive: true });
     const lock = join(this.directory, ".write.lock");
-    if (!(await this.acquireLock(lock))) {
-      const current = await this.readAll();
-      return {
-        kind: "conflict" as const,
-        expectedRevision: request.expectedRevision,
-        actualRevision: current.revision,
-        operationId: request.operationId,
-        ownedPaths: request.ownedPaths,
-      };
-    }
+    await acquireWriteLock(lock, LOCK_WAIT_MS);
     try {
       // The revision check occurs while holding an inter-process lock, so a
       // stale read can only become a structured conflict, never a lost write.
@@ -758,23 +704,14 @@ export class LocalTaskRepository
         revision,
       };
     } finally {
-      await rm(lock, { recursive: true, force: true });
+      await releaseWriteLock(lock);
     }
   }
 
   async writeLifecycle(request: LifecycleWriteRequest) {
     await mkdir(this.directory, { recursive: true });
     const lock = join(this.directory, ".write.lock");
-    if (!(await this.acquireLock(lock))) {
-      const current = await this.readAll();
-      return {
-        kind: "conflict" as const,
-        expectedRevision: request.expectedRevision,
-        actualRevision: current.revision,
-        operationId: request.operationId,
-        ownedPaths: request.ownedPaths,
-      };
-    }
+    await acquireWriteLock(lock, LOCK_WAIT_MS);
     try {
       request = this.validateLifecycleRequest(request);
       await this.recoverLifecycle();
@@ -795,7 +732,7 @@ export class LocalTaskRepository
         revision: (await this.readAll()).revision,
       };
     } finally {
-      await rm(lock, { recursive: true, force: true });
+      await releaseWriteLock(lock);
     }
   }
 
@@ -804,16 +741,7 @@ export class LocalTaskRepository
       throw new RecordValidationError("operation_id_required");
     await mkdir(this.directory, { recursive: true });
     const lock = join(this.directory, ".write.lock");
-    if (!(await this.acquireLock(lock))) {
-      const current = await this.readAll();
-      return {
-        kind: "conflict" as const,
-        expectedRevision: request.expectedTaskRevision,
-        actualRevision: current.revision,
-        operationId: request.operationId,
-        ownedPaths: request.ownedPaths,
-      };
-    }
+    await acquireWriteLock(lock, LOCK_WAIT_MS);
     try {
       await this.recoverLifecycle();
       const current = await this.readAll();
@@ -913,16 +841,13 @@ export class LocalTaskRepository
         }
       }
       {
-        const planningResult = await planning.write({
-          expectedRevision: request.expectedPlanningRevision,
-          milestones: nextMilestones,
-          decisions: nextDecisions,
-          operationId: request.operationId,
-        });
-        if (planningResult.kind === "conflict") {
-          // Compensate every touched record, not only removals: updated
-          // in-place tasks must return to their pre-transaction content so a
-          // failed planning write never leaves half-mutated task state.
+        // Compensate every touched record, not only removals: updated
+        // in-place tasks must return to their pre-transaction content so a
+        // failed planning write never leaves half-mutated task state. A busy
+        // planning lock now throws `WriteLockHeldError` instead of returning
+        // a conflict, so that path compensates the same way and rethrows the
+        // typed error unchanged.
+        const restoreTasks = async (): Promise<void> => {
           for (const record of Array.from(byId.values())) {
             await this.writeLifecycleRecord(
               this.taskPath(record.task.id, record.location),
@@ -936,6 +861,23 @@ export class LocalTaskRepository
               });
             }
           }
+        };
+        let planningResult:
+          | Awaited<ReturnType<PlanningRepository["write"]>>
+          | undefined;
+        try {
+          planningResult = await planning.write({
+            expectedRevision: request.expectedPlanningRevision,
+            milestones: nextMilestones,
+            decisions: nextDecisions,
+            operationId: request.operationId,
+          });
+        } catch (error) {
+          await restoreTasks();
+          throw error;
+        }
+        if (planningResult.kind === "conflict") {
+          await restoreTasks();
           return {
             kind: "conflict" as const,
             expectedRevision: request.expectedPlanningRevision,
@@ -955,7 +897,7 @@ export class LocalTaskRepository
         milestoneIds: nextMilestones.map((m) => m.id),
       };
     } finally {
-      await rm(lock, { recursive: true, force: true });
+      await releaseWriteLock(lock);
     }
   }
 }
@@ -1041,8 +983,14 @@ class LocalTaskBatchSession implements TaskBatchSession {
     this.finished = true;
     // Journal first: once gone, a lingering lock can only be foreign work in
     // flight, never our own crashed session.
-    await rm(this.repository.batchJournalPath(), { force: true });
-    await rm(this.lock, { recursive: true, force: true });
-    await this.onReleased?.();
+    try {
+      await rm(this.repository.batchJournalPath(), { force: true });
+    } finally {
+      try {
+        await releaseWriteLock(this.lock);
+      } finally {
+        await this.onReleased?.();
+      }
+    }
   }
 }

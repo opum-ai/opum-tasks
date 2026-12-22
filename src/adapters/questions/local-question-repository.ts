@@ -1,11 +1,4 @@
-import {
-  mkdir,
-  readdir,
-  readFile,
-  rename,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
@@ -19,6 +12,7 @@ import type {
   QuestionRepository,
   QuestionTransaction,
 } from "../../ports/questions.ts";
+import { acquireWriteLock, releaseWriteLock } from "../../ports/write-lock.ts";
 import {
   decodeAuthoredRecord,
   encodeAuthoredRecord,
@@ -39,10 +33,10 @@ function sequence(id: string): number {
  * write, the same mkdir-based lock the task store uses
  * (`local-task-repository.ts`). That lock is what makes allocation and the
  * read-modify-write safe: two concurrent asks cannot both mint `Q-N` (the
- * loser gets a store conflict, exit 5), and a concurrent answer or withdraw
- * cannot lose a write -- the loser never overwrites: it reports
- * `question_not_open` (exit 6) when the record already moved, or a store
- * conflict (exit 5) when the lock wait expires.
+ * loser reports a question conflict, exit 5), and a concurrent answer or
+ * withdraw cannot lose a write -- the loser never overwrites: it reports
+ * `question_not_open` (exit 6) when the record already moved, or a busy-lock
+ * `WriteLockHeldError` (exit 5) when the lock wait expires.
  */
 export class LocalQuestionRepository implements QuestionRepository {
   constructor(
@@ -57,20 +51,6 @@ export class LocalQuestionRepository implements QuestionRepository {
 
   private lockPath(): string {
     return join(this.directory(), ".write.lock");
-  }
-
-  private async acquireLock(): Promise<boolean> {
-    const deadline = Date.now() + LOCK_WAIT_MS;
-    while (Date.now() < deadline) {
-      try {
-        await mkdir(this.lockPath());
-        return true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-      await Bun.sleep(5);
-    }
-    return false;
   }
 
   async readAll(): Promise<readonly Question[]> {
@@ -109,14 +89,15 @@ export class LocalQuestionRepository implements QuestionRepository {
     | { readonly kind: "conflict" }
   > {
     await mkdir(this.directory(), { recursive: true });
-    if (!(await this.acquireLock())) return { kind: "conflict" as const };
+    const lockPath = this.lockPath();
+    await acquireWriteLock(lockPath, LOCK_WAIT_MS);
     try {
       const records = await this.readAll();
       const { write, value } = await operation(records);
       if (write !== undefined) await this.persist(write);
       return { kind: "success" as const, value };
     } finally {
-      await rm(this.lockPath(), { recursive: true, force: true });
+      await releaseWriteLock(lockPath);
     }
   }
 
