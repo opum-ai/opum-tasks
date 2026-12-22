@@ -1,6 +1,6 @@
 import { expect, mock, test } from "claude-code/testing";
 
-import { actorArgs, commentArg } from "../hooks/quest";
+import { actorArgs, chooseActor, commentArg } from "../hooks/quest";
 
 const PANE = {
   title: "Quest board",
@@ -44,7 +44,7 @@ const viewOf = (status: string) =>
       comments: [
         {
           id: "c-1",
-          authorId: "jdnewhouse",
+          authorId: "alex",
           body: "Looks right",
           createdAt: "2026-10-02T14:00:00.000Z",
         },
@@ -53,18 +53,16 @@ const viewOf = (status: string) =>
   });
 
 test("commentArg and actorArgs match what quest takes", async () => {
-  expect(actorArgs("jdnewhouse")).toEqual([
+  expect(actorArgs("alex")).toEqual([
     "--actor",
-    "jdnewhouse",
+    "alex",
     "--actor-kind",
     "human",
   ]);
-  expect(
-    JSON.parse(commentArg("jdnewhouse", "hi", Date.UTC(2026, 9, 2))),
-  ).toEqual([
+  expect(JSON.parse(commentArg("alex", "hi", Date.UTC(2026, 9, 2)))).toEqual([
     {
       id: `c-${Date.UTC(2026, 9, 2)}`,
-      authorId: "jdnewhouse",
+      authorId: "alex",
       body: "hi",
       createdAt: "2026-10-02T00:00:00.000Z",
     },
@@ -78,6 +76,8 @@ test("edits in this repo call quest with the actor and the revision guard", asyn
   const calls: string[][] = [];
   on("process.run", async (_$, e) => {
     calls.push([...e.argv]);
+    if (e.argv[0] === "git" && e.argv.includes("user.name"))
+      return ok("alex\n");
     if (e.argv[0] === "git" && e.argv.includes("--git-common-dir"))
       return ok("/tmp/opum-cli/.git\n");
     if (e.argv[0] === "git")
@@ -108,9 +108,16 @@ test("edits in this repo call quest with the actor and the revision guard", asyn
     expect(
       await ui.find({
         type: "Text",
-        text: /jdnewhouse, 2026-10-02 14:00: Looks right/,
+        text: /alex, 2026-10-02 14:00: Looks right/,
       }),
     ).toBeDefined();
+    expect(
+      await ui.find({
+        type: "Text",
+        text: "Edits are recorded as alex (git user.name)",
+      }),
+    ).toBeDefined();
+    expect(calls.some((argv) => argv.includes("--actor"))).toBe(false);
 
     await ui.press({ key: "pause" });
     expect(calls).toContainEqual([
@@ -119,7 +126,7 @@ test("edits in this repo call quest with the actor and the revision guard", asyn
       "pause",
       "OCLI-8",
       "--actor",
-      "jdnewhouse",
+      "alex",
       "--actor-kind",
       "human",
       "--json",
@@ -130,6 +137,7 @@ test("edits in this repo call quest with the actor and the revision guard", asyn
     expect(comment?.slice(0, 4)).toEqual(["quest", "task", "edit", "OCLI-8"]);
     expect(comment).toContain("--if-revision");
     expect(comment?.[comment.indexOf("--if-revision") + 1]).toBe("rev1");
+    expect(comment?.[comment.indexOf("--actor") + 1]).toBe("alex");
 
     await ui.press({ key: "ac:1" });
     expect(
@@ -161,6 +169,8 @@ test(
     const calls: string[][] = [];
     on("process.run", async (_$, e) => {
       calls.push([...e.argv]);
+      if (e.argv[0] === "git" && e.argv.includes("user.name"))
+        return ok("sam\n");
       if (e.argv[0] === "git") return ok("");
       if (e.argv.includes("view")) return ok(viewOf("In Progress"));
       if (e.argv.includes("list")) return ok(list("In Progress"));
@@ -189,6 +199,7 @@ test(
       "human",
       "--json",
     ]);
+    expect(calls.some((argv) => argv.includes("user.name"))).toBe(false);
   },
 );
 
@@ -235,4 +246,186 @@ test("an unlanded record is drawn as the id-collision window it is", async ($, o
     ).toBeDefined();
     await ui.unmount();
   }
+});
+
+const SET_ACTOR =
+  'Set "Quest actor id" in the options of the opum-tasks plugin (/plugin), then restart the session.';
+
+const actorOf = (argv: string[] | undefined): string | undefined => {
+  const at = argv?.indexOf("--actor") ?? -1;
+  return at >= 0 ? argv?.[at + 1] : undefined;
+};
+
+test("chooseActor picks option, git, or refuses", () => {
+  expect(chooseActor("alex", { exitCode: 0, stdout: "Sam\n" })).toEqual({
+    id: "alex",
+    from: "plugin option",
+    refusal: null,
+  });
+  expect(chooseActor(undefined, { exitCode: 0, stdout: "Sam Lee\n" })).toEqual({
+    id: "Sam Lee",
+    from: "git user.name",
+    refusal: null,
+  });
+  expect(chooseActor("", { exitCode: 0, stdout: "José Núñez\n" })).toEqual({
+    id: "José Núñez",
+    from: "git user.name",
+    refusal: null,
+  });
+  expect(chooseActor("", { exitCode: 1, stdout: "" })).toEqual({
+    id: null,
+    refusal: `There is no name to record edits as. ${SET_ACTOR}`,
+  });
+  expect(chooseActor("", { exitCode: 0, stdout: "   \n" })).toEqual({
+    id: null,
+    refusal: `There is no name to record edits as. ${SET_ACTOR}`,
+  });
+  expect(chooseActor("", null)).toEqual({
+    id: null,
+    refusal: `Git could not be read for your name. ${SET_ACTOR}`,
+  });
+  expect(chooseActor("", { exitCode: 128, stdout: "" })).toEqual({
+    id: null,
+    refusal: `Git could not be read for your name. ${SET_ACTOR}`,
+  });
+  expect(chooseActor("--x", null)).toEqual({
+    id: null,
+    refusal: `The tracker does not accept "--x": it begins with --. ${SET_ACTOR}`,
+  });
+});
+
+test("a name with spaces and accents is recorded unchanged", async ($, on) => {
+  mock.clock(on, { now: Date.UTC(2026, 9, 2, 14, 30) });
+  mock.store(on);
+  on("session.root", async () => ({ value: "/tmp/opum-cli" }));
+  const calls: string[][] = [];
+  on("process.run", async (_$, e) => {
+    calls.push([...e.argv]);
+    if (e.argv[0] === "git" && e.argv.includes("user.name"))
+      return ok("Zoë van Dijk\n");
+    if (e.argv[0] === "git" && e.argv.includes("--git-common-dir"))
+      return ok("/tmp/opum-cli/.git\n");
+    if (e.argv[0] === "git") return ok("");
+    if (e.argv.includes("view")) return ok(viewOf("In Progress"));
+    if (e.argv.includes("list")) return ok(list("In Progress"));
+    return ok(JSON.stringify({ kind: "task.edit", data: { id: "OCLI-8" } }));
+  });
+
+  const ui = await $.ui.mount({
+    plugin: "opum-tasks",
+    surface: "terminal",
+    component: "Pane",
+    requestId: "quest-board",
+    props: PANE,
+  });
+  await ui.press({ key: "tab-list" });
+  await ui.press({ key: "refresh" });
+  await ui.press({ key: "row:opum-cli:OCLI-8" });
+  await ui.press({ key: "pause" });
+  const pause = calls.find((argv) => argv.includes("pause"));
+  expect(actorOf(pause)).toBe("Zoë van Dijk");
+
+  await ui.input({ key: "comment", text: "Ship it" });
+  const comment = calls.find((argv) => argv.includes("--add-comment"));
+  expect(actorOf(comment)).toBe("Zoë van Dijk");
+  const body = JSON.parse(
+    String(comment?.[comment.indexOf("--add-comment") + 1] ?? "[]"),
+  ) as { authorId: string }[];
+  expect(body[0]?.authorId).toBe("Zoë van Dijk");
+  await ui.unmount();
+});
+
+test("no name refuses and writes nothing", async ($, on) => {
+  mock.clock(on, { now: Date.UTC(2026, 9, 2, 14, 30) });
+  mock.store(on);
+  on("session.root", async () => ({ value: "/tmp/opum-cli" }));
+  const calls: string[][] = [];
+  const toasts: string[] = [];
+  on("ui.toast", async (_$, e) => {
+    toasts.push(e.text);
+    return { value: undefined };
+  });
+  on("process.run", async (_$, e) => {
+    calls.push([...e.argv]);
+    if (e.argv[0] === "git" && e.argv.includes("user.name")) return ok("", 1);
+    if (e.argv[0] === "git" && e.argv.includes("--git-common-dir"))
+      return ok("/tmp/opum-cli/.git\n");
+    if (e.argv[0] === "git") return ok("");
+    if (e.argv.includes("view")) return ok(viewOf("In Progress"));
+    if (e.argv.includes("list")) return ok(list("In Progress"));
+    return ok(JSON.stringify({ kind: "task.edit", data: { id: "OCLI-8" } }));
+  });
+
+  const ui = await $.ui.mount({
+    plugin: "opum-tasks",
+    surface: "terminal",
+    component: "Pane",
+    requestId: "quest-board",
+    props: PANE,
+  });
+  await ui.press({ key: "tab-list" });
+  await ui.press({ key: "refresh" });
+  await ui.press({ key: "row:opum-cli:OCLI-8" });
+  const refusal = `There is no name to record edits as. ${SET_ACTOR}`;
+  expect(await ui.find({ type: "Text", text: refusal })).toBeDefined();
+
+  await ui.press({ key: "pause" });
+  await ui.input({ key: "comment", text: "Ship it" });
+  await ui.input({ key: "new-task", text: "Something new" });
+
+  expect(calls.some((argv) => argv.includes("--actor"))).toBe(false);
+  expect(
+    calls.some(
+      (argv) =>
+        argv[0] === "quest" &&
+        (argv.includes("pause") ||
+          argv.includes("edit") ||
+          argv.includes("create")),
+    ),
+  ).toBe(false);
+  expect(toasts).toEqual([
+    `Edit not saved. ${refusal}`,
+    `Edit not saved. ${refusal}`,
+    `Edit not saved. ${refusal}`,
+  ]);
+  await ui.unmount();
+});
+
+test("a changed git name is used by the next edit", async ($, on) => {
+  mock.clock(on, { now: Date.UTC(2026, 9, 2, 14, 30) });
+  mock.store(on);
+  on("session.root", async () => ({ value: "/tmp/opum-cli" }));
+  const calls: string[][] = [];
+  let name = "alex\n";
+  on("process.run", async (_$, e) => {
+    calls.push([...e.argv]);
+    if (e.argv[0] === "git" && e.argv.includes("user.name")) return ok(name);
+    if (e.argv[0] === "git" && e.argv.includes("--git-common-dir"))
+      return ok("/tmp/opum-cli/.git\n");
+    if (e.argv[0] === "git") return ok("");
+    if (e.argv.includes("view")) return ok(viewOf("In Progress"));
+    if (e.argv.includes("list")) return ok(list("In Progress"));
+    return ok(JSON.stringify({ kind: "task.edit", data: { id: "OCLI-8" } }));
+  });
+
+  const ui = await $.ui.mount({
+    plugin: "opum-tasks",
+    surface: "terminal",
+    component: "Pane",
+    requestId: "quest-board",
+    props: PANE,
+  });
+  await ui.press({ key: "tab-list" });
+  await ui.press({ key: "refresh" });
+  await ui.press({ key: "row:opum-cli:OCLI-8" });
+  const pauses = () => calls.filter((argv) => argv.includes("pause"));
+  await ui.press({ key: "pause" });
+  expect(pauses()).toHaveLength(1);
+  expect(actorOf(pauses()[0])).toBe("alex");
+
+  name = "sam\n";
+  await ui.press({ key: "pause" });
+  expect(pauses()).toHaveLength(2);
+  expect(actorOf(pauses()[1])).toBe("sam");
+  await ui.unmount();
 });

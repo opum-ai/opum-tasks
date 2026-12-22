@@ -169,8 +169,7 @@ and silently wrong for a genuine collision. See
 - **Editing from a view of other repositories** is not reached, and can no
   longer arise: fleet mode went with QCLI-490, so the board only ever draws the
   one repository the pane may write in.
-- **The actor identity for pane edits** is the operator's, and is the one thing
-  in the build that is not this repository's to settle.
+- **The actor identity for pane edits** is the operator's: the plugin's `actor` option, else `git config user.name`, else the edit is refused (OTSK-708).
 
 ## Where the module meets the repository's own gates
 

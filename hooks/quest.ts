@@ -5,6 +5,7 @@
 // against the engine without a surface -- the tests import this file directly.
 
 import type {
+  ActorChoice,
   Coverage,
   QuestTask,
   RepoRow,
@@ -497,6 +498,27 @@ export function filterRows(rows: RepoRow[], query: string): RepoRow[] {
         )
       : row.tasks,
   }));
+}
+
+const SET_ACTOR =
+  'Set "Quest actor id" in the options of the opum-tasks plugin (/plugin), then restart the session.';
+
+export function chooseActor(
+  option: unknown,
+  git: { exitCode: number; stdout: string } | null,
+): ActorChoice {
+  const refuse = (why: string): ActorChoice => ({
+    id: null,
+    refusal: `${why} ${SET_ACTOR}`,
+  });
+  const set = typeof option === "string" ? option.trim() : "";
+  if (!set && git?.exitCode !== 0 && git?.exitCode !== 1)
+    return refuse("Git could not be read for your name.");
+  const id = set || (git?.exitCode === 0 ? git.stdout.trim() : "");
+  if (!id) return refuse("There is no name to record edits as.");
+  if (id.startsWith("--"))
+    return refuse(`The tracker does not accept "${id}": it begins with --.`);
+  return { id, from: set ? "plugin option" : "git user.name", refusal: null };
 }
 
 // The arguments every pane edit adds: the operator, acting in their own pane.

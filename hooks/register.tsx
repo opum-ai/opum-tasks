@@ -6,7 +6,14 @@ import type {
   UiOpenResult,
 } from "claude-code";
 
-import type { RepoRow, StatusFilter, Tab, TaskDetail, View } from "../types";
+import type {
+  ActorChoice,
+  RepoRow,
+  StatusFilter,
+  Tab,
+  TaskDetail,
+  View,
+} from "../types";
 import {
   COLUMNS,
   FRAME_COLUMNS,
@@ -15,6 +22,7 @@ import {
   alertChanges,
   alertToasts,
   awayLine,
+  chooseActor,
   commentArg,
   decisionListArgs,
   filterRows,
@@ -87,10 +95,8 @@ const detail = atom({ plugin: "opum-tasks", key: "detail" } as const, {
 const edits = atom({ plugin: "opum-tasks", key: "edits" } as const, {
   isWriting: false,
   uncommitted: 0,
+  actor: null,
 });
-
-// Who pane edits are recorded as; the plugin's `actor` option.
-let actor = "jdnewhouse";
 
 // This session's own repository -- the only one the board reads or writes
 // (QCLI-490, DEC-172 (4bg) item 1 (a): fleet mode is gone). It is resolved from
@@ -291,6 +297,7 @@ async function refresh($: EngineInterface): Promise<void> {
 async function readScopes($: EngineInterface): Promise<void> {
   await resolveLocal($);
   await ensureUncommitted($);
+  if ((await read($, edits)).actor === null) await showActor($);
   const { status: picked, tab, readRefs } = await read($, view);
   const status: StatusFilter = tab === "kanban" ? "open" : picked;
   await update($, board, (current) => ({ ...current, isLoading: true }));
@@ -312,6 +319,7 @@ async function loadDetail(
     error: null,
     isLoading: true,
   }));
+  await showActor($);
   try {
     const stdout = await quest($, repo, [
       "task",
@@ -692,21 +700,48 @@ function ensureClock($: EngineInterface): void {
   });
 }
 
+async function showActor($: EngineInterface): Promise<ActorChoice> {
+  const option = pluginOptions.actor;
+  let git: { exitCode: number; stdout: string } | null = null;
+  if (typeof option !== "string" || !option.trim()) {
+    const root = await $.session.root();
+    try {
+      git = await $.process.run(["git", "-C", root, "config", "user.name"], {
+        timeoutMs: 10_000,
+      });
+    } catch {
+      // Refused below, never guessed.
+    }
+  }
+  const choice = chooseActor(option, git);
+  await update($, edits, (current) => ({ ...current, actor: choice }));
+  return choice;
+}
+
+async function actorFor($: EngineInterface): Promise<string | null> {
+  const choice = await showActor($);
+  if (choice.refusal !== null) $.ui.toast(`Edit not saved. ${choice.refusal}`);
+  return choice.id;
+}
+
 // Runs one Quest write in this session's own repo, then reloads what it touched.
 async function write(
   $: EngineInterface,
   id: string,
   args: string[],
   done: string,
+  by?: string,
 ): Promise<boolean> {
   if (!localRepo) {
     return false;
   }
   const repo = localRepo;
+  const who = by ?? (await actorFor($));
+  if (!who) return false;
   let isSaved = false;
   await update($, edits, (current) => ({ ...current, isWriting: true }));
   try {
-    await quest($, repo, [...args, ...actorArgs(actor)]);
+    await quest($, repo, [...args, ...actorArgs(who)]);
     $.ui.toast(done);
     isSaved = true;
   } catch (error) {
@@ -734,9 +769,16 @@ async function editTask(
   task: TaskDetail,
   args: string[],
   done: string,
+  by?: string,
 ) {
   const guard = task.revision ? ["--if-revision", task.revision] : [];
-  await write($, task.id, ["task", "edit", task.id, ...args, ...guard], done);
+  await write(
+    $,
+    task.id,
+    ["task", "edit", task.id, ...args, ...guard],
+    done,
+    by,
+  );
 }
 
 async function createTask($: EngineInterface, title: string): Promise<void> {
@@ -745,12 +787,14 @@ async function createTask($: EngineInterface, title: string): Promise<void> {
     return;
   }
   const repo = localRepo;
+  const who = await actorFor($);
+  if (!who) return;
   try {
     const stdout = await quest($, repo, [
       "task",
       "create",
       trimmed,
-      ...actorArgs(actor),
+      ...actorArgs(who),
     ]);
     const id = String(
       (JSON.parse(stdout) as { data?: { id?: unknown } }).data?.id ?? "",
@@ -1115,9 +1159,6 @@ export function coverageLine(
 
 export const register: Register = (on, options) => {
   pluginOptions = options;
-  if (typeof options.actor === "string" && options.actor.trim()) {
-    actor = options.actor.trim();
-  }
 
   on("session.start", async ($, e, next) => {
     // The auto-start gate (QCLI-490, DEC-172 (4bg) item 1 (b)). A teammate
@@ -1495,7 +1536,7 @@ export const register: Register = (on, options) => {
           .find((row) => row.repo === current.selected?.repo)
           ?.tasks.find((one) => one.id === current.selected?.id)
       : undefined;
-    const { isWriting, uncommitted } = await read($, edits);
+    const { isWriting, uncommitted, actor: who } = await read($, edits);
     const banner =
       uncommitted > 0 && localRepo ? (
         <Box marginTop={1}>
@@ -1614,7 +1655,7 @@ export const register: Register = (on, options) => {
             key="refresh"
             label="Refresh"
             hotkey="r"
-            onPress={() => void refresh($)}
+            onPress={() => void showActor($).then(() => refresh($))}
           />
           <Text> </Text>
           <Button
@@ -1691,7 +1732,12 @@ export const register: Register = (on, options) => {
             session&apos;s call.
           </Text>
         )}
-        {localRepo && (
+        {who && (
+          <Text dimColor wrap="wrap">
+            {who.refusal ?? `Edits are recorded as ${who.id} (${who.from})`}
+          </Text>
+        )}
+        {localRepo && who && (
           <Input
             key="new-task"
             placeholder={`New task in ${localRepo}`}
@@ -2083,12 +2129,17 @@ export const register: Register = (on, options) => {
                         if (!body) {
                           return;
                         }
+                        const by = await actorFor($);
+                        if (!by) {
+                          return;
+                        }
                         const now = await $.clock.now();
                         await editTask(
                           $,
                           task,
-                          ["--add-comment", commentArg(actor, body, now)],
+                          ["--add-comment", commentArg(by, body, now)],
                           `Commented on ${task.id}`,
+                          by,
                         );
                       })()
                     }

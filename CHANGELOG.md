@@ -87,6 +87,8 @@ history before the rename follows in full under "Quest history" below
   from `opum-quest.board.*` to `opum-tasks.board.*`. The board's layout, view,
   detail and alert settings return to their defaults one time.
 
+- **Board edits carry your own name** (OTSK-708): from 1.0.0 the plugin's actor option, else git user.name, else the edit is refused; earlier records may name someone else.
+
 ## Quest history
 
 Everything below records the module under its former name, Quest, from 0.5.0
