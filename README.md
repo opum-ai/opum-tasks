@@ -4,11 +4,12 @@
 > and humans write to, and that tools like `opum-context` couple to over JSON.
 
 `opum-tasks` is the tracker of record for repository-resident work: tasks, drafts,
-decisions, and milestones live as plain JSON under `.quest/`, committed to Git
-alongside the code they describe. There is no server, no database, and no LLM
-in `opum-tasks`'s core — every command is deterministic, reproducible, and
-CI/agent-safe (non-interactive by default, stable semantic exit codes,
-machine-readable `--json`).
+decisions, and milestones live as plain JSON under `.opum/tasks/` in a fresh
+workspace, committed to Git alongside the code they describe. An older `.quest/`
+workspace still reads its records and moves to `.opum/tasks/` with
+`opum-tasks migrate`. There is no server, no database, and no LLM in `opum-tasks`'s core —
+every command is deterministic, reproducible, and CI/agent-safe (non-interactive
+by default, stable semantic exit codes, machine-readable `--json`).
 
 - Built on **Bun + TypeScript** with an exact-pinned **Commander** parser; a
   versioned capability manifest (`opum-tasks manifest --json`) is the live,
@@ -28,8 +29,7 @@ machine-readable `--json`).
 > and because `README.md` ships inside the tarball, the npm page then
 > advertises the wrong one permanently -- version pages are immutable. npm and
 > the repository's tags both show the current version already. Releases are
-> qualified in lockstep with `@opum-ai/lore`. See
-> [`docs/reference/quest-cli-release-truth.md`](docs/reference/quest-cli-release-truth.md).
+> qualified in lockstep with `@opum-ai/lore`.
 
 ---
 
@@ -61,17 +61,15 @@ is accountable for it, which matters most exactly when the actor is an
 autonomous agent.
 
 Tools couple to `opum-tasks` the same way `opum-tasks` couples to Git: by reading its
-deterministic JSON, never by parsing prose or editing `.quest/` files
-directly. `opum-context` is the reference consumer — see
-[Lore dependency and adapter contract evidence](docs/reference/quest-cli-lore-dependency-and-adapter-contract-evidence.md).
+deterministic JSON, never by parsing prose or editing `.opum/tasks/` files
+directly (or `.quest/` in an older workspace). `opum-context` is the reference
+consumer.
 
 ---
 
 ## Install
 
 The package and bin are `@opum-ai/tasks` and `opum-tasks`:
-
-If `opum-tasks` is not found, use `quest` in its place: that is the command name of the older package, `@opum-ai/quest`.
 
 ```bash
 # Node / npm
@@ -84,7 +82,9 @@ bunx @opum-ai/tasks --help
 npm install -g @opum-ai/tasks
 ```
 
-`npx @opum-ai/tasks` runs the CLI without putting `opum-tasks` on your PATH, so the `opum-tasks` commands below need a global install (`npm install -g @opum-ai/tasks`).
+If `opum-tasks` is not found, use `quest` in its place: that is the command name of the older package, `@opum-ai/quest`.
+
+`npx @opum-ai/tasks` and `bunx @opum-ai/tasks` run the CLI without putting `opum-tasks` on your PATH, and a project install puts only `node_modules/.bin/opum-tasks` in the project. Start every command below with `npx @opum-ai/tasks` or `bunx @opum-ai/tasks`; from a project install, run `npx opum-tasks` or `bunx opum-tasks`; or install it globally with `npm install -g @opum-ai/tasks` so `opum-tasks` is on your PATH.
 
 The launcher installs only the matching script-free platform package for your
 OS/architecture, so a current install requires no install-script approval
@@ -95,6 +95,8 @@ Or add it to a project:
 ```bash
 bun add -d @opum-ai/tasks   # or: npm i -D @opum-ai/tasks
 ```
+
+From a project install, start commands as `npx opum-tasks ...` or `bunx opum-tasks ...` (the bin is in `node_modules/.bin`, not on your PATH).
 
 The npm package is a dual artifact: a tiny Node `.cjs` launcher plus a
 per-platform compiled binary (built with `bun build --compile`), delivered as
@@ -199,9 +201,8 @@ The full design lives in this repo's OKF bundle under
 - [Documentation index](docs/index.md) — the OKF root and reading hub.
 - [Component charter](docs/reference/quest-cli-component-charter.md) — what
   this repository owns, consumes, and routes elsewhere.
-- [Component contracts and delivery graph](docs/reference/quest-cli-component-contracts-and-delivery-graph.md).
-- [Packaging contract](docs/reference/quest-cli-packaging-contract.md) and
-  [release truth](docs/reference/quest-cli-release-truth.md).
+- [Package and release runbook](docs/runbooks/quest-cli-package-and-release.md)
+  and [operations runbook](docs/runbooks/quest-cli-operations.md).
 - [ADRs](docs/adr/index.md) — the significant, hard-to-reverse decisions.
 
 ---

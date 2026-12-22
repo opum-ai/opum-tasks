@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -7,7 +8,8 @@ import {
   questAgentInstructions,
   questSkillDoc,
 } from "../src/application/agents/agent-instructions.ts";
-import { commandManifest } from "../src/application/command-contract.ts";
+import { questGuides } from "../src/application/agents/guides.ts";
+import { manifestCommandsFor } from "../src/application/command-contract.ts";
 import { LEGACY_ALIAS_MARKER } from "../src/application/legacy-alias.ts";
 import { runCommand } from "./helpers/spawn.ts";
 
@@ -26,27 +28,53 @@ const FALLBACK =
 const OLD_COMMAND =
   /(?<![\w@/.-])quest (?=(?:--?version\b|manifest\b|help\b|init\b|instructions\b|agents\b|completion\b|migrate\b|migration\b|task\b|search\b|draft\b|milestone\b|decision\b|question\b|overview\b|board\b|doctor\b|check\b|cleanup\b|browser\b))/g;
 const COMMAND_NAMES = new Set(
-  commandManifest.commands.map((entry) => entry.name.split(" ")[0]),
+  manifestCommandsFor(false).map((entry) => entry.name.split(" ")[0]),
+);
+const ALL_COMMAND_NAMES = new Set(
+  manifestCommandsFor(true).map((entry) => entry.name.split(" ")[0]),
 );
 
 function cli(...args: readonly string[]) {
   return runCommand([process.execPath, MAIN, ...args], { cwd: ROOT });
 }
 
-function commandSpans(text: string): readonly string[] {
-  const found: string[] = [];
+interface NamedCommand {
+  readonly span: string;
+  readonly command: string;
+}
+
+/**
+ * Every command named in `text`: an `opum-tasks <command>` span or line, and a
+ * bare command-table span such as the overview guide's browser row.
+ * Bare spans are recognised by the command root the full (alias) manifest
+ * declares, so a legacy-only row is still collected and then rejected against
+ * the non-legacy manifest.
+ */
+function namedCommandsIn(text: string): readonly NamedCommand[] {
+  const found: NamedCommand[] = [];
   for (const line of text.split("\n")) {
     const withoutFallback = line.replaceAll(FALLBACK, "");
     for (const span of withoutFallback.matchAll(/`([^`]+)`/g)) {
       const content = span[1] ?? "";
-      if (content.startsWith("opum-tasks ")) found.push(content);
+      if (content.startsWith("opum-tasks ")) {
+        found.push({
+          span: content,
+          command: content.split(/\s+/)[1] ?? "",
+        });
+        continue;
+      }
+      const token = content.trim().split(/\s+/)[0] ?? "";
+      if (ALL_COMMAND_NAMES.has(token))
+        found.push({ span: content, command: token });
     }
     const trimmed = withoutFallback.trim();
     if (
       trimmed.startsWith("opum-tasks ") ||
       trimmed.startsWith("$ opum-tasks ")
-    )
-      found.push(trimmed.replace(/^\$ /, ""));
+    ) {
+      const span = trimmed.replace(/^\$ /, "");
+      found.push({ span, command: span.split(/\s+/)[1] ?? "" });
+    }
   }
   return found;
 }
@@ -95,10 +123,9 @@ test("fixed texts name opum-tasks, carry the fallback line, and never start a co
       for (const match of withoutFallback.matchAll(OLD_COMMAND))
         oldCommands.push(`${source}: ${line}`);
     }
-    for (const span of commandSpans(text)) {
-      foundCommands += 1;
-      const command = span.split(/\s+/)[1] ?? "";
+    for (const { span, command } of namedCommandsIn(text)) {
       if (command.startsWith("-")) continue;
+      foundCommands += 1;
       if (!COMMAND_NAMES.has(command))
         unknownCommands.push(`${source}: ${span}`);
     }
@@ -107,6 +134,58 @@ test("fixed texts name opum-tasks, carry the fallback line, and never start a co
   expect(foundCommands).toBeGreaterThan(0);
   expect(oldCommands).toEqual([]);
   expect(unknownCommands).toEqual([]);
+});
+
+test("guides and printed help name only commands the non-legacy manifest declares", () => {
+  const help = cli("help", "--plain");
+  expect(help.exitCode).toBe(0);
+  const texts: [string, string][] = [
+    ...questGuides.map((guide): [string, string] => [
+      `guide (${guide.name})`,
+      guide.content,
+    ]),
+    ["help (fresh)", help.stdout],
+  ];
+  const unknownCommands: string[] = [];
+  for (const [source, text] of texts) {
+    let found = 0;
+    for (const { span, command } of namedCommandsIn(text)) {
+      if (command.startsWith("-")) continue;
+      found += 1;
+      if (!COMMAND_NAMES.has(command))
+        unknownCommands.push(`${source}: ${span}`);
+    }
+    expect({ source, found: found > 0 }).toEqual({ source, found: true });
+  }
+  expect(unknownCommands).toEqual([]);
+});
+
+test("the overview guide names browser only when the program was started as quest", () => {
+  const fresh = cli("instructions", "overview", "--json");
+  expect(fresh.exitCode).toBe(0);
+  expect(JSON.parse(fresh.stdout).data.content).not.toContain("`browser`");
+
+  const alias = cli(LEGACY_ALIAS_MARKER, "instructions", "overview", "--json");
+  expect(alias.exitCode).toBe(0);
+  expect(JSON.parse(alias.stdout).data.content).toContain("`browser`");
+});
+
+test("every relative link in the README points at a file that exists", async () => {
+  const readme = await readFile(join(ROOT, "README.md"), "utf8");
+  const missing: string[] = [];
+  let checked = 0;
+  for (const match of readme.matchAll(
+    /\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g,
+  )) {
+    const target = match[1] ?? "";
+    if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("#")) continue;
+    const path = target.split("#")[0] ?? "";
+    if (path.length === 0) continue;
+    checked += 1;
+    if (!existsSync(join(ROOT, path))) missing.push(target);
+  }
+  expect(checked).toBeGreaterThan(0);
+  expect(missing).toEqual([]);
 });
 
 test("both generated skill variants and both shipped skills carry the fallback line", () => {

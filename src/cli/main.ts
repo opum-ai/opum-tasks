@@ -5413,7 +5413,7 @@ async function runQuestInvocation(
         modeFor(parsed),
       );
     }
-    return failure("usage", "Unknown or missing Quest command.");
+    return failure("usage", `Unknown or missing ${COMMAND_NAME} command.`);
   } catch (error) {
     if (error instanceof FlagUsageError) return failure("usage", error.message);
     if (error instanceof LegacyWriteRefusal)

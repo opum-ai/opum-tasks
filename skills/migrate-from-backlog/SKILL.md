@@ -32,6 +32,11 @@ the person names. It holds `tasks/`, `completed/`, `drafts/` and possibly
 Then check for a Quest workspace — `.opum/tasks/workspace.toml` or an older
 `.quest/workspace.toml`.
 
+**If only `.quest/workspace.toml` is present**, the workspace is still on the
+legacy layout and `opum-tasks migration backlog apply` refuses it with exit 6
+`drift`. Run `opum-tasks migrate` first — ask for the person's agreement before
+it runs — then continue with the migrated `.opum/tasks/` workspace.
+
 **If there is none, say so and stop.** Propose `opum-tasks init` and wait for the
 person to agree before running it. A repository with no workspace is not an
 error; it is a step that has not happened yet.

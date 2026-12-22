@@ -1,3 +1,4 @@
+import { COMMAND_NAME } from "../../domain/command-name.ts";
 import {
   AgentInstructionError,
   type AgentInstructionPort,
@@ -178,7 +179,7 @@ function checkQuestBlockOnly(
     }
     return {
       state: "drift",
-      message: `Quest agent instruction block differs from version ${QUEST_VERSION}.`,
+      message: `Quest agent instruction block differs from version ${QUEST_VERSION}. Run \`${COMMAND_NAME} agents --update-instructions --target ${target}\` to refresh it.`,
     };
   }
   return { state: "current" };

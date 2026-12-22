@@ -20,6 +20,13 @@ export interface QuestGuide {
   readonly content: string;
 }
 
+/** OTSK-709: `browser` is available only through the `quest` alias (DEC-317
+ * Q8-ii), so the guide lists it only when the program was started as `quest`. */
+const browserCommandLine =
+  COMMAND_NAME === "quest"
+    ? "- `browser`                     Start a local read-only web server showing the overview and board\n"
+    : "";
+
 const overview = `# Quest overview
 
 Quest is a deterministic, envelope-based tracker CLI: task, draft, milestone and
@@ -63,8 +70,7 @@ read, edit or complete tracker state, so writes stay attributed and consistent.
 - \`check\`                      Run a named check; \`--continuity --base <ref>\` fails when a task record id or alias present at the merge base resolves nowhere now
 - \`cleanup\`                     Remove closed, unreferenced milestones and superseded decisions
 - \`migration backlog preview/apply/status/rollback\`   Backlog.md-to-Quest migration lifecycle
-- \`browser\`                     Start a local read-only web server showing the overview and board
-- \`completion bash\`             Print a shell completion script
+${browserCommandLine}- \`completion bash\`             Print a shell completion script
 
 Exact flags for any of them: \`${COMMAND_NAME} help <command>\`, or \`${COMMAND_NAME} manifest --json\`
 for the same registry without the prose.

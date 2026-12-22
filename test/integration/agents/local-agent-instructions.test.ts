@@ -113,7 +113,7 @@ test("a version-only difference reports version-only, not drift, but genuine con
     );
   expect(checkQuestAgentInstructions(contentDrift)).toEqual({
     state: "drift",
-    message: `Quest agent instruction block differs from version ${QUEST_VERSION}.`,
+    message: `Quest agent instruction block differs from version ${QUEST_VERSION}. Run \`opum-tasks agents --update-instructions --target codex\` to refresh it.`,
   });
 
   // Drift entirely unrelated to the version string is still drift.
@@ -125,7 +125,7 @@ test("a version-only difference reports version-only, not drift, but genuine con
     );
   expect(checkQuestAgentInstructions(unrelatedDrift)).toEqual({
     state: "drift",
-    message: `Quest agent instruction block differs from version ${QUEST_VERSION}.`,
+    message: `Quest agent instruction block differs from version ${QUEST_VERSION}. Run \`opum-tasks agents --update-instructions --target codex\` to refresh it.`,
   });
 });
 

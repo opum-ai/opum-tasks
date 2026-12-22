@@ -89,13 +89,17 @@ history before the rename follows in full under "Quest history" below
   command, with one line saying that where `opum-tasks` is not found the older
   `quest` command from `@opum-ai/quest` is used in its place. The
   `migrate-from-backlog` skill now names only commands that exist (`doctor`
-  replaces the bare `check`) and finds `.opum/tasks/` beside `.quest/`. What a
-  program prints -- help, usage, the guides, error hints and bash completion --
-  names the command it was started under (`opum-tasks`, or `quest` through the
-  alias). **A repository that already carries the pre-1.0.0 managed block
-  reports `drift`: `opum-tasks agents --check` exits 6 until
-  `opum-tasks agents --update-instructions --target <target>` has run once**;
-  `migrate` alone does not repair it, because it rewrites paths only.
+  replaces the bare `check`), finds `.opum/tasks/` beside `.quest/`, and sends
+  a legacy-only `.quest/` workspace through `opum-tasks migrate` first. What a
+  program prints -- help, usage, the guides and bash completion -- names the
+  command it was started under (`opum-tasks`, or `quest` through the alias).
+  **A repository that already carries the pre-1.0.0 managed block reports
+  `drift`: `opum-tasks agents --check` exits 6 until the block is refreshed
+  with `opum-tasks agents --update-instructions [--target claude|codex|antigravity] [--force]`**;
+  `migrate` alone does not repair it, because it rewrites paths only. If a
+  pre-rename skill file remains at `.claude/skills/quest/SKILL.md` or
+  `.agents/skills/quest/SKILL.md`, `opum-tasks agents --check` still exits 6
+  after the update until it is removed by hand; `--force` does not remove it.
 - **Board view preferences reset once on upgrade**, because the saved keys move
   from `opum-quest.board.*` to `opum-tasks.board.*`. The board's layout, view,
   detail and alert settings return to their defaults one time.

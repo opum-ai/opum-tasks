@@ -86,17 +86,17 @@ function recipesIn(guide: string, content: string): readonly string[] {
 }
 
 /**
- * Inline backticked spans. These are references -- "run `quest doctor`" --
+ * Inline backticked spans. These are references -- "run `opum-tasks doctor`" --
  * often deliberately incomplete, so the obligation is that the command they
  * name and any flag they show are real, not that they run.
  *
- * Only spans beginning `quest ` are examined. The overview guide's command
+ * Only spans beginning `opum-tasks ` are examined. The overview guide's command
  * table lists bare spellings like `task edit-batch`. Those are NOT examined
  * here; the ones inside a LIFECYCLE group (a family with a `<group> list`
  * verb) are covered from the other direction by the manifest-to-guide check in
  * command-contract.test.ts. A bare span outside those groups -- `completion
- * bash`, `check`, `browser` -- is checked by neither, so it reads as prose
- * here rather than as a machine-verified reference.
+ * bash`, `check` -- and the `quest`-only `browser` line are checked by
+ * test/otsk709-command-names.test.ts against the non-legacy manifest.
  */
 function mentionsIn(content: string): readonly string[] {
   return [...content.matchAll(/`(opum-tasks [^`]+)`/g)].map((span) =>
@@ -224,6 +224,16 @@ test("every quest command and flag the guides mention is real (QCLI-148)", () =>
   // is the same defect as a recipe that does not run, and `overview` and
   // `workspace` are almost entirely references.
   const guideNames = new Set(questGuides.map((guide) => guide.name));
+  // OTSK-709: the workspace guide's missing-workspace sentence names the new
+  // command; the `quest init` alias beside it is pinned by
+  // test/otsk681-hint-command-names.test.ts.
+  const workspaceGuide = questGuides.find(
+    (guide) => guide.name === "workspace",
+  );
+  expect(workspaceGuide).toBeDefined();
+  expect(mentionsIn(workspaceGuide?.content ?? "")).toContain(
+    "opum-tasks init",
+  );
   for (const guide of questGuides) {
     const unknownCommands: string[] = [];
     const unknownFlags: string[] = [];
