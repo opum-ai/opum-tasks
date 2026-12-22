@@ -416,7 +416,7 @@ ${COMMAND_NAME} task complete <id> --actor <actor> --actor-kind human --json
 archive\` retires it afterwards, and \`${COMMAND_NAME} task demote <id> --to "<status>"\`
 walks it back to an explicit earlier status if closing turns out to be wrong.
 None of the three destroys a task: an archived task stays readable, and there
-is no \`task delete\` at all — not an omission but a decision (DEC-8,
+is no task delete command at all — not an omission but a decision (DEC-8,
 QCLI-164). Milestone and decision each carry delete alongside archive; task
 deliberately does not, because a task record is audit-significant in a way
 those two are not. A throwaway probe task is archived like any other. (\`${COMMAND_NAME}

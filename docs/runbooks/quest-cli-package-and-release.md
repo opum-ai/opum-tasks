@@ -169,10 +169,10 @@ hand-edited version site is added.**
 **Generated, not hand-edited -- `scripts/build-platform-packages.mjs` is the
 generator:**
 
-- `npm/quest-<platform>/package.json` for all six platforms (`darwin-arm64`,
+- `npm/tasks-<platform>/package.json` for all six platforms (`darwin-arm64`,
   `darwin-x64`, `linux-arm64`, `linux-x64`, `win32-arm64`, `win32-x64`).
-- `npm/quest-<platform>/bin/quest`(`.exe`) for all six.
-- Root `package.json`'s `questPlatformPackages` checksum map.
+- `npm/tasks-<platform>/bin/opum-tasks`(`.exe`) for all six.
+- Root `package.json`'s `taskPlatformPackages` checksum map.
 
 The script reads `version` from root `package.json` -- confirming root as the
 one real source of truth above -- then, in the *same pass*, both writes each
@@ -279,8 +279,8 @@ mechanism underneath is what a bump actually has to obey.
 `check-package-artifacts.mjs` tests three things *independently*: that every
 version string agrees (root `.version`, each `optionalDependencies` pin, each
 platform manifest's `.version`); that every checksum agrees with the bytes it
-describes (each manifest's `questBinarySha256` and root's
-`questPlatformPackages` entry, both against the actual binary on disk); and,
+describes (each manifest's `taskBinarySha256` and root's
+`taskPlatformPackages` entry, both against the actual binary on disk); and,
 in a release-context run, that the committed host-platform binary actually
 answers commands this source tree implements. A commit can therefore satisfy
 the second while moving only the first, and the second alone cannot see a
@@ -317,8 +317,8 @@ it is correct as far as it goes.
 The way through is two commits:
 
 1. **Strings.** Move every hand-edited site above *and* each platform
-   manifest's `.version` field. Leave the binaries, the `questBinarySha256`
-   fields and the `questPlatformPackages` map untouched -- each still matches
+   manifest's `.version` field. Leave the binaries, the `taskBinarySha256`
+   fields and the `taskPlatformPackages` map untouched -- each still matches
    its own (now-previous-version) bytes, so the checksum half still passes
    while the version half now reads the new number. `check:packages` exits 0
    in this state; verified at the 0.7.0 bump.
@@ -334,10 +334,10 @@ The way through is two commits:
    That script (`scripts/install-platform-candidates.mjs`, QCLI-305) downloads
    the six `quest-package-<target>` artifacts from that run, recomputes each
    binary's sha256 and **refuses, writing nothing, unless it matches that
-   artifact's own `questBinarySha256`** -- the digest check runs over every
+   artifact's own `taskBinarySha256`** -- the digest check runs over every
    artifact before anything is copied. It then writes each manifest, LICENSE
    and binary into `npm/tasks-<target>/`, chmods the binary, and rewrites root
-   `package.json`'s `questPlatformPackages` map to the recomputed digests.
+   `package.json`'s `taskPlatformPackages` map to the recomputed digests.
    `npm/tasks-darwin-arm64/bin/opum-tasks` is the last thing it writes, and it never
    executes a downloaded binary (see "A locally-rebuilt darwin-arm64 binary can
    SIGKILL git on this host"). Add `--dry-run` to download and verify a run id

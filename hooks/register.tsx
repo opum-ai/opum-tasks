@@ -75,8 +75,6 @@ const TRACKER_COMMANDS = ["opum-tasks", "quest"] as const;
 const TRACKER_TIMEOUT_MS = 20_000;
 const TRACKER_NOT_INSTALLED =
   "Opum Tasks is not installed: neither `opum-tasks` nor `quest` was found on PATH. Install it with `npm install -g @opum-ai/tasks`, then press Refresh.";
-const TRACKER_WRITE_UNKNOWN =
-  "It is not known whether this change was made: the tracker command disappeared before it answered. Refresh the board before trying again.";
 // Command paths that read and never change the tracker. Anything else, an
 // unknown shape included, is treated as a write so it is never repeated.
 const READ_TRACKER_PATHS = new Set([
@@ -254,6 +252,8 @@ type TrackerRun = {
   readonly stderr: string;
   readonly truncated: boolean;
   readonly timedOutMs?: number;
+  /** A write that gave no answer: it may or may not have been made. */
+  readonly isOutcomeUnknown?: true;
 };
 type TrackerLookup = {
   readonly command: TrackerCommand | null;
@@ -386,7 +386,8 @@ function isTrackerRead(args: readonly string[]): boolean {
  * Runs one tracker command: the probe resolves the CLI name, a command that
  * disappears mid-session is looked up once more (shared by every caller), and
  * only a READ is repeated on the newly found command. A write is never started
- * a second time; the person is told it is unknown whether it happened.
+ * a second time; a write that disappears or times out is marked as having an
+ * unknown outcome, and its caller says so.
  */
 async function runTracker(
   $: EngineInterface,
@@ -403,19 +404,18 @@ async function runTracker(
     "--json",
   ]);
   if (!commandMissing(ran)) {
-    return ran;
+    return ran.code !== 0 &&
+      ran.timedOutMs !== undefined &&
+      !isTrackerRead(args)
+      ? { ...ran, isOutcomeUnknown: true }
+      : ran;
   }
   if (trackerCommand === hit) {
     trackerCommand = null;
   }
   const again = await lookupTrackerCommand($);
   if (!isTrackerRead(args)) {
-    return {
-      code: -1,
-      stdout: "",
-      stderr: TRACKER_WRITE_UNKNOWN,
-      truncated: false,
-    };
+    return { ...ran, isOutcomeUnknown: true };
   }
   if (again.command === null) {
     return missingTrackerRun(again);
@@ -438,7 +438,10 @@ async function quest($: EngineInterface, repo: string, args: string[]) {
     } catch {
       // Not JSON: keep the first stderr line.
     }
-    throw Object.assign(new Error(reason), { exitCode: ran.code });
+    throw Object.assign(new Error(reason), {
+      exitCode: ran.code,
+      isOutcomeUnknown: ran.isOutcomeUnknown === true,
+    });
   }
 
   return ran.stdout;
@@ -971,11 +974,16 @@ async function write(
     $.ui.toast(done);
     isSaved = true;
   } catch (error) {
-    const failure = error as Error & { exitCode?: number };
+    const failure = error as Error & {
+      exitCode?: number;
+      isOutcomeUnknown?: boolean;
+    };
     $.ui.toast(
-      failure.exitCode === 5
-        ? `${id} changed since you opened it. It has been reloaded; try again.`
-        : `Could not save ${id}: ${failure.message}`,
+      failure.isOutcomeUnknown
+        ? `It is not known whether ${id} was saved. Refresh and look at the task before trying again.`
+        : failure.exitCode === 5
+          ? `${id} changed since you opened it. It has been reloaded; try again.`
+          : `Could not save ${id}: ${failure.message}`,
     );
   } finally {
     await update($, edits, (current) => ({ ...current, isWriting: false }));
@@ -1030,8 +1038,11 @@ async function createTask($: EngineInterface, title: string): Promise<void> {
       await select($, repo, id);
     }
   } catch (error) {
+    const failure = error as Error & { isOutcomeUnknown?: boolean };
     $.ui.toast(
-      `Could not create the task: ${error instanceof Error ? error.message : String(error)}`,
+      failure.isOutcomeUnknown
+        ? `It is not known whether the new task "${trimmed}" was saved. Refresh and look for it before creating it again.`
+        : `Could not create the task: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
 }

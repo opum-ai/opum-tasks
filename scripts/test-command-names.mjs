@@ -38,6 +38,8 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { commandContract, readCommand } from "./command-words.mjs";
+
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const rootPackage = JSON.parse(
   await readFile(join(root, "package.json"), "utf8"),
@@ -329,15 +331,29 @@ async function installArm(name, expected, hidden, packages) {
   };
 }
 
-function manifestNames(arm) {
-  const stdout = must(arm.executable, ["manifest", "--json"], {
-    cwd: arm.workspace,
-    env: arm.env,
-  });
-  const parsed = JSON.parse(stdout);
-  const names = parsed.data?.commands;
-  if (!Array.isArray(names)) throw new Error("manifest has no commands array");
-  return names.map((entry) => String(entry.name));
+/** The command contract the installed program itself reports. */
+function installedContract(arm) {
+  const json = (args) =>
+    JSON.parse(
+      must(arm.executable, [...args, "--json"], {
+        cwd: arm.workspace,
+        env: arm.env,
+      }),
+    ).data;
+  const entries = json(["manifest"])?.commands;
+  if (!Array.isArray(entries)) {
+    throw new Error("manifest has no commands array");
+  }
+  const guides = json(["instructions", "--list"]).guides.map(
+    (guide) => guide.name,
+  );
+  const usages = [];
+  for (const path of commandContract(entries, [], guides).paths) {
+    for (const entry of json(["help", ...path.split(" ")]).commands) {
+      usages.push(entry.usage);
+    }
+  }
+  return commandContract(entries, usages, guides);
 }
 
 async function managedBlocks(arm) {
@@ -426,43 +442,7 @@ async function fixedSources(arm) {
   ];
 }
 
-/** Command paths declared by the manifest: leading lowercase words only. */
-function commandPaths(names) {
-  const paths = new Set();
-  for (const name of names) {
-    const words = [];
-    for (const token of name.trim().split(/\s+/u)) {
-      if (/^[a-z][a-z0-9-]*$/u.test(token)) words.push(token);
-      else break;
-    }
-    if (words.length > 0) paths.add(words.join(" "));
-  }
-  return paths;
-}
-
-/**
- * The whole command path named by `rest`: the longest manifest path among its
- * leading lowercase words. Arguments, options and placeholders are no part of
- * the path; when no manifest path matches, the whole leading sequence is
- * returned so validation can reject it rather than cut it to a prefix.
- */
-function commandWords(rest, paths) {
-  const words = [];
-  for (const token of rest.trim().split(/\s+/u)) {
-    if (!/^[a-z][a-z0-9-]*$/u.test(token)) break;
-    words.push(token);
-  }
-  if (words.length === 0) return null;
-  for (let take = words.length; take > 0; take -= 1) {
-    const candidate = words.slice(0, take).join(" ");
-    if (paths.has(candidate)) {
-      return { path: candidate, words: words.slice(0, take) };
-    }
-  }
-  return { path: words.join(" "), words };
-}
-
-function extractCommands(source, text, paths) {
+function extractCommands(source, text, contract) {
   const commands = [];
   const violations = [];
   const withoutFallback = text.replaceAll(FALLBACK, "");
@@ -491,22 +471,27 @@ function extractCommands(source, text, paths) {
     const match = /^(opum-tasks|quest)\s+(.+)$/u.exec(span);
     if (!match) continue;
     const name = match[1];
-    const parsed = commandWords(match[2], paths);
+    const parsed = readCommand(match[2], contract);
     if (!parsed) continue;
     if (name === "quest") {
       violations.push(`${source}: old command named: ${span}`);
+    }
+    // A command that is not in the manifest at all is reported by `validate`.
+    if (parsed.refusal && contract.paths.has(parsed.path)) {
+      violations.push(`${source}: ${parsed.refusal}: ${span}`);
     }
     commands.push({ source, name, ...parsed });
   }
   return { commands, violations };
 }
 
-function validate(arm, label, sources, known) {
+function validate(arm, label, sources, contract) {
+  const known = contract.paths;
   const commands = [];
   const violations = [];
   const perSource = [];
   for (const { source, text } of sources) {
-    const extracted = extractCommands(source, text, known);
+    const extracted = extractCommands(source, text, contract);
     commands.push(...extracted.commands);
     violations.push(...extracted.violations);
     perSource.push({ source, count: extracted.commands.length });
@@ -672,8 +657,12 @@ try {
     ...dependencyTarballs,
   ]);
   const sourcesA = await fixedSources(armA);
-  const knownA = commandPaths(manifestNames(armA));
-  const resultA = validate(armA, "arm A (@opum-ai/tasks)", sourcesA, knownA);
+  const resultA = validate(
+    armA,
+    "arm A (@opum-ai/tasks)",
+    sourcesA,
+    installedContract(armA),
+  );
   console.log(
     `arm A (@opum-ai/tasks): ${resultA.commands} commands (${resultA.unique} distinct) across ${resultA.perSource.length} sources, all found; quest absent`,
   );
@@ -686,12 +675,11 @@ try {
   ]);
   const sourcesB = await fixedSources(armB);
   const aliases = applyFallback(sourcesB, armB);
-  const knownB = commandPaths(manifestNames(armB));
   const resultB = validate(
     armB,
     `arm B (${aliases.map((one) => `@opum-ai/${one}`).join(", ")})`,
     sourcesB,
-    knownB,
+    installedContract(armB),
   );
   console.log(
     `arm B (@opum-ai/quest): fallback applied (${aliases.join(", ")}); ${resultB.commands} commands (${resultB.unique} distinct) across ${resultB.perSource.length} sources, all found; opum-tasks absent`,

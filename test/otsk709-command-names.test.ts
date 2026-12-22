@@ -3,13 +3,18 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { commandContract, readCommand } from "../scripts/command-words.mjs";
 import {
   applyQuestAgentInstructions,
   questAgentInstructions,
   questSkillDoc,
 } from "../src/application/agents/agent-instructions.ts";
 import { questGuides } from "../src/application/agents/guides.ts";
-import { manifestCommandsFor } from "../src/application/command-contract.ts";
+import {
+  manifestCommandsFor,
+  manifestResult,
+} from "../src/application/command-contract.ts";
+import { commandHelp } from "../src/application/command-help.ts";
 import { LEGACY_ALIAS_MARKER } from "../src/application/legacy-alias.ts";
 import { runCommand } from "./helpers/spawn.ts";
 
@@ -43,13 +48,14 @@ const COMMAND_PATHS = new Set(
     .map((entry) => commandPathOf(entry.name))
     .filter((path) => path.length > 0),
 );
-const ALL_COMMAND_PATHS = new Set(
-  manifestCommandsFor(true)
-    .map((entry) => commandPathOf(entry.name))
-    .filter((path) => path.length > 0),
+/** The contract of every command, the legacy-only ones included. */
+const CONTRACT = commandContract(
+  manifestResult(undefined, true).data.commands,
+  Object.values(commandHelp).map((help) => help.usage),
+  questGuides.map((guide) => guide.name),
 );
 const ALL_COMMAND_ROOTS = new Set(
-  [...ALL_COMMAND_PATHS].map((path) => path.split(" ")[0] ?? ""),
+  [...CONTRACT.paths].map((path) => path.split(" ")[0] ?? ""),
 );
 
 function cli(...args: readonly string[]) {
@@ -59,75 +65,45 @@ function cli(...args: readonly string[]) {
 interface NamedCommand {
   readonly span: string;
   readonly command: string;
+  /** Why some word of the command does not exist, or null. */
+  readonly refusal: string | null;
 }
 
-/** Leading lowercase words of a command remainder, stopping at an argument or option. */
-function leadingWords(rest: string): readonly string[] {
-  const words: string[] = [];
-  for (const token of rest.trim().split(/\s+/u)) {
-    if (!/^[a-z][a-z0-9-]*$/u.test(token)) break;
-    words.push(token);
-  }
-  return words;
-}
-
-/** The longest manifest path among the leading words, or null when none matches. */
-function knownPath(
-  words: readonly string[],
-  paths: ReadonlySet<string>,
-): string | null {
-  for (let take = words.length; take > 0; take -= 1) {
-    const candidate = words.slice(0, take).join(" ");
-    if (paths.has(candidate)) return candidate;
-  }
-  return null;
-}
-
-/** The whole command path named after `opum-tasks `, arguments excluded. */
-function commandFromOpumSpan(content: string): string {
+/** The command named after `opum-tasks `, with every one of its words read. */
+function fromOpumSpan(content: string): NamedCommand {
   const rest = content.slice("opum-tasks ".length);
-  const words = leadingWords(rest);
-  if (words.length === 0) {
-    return rest.trim().split(/\s+/u)[0] ?? "";
-  }
-  return knownPath(words, COMMAND_PATHS) ?? words.join(" ");
+  const read = readCommand(rest, CONTRACT);
+  return {
+    span: content,
+    command: read?.path ?? rest.trim().split(/\s+/u)[0] ?? "",
+    refusal: read?.refusal ?? null,
+  };
 }
 
 /**
- * Command paths a bare command-table span names, including the slash shorthand
- * (`draft create/list/view`). Only spans that resolve to a path in the full
- * (alias) manifest count as command mentions, so a legacy-only row such as
- * `browser` is still collected and later rejected against the non-legacy set.
+ * Commands a bare command-table span names, including the slash shorthand
+ * (`draft create/list/view`). A span counts when it begins with a command or a
+ * command group; a legacy-only row such as `browser` is still collected and
+ * later rejected against the non-legacy set. A group word on its own is a noun.
  */
-function bareCommandPaths(content: string): readonly string[] {
+function bareCommands(content: string): readonly NamedCommand[] {
   const tokens = content.replace(/\s+/gu, " ").trim().split(" ");
   const first = tokens[0] ?? "";
   if (!ALL_COMMAND_ROOTS.has(first)) return [];
-  const found: string[] = [];
-  const build = (index: number, words: readonly string[]): void => {
-    if (index >= tokens.length) {
-      const path = knownPath(words, ALL_COMMAND_PATHS);
-      if (path !== null) found.push(path);
-      return;
-    }
-    const token = tokens[index] ?? "";
-    if (/^[a-z][a-z0-9-]*$/u.test(token)) {
-      build(index + 1, [...words, token]);
-      return;
-    }
-    const parts = token.split("/");
-    if (
-      parts.length > 1 &&
-      parts.every((part) => /^[a-z][a-z0-9-]*$/u.test(part))
-    ) {
-      for (const part of parts) build(index + 1, [...words, part]);
-      return;
-    }
-    const path = knownPath(words, ALL_COMMAND_PATHS);
-    if (path !== null) found.push(path);
-  };
-  build(0, []);
-  return [...new Set(found)];
+  if (tokens.length === 1 && !CONTRACT.paths.has(first)) return [];
+  let spans: string[] = [""];
+  for (const token of tokens) {
+    const parts = /^[a-z][a-z0-9-]*(?:\/[a-z][a-z0-9-]*)+$/u.test(token)
+      ? token.split("/")
+      : [token];
+    spans = spans.flatMap((span) => parts.map((part) => `${span} ${part}`));
+  }
+  return spans.flatMap((span) => {
+    const read = readCommand(span, CONTRACT);
+    return read === null
+      ? []
+      : [{ span: content, command: read.path, refusal: read.refusal }];
+  });
 }
 
 /**
@@ -142,12 +118,10 @@ function namedCommandsIn(text: string): readonly NamedCommand[] {
     const raw = match[1] ?? "";
     const content = raw.replace(/\s+/gu, " ").trim();
     if (content.startsWith("opum-tasks ")) {
-      found.push({ span: content, command: commandFromOpumSpan(content) });
+      found.push(fromOpumSpan(content));
       continue;
     }
-    for (const command of bareCommandPaths(content)) {
-      found.push({ span: content, command });
-    }
+    found.push(...bareCommands(content));
   }
   const lines = withoutFallback.split("\n");
   for (let index = 0; index < lines.length; index += 1) {
@@ -159,8 +133,7 @@ function namedCommandsIn(text: string): readonly NamedCommand[] {
     const trimmed = raw.trim();
     const line = trimmed.startsWith("$ ") ? trimmed.slice(2).trim() : trimmed;
     if (line.startsWith("opum-tasks ")) {
-      const content = line.replace(/\s+/gu, " ");
-      found.push({ span: content, command: commandFromOpumSpan(content) });
+      found.push(fromOpumSpan(line.replace(/\s+/gu, " ")));
     }
   }
   return found;
@@ -210,10 +183,10 @@ test("fixed texts name opum-tasks, carry the fallback line, and never start a co
     const flat = withoutFallback.replace(/\s+/gu, " ");
     for (const match of flat.matchAll(OLD_COMMAND))
       oldCommands.push(`${source}: ${match[0]}`);
-    for (const { span, command } of namedCommandsIn(text)) {
+    for (const { span, command, refusal } of namedCommandsIn(text)) {
       if (command.startsWith("-")) continue;
       foundCommands += 1;
-      if (!COMMAND_PATHS.has(command))
+      if (!COMMAND_PATHS.has(command) || refusal !== null)
         unknownCommands.push(`${source}: ${span}`);
     }
   }
@@ -244,6 +217,53 @@ test("command paths are compared whole, without arguments, options or placeholde
   expect(commandsOf("opum-tasks task\nview OTSK-1")).toEqual(["task view"]);
 });
 
+/** The refusals for one inline span, a command that is not in the manifest included. */
+function refused(span: string): boolean {
+  const named = namedCommandsIn(`\`${span}\``);
+  expect(named.length).toBeGreaterThan(0);
+  return named.some(
+    ({ command, refusal }) => refusal !== null || !COMMAND_PATHS.has(command),
+  );
+}
+
+test("help with a command that does not exist is refused", () => {
+  expect(refused("opum-tasks help task finish")).toBe(true);
+});
+
+test("a word after a command that takes no argument is refused", () => {
+  expect(refused("opum-tasks migrate backlog")).toBe(true);
+  expect(refused("opum-tasks task status-flow --json finish")).toBe(true);
+});
+
+test("instructions with a guide that does not exist is refused", () => {
+  expect(refused("opum-tasks instructions task-creaton")).toBe(true);
+});
+
+test("help with a command group passes", () => {
+  expect(refused("opum-tasks help migration backlog")).toBe(false);
+});
+
+test("help with a command passes", () => {
+  expect(refused("opum-tasks help task view")).toBe(false);
+});
+
+test("instructions with a guide passes", () => {
+  expect(refused("opum-tasks instructions task-creation")).toBe(false);
+});
+
+test("a command with an id, options and quoted text passes", () => {
+  expect(refused("opum-tasks task view otsk-1 --max-notes 3")).toBe(false);
+  expect(refused('opum-tasks task create "<title>" --actor <id>')).toBe(false);
+  expect(refused("opum-tasks completion bash")).toBe(false);
+});
+
+test("a bare span that begins with a command group and names no command is reported", () => {
+  expect(refused("task finish")).toBe(true);
+  expect(refused("draft create/finish")).toBe(true);
+  expect(namedCommandsIn("`ready work`")).toEqual([]);
+  expect(namedCommandsIn("`task`")).toEqual([]);
+});
+
 test("guides and printed help name only commands the non-legacy manifest declares", () => {
   const help = cli("help", "--plain");
   expect(help.exitCode).toBe(0);
@@ -257,10 +277,10 @@ test("guides and printed help name only commands the non-legacy manifest declare
   const unknownCommands: string[] = [];
   for (const [source, text] of texts) {
     let found = 0;
-    for (const { span, command } of namedCommandsIn(text)) {
+    for (const { span, command, refusal } of namedCommandsIn(text)) {
       if (command.startsWith("-")) continue;
       found += 1;
-      if (!COMMAND_PATHS.has(command))
+      if (!COMMAND_PATHS.has(command) || refusal !== null)
         unknownCommands.push(`${source}: ${span}`);
     }
     expect({ source, found: found > 0 }).toEqual({ source, found: true });

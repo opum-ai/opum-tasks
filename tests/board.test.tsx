@@ -2943,13 +2943,79 @@ test(
     expect(
       calls.filter((argv) => argv[0] === "quest" && argv.includes("--version")),
     ).toHaveLength(1);
-    expect(
-      toasts.some(
-        (text) =>
-          /not known whether this change was made/.test(text) &&
-          /Refresh/.test(text),
-      ),
-    ).toBe(true);
+    expect(toasts).toEqual([
+      "It is not known whether OCLI-8 was saved. Refresh and look at the task before trying again.",
+    ]);
+    await ui.unmount();
+  },
+);
+
+test(
+  "a timed-out create says it is not known whether the task was saved",
+  { options: { alerts: "off" } },
+  async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 2, 4, 30, 0) });
+    mock.store(on);
+    mock.env(on, {});
+    on("session.root", async () => ({ value: "/repos/opum-cli" }));
+    on("session.start", async (_$, e) => ({ cwd: e.cwd }));
+    on("tool.register", async (_$, e) => ({
+      value: { tool: `mcp__opum-tasks__${e.name}` },
+    }));
+    const calls: string[][] = [];
+    const toasts: string[] = [];
+    let toasted!: () => void;
+    const firstToast = new Promise<void>((resolve) => {
+      toasted = resolve;
+    });
+    on("ui.toast", async (_$, e) => {
+      toasts.push(e.text);
+      toasted();
+      return { value: undefined };
+    });
+    let releaseCreate!: () => void;
+    const createGate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+    let started!: () => void;
+    const createStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    on("process.run", async (_$, e) => {
+      calls.push([...e.argv]);
+      if (e.argv[0] === "git") {
+        if (e.argv.includes("user.name")) return ok("alex\n");
+        return ok("");
+      }
+      if (e.argv.includes("--version")) return ok("1.0.0\n");
+      if (e.argv.includes("create")) {
+        started();
+        await createGate;
+        throw new Error("timed out");
+      }
+      if (e.argv.includes("view")) return ok(VIEW);
+      return ok(LISTING);
+    });
+    await $.session.start({ ...START, isInteractive: false });
+
+    const ui = await $.ui.mount({
+      plugin: "opum-tasks",
+      surface: "terminal",
+      component: "Pane",
+      requestId: "quest-board",
+      props: PANE,
+    });
+    await ui.press({ key: "tab-list" });
+    const submitted = ui.input({ key: "new-task", text: "Fix the probe" });
+    await createStarted;
+    await clock.advance(20_000);
+    releaseCreate();
+    await submitted;
+    await firstToast;
+    expect(toasts).toEqual([
+      'It is not known whether the new task "Fix the probe" was saved. Refresh and look for it before creating it again.',
+    ]);
+    expect(calls.filter((argv) => argv.includes("create"))).toHaveLength(1);
     await ui.unmount();
   },
 );
