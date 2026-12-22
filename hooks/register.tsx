@@ -64,11 +64,16 @@ const DASHBOARD_TOOL_NAME = `mcp__opum-tasks__${DASHBOARD_TOOL}`;
 const REFRESH_MS = 60_000;
 // No clock tick may spawn more than this many subprocesses (QCLI-490, DEC-172
 // (4bg) item 1 (d)). The refresh tick runs two -- one `task list` and one
-// `git status`; the alerts tick runs its two reads and, when it had to NAME the
-// repository, the one `git rev-parse` that takes (QCLI-494, DEC-172 (4bl)),
-// plus -- still inside this budget -- the `task view` it uses to tell a Done
-// task from a Closed one.
+// `git status` -- plus the one `git rev-parse` that naming a moved repository
+// takes, so a root change spends three; it re-reads git user.name only on an
+// explicit refresh, not on the tick (OTSK-709). The alerts tick runs its two
+// reads and, when it had to NAME the repository, the one `git rev-parse` that
+// takes (QCLI-494, DEC-172 (4bl)), plus -- still inside this budget -- the
+// `task view` it uses to tell a Done task from a Closed one.
 const MAX_TICK_CHILDREN = 3;
+const TRACKER_COMMANDS = ["opum-tasks", "quest"] as const;
+const TRACKER_NOT_INSTALLED =
+  "Opum Tasks is not installed: neither `opum-tasks` nor `quest` was found on PATH. Install it with `npm install -g @opum-ai/tasks`, then press Refresh.";
 const PREFS_KEY = "opum-tasks.board.view";
 
 const board = atom({ plugin: "opum-tasks", key: "board" } as const, {
@@ -103,7 +108,8 @@ const edits = atom({ plugin: "opum-tasks", key: "edits" } as const, {
 // the session on first need, so a process the auto-start gate left alone runs
 // no `git` until something actually reads.
 let localRepo: string | null = null;
-let isUncommittedResolved = false;
+let trackerCommand: Promise<(typeof TRACKER_COMMANDS)[number] | null> | null =
+  null;
 let pluginOptions: Record<string, unknown> = {};
 const dirs = new Map<string, string>();
 
@@ -210,11 +216,63 @@ async function resolveLocal($: EngineInterface): Promise<string> {
   return (await resolveLocalAndReport($)).repo;
 }
 
-async function quest($: EngineInterface, repo: string, args: string[]) {
-  const ran = await $.process.run(["quest", ...args, "--json"], {
+type TrackerCommand = (typeof TRACKER_COMMANDS)[number];
+type TrackerRun = Awaited<ReturnType<EngineInterface["process"]["run"]>>;
+
+async function runTracker(
+  $: EngineInterface,
+  repo: string,
+  command: TrackerCommand,
+  args: string[],
+): Promise<TrackerRun> {
+  return await $.process.run([command, ...args, "--json"], {
     cwd: dirFor(repo),
     timeoutMs: 20_000,
   });
+}
+
+/**
+ * The first real tracker call is also the lookup: `opum-tasks` is tried first,
+ * and `quest` only when `opum-tasks` could not be started. A command that ran
+ * and reported a failure resolves without throwing, so it is never retried
+ * under the other name.
+ */
+async function lookupTracker(
+  $: EngineInterface,
+  repo: string,
+  args: string[],
+): Promise<{ command: TrackerCommand; ran: TrackerRun } | null> {
+  for (const command of TRACKER_COMMANDS) {
+    try {
+      const ran = await runTracker($, repo, command, args);
+      return { command, ran };
+    } catch {
+      // Could not be started: try the other command name.
+    }
+  }
+
+  return null;
+}
+
+async function quest($: EngineInterface, repo: string, args: string[]) {
+  let ran: TrackerRun;
+  if (trackerCommand === null) {
+    const lookup = lookupTracker($, repo, args);
+    trackerCommand = lookup.then((found) => found?.command ?? null);
+    const found = await lookup;
+    if (found === null) {
+      trackerCommand = null;
+      throw new Error(TRACKER_NOT_INSTALLED);
+    }
+    ran = found.ran;
+  } else {
+    const command = await trackerCommand;
+    if (command === null) {
+      trackerCommand = null;
+      throw new Error(TRACKER_NOT_INSTALLED);
+    }
+    ran = await runTracker($, repo, command, args);
+  }
   if (ran.exitCode !== 0) {
     let reason = ran.stderr.trim().split("\n")[0] || `exit ${ran.exitCode}`;
     try {
@@ -264,6 +322,7 @@ async function readRepo(
 
 let isRefreshing = false;
 let isRefreshQueued = false;
+let queuedActorRead = false;
 
 /**
  * Reads this session's own repository.
@@ -277,27 +336,38 @@ let isRefreshQueued = false;
  * The clock tick is the other path and does not reach here while it is running:
  * it SKIPS its own tick instead, so a slow read can never stack ticks
  * (QCLI-490, DEC-172 (4bg) item 1 (c)).
+ *
+ * `readActor` is false only for the clock tick, which must stay inside
+ * {@link MAX_TICK_CHILDREN}: the tick keeps the last actor choice rather than
+ * spending a child on `git config user.name`. An explicit refresh, a write and
+ * a session start still re-read it.
  */
-async function refresh($: EngineInterface): Promise<void> {
+async function refresh($: EngineInterface, readActor = true): Promise<void> {
   if (isRefreshing) {
     isRefreshQueued = true;
+    queuedActorRead = queuedActorRead || readActor;
     return;
   }
   isRefreshing = true;
+  let nextActorRead = readActor;
   try {
     do {
       isRefreshQueued = false;
-      await readScopes($);
+      const actorRead = nextActorRead || queuedActorRead;
+      queuedActorRead = false;
+      await readScopes($, actorRead);
+      nextActorRead = false;
     } while (isRefreshQueued);
   } finally {
     isRefreshing = false;
+    queuedActorRead = false;
   }
 }
 
-async function readScopes($: EngineInterface): Promise<void> {
+async function readScopes($: EngineInterface, readActor = true): Promise<void> {
   await resolveLocal($);
-  await ensureUncommitted($);
-  await showActor($);
+  await countUncommitted($);
+  await showActor($, readActor);
   const { status: picked, tab, readRefs } = await read($, view);
   const status: StatusFilter = tab === "kanban" ? "open" : picked;
   await update($, board, (current) => ({ ...current, isLoading: true }));
@@ -344,13 +414,23 @@ async function loadDetail(
   }
 }
 
+/**
+ * The count is what makes the id-collision window visible. `opum-tasks task
+ * create` takes the next id from the working tree plus every LOCAL ref, so a
+ * record that is written but not yet committed is invisible to this
+ * repository's other checkouts, and a create in one of those can mint the same
+ * id. Both layouts count: `.opum/tasks/` and an older `.quest/` workspace.
+ * Measured on this branch: two checkouts of one repository, one record each
+ * left uncommitted, both minted T-1; committing the first closed the window
+ * and the next create minted T-2.
+ */
 async function countUncommitted($: EngineInterface): Promise<void> {
   await resolveLocal($);
   if (!localRepo) {
     return;
   }
   const ran = await $.process.run(
-    ["git", "status", "--porcelain", "--", ".quest"],
+    ["git", "status", "--porcelain", "--", ".quest", ".opum/tasks"],
     {
       cwd: dirFor(localRepo),
       timeoutMs: 10_000,
@@ -361,29 +441,6 @@ async function countUncommitted($: EngineInterface): Promise<void> {
       ? ran.stdout.split("\n").filter((line) => line.trim() !== "").length
       : 0;
   await update($, edits, (current) => ({ ...current, uncommitted }));
-}
-
-/**
- * Reads the unlanded count once, on whichever comes first: the session start,
- * or the first read -- the same two paths discovery uses, and for the same
- * reason. `claude plugin test` never fires `session.start`, so a kit-mounted
- * pane drew no window at all, and no window looks exactly like nothing worth
- * warning about.
- *
- * The count is what makes the id-collision window visible. `quest task create`
- * takes the next id from the working tree plus every LOCAL ref, so a record
- * that is written but not yet committed is invisible to this repository's
- * other checkouts, and a create in one of those can mint the same id.
- * Measured on this branch: two checkouts of one repository, one record each
- * left uncommitted, both minted T-1; committing the first closed the window
- * and the next create minted T-2.
- */
-async function ensureUncommitted($: EngineInterface): Promise<void> {
-  if (isUncommittedResolved) {
-    return;
-  }
-  isUncommittedResolved = true;
-  await countUncommitted($);
 }
 
 // The alerts check. It keeps a clock of its own rather than hanging off a draw,
@@ -690,8 +747,7 @@ function ensureClock($: EngineInterface): void {
       try {
         const panes = await $.ui.panes();
         if (panes.some((pane) => pane.id === PANE && pane.isShown)) {
-          await refresh($);
-          await countUncommitted($);
+          await refresh($, false);
         }
       } finally {
         isRefreshTicking = false;
@@ -700,10 +756,20 @@ function ensureClock($: EngineInterface): void {
   });
 }
 
-async function showActor($: EngineInterface): Promise<ActorChoice> {
+async function showActor(
+  $: EngineInterface,
+  readGit = true,
+): Promise<ActorChoice> {
   const option = pluginOptions.actor;
+  const hasOption = typeof option === "string" && option.trim() !== "";
+  if (!hasOption && !readGit) {
+    const current = (await read($, edits)).actor;
+    if (current !== null) {
+      return current;
+    }
+  }
   let git: { exitCode: number; stdout: string } | null = null;
-  if (typeof option !== "string" || !option.trim()) {
+  if (!hasOption) {
     try {
       const root = await $.session.root();
       git = await $.process.run(["git", "-C", root, "config", "user.name"], {
@@ -759,7 +825,6 @@ async function write(
     await loadDetail($, repo, id);
   }
   await refresh($);
-  await countUncommitted($);
 
   return isSaved;
 }
@@ -801,7 +866,6 @@ async function createTask($: EngineInterface, title: string): Promise<void> {
     );
     $.ui.toast(id ? `Created ${id}` : "Created the task");
     await refresh($);
-    await countUncommitted($);
     if (id) {
       await select($, repo, id);
     }
@@ -1161,6 +1225,9 @@ export const register: Register = (on, options) => {
   pluginOptions = options;
 
   on("session.start", async ($, e, next) => {
+    // A new session looks the tracker command up again rather than trusting a
+    // name found by a previous session in this process.
+    trackerCommand = null;
     // The auto-start gate (QCLI-490, DEC-172 (4bg) item 1 (b)). A teammate
     // process carries CLAUDECODE=1; a headless/`-p` run, the SDK and a
     // dynamic-workflow child arrive with `!e.isInteractive`. Mod clocks running
@@ -1234,7 +1301,6 @@ export const register: Register = (on, options) => {
     // as amended).
     await openPane($, await read($, view));
     void refresh($);
-    void ensureUncommitted($);
     startAlerts($);
     // The refresh clock, registered once per process. An explicit open in a
     // gated process registers it too, so the pane polls (only while shown) from

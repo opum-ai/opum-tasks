@@ -6,8 +6,8 @@
 `opum-tasks` is the tracker of record for repository-resident work: tasks, drafts,
 decisions, and milestones live as plain JSON under `.opum/tasks/` in a fresh
 workspace, committed to Git alongside the code they describe. An older `.quest/`
-workspace still reads its records and moves to `.opum/tasks/` with
-`opum-tasks migrate`. There is no server, no database, and no LLM in `opum-tasks`'s core —
+workspace still reads its records, but every write there is refused (exit 6)
+until it moves to `.opum/tasks/` with `opum-tasks migrate`. There is no server, no database, and no LLM in `opum-tasks`'s core —
 every command is deterministic, reproducible, and CI/agent-safe (non-interactive
 by default, stable semantic exit codes, machine-readable `--json`).
 
@@ -84,7 +84,7 @@ npm install -g @opum-ai/tasks
 
 If `opum-tasks` is not found, use `quest` in its place: that is the command name of the older package, `@opum-ai/quest`.
 
-`npx @opum-ai/tasks` and `bunx @opum-ai/tasks` run the CLI without putting `opum-tasks` on your PATH, and a project install puts only `node_modules/.bin/opum-tasks` in the project. Start every command below with `npx @opum-ai/tasks` or `bunx @opum-ai/tasks`; from a project install, run `npx opum-tasks` or `bunx opum-tasks`; or install it globally with `npm install -g @opum-ai/tasks` so `opum-tasks` is on your PATH.
+`npx @opum-ai/tasks` and `bunx @opum-ai/tasks` run the CLI without putting `opum-tasks` on your PATH, and a project install puts only `node_modules/.bin/opum-tasks` in the project. For `npx @opum-ai/tasks` or `bunx @opum-ai/tasks`, replace `opum-tasks` with `npx @opum-ai/tasks` or `bunx @opum-ai/tasks` in every command below; from a project install, run `npx opum-tasks` or `bunx opum-tasks` in its place; or install it globally with `npm install -g @opum-ai/tasks` so `opum-tasks` is on your PATH.
 
 The launcher installs only the matching script-free platform package for your
 OS/architecture, so a current install requires no install-script approval
@@ -95,8 +95,6 @@ Or add it to a project:
 ```bash
 bun add -d @opum-ai/tasks   # or: npm i -D @opum-ai/tasks
 ```
-
-From a project install, start commands as `npx opum-tasks ...` or `bunx opum-tasks ...` (the bin is in `node_modules/.bin`, not on your PATH).
 
 The npm package is a dual artifact: a tiny Node `.cjs` launcher plus a
 per-platform compiled binary (built with `bun build --compile`), delivered as

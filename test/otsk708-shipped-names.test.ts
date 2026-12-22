@@ -49,27 +49,38 @@ function textOf(file: string): string | null {
 /**
  * What npm packs from one package directory: the manifest's `files` entries
  * plus the files npm always includes (the manifest, LICENSE and README.md when
- * present).
+ * present). A declared entry that is absent is recorded rather than skipped, so
+ * a package whose `files` list names a file it does not hold fails this test.
  */
+const missingPacked: string[] = [];
+
 function packedFiles(packageDirectory: string): string[] {
   const manifest = JSON.parse(
     readFileSync(join(packageDirectory, "package.json"), "utf8"),
   ) as { files?: unknown };
-  const declared = Array.isArray(manifest.files) ? manifest.files : [];
-  const entries = [
-    "package.json",
-    ...declared.map(String),
-    ...["LICENSE", "README.md"].filter((name) =>
-      existsSync(join(packageDirectory, name)),
-    ),
-  ];
+  const declared = Array.isArray(manifest.files)
+    ? manifest.files.map(String)
+    : [];
   const files: string[] = [];
-  for (const entry of new Set(entries)) {
+  const add = (entry: string): boolean => {
     const path = join(packageDirectory, entry);
-    if (!existsSync(path)) continue;
+    if (!existsSync(path)) return false;
     if (statSync(path).isDirectory()) files.push(...filesUnder(path));
     else files.push(path);
+
+    return true;
+  };
+  if (!add("package.json")) {
+    missingPacked.push(`${packageDirectory}: package.json is missing`);
   }
+  for (const entry of new Set(declared)) {
+    if (!add(entry)) {
+      missingPacked.push(
+        `${packageDirectory}: declared packed file ${entry} is missing`,
+      );
+    }
+  }
+  for (const name of ["LICENSE", "README.md"]) add(name);
 
   return files;
 }
@@ -100,6 +111,10 @@ const sources: { name: string; files: string[] }[] = [
 ];
 
 test("shipped files name no maintainer", () => {
+  expect(
+    missingPacked,
+    `a declared packed file is missing:\n${missingPacked.join("\n")}`,
+  ).toEqual([]);
   for (const source of sources) {
     expect(source.files.length, source.name).toBeGreaterThan(0);
   }
