@@ -1,8 +1,7 @@
 # Changelog
 
-Records start here, at 0.5.0. Earlier releases are documented in
-`docs/reference/quest-cli-release-truth.md` and in each release's own PR
-history; this file is the forward-looking record.
+Records start here, at 0.5.0. Earlier releases are documented in each
+release's own PR history; this file is the forward-looking record.
 
 Each version heading is dated with the UTC day the module's npm package reached
 npm (`@opum-ai/quest` before the 1.0.0 rename, `@opum-ai/tasks` from 1.0.0),
@@ -88,11 +87,30 @@ history before the rename follows in full under "Quest history" below
   codex and antigravity targets. A stale `skills/quest` file is reported as a
   leftover and is never deleted: `agents --update-instructions` writes the new
   file but does not remove the old one, so remove it by hand.
+- **Help, guides, skills, the managed block and the README name `opum-tasks`**
+  (OTSK-709, DEC-317 (a70)). The generated managed block, both copies of the
+  `tasks` skill, the `migrate-from-backlog` skill and the README name the new
+  command, with one line saying that where `opum-tasks` is not found the older
+  `quest` command from `@opum-ai/quest` is used in its place. The
+  `migrate-from-backlog` skill now names only commands that exist (`doctor`
+  replaces the bare `check`), finds `.opum/tasks/` beside `.quest/`, and sends
+  a legacy-only `.quest/` workspace through `opum-tasks migrate` first. What a
+  program prints -- help, usage, the guides and bash completion -- names the
+  command it was started under (`opum-tasks`, or `quest` through the alias).
+  **A repository that already carries the pre-1.0.0 managed block reports
+  `drift`: `opum-tasks agents --check` exits 6 until the block is refreshed
+  with `opum-tasks agents --update-instructions`; use the target of the file
+  that holds the block (`--target claude` for CLAUDE.md, `--target codex` for
+  AGENTS.md, `--target antigravity` for GEMINI.md)**;
+  `migrate` alone does not repair it, because it rewrites paths only. If a
+  pre-rename skill file remains at `.claude/skills/quest/SKILL.md` or
+  `.agents/skills/quest/SKILL.md`, `opum-tasks agents --check` still exits 6
+  after the update until it is removed by hand; `--force` does not remove it.
 - **Board view preferences reset once on upgrade**, because the saved keys move
   from `opum-quest.board.*` to `opum-tasks.board.*`. The board's layout, view,
   detail and alert settings return to their defaults one time.
 
-- **Board edits carry your own name** (OTSK-708): from 1.0.0 a board edit carries the plugin's actor option, else git user.name, else the edit is refused. Earlier records may name someone else. Clear the plugin's Quest actor id option if it shows a name you did not enter.
+- **Board edits carry your own name** (OTSK-708): from 1.0.0 a board edit carries the plugin's actor option, else git user.name, else the edit is refused. Earlier records may name someone else. Clear the plugin's Quest actor id option if it shows a name you did not enter, then restart the session.
 
 ## Quest history
 

@@ -67,6 +67,12 @@ async function runSourceGates() {
   // so without a gate here the only thing that runs it is whoever remembers
   // to. The runner installs beside the pinned CLI below.
   await attempt(() => command("mod", BUN, ["run", "test:mod"]));
+  // OTSK-709: the shipped skills, managed blocks and README name only commands
+  // a clean install of @opum-ai/tasks -- or of its @opum-ai/quest alias -- can
+  // actually find.
+  await attempt(() =>
+    command("command_names", BUN, ["run", "scripts/test-command-names.mjs"]),
+  );
   const files = await testFiles();
   await attempt(() => checkTestCoverage(files));
   for (const [name, path] of TEST_GATES)

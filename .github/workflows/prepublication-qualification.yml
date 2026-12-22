@@ -34,9 +34,12 @@ on:
       - "biome.json"
       - "bunfig.toml"
       - "scripts/test-packed-packages.mjs"
+      - "scripts/test-command-names.mjs"
+      - "scripts/command-words.mjs"
       - "scripts/build-platform-packages.mjs"
       - "bin/**"
       - "npm/**"
+      - "skills/**"
       - "src/**"
       - "test/**"
       # QCLI-431: what the opum-quest plugin ships besides skills/ -- the mod

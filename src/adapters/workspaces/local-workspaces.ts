@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
+import { COMMAND_NAME } from "../../domain/command-name.ts";
 import {
   DATA_DIRECTORIES,
   type DataDirectoryKind,
@@ -115,7 +116,7 @@ function tomlTaskVocabulary(
   if (entries.types === undefined && entries.priorities === undefined)
     throw new WorkspaceError(
       "invalid_task_vocabulary",
-      `${file}: [tasks] declares neither "types" nor "priorities"; a table that configures nothing cannot be read as open, or \`quest init --reconfigure\` would overwrite it. Remove the table to leave the fields open.`,
+      `${file}: [tasks] declares neither "types" nor "priorities"; a table that configures nothing cannot be read as open, or \`${COMMAND_NAME} init --reconfigure\` would overwrite it. Remove the table to leave the fields open.`,
     );
   const vocabulary: {
     types?: readonly string[];

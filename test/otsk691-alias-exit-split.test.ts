@@ -83,7 +83,7 @@ async function mutateAliases(
 
 /** The `quest ...` repair command the hint prints, as argv. */
 function repairArgv(hint: string | undefined): readonly string[] {
-  const match = (hint ?? "").match(/`quest (task edit [^`]+)`/);
+  const match = (hint ?? "").match(/`(?:opum-tasks|quest) (task edit [^`]+)`/);
   if (!match) throw new Error(`hint names no repair command: ${hint}`);
   return (match[1] ?? "")
     .match(/(?:[^\s'"]|"[^"]*")+/g)!

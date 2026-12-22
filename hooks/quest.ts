@@ -326,7 +326,7 @@ function asStrings(value: unknown): string[] {
 export function parseTaskList(stdout: string): QuestTask[] {
   const parsed = JSON.parse(stdout) as { data?: unknown };
   if (!Array.isArray(parsed.data)) {
-    throw new Error("quest output has no data array");
+    throw new Error("tracker output has no data array");
   }
 
   return parsed.data.map((raw) => {
@@ -392,7 +392,7 @@ export function parseAcrossRefs(stdout: string): {
 } {
   const parsed = JSON.parse(stdout) as { data?: unknown; coverage?: unknown };
   if (!Array.isArray(parsed.data)) {
-    throw new Error("quest output has no data array");
+    throw new Error("tracker output has no data array");
   }
 
   const tasks = parsed.data.map((raw) => {
@@ -427,7 +427,7 @@ export function parseTaskView(stdout: string): TaskDetail {
   const parsed = JSON.parse(stdout) as { data?: unknown };
   const task = parsed.data as Record<string, unknown> | undefined;
   if (!task || typeof task !== "object") {
-    throw new Error("quest output has no task");
+    throw new Error("tracker output has no task");
   }
   const criteria = Array.isArray(task.acceptanceCriteria)
     ? task.acceptanceCriteria
@@ -502,24 +502,33 @@ export function filterRows(rows: RepoRow[], query: string): RepoRow[] {
 
 const SET_ACTOR =
   'Set "Quest actor id" in the options of the opum-tasks plugin (/plugin), then restart the session; or set git\'s user.name, which needs no restart.';
+const FIX_OPTION =
+  'To fix it, clear or correct the option "Quest actor id" in the options of the opum-tasks plugin (/plugin), then restart the session.';
 
 export function chooseActor(
   option: unknown,
   git: { exitCode: number; stdout: string } | null,
 ): ActorChoice {
-  const refuse = (why: string): ActorChoice => ({
+  const refuse = (why: string, remedy = SET_ACTOR): ActorChoice => ({
     id: null,
-    refusal: `${why} ${SET_ACTOR}`,
+    refusal: `${why} ${remedy}`,
   });
   const set = typeof option === "string" ? option.trim() : "";
   if (!set && git?.exitCode !== 0 && git?.exitCode !== 1)
     return refuse("Git could not be read for your name.");
   const id = set || (git?.exitCode === 0 ? git.stdout.trim() : "");
   if (!id) return refuse("There is no name to record edits as.");
+  const remedy = set ? FIX_OPTION : SET_ACTOR;
   if (id.startsWith("--"))
-    return refuse(`The tracker does not accept "${id}": it begins with --.`);
+    return refuse(
+      `The tracker does not accept "${id}": it begins with --.`,
+      remedy,
+    );
   if (id === "-h")
-    return refuse(`The tracker does not accept "${id}": it is the help flag.`);
+    return refuse(
+      `The tracker does not accept "${id}": it is the help flag.`,
+      remedy,
+    );
   return { id, from: set ? "plugin option" : "git user.name", refusal: null };
 }
 
@@ -613,7 +622,7 @@ export function decisionListArgs(): string[] {
 export function parseDecisionList(stdout: string): DecisionEntry[] {
   const parsed = JSON.parse(stdout) as { data?: unknown };
   if (!Array.isArray(parsed.data)) {
-    throw new Error("quest output has no data array");
+    throw new Error("tracker output has no data array");
   }
 
   return parsed.data.map((raw) => {
@@ -652,7 +661,7 @@ export function parseTaskOutcome(stdout: string): Omit<AlertTask, "repo"> {
   const parsed = JSON.parse(stdout) as { data?: unknown };
   const task = parsed.data as Record<string, unknown> | undefined;
   if (!task || typeof task !== "object") {
-    throw new Error("quest output has no task");
+    throw new Error("tracker output has no task");
   }
   const resolution = task.resolution as { kind?: unknown } | undefined;
 
@@ -812,7 +821,7 @@ export function batchLine(changes: AlertChanges): string {
     .map(([count, word]) => `${count} ${word}`)
     .join(", ");
 
-  return `${total} updates: ${named}. Open the board: /quest dashboard`;
+  return `${total} updates: ${named}. Open the board: ask for "tasks dashboard"`;
 }
 
 /**

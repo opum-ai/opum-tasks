@@ -54,7 +54,10 @@ import {
   selectOutputMode,
 } from "../application/command-contract.ts";
 import { commandHelp } from "../application/command-help.ts";
-import { consumeLegacyMarker } from "../application/legacy-alias.ts";
+import {
+  COMMAND_NAME,
+  consumeLegacyMarker,
+} from "../application/legacy-alias.ts";
 import {
   BOOLEAN_FLAGS,
   describeFlag,
@@ -534,7 +537,7 @@ async function acrossRefsListing(
   if (outcome.kind === "absent")
     return finish(
       failure("not_found", outcome.message, {
-        hint: "`quest task list` without --across-refs answers about this checkout alone and still works.",
+        hint: `\`${COMMAND_NAME} task list\` without --across-refs answers about this checkout alone and still works.`,
       }),
     );
 
@@ -706,7 +709,7 @@ function completionWarning(
       unresolved.definitionOfDone,
     ),
   ].filter((part): part is string => part !== undefined);
-  return `Warning: task ${task.id} completed with unresolved checklist items -- ${parts.join("; ")}. This does not block completion; see quest instructions task-finalization.`;
+  return `Warning: task ${task.id} completed with unresolved checklist items -- ${parts.join("; ")}. This does not block completion; see ${COMMAND_NAME} instructions task-finalization.`;
 }
 
 /**
@@ -969,7 +972,7 @@ function flagShapedPositional(
   if (!first?.startsWith("--")) return undefined;
   return failure(
     "usage",
-    `quest ${command} takes the ${placeholder} as its first argument, but got the flag-shaped ${JSON.stringify(first)}. Nothing was run. Usage: quest ${command} <${placeholder}> [flags].`,
+    `${COMMAND_NAME} ${command} takes the ${placeholder} as its first argument, but got the flag-shaped ${JSON.stringify(first)}. Nothing was run. Usage: ${COMMAND_NAME} ${command} <${placeholder}> [flags].`,
   );
 }
 
@@ -2030,8 +2033,7 @@ async function nextPlanningId(
  * QCLI-261/QCLI-424's static duplicate-identity guidance. QCLI-429 (DEC-92 A)
  * appends one detected-shape sentence to it; the prose itself is unchanged.
  */
-const DUPLICATE_IDENTITY_HINT =
-  "Every quest command fails closed while a task or draft id exists under more than one of tasks/completed/archive/tasks (or drafts/archive/drafts). Two common causes. (1) A partial `git add` that staged a move's addition but not its deletion. (2) A lifecycle move (complete/archive) made on a branch and left uncommitted -- the tasks/<id>.json deletion unstaged or staged beside an untracked completed/<id>.json -- and then an operation that discards the tracked deletion (`git switch -f`, `git reset --hard`, `git restore`/`git checkout` of the data directory) while the untracked completed/ copy survives. Compare the listed paths yourself (diff, updatedAt, status): if they are the same record duplicated, keep the one reflecting the record's actual current state and remove the other(s) directly with `rm`/`git rm` -- quest cannot run any command to do this for you while the duplicate exists, so this is a sanctioned exception to editing the data directory by hand. For cause (2) the completed/ copy is the true current state, so removing the stale tasks/<id>.json is only half the recovery: land the move as well -- commit the deletion and the addition -- because removing the stale copy alone leaves the next restoring operation free to recreate the duplicate. If the records genuinely differ (two unrelated tasks collided on the same id), this is not a stale copy -- do not delete either without reconciling which one keeps the id.";
+const DUPLICATE_IDENTITY_HINT = `Every ${COMMAND_NAME} command fails closed while a task or draft id exists under more than one of tasks/completed/archive/tasks (or drafts/archive/drafts). Two common causes. (1) A partial \`git add\` that staged a move's addition but not its deletion. (2) A lifecycle move (complete/archive) made on a branch and left uncommitted -- the tasks/<id>.json deletion unstaged or staged beside an untracked completed/<id>.json -- and then an operation that discards the tracked deletion (\`git switch -f\`, \`git reset --hard\`, \`git restore\`/\`git checkout\` of the data directory) while the untracked completed/ copy survives. Compare the listed paths yourself (diff, updatedAt, status): if they are the same record duplicated, keep the one reflecting the record's actual current state and remove the other(s) directly with \`rm\`/\`git rm\` -- ${COMMAND_NAME} cannot run any command to do this for you while the duplicate exists, so this is a sanctioned exception to editing the data directory by hand. For cause (2) the completed/ copy is the true current state, so removing the stale tasks/<id>.json is only half the recovery: land the move as well -- commit the deletion and the addition -- because removing the stale copy alone leaves the next restoring operation free to recreate the duplicate. If the records genuinely differ (two unrelated tasks collided on the same id), this is not a stale copy -- do not delete either without reconciling which one keeps the id.`;
 
 /**
  * QCLI-429 (DEC-92 A): ONE sentence naming the branch-switch/restore shape --
@@ -2104,7 +2106,7 @@ function graphRefusalDetails(
  * breaks it. */
 function dependencyCycleFailure(details: DependencyCycleDetails) {
   return {
-    hint: `Dependency cycle among ${details.tasks.join(", ")}: ${details.cycle.join(" -> ")}. Remove one edge to break it: \`quest task edit ${details.repair.taskId} --remove-dependency ${details.repair.dependencyId}\`.`,
+    hint: `Dependency cycle among ${details.tasks.join(", ")}: ${details.cycle.join(" -> ")}. Remove one edge to break it: \`${COMMAND_NAME} task edit ${details.repair.taskId} --remove-dependency ${details.repair.dependencyId}\`.`,
     input: {
       tasks: details.tasks,
       cycle: details.cycle,
@@ -2126,19 +2128,19 @@ function dependencyTargetNotFoundFailure(
     return {
       hint:
         field === "dependencies"
-          ? `Task ${holderId} names missing dependency target ${JSON.stringify(targetId)}. The dependency/parent target must already exist -- forward references are not deferred. Create the target first with \`quest task create\`, then set the edge: --dependency at creation, or \`quest task edit ${holderId} --add-dependency ${targetId}\` afterward.`
-          : `Task ${holderId} names missing parentId target ${JSON.stringify(targetId)}. The dependency/parent target must already exist -- forward references are not deferred. Create the target first with \`quest task create\`, then set the edge: --parent at creation, or \`quest task edit ${holderId} --parent ${targetId}\` afterward.`,
+          ? `Task ${holderId} names missing dependency target ${JSON.stringify(targetId)}. The dependency/parent target must already exist -- forward references are not deferred. Create the target first with \`${COMMAND_NAME} task create\`, then set the edge: --dependency at creation, or \`${COMMAND_NAME} task edit ${holderId} --add-dependency ${targetId}\` afterward.`
+          : `Task ${holderId} names missing parentId target ${JSON.stringify(targetId)}. The dependency/parent target must already exist -- forward references are not deferred. Create the target first with \`${COMMAND_NAME} task create\`, then set the edge: --parent at creation, or \`${COMMAND_NAME} task edit ${holderId} --parent ${targetId}\` afterward.`,
       input,
     };
   }
   if (field === "dependencies") {
     return {
-      hint: `Task ${holderId} has a dangling dependency on missing task ${JSON.stringify(targetId)}. Repair the stored edge with \`quest task edit ${holderId} --remove-dependency ${targetId}\`.`,
+      hint: `Task ${holderId} has a dangling dependency on missing task ${JSON.stringify(targetId)}. Repair the stored edge with \`${COMMAND_NAME} task edit ${holderId} --remove-dependency ${targetId}\`.`,
       input,
     };
   }
   return {
-    hint: `Task ${holderId} has a dangling parentId naming missing task ${JSON.stringify(targetId)}. Repair the stored edge with \`quest task edit ${holderId} --clear-parent\`.`,
+    hint: `Task ${holderId} has a dangling parentId naming missing task ${JSON.stringify(targetId)}. Repair the stored edge with \`${COMMAND_NAME} task edit ${holderId} --clear-parent\`.`,
     input,
   };
 }
@@ -2177,7 +2179,7 @@ function dependencyTargetAmbiguousFailure(
       .join(" and ") ?? taskIds.join(" and ");
   const owner = aliasOwnerId ?? taskIds.at(-1) ?? taskIds[0] ?? "<id>";
   return {
-    hint: `Tasks ${described} claim the same identity key ${JSON.stringify(key)}. Remove the duplicate alias with \`quest task edit ${owner} --remove-alias ${JSON.stringify(alias)}\`. Removing only that alias leaves every canonical id resolvable.`,
+    hint: `Tasks ${described} claim the same identity key ${JSON.stringify(key)}. Remove the duplicate alias with \`${COMMAND_NAME} task edit ${owner} --remove-alias ${JSON.stringify(alias)}\`. Removing only that alias leaves every canonical id resolvable.`,
     input,
   };
 }
@@ -2213,8 +2215,7 @@ async function committedDuplicateClaim(): Promise<
 const GRAPH_RETRY_MESSAGE =
   "Task state changed concurrently; the operation was not applied.";
 const GRAPH_RETRY_HINT = "Read the latest task state and retry the operation.";
-const FORWARD_REFERENCE_HINT =
-  "The dependency/parent target must already exist -- forward references are not deferred. Create the target first with `quest task create`, then set the edge: --dependency/--parent at creation, or `quest task edit <id> --add-dependency <target-id>` (or --parent <target-id>) afterward.";
+const FORWARD_REFERENCE_HINT = `The dependency/parent target must already exist -- forward references are not deferred. Create the target first with \`${COMMAND_NAME} task create\`, then set the edge: --dependency/--parent at creation, or \`${COMMAND_NAME} task edit <id> --add-dependency <target-id>\` (or --parent <target-id>) afterward.`;
 
 /** Executes the stable public tracker CLI against repository-local task storage. */
 export async function runQuest(
@@ -2414,8 +2415,7 @@ async function runQuestInvocation(
           "Use --flag=<value> to pass a value that begins with --; the value is preserved exactly after the first =.",
         ...(helpTarget === "agents"
           ? {
-              usage:
-                "quest agents --check [--require-installed] [--target claude|codex|antigravity] | --update-instructions [--target claude|codex|antigravity] [--force]",
+              usage: `${COMMAND_NAME} agents --check [--require-installed] [--target claude|codex|antigravity] | --update-instructions [--target claude|codex|antigravity] [--force]`,
               check:
                 "--check reports missing without failing unless --require-installed is present; strict missing exits 6.",
               drift: "Drift or malformed managed markers exit 6.",
@@ -2425,8 +2425,7 @@ async function runQuestInvocation(
                 'When this workspace\'s agents.skill_source is "plugin" or "none", a leftover skill file at the target\'s own path (.agents/skills/tasks/SKILL.md for codex and antigravity, .claude/skills/tasks/SKILL.md for claude) reports as drift; --force removes it only if its bytes exactly match the generated content, never a hand-edited file. A .claude/skills/tasks/SKILL.md left in a workspace with no Claude target reports as drift under --check --target codex or antigravity and is never removed, --force included; in repo mode only, a workspace with a Quest block in CLAUDE.md still uses it, so it stays green; GEMINI.md alone does not. A skill file the pre-rename release wrote at .claude/skills/quest/SKILL.md or .agents/skills/quest/SKILL.md is reported as a leftover and never removed in any skill-source mode or for any target, --force included: --check reports it and names the path (ODOC-556).',
               plugin:
                 'QCLI-371: with the claude or codex target, data.plugin reports the opum-tasks marketplace plugin through that runtime\'s own `plugin list --json`: "installed", "disabled" (installed with enabled:false, never reported as installed), "not-installed", or "not-detectable" (the runtime CLI is absent or unreadable). --check only reports it and prints the remedy. --update-instructions with an explicit --target runs the update for an installed plugin (`claude plugin update opum-tasks@opum --scope <scope>`, or `codex plugin marketplace upgrade opum` then `codex plugin add opum-tasks@opum`, which refreshes every opum plugin for Codex) and never installs or enables one; with no --target it names no runtime, so it only reports and prints the update command. Claude rows for other projects are ignored, and the most specific applicable scope decides enablement. Neither changes the exit code. OPUM_TASKS_AGENT_PLUGINS=off skips detection entirely; the pre-rebrand QUEST_AGENT_PLUGINS name is still honoured until at least 2027-04-01.',
-              skillSource:
-                'WHICH skill file follows --target (codex and antigravity: .agents/skills/tasks/SKILL.md; claude: .claude/skills/tasks/SKILL.md), but WHETHER one is generated is governed by agents.skill_source, not --target: "repo" (default) generates it, "plugin" declares it ships from the opum-tasks Claude Code plugin, "none" declares this workspace has no quest skill file at all. Set it with `quest init --skill-source <value>`, or on an existing workspace with `quest init --reconfigure --skill-source <value>`.',
+              skillSource: `WHICH skill file follows --target (codex and antigravity: .agents/skills/tasks/SKILL.md; claude: .claude/skills/tasks/SKILL.md), but WHETHER one is generated is governed by agents.skill_source, not --target: "repo" (default) generates it, "plugin" declares it ships from the opum-tasks Claude Code plugin, "none" declares this workspace has no tasks skill file at all. Set it with \`${COMMAND_NAME} init --skill-source <value>\`, or on an existing workspace with \`${COMMAND_NAME} init --reconfigure --skill-source <value>\`.`,
               coverage:
                 "Up to two lines in the human and --plain output only, never in --json, and only on a run that reports plugin state; the override line exists only for a disabled, non-managed row. `agents-coverage <state> covers the managed block and the skill file only, not plugin enablement` states what the state verdict is about. `plugin-claude-override <file> (<scope> scope) sets opum-tasks@opum to disabled, and is the effective setting in this checkout` (the committed .claude/settings.json row reads `sets opum-tasks@opum to disabled for every collaborator, and is...`, DEC-238 (a10)) names the settings file that disables the plugin and prints BEFORE the dump that carries the remedy; the remedy is always `--scope local`, and no command that writes a settings file is ever executed (DEC-238 (a6), (a9), QCLI-532).",
             }
@@ -2712,7 +2711,7 @@ async function runQuestInvocation(
             // Deliberately no "all" guide (QCLI-141): guides exist to be
             // loaded one at a time, and --list already covers discovery.
             {
-              hint: `Run \`quest instructions --list\` to see the guides. There is no "all" guide; read the one that matches the work.`,
+              hint: `Run \`${COMMAND_NAME} instructions --list\` to see the guides. There is no "all" guide; read the one that matches the work.`,
             },
           );
         return output(
@@ -2799,12 +2798,14 @@ async function runQuestInvocation(
             agentInstructionPort,
             skillPath,
             agentSkillSource,
+            target,
           )
         : await updateQuestSkillFile(
             agentInstructionPort,
             skillPath,
             agentSkillSource,
             force,
+            target,
           );
       // A skill file left behind in a workspace is reported, never deleted
       // (opum-doc ruling, ODOC-556). The current Claude path is a leftover for
@@ -2866,7 +2867,7 @@ async function runQuestInvocation(
         )
           return failure(
             "validation",
-            `Quest agent instruction block is missing. Run quest agents --update-instructions${target ? ` --target ${target}` : ""}.`,
+            `Quest agent instruction block is missing. Run ${COMMAND_NAME} agents --update-instructions${target ? ` --target ${target}` : ""}.`,
           );
       }
       // QCLI-371: --check only detects and reports (ruling 19); the manual
@@ -2920,7 +2921,7 @@ async function runQuestInvocation(
           kind: "completion.script",
           data: {
             shell: "bash",
-            script: `complete -W '${[...new Set(manifestCommandsFor(legacy).flatMap((entry) => entry.name.split(" ")))].join(" ")}' quest`,
+            script: `complete -W '${[...new Set(manifestCommandsFor(legacy).flatMap((entry) => entry.name.split(" ")))].join(" ")}' ${COMMAND_NAME}`,
           },
         },
         modeFor(parsed),
@@ -4065,7 +4066,7 @@ async function runQuestInvocation(
       return failure("usage", questionFallback);
     }
     if (arguments_[0] !== "task")
-      return failure("usage", "Unknown or missing Quest command.");
+      return failure("usage", `Unknown or missing ${COMMAND_NAME} command.`);
     const command = arguments_[1];
     const rest = arguments_.slice(2);
     if (
@@ -4295,7 +4296,7 @@ async function runQuestInvocation(
           {
             hint:
               command === "block"
-                ? "Ask the question first with `quest question ask`; --question names its Q-N id."
+                ? `Ask the question first with \`${COMMAND_NAME} question ask\`; --question names its Q-N id.`
                 : "Name the question whose block is being cleared; --reason says why the block no longer applies.",
           },
         );
@@ -4566,7 +4567,7 @@ async function runQuestInvocation(
         } catch (error) {
           if (error instanceof RefNotResolvableError)
             return failure("not_found", error.message, {
-              hint: "Name a ref this repository holds. The read does not fetch, so a ref that exists only on the remote must be fetched first (or read through `quest task list --across-refs`).",
+              hint: `Name a ref this repository holds. The read does not fetch, so a ref that exists only on the remote must be fetched first (or read through \`${COMMAND_NAME} task list --across-refs\`).`,
               // QCLI-519 round 1 (MINOR 2): both not_founds share
               // `error_type`, and the distinguishing token used to live only
               // in prose. `code` lets a caller branch without parsing it.
@@ -4574,7 +4575,7 @@ async function runQuestInvocation(
             });
           if (error instanceof TaskNotFoundAtRefError)
             return failure("not_found", error.message, {
-              hint: "Check the id against that ref: `quest task view <id> --ref <ref>` reads only the records the ref carries, so a task created in this checkout and not yet committed there is absent.",
+              hint: `Check the id against that ref: \`${COMMAND_NAME} task view <id> --ref <ref>\` reads only the records the ref carries, so a task created in this checkout and not yet committed there is absent.`,
               input: {
                 reference: error.reference,
                 ref: error.ref,
@@ -4923,7 +4924,7 @@ async function runQuestInvocation(
           `Task id ${explicitId} is already in use.`,
           {
             hint: heldAt
-              ? `It is held by the record at ${heldAt}. A completed or archived record is not shown by \`quest task list\`, so the id can be taken in a workspace that looks empty. Choose a different id, or omit --id to have one allocated.`
+              ? `It is held by the record at ${heldAt}. A completed or archived record is not shown by \`${COMMAND_NAME} task list\`, so the id can be taken in a workspace that looks empty. Choose a different id, or omit --id to have one allocated.`
               : "Choose a different id, or omit --id to have one allocated.",
             input: { id: explicitId, ...(heldAt ? { heldAt } : {}) },
           },
@@ -5198,7 +5199,7 @@ async function runQuestInvocation(
                 {
                   // QCLI-331: the two off-ladder statuses each have one
                   // command that reaches them; a batch patch is neither.
-                  hint: 'A batch patch sets only a ladder status ("To Do", "In Progress", "Done"). "Paused" is reached only by `quest task pause <id>`, and "Closed" only by `quest task close <id> --resolution <duplicate|superseded|wont-do>`.',
+                  hint: `A batch patch sets only a ladder status ("To Do", "In Progress", "Done"). "Paused" is reached only by \`${COMMAND_NAME} task pause <id>\`, and "Closed" only by \`${COMMAND_NAME} task close <id> --resolution <duplicate|superseded|wont-do>\`.`,
                 },
               );
           } else if (patchKey === "ordinal") {
@@ -5412,7 +5413,7 @@ async function runQuestInvocation(
         modeFor(parsed),
       );
     }
-    return failure("usage", "Unknown or missing Quest command.");
+    return failure("usage", `Unknown or missing ${COMMAND_NAME} command.`);
   } catch (error) {
     if (error instanceof FlagUsageError) return failure("usage", error.message);
     if (error instanceof LegacyWriteRefusal)
@@ -5447,11 +5448,11 @@ async function runQuestInvocation(
       );
     if (error instanceof WorkspaceError && error.code === "already_initialized")
       return failure("validation", error.message, {
-        hint: "To change name or task-id-prefix on an existing workspace, use `quest init --reconfigure` -- do not delete .opum/tasks/ and re-run init, which discards every task record it is not tracked in git.",
+        hint: `To change name or task-id-prefix on an existing workspace, use \`${COMMAND_NAME} init --reconfigure\` -- do not delete .opum/tasks/ and re-run init, which discards every task record it is not tracked in git.`,
       });
     if (error instanceof WorkspaceError && error.code === "stray_content")
       return failure("validation", error.message, {
-        hint: "Use `quest init --reconfigure` to adopt this directory's existing task records under a new configuration, or remove .opum/tasks/ yourself if you are certain you want to discard them.",
+        hint: `Use \`${COMMAND_NAME} init --reconfigure\` to adopt this directory's existing task records under a new configuration, or remove .opum/tasks/ yourself if you are certain you want to discard them.`,
       });
     // Carries the itemized collision/unpreservable-record report; the
     // generic `kind === "conflict"` fallback below would keep only the
@@ -5499,7 +5500,7 @@ async function runQuestInvocation(
         `task close --survivor ${JSON.stringify(error.survivor)} names no task in any location (active, completed, or archived). Nothing was written.`,
         {
           input: { survivor: error.survivor },
-          hint: "Pass the id of the task that carries the work forward; `quest search` or `quest task list --include-archived` finds it.",
+          hint: `Pass the id of the task that carries the work forward; \`${COMMAND_NAME} search\` or \`${COMMAND_NAME} task list --include-archived\` finds it.`,
         },
       );
     // QCLI-330: exit 6 like any other value the record's own rules refuse,
@@ -5515,7 +5516,7 @@ async function runQuestInvocation(
             value: error.value,
             allowed: error.allowed,
           },
-          hint: `Use one of: ${error.allowed.join(", ")}. A value differing only in case is accepted and stored in the configured spelling. The set is the [tasks] table in workspace.toml; \`quest manifest --json\` reports it as data.taskVocabulary.`,
+          hint: `Use one of: ${error.allowed.join(", ")}. A value differing only in case is accepted and stored in the configured spelling. The set is the [tasks] table in workspace.toml; \`${COMMAND_NAME} manifest --json\` reports it as data.taskVocabulary.`,
         },
       );
     if (error instanceof RemovalValueNotFoundError)
@@ -5636,7 +5637,7 @@ async function runQuestInvocation(
             "conflict",
             "The revision sent as --if-revision does not match the record's current revision; the operation was not applied. Nothing was written.",
             {
-              hint: "Re-read the record with `quest task view <id> --json` and retry with its current revision; the value sent is echoed as input.sentRevision beside input.actualRevision.",
+              hint: `Re-read the record with \`${COMMAND_NAME} task view <id> --json\` and retry with its current revision; the value sent is echoed as input.sentRevision beside input.actualRevision.`,
               input: {
                 sentRevision: error.sentRevision,
                 ...(error.actualRevision !== undefined
@@ -5718,7 +5719,7 @@ async function runQuestInvocation(
     // lock timeout above does.
     if (message.startsWith("migration_id_block_moved"))
       return failure("conflict", message, {
-        hint: "Nothing was written. Re-run `quest migration backlog preview` and apply the digest it prints.",
+        hint: `Nothing was written. Re-run \`${COMMAND_NAME} migration backlog preview\` and apply the digest it prints.`,
       });
     // QCLI-526 (QCLI-520 round-2 N3): this is the refusal an operator meets
     // most often -- the approved digest was recomputed from a source that has
@@ -5728,7 +5729,7 @@ async function runQuestInvocation(
     // retryable without a fresh preview (DEC-2).
     if (message === "migration_approval_digest_mismatch")
       return failure("validation", message, {
-        hint: "Nothing was written. Re-run `quest migration backlog preview` and apply the digest it prints -- a source or allocation change since the earlier preview is what makes the approved digest differ.",
+        hint: `Nothing was written. Re-run \`${COMMAND_NAME} migration backlog preview\` and apply the digest it prints -- a source or allocation change since the earlier preview is what makes the approved digest differ.`,
       });
     if (kind === "conflict") return failure("conflict", message);
     if (message === "task_not_found") return failure("not_found", message);

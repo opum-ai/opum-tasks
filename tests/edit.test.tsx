@@ -121,7 +121,7 @@ test("edits in this repo call quest with the actor and the revision guard", asyn
 
     await ui.press({ key: "pause" });
     expect(calls).toContainEqual([
-      "quest",
+      "opum-tasks",
       "task",
       "pause",
       "OCLI-8",
@@ -131,10 +131,24 @@ test("edits in this repo call quest with the actor and the revision guard", asyn
       "human",
       "--json",
     ]);
+    expect(
+      calls.some(
+        (argv) =>
+          argv[0] === "git" &&
+          argv.includes("status") &&
+          argv.includes(".quest") &&
+          argv.includes(".opum/tasks"),
+      ),
+    ).toBe(true);
 
     await ui.input({ key: "comment", text: "Ship it" });
     const comment = calls.find((argv) => argv.includes("--add-comment"));
-    expect(comment?.slice(0, 4)).toEqual(["quest", "task", "edit", "OCLI-8"]);
+    expect(comment?.slice(0, 4)).toEqual([
+      "opum-tasks",
+      "task",
+      "edit",
+      "OCLI-8",
+    ]);
     expect(comment).toContain("--if-revision");
     expect(comment?.[comment.indexOf("--if-revision") + 1]).toBe("rev1");
     expect(comment?.[comment.indexOf("--actor") + 1]).toBe("alex");
@@ -189,7 +203,7 @@ test(
     await ui.press({ key: "row:opum-cli:OCLI-8" });
     await ui.press({ key: "pause" });
     expect(calls).toContainEqual([
-      "quest",
+      "opum-tasks",
       "task",
       "pause",
       "OCLI-8",
@@ -250,6 +264,8 @@ test("an unlanded record is drawn as the id-collision window it is", async ($, o
 
 const SET_ACTOR =
   'Set "Quest actor id" in the options of the opum-tasks plugin (/plugin), then restart the session; or set git\'s user.name, which needs no restart.';
+const FIX_OPTION =
+  'To fix it, clear or correct the option "Quest actor id" in the options of the opum-tasks plugin (/plugin), then restart the session.';
 
 const actorOf = (argv: string[] | undefined): string | undefined => {
   const at = argv?.indexOf("--actor") ?? -1;
@@ -290,12 +306,14 @@ test("chooseActor picks option, git, or refuses", () => {
   });
   expect(chooseActor("--x", null)).toEqual({
     id: null,
-    refusal: `The tracker does not accept "--x": it begins with --. ${SET_ACTOR}`,
+    refusal: `The tracker does not accept "--x": it begins with --. ${FIX_OPTION}`,
   });
+  expect(chooseActor("--x", null).refusal).not.toContain("git's user.name");
   expect(chooseActor("-h", null)).toEqual({
     id: null,
-    refusal: `The tracker does not accept "-h": it is the help flag. ${SET_ACTOR}`,
+    refusal: `The tracker does not accept "-h": it is the help flag. ${FIX_OPTION}`,
   });
+  expect(chooseActor("-h", null).refusal).not.toContain("git's user.name");
   expect(chooseActor("", { exitCode: 0, stdout: "-h\n" })).toEqual({
     id: null,
     refusal: `The tracker does not accept "-h": it is the help flag. ${SET_ACTOR}`,
@@ -390,7 +408,7 @@ test("no name refuses and writes nothing", async ($, on) => {
   expect(
     calls.some(
       (argv) =>
-        argv[0] === "quest" &&
+        argv[0] === "opum-tasks" &&
         (argv.includes("pause") ||
           argv.includes("edit") ||
           argv.includes("create")),

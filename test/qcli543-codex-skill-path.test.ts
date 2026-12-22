@@ -237,7 +237,7 @@ test("a leftover .claude skill in a Codex-only workspace reports as drift and is
   };
   expect(body.error_type).toBe("drift");
   expect(body.message).toBe(
-    `${legacyClaudeQuestSkillPath} is a leftover: quest now writes its Codex skill to ${codexQuestSkillPath}. Move or delete it by hand; quest never deletes it.`,
+    `${legacyClaudeQuestSkillPath} is a leftover: opum-tasks now writes its Codex skill to ${codexQuestSkillPath}. Move or delete it by hand; opum-tasks never deletes it.`,
   );
   for (const args of [
     [
@@ -504,7 +504,7 @@ for (const mode of ["plugin", "none"] as const) {
     };
     expect(body.error_type).toBe("drift");
     expect(body.message).toBe(
-      `${legacyClaudeQuestSkillPath} is a leftover: a codex target reads its skill from ${codexQuestSkillPath} and this workspace generates none. Move or delete it by hand; quest never deletes it, --force included.`,
+      `${legacyClaudeQuestSkillPath} is a leftover: a codex target reads its skill from ${codexQuestSkillPath} and this workspace generates none. Move or delete it by hand; opum-tasks never deletes it, --force included.`,
     );
     expect(await readFile(leftover, "utf8")).toBe(generated);
   });
@@ -594,7 +594,7 @@ for (const mode of ["plugin", "none"] as const) {
     );
     expect(check.exitCode).toBe(6);
     expect((JSON.parse(check.stderr) as { message: string }).message).toBe(
-      `${legacyClaudeQuestSkillPath} is a leftover: a codex target reads its skill from ${codexQuestSkillPath} and this workspace generates none. Move or delete it by hand; quest never deletes it, --force included.`,
+      `${legacyClaudeQuestSkillPath} is a leftover: a codex target reads its skill from ${codexQuestSkillPath} and this workspace generates none. Move or delete it by hand; opum-tasks never deletes it, --force included.`,
     );
     expect(await readFile(leftover, "utf8")).toBe(generated);
   });
@@ -630,7 +630,7 @@ test("writeInitInstructions: codex+antigravity share ONE skill file; claude+anti
   expect(await exists(join(split, codexQuestSkillPath))).toBe(true);
 });
 
-const ANTIGRAVITY_REPO_LEFTOVER = `${legacyClaudeQuestSkillPath} is a leftover: quest now writes its Antigravity skill to ${codexQuestSkillPath}. Move or delete it by hand; quest never deletes it.`;
+const ANTIGRAVITY_REPO_LEFTOVER = `${legacyClaudeQuestSkillPath} is a leftover: opum-tasks now writes its Antigravity skill to ${codexQuestSkillPath}. Move or delete it by hand; opum-tasks never deletes it.`;
 
 async function antigravityWorkspaceWithClaudeLeftover(): Promise<{
   root: string;
@@ -791,7 +791,7 @@ for (const mode of ["plugin", "none"] as const) {
     );
     expect(check.exitCode).toBe(6);
     expect((JSON.parse(check.stderr) as { message: string }).message).toBe(
-      `${legacyClaudeQuestSkillPath} is a leftover: an antigravity target reads its skill from ${codexQuestSkillPath} and this workspace generates none. Move or delete it by hand; quest never deletes it, --force included.`,
+      `${legacyClaudeQuestSkillPath} is a leftover: an antigravity target reads its skill from ${codexQuestSkillPath} and this workspace generates none. Move or delete it by hand; opum-tasks never deletes it, --force included.`,
     );
     expect(await readFile(w.leftover, "utf8")).toBe(w.generated);
   });

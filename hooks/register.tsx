@@ -64,11 +64,46 @@ const DASHBOARD_TOOL_NAME = `mcp__opum-tasks__${DASHBOARD_TOOL}`;
 const REFRESH_MS = 60_000;
 // No clock tick may spawn more than this many subprocesses (QCLI-490, DEC-172
 // (4bg) item 1 (d)). The refresh tick runs two -- one `task list` and one
-// `git status`; the alerts tick runs its two reads and, when it had to NAME the
-// repository, the one `git rev-parse` that takes (QCLI-494, DEC-172 (4bl)),
-// plus -- still inside this budget -- the `task view` it uses to tell a Done
-// task from a Closed one.
+// `git status` -- plus the one `git rev-parse` that naming a moved repository
+// takes, so a root change spends three; it re-reads git user.name only on an
+// explicit refresh, not on the tick (OTSK-709). The alerts tick runs its two
+// reads and, when it had to NAME the repository, the one `git rev-parse` that
+// takes (QCLI-494, DEC-172 (4bl)), plus -- still inside this budget -- the
+// `task view` it uses to tell a Done task from a Closed one.
 const MAX_TICK_CHILDREN = 3;
+const TRACKER_COMMANDS = ["opum-tasks", "quest"] as const;
+const TRACKER_TIMEOUT_MS = 20_000;
+const TRACKER_NOT_INSTALLED =
+  "Opum Tasks is not installed: neither `opum-tasks` nor `quest` was found on PATH. Install it with `npm install -g @opum-ai/tasks`, then press Refresh.";
+// Command paths that read and never change the tracker. Anything else, an
+// unknown shape included, is treated as a write so it is never repeated.
+const READ_TRACKER_PATHS = new Set([
+  "task list",
+  "task view",
+  "task status-flow",
+  "task binding",
+  "draft list",
+  "draft view",
+  "milestone list",
+  "milestone view",
+  "decision list",
+  "decision view",
+  "question list",
+  "question view",
+  "search",
+  "overview",
+  "board",
+  "board export",
+  "doctor",
+  "check",
+  "manifest",
+  "version",
+  "help",
+  "instructions",
+  "completion",
+  "migration backlog preview",
+  "migration backlog status",
+]);
 const PREFS_KEY = "opum-tasks.board.view";
 
 const board = atom({ plugin: "opum-tasks", key: "board" } as const, {
@@ -103,7 +138,7 @@ const edits = atom({ plugin: "opum-tasks", key: "edits" } as const, {
 // the session on first need, so a process the auto-start gate left alone runs
 // no `git` until something actually reads.
 let localRepo: string | null = null;
-let isUncommittedResolved = false;
+let trackerCommand: Promise<TrackerLookup> | null = null;
 let pluginOptions: Record<string, unknown> = {};
 const dirs = new Map<string, string>();
 
@@ -210,13 +245,189 @@ async function resolveLocal($: EngineInterface): Promise<string> {
   return (await resolveLocalAndReport($)).repo;
 }
 
-async function quest($: EngineInterface, repo: string, args: string[]) {
-  const ran = await $.process.run(["quest", ...args, "--json"], {
-    cwd: dirFor(repo),
-    timeoutMs: 20_000,
+type TrackerCommand = (typeof TRACKER_COMMANDS)[number];
+type TrackerRun = {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly truncated: boolean;
+  readonly timedOutMs?: number;
+  /** A write that gave no answer: it may or may not have been made. */
+  readonly isOutcomeUnknown?: true;
+};
+type TrackerLookup = {
+  readonly command: TrackerCommand | null;
+  readonly timedOut: readonly TrackerCommand[];
+};
+
+/**
+ * Whether the run was still going when the engine's timeout budget ran out.
+ *
+ * The engine enforces that budget by killing the child, and neither shape it
+ * can take says so: a resolved call may read as exit 1, and a rejected one as
+ * an error. Elapsed time is the one signal both shapes carry, so each run is
+ * measured against its own budget on the way out, resolved or rejected.
+ */
+async function timedOutMs(
+  $: EngineInterface,
+  startedAt: number,
+): Promise<number | null> {
+  const elapsed = (await $.clock.now()) - startedAt;
+
+  return elapsed >= TRACKER_TIMEOUT_MS ? TRACKER_TIMEOUT_MS : null;
+}
+
+async function runCommand(
+  $: EngineInterface,
+  cwd: string | null,
+  command: TrackerCommand,
+  argv: readonly string[],
+): Promise<TrackerRun> {
+  const startedAt = await $.clock.now();
+  try {
+    const result = await $.process.run([command, ...argv], {
+      ...(cwd ? { cwd } : {}),
+      timeoutMs: TRACKER_TIMEOUT_MS,
+    });
+    const timed = await timedOutMs($, startedAt);
+
+    return {
+      code: result.exitCode,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      truncated: result.isStdoutTruncated || result.isStderrTruncated,
+      ...(timed === null ? {} : { timedOutMs: timed }),
+    };
+  } catch (error) {
+    const timed = await timedOutMs($, startedAt);
+
+    return {
+      code: -1,
+      stdout: "",
+      stderr: error instanceof Error ? error.message : String(error),
+      truncated: false,
+      ...(timed === null ? {} : { timedOutMs: timed }),
+    };
+  }
+}
+
+/**
+ * A run that says its command is not there: the spawn never started (code -1)
+ * or the engine reports the shell's not-found exit (127), and the run did not
+ * use up its time budget. A timed-out run is a hang, not a missing command.
+ */
+function commandMissing(run: TrackerRun): boolean {
+  return run.timedOutMs === undefined && (run.code === -1 || run.code === 127);
+}
+
+function missingTrackerRun(lookup: TrackerLookup): TrackerRun {
+  const message =
+    lookup.timedOut.length > 0
+      ? `Opum Tasks did not answer: ${lookup.timedOut.map((one) => `\`${one}\``).join(", ")} timed out. Check the command, then press Refresh.`
+      : TRACKER_NOT_INSTALLED;
+
+  return { code: -1, stdout: "", stderr: message, truncated: false };
+}
+
+/**
+ * Which CLI this machine has: the new command first, then the legacy alias. A
+ * probe that timed out is neither a hit nor "not installed": the next name is
+ * tried, and nothing about that probe is remembered.
+ */
+async function findTrackerCommand($: EngineInterface): Promise<TrackerLookup> {
+  const timedOut: TrackerCommand[] = [];
+  for (const command of TRACKER_COMMANDS) {
+    const run = await runCommand($, null, command, ["--version"]);
+    if (run.timedOutMs !== undefined) {
+      timedOut.push(command);
+      continue;
+    }
+    if (!commandMissing(run)) {
+      return { command, timedOut };
+    }
+  }
+
+  return { command: null, timedOut };
+}
+
+/** Resolves the command once per session while a hit is remembered; a miss retries next time. */
+function lookupTrackerCommand($: EngineInterface): Promise<TrackerLookup> {
+  if (trackerCommand !== null) {
+    return trackerCommand;
+  }
+  let mine: Promise<TrackerLookup>;
+  mine = findTrackerCommand($).then((lookup) => {
+    if (trackerCommand === mine && lookup.command === null) {
+      trackerCommand = null;
+    }
+
+    return lookup;
   });
-  if (ran.exitCode !== 0) {
-    let reason = ran.stderr.trim().split("\n")[0] || `exit ${ran.exitCode}`;
+  trackerCommand = mine;
+
+  return mine;
+}
+
+/** Whether these tracker arguments name a read, which alone may be repeated. */
+function isTrackerRead(args: readonly string[]): boolean {
+  const words: string[] = [];
+  for (const token of args) {
+    if (!/^[a-z][a-z0-9-]*$/u.test(token) || words.length >= 3) break;
+    words.push(token);
+  }
+  for (let take = Math.min(3, words.length); take > 0; take -= 1) {
+    if (READ_TRACKER_PATHS.has(words.slice(0, take).join(" "))) return true;
+  }
+
+  return false;
+}
+
+/**
+ * Runs one tracker command: the probe resolves the CLI name, a command that
+ * disappears mid-session is looked up once more (shared by every caller), and
+ * only a READ is repeated on the newly found command. A write is never started
+ * a second time; a write that disappears or times out is marked as having an
+ * unknown outcome, and its caller says so.
+ */
+async function runTracker(
+  $: EngineInterface,
+  repo: string,
+  args: string[],
+): Promise<TrackerRun> {
+  const hit = lookupTrackerCommand($);
+  const lookup = await hit;
+  if (lookup.command === null) {
+    return missingTrackerRun(lookup);
+  }
+  const ran = await runCommand($, dirFor(repo), lookup.command, [
+    ...args,
+    "--json",
+  ]);
+  if (!commandMissing(ran)) {
+    return ran.code !== 0 &&
+      ran.timedOutMs !== undefined &&
+      !isTrackerRead(args)
+      ? { ...ran, isOutcomeUnknown: true }
+      : ran;
+  }
+  if (trackerCommand === hit) {
+    trackerCommand = null;
+  }
+  const again = await lookupTrackerCommand($);
+  if (!isTrackerRead(args)) {
+    return { ...ran, isOutcomeUnknown: true };
+  }
+  if (again.command === null) {
+    return missingTrackerRun(again);
+  }
+
+  return await runCommand($, dirFor(repo), again.command, [...args, "--json"]);
+}
+
+async function quest($: EngineInterface, repo: string, args: string[]) {
+  const ran = await runTracker($, repo, args);
+  if (ran.code !== 0) {
+    let reason = ran.stderr.trim().split("\n")[0] || `exit ${ran.code}`;
     try {
       const body = JSON.parse(ran.stdout || ran.stderr) as {
         message?: unknown;
@@ -227,7 +438,10 @@ async function quest($: EngineInterface, repo: string, args: string[]) {
     } catch {
       // Not JSON: keep the first stderr line.
     }
-    throw Object.assign(new Error(reason), { exitCode: ran.exitCode });
+    throw Object.assign(new Error(reason), {
+      exitCode: ran.code,
+      isOutcomeUnknown: ran.isOutcomeUnknown === true,
+    });
   }
 
   return ran.stdout;
@@ -264,6 +478,7 @@ async function readRepo(
 
 let isRefreshing = false;
 let isRefreshQueued = false;
+let queuedActorRead = false;
 
 /**
  * Reads this session's own repository.
@@ -277,27 +492,38 @@ let isRefreshQueued = false;
  * The clock tick is the other path and does not reach here while it is running:
  * it SKIPS its own tick instead, so a slow read can never stack ticks
  * (QCLI-490, DEC-172 (4bg) item 1 (c)).
+ *
+ * `readActor` is false only for the clock tick, which must stay inside
+ * {@link MAX_TICK_CHILDREN}: the tick keeps the last actor choice rather than
+ * spending a child on `git config user.name`. An explicit refresh, a write and
+ * a session start still re-read it.
  */
-async function refresh($: EngineInterface): Promise<void> {
+async function refresh($: EngineInterface, readActor = true): Promise<void> {
   if (isRefreshing) {
     isRefreshQueued = true;
+    queuedActorRead = queuedActorRead || readActor;
     return;
   }
   isRefreshing = true;
+  let nextActorRead = readActor;
   try {
     do {
       isRefreshQueued = false;
-      await readScopes($);
+      const actorRead = nextActorRead || queuedActorRead;
+      queuedActorRead = false;
+      await readScopes($, actorRead);
+      nextActorRead = false;
     } while (isRefreshQueued);
   } finally {
     isRefreshing = false;
+    queuedActorRead = false;
   }
 }
 
-async function readScopes($: EngineInterface): Promise<void> {
+async function readScopes($: EngineInterface, readActor = true): Promise<void> {
   await resolveLocal($);
-  await ensureUncommitted($);
-  await showActor($);
+  await countUncommitted($);
+  await showActor($, readActor);
   const { status: picked, tab, readRefs } = await read($, view);
   const status: StatusFilter = tab === "kanban" ? "open" : picked;
   await update($, board, (current) => ({ ...current, isLoading: true }));
@@ -344,46 +570,40 @@ async function loadDetail(
   }
 }
 
+/**
+ * The count is what makes the id-collision window visible. `opum-tasks task
+ * create` takes the next id from the working tree plus every LOCAL ref, so a
+ * record that is written but not yet committed is invisible to this
+ * repository's other checkouts, and a create in one of those can mint the same
+ * id. Both layouts count: `.opum/tasks/` and an older `.quest/` workspace.
+ * Measured on this branch: two checkouts of one repository, one record each
+ * left uncommitted, both minted T-1; committing the first closed the window
+ * and the next create minted T-2.
+ */
 async function countUncommitted($: EngineInterface): Promise<void> {
   await resolveLocal($);
   if (!localRepo) {
     return;
   }
-  const ran = await $.process.run(
-    ["git", "status", "--porcelain", "--", ".quest"],
-    {
-      cwd: dirFor(localRepo),
-      timeoutMs: 10_000,
-    },
-  );
-  const uncommitted =
-    ran.exitCode === 0
-      ? ran.stdout.split("\n").filter((line) => line.trim() !== "").length
-      : 0;
-  await update($, edits, (current) => ({ ...current, uncommitted }));
-}
-
-/**
- * Reads the unlanded count once, on whichever comes first: the session start,
- * or the first read -- the same two paths discovery uses, and for the same
- * reason. `claude plugin test` never fires `session.start`, so a kit-mounted
- * pane drew no window at all, and no window looks exactly like nothing worth
- * warning about.
- *
- * The count is what makes the id-collision window visible. `quest task create`
- * takes the next id from the working tree plus every LOCAL ref, so a record
- * that is written but not yet committed is invisible to this repository's
- * other checkouts, and a create in one of those can mint the same id.
- * Measured on this branch: two checkouts of one repository, one record each
- * left uncommitted, both minted T-1; committing the first closed the window
- * and the next create minted T-2.
- */
-async function ensureUncommitted($: EngineInterface): Promise<void> {
-  if (isUncommittedResolved) {
-    return;
+  let uncommitted = 0;
+  try {
+    const ran = await $.process.run(
+      ["git", "status", "--porcelain", "--", ".quest", ".opum/tasks"],
+      {
+        cwd: dirFor(localRepo),
+        timeoutMs: 10_000,
+      },
+    );
+    if (ran.exitCode === 0) {
+      uncommitted = ran.stdout
+        .split("\n")
+        .filter((line) => line.trim() !== "").length;
+    }
+  } catch {
+    // A failing or timed-out git status never blocks the board: the number of
+    // uncommitted files is left out and the rest of the read goes on.
   }
-  isUncommittedResolved = true;
-  await countUncommitted($);
+  await update($, edits, (current) => ({ ...current, uncommitted }));
 }
 
 // The alerts check. It keeps a clock of its own rather than hanging off a draw,
@@ -690,8 +910,7 @@ function ensureClock($: EngineInterface): void {
       try {
         const panes = await $.ui.panes();
         if (panes.some((pane) => pane.id === PANE && pane.isShown)) {
-          await refresh($);
-          await countUncommitted($);
+          await refresh($, false);
         }
       } finally {
         isRefreshTicking = false;
@@ -700,10 +919,20 @@ function ensureClock($: EngineInterface): void {
   });
 }
 
-async function showActor($: EngineInterface): Promise<ActorChoice> {
+async function showActor(
+  $: EngineInterface,
+  readGit = true,
+): Promise<ActorChoice> {
   const option = pluginOptions.actor;
+  const hasOption = typeof option === "string" && option.trim() !== "";
+  if (!hasOption && !readGit) {
+    const current = (await read($, edits)).actor;
+    if (current !== null) {
+      return current;
+    }
+  }
   let git: { exitCode: number; stdout: string } | null = null;
-  if (typeof option !== "string" || !option.trim()) {
+  if (!hasOption) {
     try {
       const root = await $.session.root();
       git = await $.process.run(["git", "-C", root, "config", "user.name"], {
@@ -745,11 +974,16 @@ async function write(
     $.ui.toast(done);
     isSaved = true;
   } catch (error) {
-    const failure = error as Error & { exitCode?: number };
+    const failure = error as Error & {
+      exitCode?: number;
+      isOutcomeUnknown?: boolean;
+    };
     $.ui.toast(
-      failure.exitCode === 5
-        ? `${id} changed since you opened it. It has been reloaded; try again.`
-        : `Could not save ${id}: ${failure.message}`,
+      failure.isOutcomeUnknown
+        ? `It is not known whether ${id} was saved. Refresh and look at the task before trying again.`
+        : failure.exitCode === 5
+          ? `${id} changed since you opened it. It has been reloaded; try again.`
+          : `Could not save ${id}: ${failure.message}`,
     );
   } finally {
     await update($, edits, (current) => ({ ...current, isWriting: false }));
@@ -759,7 +993,6 @@ async function write(
     await loadDetail($, repo, id);
   }
   await refresh($);
-  await countUncommitted($);
 
   return isSaved;
 }
@@ -801,13 +1034,15 @@ async function createTask($: EngineInterface, title: string): Promise<void> {
     );
     $.ui.toast(id ? `Created ${id}` : "Created the task");
     await refresh($);
-    await countUncommitted($);
     if (id) {
       await select($, repo, id);
     }
   } catch (error) {
+    const failure = error as Error & { isOutcomeUnknown?: boolean };
     $.ui.toast(
-      `Could not create the task: ${error instanceof Error ? error.message : String(error)}`,
+      failure.isOutcomeUnknown
+        ? `It is not known whether the new task "${trimmed}" was saved. Refresh and look for it before creating it again.`
+        : `Could not create the task: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
 }
@@ -1161,6 +1396,9 @@ export const register: Register = (on, options) => {
   pluginOptions = options;
 
   on("session.start", async ($, e, next) => {
+    // A new session looks the tracker command up again rather than trusting a
+    // name found by a previous session in this process.
+    trackerCommand = null;
     // The auto-start gate (QCLI-490, DEC-172 (4bg) item 1 (b)). A teammate
     // process carries CLAUDECODE=1; a headless/`-p` run, the SDK and a
     // dynamic-workflow child arrive with `!e.isInteractive`. Mod clocks running
@@ -1234,7 +1472,6 @@ export const register: Register = (on, options) => {
     // as amended).
     await openPane($, await read($, view));
     void refresh($);
-    void ensureUncommitted($);
     startAlerts($);
     // The refresh clock, registered once per process. An explicit open in a
     // gated process registers it too, so the pane polls (only while shown) from
@@ -1816,7 +2053,7 @@ export const register: Register = (on, options) => {
               <Box flexDirection="column" marginTop={1}>
                 <Text color="red">Could not read:</Text>
                 {failed.map((row) => (
-                  <Text key={row.repo} dimColor wrap="truncate">
+                  <Text key={row.repo} dimColor wrap="wrap">
                     {"  "}
                     {row.repo}: {row.error}
                   </Text>

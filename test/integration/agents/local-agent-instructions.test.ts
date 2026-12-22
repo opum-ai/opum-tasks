@@ -60,9 +60,14 @@ test("managed instructions derive the runtime release version without hand-synce
 });
 
 test("managed instructions route to the guides and name the actor flags instead of pointing at themselves (QCLI-362)", () => {
-  // `quest instructions --json` returns this very block, so naming it as
+  // `opum-tasks instructions --json` returns this very block, so naming it as
   // "the current versioned protocol" sent a reader in a circle.
-  expect(questAgentInstructions).not.toContain("quest instructions --json");
+  expect(questAgentInstructions).not.toContain(
+    "opum-tasks instructions --json",
+  );
+  expect(questAgentInstructions).toContain(
+    "If `opum-tasks` is not found, use `quest` in its place: that is the command name of the older package, `@opum-ai/quest`.",
+  );
   for (const guide of [
     "overview",
     "task-creation",
@@ -70,13 +75,17 @@ test("managed instructions route to the guides and name the actor flags instead 
     "task-finalization",
     "workspace",
   ]) {
-    expect(questAgentInstructions).toContain(`quest instructions ${guide}`);
+    expect(questAgentInstructions).toContain(
+      `opum-tasks instructions ${guide}`,
+    );
   }
-  expect(questAgentInstructions).toContain("quest instructions --list");
-  expect(questAgentInstructions).toContain('quest search "<query>" --json');
-  expect(questAgentInstructions).toContain("quest help <command>");
+  expect(questAgentInstructions).toContain("opum-tasks instructions --list");
+  expect(questAgentInstructions).toContain(
+    'opum-tasks search "<query>" --json',
+  );
+  expect(questAgentInstructions).toContain("opum-tasks help <command>");
   // The Backlog cutover recipe lives in the workspace guide, not here.
-  expect(questAgentInstructions).not.toContain("quest migration backlog");
+  expect(questAgentInstructions).not.toContain("opum-tasks migration backlog");
   expect(questAgentInstructions).toContain("--actor <id> --actor-kind human");
   expect(questAgentInstructions).toContain(
     "--actor <id> --actor-kind delegated-agent --accountable-human <id>",
@@ -104,7 +113,7 @@ test("a version-only difference reports version-only, not drift, but genuine con
     );
   expect(checkQuestAgentInstructions(contentDrift)).toEqual({
     state: "drift",
-    message: `Quest agent instruction block differs from version ${QUEST_VERSION}.`,
+    message: `Quest agent instruction block differs from version ${QUEST_VERSION}. Run \`opum-tasks agents --update-instructions --target codex\` to refresh it.`,
   });
 
   // Drift entirely unrelated to the version string is still drift.
@@ -116,7 +125,7 @@ test("a version-only difference reports version-only, not drift, but genuine con
     );
   expect(checkQuestAgentInstructions(unrelatedDrift)).toEqual({
     state: "drift",
-    message: `Quest agent instruction block differs from version ${QUEST_VERSION}.`,
+    message: `Quest agent instruction block differs from version ${QUEST_VERSION}. Run \`opum-tasks agents --update-instructions --target codex\` to refresh it.`,
   });
 });
 
@@ -176,7 +185,7 @@ test("a leftover Backlog.md guidelines block is a real drift even when the Quest
   expect(checkQuestAgentInstructions(withBacklogBlock)).toEqual({
     state: "drift",
     message:
-      "This file still carries the Backlog.md installer's guidelines block, which the Quest migration this workspace completed is meant to retire. Run `quest agents --update-instructions` to remove it.",
+      "This file still carries the Backlog.md installer's guidelines block, which the Quest migration this workspace completed is meant to retire. Run `opum-tasks agents --update-instructions --target codex` to remove it.",
   });
 });
 
@@ -388,9 +397,9 @@ test("skillSource=none: every file operation matches plugin, and only the messag
     const message = (orphaned as { message: string }).message;
     // The one thing that distinguishes "none" from "plugin": it asserts
     // nothing about a plugin, which is the false declaration QCLI-309 exists
-    // to remove. The plugin variant of this same message says "opum-tasks".
+    // to remove. The plugin variant of this same message says "ships from".
     expect(message).toContain('agents.skillSource is "none"');
-    expect(message).not.toContain("opum-tasks");
+    expect(message).not.toContain("Claude Code plugin");
     expect(message).not.toContain("plugin");
 
     // Non-force update leaves it; --force removes a byte-exact leftover.

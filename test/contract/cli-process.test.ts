@@ -21,7 +21,7 @@ test("the executable keeps successful JSON on stdout and diagnostics on stderr",
   expect(failure.stdout).toBe("");
   expect(JSON.parse(failure.stderr)).toEqual({
     error_type: "usage",
-    message: "Unknown or missing Quest command.",
+    message: "Unknown or missing opum-tasks command.",
     principal: null,
   });
 });
@@ -148,7 +148,7 @@ test("every help spelling resolves output modes before its optional topic", asyn
       details: {
         valueSyntax: expect.stringContaining("--flag=<value>"),
         usage:
-          "quest agents --check [--require-installed] [--target claude|codex|antigravity] | --update-instructions [--target claude|codex|antigravity] [--force]",
+          "opum-tasks agents --check [--require-installed] [--target claude|codex|antigravity] | --update-instructions [--target claude|codex|antigravity] [--force]",
         check: expect.stringContaining("strict missing exits 6"),
         drift: expect.stringContaining("exit 6"),
         target: expect.stringContaining("codex"),
@@ -183,7 +183,7 @@ test("quest help prints human-readable summary and usage prose, and manifest sta
     "summary: Initialize a Quest workspace in the current Git worktree.",
   );
   expect(helpPlain.stdout).toContain(
-    'usage: quest init [--name "My Project"] [--task-id-prefix ABC] [--agent-instructions [--target claude|codex|antigravity]] [--skill-source repo|plugin|none] | quest init --reconfigure [--name ...] [--task-id-prefix ...] [--skill-source repo|plugin|none]',
+    'usage: opum-tasks init [--name "My Project"] [--task-id-prefix ABC] [--agent-instructions [--target claude|codex|antigravity]] [--skill-source repo|plugin|none] | opum-tasks init --reconfigure [--name ...] [--task-id-prefix ...] [--skill-source repo|plugin|none]',
   );
   expect(helpPlain.stdout).toContain("summary: Create a task.");
 
@@ -198,7 +198,7 @@ test("quest help prints human-readable summary and usage prose, and manifest sta
       kind: "workspace.initialized",
       mutates: true,
       usage:
-        'quest init [--name "My Project"] [--task-id-prefix ABC] [--agent-instructions [--target claude|codex|antigravity]] [--skill-source repo|plugin|none] | quest init --reconfigure [--name ...] [--task-id-prefix ...] [--skill-source repo|plugin|none]',
+        'opum-tasks init [--name "My Project"] [--task-id-prefix ABC] [--agent-instructions [--target claude|codex|antigravity]] [--skill-source repo|plugin|none] | opum-tasks init --reconfigure [--name ...] [--task-id-prefix ...] [--skill-source repo|plugin|none]',
       // QCLI-266: help flags carry their value shape; `--agent-instructions`
       // is boolean and correctly claims no value.
       flags: [
@@ -214,7 +214,7 @@ test("quest help prints human-readable summary and usage prose, and manifest sta
       kind: "workspace.reconfigured",
       mutates: true,
       usage:
-        'quest init --reconfigure [--name "My Project"] [--task-id-prefix ABC] [--skill-source repo|plugin|none]',
+        'opum-tasks init --reconfigure [--name "My Project"] [--task-id-prefix ABC] [--skill-source repo|plugin|none]',
       flags: [
         "--name <string>",
         "--task-id-prefix <string>",

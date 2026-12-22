@@ -162,7 +162,7 @@ test("an unreadable break holder is not given a cause, and removing it is condit
   expect(hint).not.toContain("killed between creating and writing it");
   expect(hint).toContain("unreadable");
   expect(hint).toContain("it was written 60s ago");
-  expect(hint).toContain("no quest process is running");
+  expect(hint).toContain("no `opum-tasks` or `quest` process is running");
   expect(hint).toContain("older than 10s");
   expect(hint).toContain("never removes or clears it");
   expect(hint).toContain("NOT safe");
@@ -184,7 +184,7 @@ test("an unreadable break file inside the write window is called possibly live, 
   expect(hint).toContain("its holder cannot be determined");
   expect(hint).toContain("may be a LIVE breaker mid-write");
   expect(hint).toContain("retry shortly");
-  expect(hint).toContain("no quest process is running");
+  expect(hint).toContain("no `opum-tasks` or `quest` process is running");
   expect(hint).toContain("older than 10s");
 });
 
@@ -447,7 +447,9 @@ test("end to end: an unreadable break file blocks breaking a stale lock and says
       "an empty or unreadable file may be a breaker killed before writing its pid",
     );
     expect(error.hint).not.toContain("may be a LIVE breaker mid-write");
-    expect(error.hint).toContain("no quest process is running");
+    expect(error.hint).toContain(
+      "no `opum-tasks` or `quest` process is running",
+    );
     expect(error.hint).toContain("older than 10s");
     expect(error.hint).toContain("NOT safe");
     expect(error.input.breakFilePresent).toBe(true);

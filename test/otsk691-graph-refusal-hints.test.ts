@@ -114,7 +114,7 @@ test("OTSK-691: dependency_cycle names every task in the cycle and its determini
         },
       });
       expect(error.hint).toContain(
-        "quest task edit T-1 --remove-dependency T-2",
+        "opum-tasks task edit T-1 --remove-dependency T-2",
       );
     }
 
@@ -169,7 +169,9 @@ test("OTSK-691: a three-task cycle reports all participants and removes the lexi
     expect(error.hint).toContain("T-1");
     expect(error.hint).toContain("T-2");
     expect(error.hint).toContain("T-3");
-    expect(error.hint).toContain("quest task edit T-1 --remove-dependency T-3");
+    expect(error.hint).toContain(
+      "opum-tasks task edit T-1 --remove-dependency T-3",
+    );
   });
 });
 
@@ -202,7 +204,7 @@ test("OTSK-691: a stored dangling dependency names holder, field and target with
       expect(error.hint).toContain("T-1");
       expect(error.hint).toContain("T-404");
       expect(error.hint).toContain(
-        "quest task edit T-1 --remove-dependency T-404",
+        "opum-tasks task edit T-1 --remove-dependency T-404",
       );
     }
 
@@ -255,7 +257,7 @@ test("OTSK-691: a stored dangling parentId names holder, field and target with -
       });
       expect(error.hint).toContain("T-1");
       expect(error.hint).toContain("T-404");
-      expect(error.hint).toContain("quest task edit T-1 --clear-parent");
+      expect(error.hint).toContain("opum-tasks task edit T-1 --clear-parent");
     }
 
     expect(
@@ -295,10 +297,10 @@ test("OTSK-691: a proposed edge to a missing target keeps the create-first remed
         origin: "proposed",
       },
     });
-    expect(dependencyError.hint).toContain("quest task create");
+    expect(dependencyError.hint).toContain("opum-tasks task create");
     expect(dependencyError.hint).toContain("--add-dependency");
     expect(dependencyError.hint).toContain(
-      "quest task edit T-2 --add-dependency T-99",
+      "opum-tasks task edit T-2 --add-dependency T-99",
     );
 
     const parentEdit = await run([
@@ -322,8 +324,10 @@ test("OTSK-691: a proposed edge to a missing target keeps the create-first remed
         origin: "proposed",
       },
     });
-    expect(parentError.hint).toContain("quest task create");
-    expect(parentError.hint).toContain("quest task edit T-2 --parent T-99");
+    expect(parentError.hint).toContain("opum-tasks task create");
+    expect(parentError.hint).toContain(
+      "opum-tasks task edit T-2 --parent T-99",
+    );
 
     const createMissing = await run([
       "task",
@@ -409,7 +413,9 @@ test("OTSK-691: duplicate aliases in the committed store are exit-6 validation, 
       expect(error.hint).toContain('"dup"');
       // The one repair command names the task that stores the colliding
       // alias and its exact spelling (DEC-317 (a53)(ii)).
-      expect(error.hint).toContain('quest task edit T-3 --remove-alias "dup"');
+      expect(error.hint).toContain(
+        'opum-tasks task edit T-3 --remove-alias "dup"',
+      );
       expect(error.hint).not.toContain("hand-edit");
       expect(error.hint).not.toContain(
         "Read the latest task state and retry the operation.",
