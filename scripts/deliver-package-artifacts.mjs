@@ -154,6 +154,10 @@ async function step(name, action) {
 }
 
 try {
+  emit("notice", {
+    message:
+      "deliver:packages builds without --carry-build-digest: the programs it builds report no build digest and cannot be packed.",
+  });
   await step("preflight", async () => {
     if ((await stagedPaths()).length)
       throw new Error("Delivery requires an empty pre-existing Git index.");
