@@ -60,9 +60,14 @@ test("managed instructions derive the runtime release version without hand-synce
 });
 
 test("managed instructions route to the guides and name the actor flags instead of pointing at themselves (QCLI-362)", () => {
-  // `quest instructions --json` returns this very block, so naming it as
+  // `opum-tasks instructions --json` returns this very block, so naming it as
   // "the current versioned protocol" sent a reader in a circle.
-  expect(questAgentInstructions).not.toContain("quest instructions --json");
+  expect(questAgentInstructions).not.toContain(
+    "opum-tasks instructions --json",
+  );
+  expect(questAgentInstructions).toContain(
+    "If `opum-tasks` is not found, use `quest` in its place: that is the command name of the older package, `@opum-ai/quest`.",
+  );
   for (const guide of [
     "overview",
     "task-creation",
@@ -70,13 +75,17 @@ test("managed instructions route to the guides and name the actor flags instead 
     "task-finalization",
     "workspace",
   ]) {
-    expect(questAgentInstructions).toContain(`quest instructions ${guide}`);
+    expect(questAgentInstructions).toContain(
+      `opum-tasks instructions ${guide}`,
+    );
   }
-  expect(questAgentInstructions).toContain("quest instructions --list");
-  expect(questAgentInstructions).toContain('quest search "<query>" --json');
-  expect(questAgentInstructions).toContain("quest help <command>");
+  expect(questAgentInstructions).toContain("opum-tasks instructions --list");
+  expect(questAgentInstructions).toContain(
+    'opum-tasks search "<query>" --json',
+  );
+  expect(questAgentInstructions).toContain("opum-tasks help <command>");
   // The Backlog cutover recipe lives in the workspace guide, not here.
-  expect(questAgentInstructions).not.toContain("quest migration backlog");
+  expect(questAgentInstructions).not.toContain("opum-tasks migration backlog");
   expect(questAgentInstructions).toContain("--actor <id> --actor-kind human");
   expect(questAgentInstructions).toContain(
     "--actor <id> --actor-kind delegated-agent --accountable-human <id>",

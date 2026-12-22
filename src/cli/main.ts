@@ -54,7 +54,10 @@ import {
   selectOutputMode,
 } from "../application/command-contract.ts";
 import { commandHelp } from "../application/command-help.ts";
-import { consumeLegacyMarker } from "../application/legacy-alias.ts";
+import {
+  COMMAND_NAME,
+  consumeLegacyMarker,
+} from "../application/legacy-alias.ts";
 import {
   BOOLEAN_FLAGS,
   describeFlag,
@@ -969,7 +972,7 @@ function flagShapedPositional(
   if (!first?.startsWith("--")) return undefined;
   return failure(
     "usage",
-    `quest ${command} takes the ${placeholder} as its first argument, but got the flag-shaped ${JSON.stringify(first)}. Nothing was run. Usage: quest ${command} <${placeholder}> [flags].`,
+    `${COMMAND_NAME} ${command} takes the ${placeholder} as its first argument, but got the flag-shaped ${JSON.stringify(first)}. Nothing was run. Usage: ${COMMAND_NAME} ${command} <${placeholder}> [flags].`,
   );
 }
 
@@ -2414,8 +2417,7 @@ async function runQuestInvocation(
           "Use --flag=<value> to pass a value that begins with --; the value is preserved exactly after the first =.",
         ...(helpTarget === "agents"
           ? {
-              usage:
-                "quest agents --check [--require-installed] [--target claude|codex|antigravity] | --update-instructions [--target claude|codex|antigravity] [--force]",
+              usage: `${COMMAND_NAME} agents --check [--require-installed] [--target claude|codex|antigravity] | --update-instructions [--target claude|codex|antigravity] [--force]`,
               check:
                 "--check reports missing without failing unless --require-installed is present; strict missing exits 6.",
               drift: "Drift or malformed managed markers exit 6.",
@@ -2425,8 +2427,7 @@ async function runQuestInvocation(
                 'When this workspace\'s agents.skill_source is "plugin" or "none", a leftover skill file at the target\'s own path (.agents/skills/tasks/SKILL.md for codex and antigravity, .claude/skills/tasks/SKILL.md for claude) reports as drift; --force removes it only if its bytes exactly match the generated content, never a hand-edited file. A .claude/skills/tasks/SKILL.md left in a workspace with no Claude target reports as drift under --check --target codex or antigravity and is never removed, --force included; in repo mode only, a workspace with a Quest block in CLAUDE.md still uses it, so it stays green; GEMINI.md alone does not. A skill file the pre-rename release wrote at .claude/skills/quest/SKILL.md or .agents/skills/quest/SKILL.md is reported as a leftover and never removed in any skill-source mode or for any target, --force included: --check reports it and names the path (ODOC-556).',
               plugin:
                 'QCLI-371: with the claude or codex target, data.plugin reports the opum-tasks marketplace plugin through that runtime\'s own `plugin list --json`: "installed", "disabled" (installed with enabled:false, never reported as installed), "not-installed", or "not-detectable" (the runtime CLI is absent or unreadable). --check only reports it and prints the remedy. --update-instructions with an explicit --target runs the update for an installed plugin (`claude plugin update opum-tasks@opum --scope <scope>`, or `codex plugin marketplace upgrade opum` then `codex plugin add opum-tasks@opum`, which refreshes every opum plugin for Codex) and never installs or enables one; with no --target it names no runtime, so it only reports and prints the update command. Claude rows for other projects are ignored, and the most specific applicable scope decides enablement. Neither changes the exit code. OPUM_TASKS_AGENT_PLUGINS=off skips detection entirely; the pre-rebrand QUEST_AGENT_PLUGINS name is still honoured until at least 2027-04-01.',
-              skillSource:
-                'WHICH skill file follows --target (codex and antigravity: .agents/skills/tasks/SKILL.md; claude: .claude/skills/tasks/SKILL.md), but WHETHER one is generated is governed by agents.skill_source, not --target: "repo" (default) generates it, "plugin" declares it ships from the opum-tasks Claude Code plugin, "none" declares this workspace has no quest skill file at all. Set it with `quest init --skill-source <value>`, or on an existing workspace with `quest init --reconfigure --skill-source <value>`.',
+              skillSource: `WHICH skill file follows --target (codex and antigravity: .agents/skills/tasks/SKILL.md; claude: .claude/skills/tasks/SKILL.md), but WHETHER one is generated is governed by agents.skill_source, not --target: "repo" (default) generates it, "plugin" declares it ships from the opum-tasks Claude Code plugin, "none" declares this workspace has no tasks skill file at all. Set it with \`${COMMAND_NAME} init --skill-source <value>\`, or on an existing workspace with \`${COMMAND_NAME} init --reconfigure --skill-source <value>\`.`,
               coverage:
                 "Up to two lines in the human and --plain output only, never in --json, and only on a run that reports plugin state; the override line exists only for a disabled, non-managed row. `agents-coverage <state> covers the managed block and the skill file only, not plugin enablement` states what the state verdict is about. `plugin-claude-override <file> (<scope> scope) sets opum-tasks@opum to disabled, and is the effective setting in this checkout` (the committed .claude/settings.json row reads `sets opum-tasks@opum to disabled for every collaborator, and is...`, DEC-238 (a10)) names the settings file that disables the plugin and prints BEFORE the dump that carries the remedy; the remedy is always `--scope local`, and no command that writes a settings file is ever executed (DEC-238 (a6), (a9), QCLI-532).",
             }
@@ -2712,7 +2713,7 @@ async function runQuestInvocation(
             // Deliberately no "all" guide (QCLI-141): guides exist to be
             // loaded one at a time, and --list already covers discovery.
             {
-              hint: `Run \`quest instructions --list\` to see the guides. There is no "all" guide; read the one that matches the work.`,
+              hint: `Run \`${COMMAND_NAME} instructions --list\` to see the guides. There is no "all" guide; read the one that matches the work.`,
             },
           );
         return output(
@@ -2920,7 +2921,7 @@ async function runQuestInvocation(
           kind: "completion.script",
           data: {
             shell: "bash",
-            script: `complete -W '${[...new Set(manifestCommandsFor(legacy).flatMap((entry) => entry.name.split(" ")))].join(" ")}' quest`,
+            script: `complete -W '${[...new Set(manifestCommandsFor(legacy).flatMap((entry) => entry.name.split(" ")))].join(" ")}' ${COMMAND_NAME}`,
           },
         },
         modeFor(parsed),
@@ -4065,7 +4066,7 @@ async function runQuestInvocation(
       return failure("usage", questionFallback);
     }
     if (arguments_[0] !== "task")
-      return failure("usage", "Unknown or missing Quest command.");
+      return failure("usage", `Unknown or missing ${COMMAND_NAME} command.`);
     const command = arguments_[1];
     const rest = arguments_.slice(2);
     if (

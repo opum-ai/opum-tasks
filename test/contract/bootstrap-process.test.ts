@@ -296,12 +296,12 @@ test("--agent-instructions also installs the quest skill, and agents --check/--u
     });
     const skillContent = await readFile(skillFile, "utf8");
     expect(skillContent).toContain("name: tasks");
-    expect(skillContent).toContain("quest instructions");
+    expect(skillContent).toContain("opum-tasks instructions");
     // Default (no --target) CI hint stays untargeted -- no regression from
     // making the block target-aware for --target claude.
     const agentsContent = await readFile(join(root, "AGENTS.md"), "utf8");
     expect(agentsContent).toContain(
-      "quest agents --check --require-installed`:",
+      "opum-tasks agents --check --require-installed`:",
     );
     expect(agentsContent).not.toContain("--target");
 
@@ -383,7 +383,7 @@ test("--target claude writes and checks CLAUDE.md instead of AGENTS.md, end to e
     // guards against: the claude-target block used to say the codex-target
     // command).
     expect(claudeContent).toContain(
-      "quest agents --check --require-installed --target claude",
+      "opum-tasks agents --check --require-installed --target claude",
     );
     await expect(stat(agentsFile)).rejects.toThrow();
 
@@ -457,7 +457,7 @@ test("--target antigravity writes and checks GEMINI.md instead of AGENTS.md, end
     const gemContent = await readFile(gemFile, "utf8");
     expect(gemContent).toContain("# Quest agent instructions");
     expect(gemContent).toContain(
-      "quest agents --check --require-installed --target antigravity",
+      "opum-tasks agents --check --require-installed --target antigravity",
     );
     await expect(stat(agentsFile)).rejects.toThrow();
 

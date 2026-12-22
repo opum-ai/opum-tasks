@@ -5,14 +5,16 @@ description: "Move a repository's Backlog.md records into Quest, from inside Cla
 
 # migrate-from-backlog — Backlog.md to Quest
 
-`quest migration backlog` is a four-step lifecycle: `preview` writes nothing,
+If `opum-tasks` is not found, use `quest` in its place: that is the command name of the older package, `@opum-ai/quest`.
+
+`opum-tasks migration backlog` is a four-step lifecycle: `preview` writes nothing,
 `apply` writes exactly what one preview described, `status` reports what landed,
 and `rollback` undoes an applied migration. This skill drives that lifecycle and
 stops at every step that writes, for the person to approve.
 
-The tracker itself is `quest` — see the `quest` skill and `quest instructions
+The tracker itself is `opum-tasks` — see the `tasks` skill and `opum-tasks instructions
 workspace` for the command set. This skill is a procedure, not a substitute:
-read `quest help migration backlog` for flags, and never re-derive a mapping
+read `opum-tasks help migration backlog` for flags, and never re-derive a mapping
 Quest has already reported.
 
 **Backlog.md and Quest are different trackers with different id shapes.** Backlog
@@ -27,9 +29,10 @@ the person names. It holds `tasks/`, `completed/`, `drafts/` and possibly
 `archive/`. A Backlog project that lives elsewhere is reached with
 `--backlog-dir <path>`.
 
-Then check for a Quest workspace — `.quest/workspace.toml`.
+Then check for a Quest workspace — `.opum/tasks/workspace.toml` or an older
+`.quest/workspace.toml`.
 
-**If there is none, say so and stop.** Propose `quest init` and wait for the
+**If there is none, say so and stop.** Propose `opum-tasks init` and wait for the
 person to agree before running it. A repository with no workspace is not an
 error; it is a step that has not happened yet.
 
@@ -53,7 +56,7 @@ saying out loud, because it is the one mapping that is not identity.
 ## Step 3 — Preview, and show what it found
 
 ```
-quest migration backlog preview --source <path> --json
+opum-tasks migration backlog preview --source <path> --json
 ```
 
 with `--backlog-dir` and the step-2 id flags exactly as they will be passed to
@@ -75,7 +78,7 @@ and what it will write.
 On yes:
 
 ```
-quest migration backlog apply --source <path> --digest <digest> \
+opum-tasks migration backlog apply --source <path> --digest <digest> \
   --actor <id> --actor-kind human
 ```
 
@@ -94,11 +97,11 @@ again rather than working around it.
 ## Step 5 — Verify and report
 
 ```
-quest migration backlog status --digest <digest>
-quest check
+opum-tasks migration backlog status --digest <digest>
+opum-tasks doctor
 ```
 
-Report what landed: the count, the ids, and anything the checks flagged. Read
+Report what landed: the count, the ids, and anything `doctor` flagged. Read
 the mappings from this output rather than restating what the preview predicted —
 they should agree, and where they do not, that disagreement is the finding.
 
@@ -113,7 +116,7 @@ the repository cannot see the ids in them and can mint the same ones.
 ## Step 7 — Undo, if asked
 
 ```
-quest migration backlog rollback --digest <digest> --actor <id> --actor-kind human
+opum-tasks migration backlog rollback --digest <digest> --actor <id> --actor-kind human
 ```
 
 Ask with **AskUserQuestion** before running it, and say what will be undone.

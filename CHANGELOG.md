@@ -83,6 +83,19 @@ history before the rename follows in full under "Quest history" below
   codex and antigravity targets. A stale `skills/quest` file is reported as a
   leftover and is never deleted: `agents --update-instructions` writes the new
   file but does not remove the old one, so remove it by hand.
+- **Help, guides, skills, the managed block and the README name `opum-tasks`**
+  (OTSK-709, DEC-317 (a70)). The generated managed block, both copies of the
+  `tasks` skill, the `migrate-from-backlog` skill and the README name the new
+  command, with one line saying that where `opum-tasks` is not found the older
+  `quest` command from `@opum-ai/quest` is used in its place. The
+  `migrate-from-backlog` skill now names only commands that exist (`doctor`
+  replaces the bare `check`) and finds `.opum/tasks/` beside `.quest/`. What a
+  program prints -- help, usage, the guides, error hints and bash completion --
+  names the command it was started under (`opum-tasks`, or `quest` through the
+  alias). **A repository that already carries the pre-1.0.0 managed block
+  reports `drift`: `opum-tasks agents --check` exits 6 until
+  `opum-tasks agents --update-instructions --target <target>` has run once**;
+  `migrate` alone does not repair it, because it rewrites paths only.
 - **Board view preferences reset once on upgrade**, because the saved keys move
   from `opum-quest.board.*` to `opum-tasks.board.*`. The board's layout, view,
   detail and alert settings return to their defaults one time.

@@ -11,6 +11,8 @@
  * bundling them defeats the point of splitting them, and `--list` already
  * covers discovery.
  */
+import { COMMAND_NAME } from "../../domain/command-name.ts";
+
 export interface QuestGuide {
   readonly name: string;
   /** One line, shown by `--list`. */
@@ -28,12 +30,12 @@ read, edit or complete tracker state, so writes stay attributed and consistent.
 ## Before you act
 
 1. Confirm the workspace is initialized: look for \`.opum/tasks/workspace.toml\`. If it
-   is missing, see \`quest instructions workspace\`.
-2. Search before you create, and read before you change. \`quest search "<query>"\`
-   and \`quest task view <id> --json\` cost far less than a duplicate record.
+   is missing, see \`${COMMAND_NAME} instructions workspace\`.
+2. Search before you create, and read before you change. \`${COMMAND_NAME} search "<query>"\`
+   and \`${COMMAND_NAME} task view <id> --json\` cost far less than a duplicate record.
 3. Every write needs \`--actor <actor> --actor-kind human\`, or \`delegated-agent\` with
    \`--accountable-human <id>\`.
-4. Run \`quest doctor\` when the workspace looks inconsistent, rather than working
+4. Run \`${COMMAND_NAME} doctor\` when the workspace looks inconsistent, rather than working
    around it by hand.
 
 ## Commands
@@ -64,7 +66,7 @@ read, edit or complete tracker state, so writes stay attributed and consistent.
 - \`browser\`                     Start a local read-only web server showing the overview and board
 - \`completion bash\`             Print a shell completion script
 
-Exact flags for any of them: \`quest help <command>\`, or \`quest manifest --json\`
+Exact flags for any of them: \`${COMMAND_NAME} help <command>\`, or \`${COMMAND_NAME} manifest --json\`
 for the same registry without the prose.
 
 ## Machine contract
@@ -95,7 +97,7 @@ treating the envelope as malformed.
 in the order given. Under \`--json\` each item carries exactly those keys -- a
 named field absent from a record is \`null\`, never a dropped key -- and the human
 form is one TAB-separated line in that order. The accepted names are exactly the
-fields \`quest manifest --json\` advertises for the command, and an unknown name
+fields \`${COMMAND_NAME} manifest --json\` advertises for the command, and an unknown name
 exits \`2\` naming the valid ones. When a bound was supplied and its bounded field
 is among the named fields, the projection also carries that bound's omission
 marker beside the named keys, under its own key name -- so \`task view --max-notes
@@ -114,7 +116,7 @@ record and perform your own bounded retry rather than resubmitting a stale write
 
 ## Other guides
 
-\`quest instructions --list\` enumerates them. Read the one that matches what you
+\`${COMMAND_NAME} instructions --list\` enumerates them. Read the one that matches what you
 are about to do, not all of them.
 `;
 
@@ -125,9 +127,9 @@ you would not have to think about how to do it, just do it.
 
 ## Search first
 
-\`quest search "<query>" --json\` covers task ids, titles, summaries, descriptions,
+\`${COMMAND_NAME} search "<query>" --json\` covers task ids, titles, summaries, descriptions,
 aliases and labels; add \`--all\` to include milestones and decisions. Reading one
-likely match with \`quest task view <id> --json\` is cheaper than discovering the
+likely match with \`${COMMAND_NAME} task view <id> --json\` is cheaper than discovering the
 duplicate later.
 
 ## Then scope it
@@ -135,7 +137,7 @@ duplicate later.
 Ask whether the work lands in one reviewable change. If it does not, create the
 parent first and hang subtasks off it with \`--parent <id>\`; if the pieces belong
 to different components, prefer separate tasks joined by \`--dependency <id>\`.
-Dependencies are what \`quest task list --ready\` reads, so an honest edge here is
+Dependencies are what \`${COMMAND_NAME} task list --ready\` reads, so an honest edge here is
 what lets the next agent pick work safely.
 
 A parent organizes scope; it implies no ordering and is not a substitute for a
@@ -146,7 +148,7 @@ aside, which only makes \`--ready\` wait on work nobody is actually blocked on.
 ## Create it
 
 \`\`\`
-quest task create "<title>" --actor <actor> --actor-kind human --json \\
+${COMMAND_NAME} task create "<title>" --actor <actor> --actor-kind human --json \\
   --description "<why this exists>" \\
   --acceptance-criteria '["<observable outcome>"]' \\
   --label <label> --dependency <id>
@@ -213,7 +215,7 @@ line on stderr saying so. A live holder is never broken: after 10 seconds the cr
 \`conflict\` (exit 5) naming the lock path, the holder pid and the lock's stamp, and it reports
 the breaker's own \`alloc.lock.break\` file. Removing the lock is safe only when no live break
 holder exists; a break file whose holder cannot be read is never cleared automatically, and
-removing it is advised only when no quest process is running and the file is older than 10
+removing it is advised only when no \`opum-tasks\` or \`quest\` process is running and the file is older than 10
 seconds. If \`git worktree list\` answers nothing,
 the create fails as \`drift\` (exit 6) rather than allocating from refs alone.
 
@@ -237,14 +239,14 @@ deleting the other.
 ## Type and priority come from the workspace's vocabulary
 
 A workspace can declare the values \`--type\` and \`--priority\` accept, in the
-\`[tasks]\` table of \`.opum/tasks/workspace.toml\`. \`quest init\` writes the canonical
+\`[tasks]\` table of \`.opum/tasks/workspace.toml\`. \`${COMMAND_NAME} init\` writes the canonical
 default: types \`feature\`, \`bug\`, \`chore\`, \`docs\`, \`enhancement\`, \`spike\`, and
 priorities \`low\`, \`medium\`, \`high\`, \`critical\`. \`task create\`, \`task edit\` and
 \`task edit-batch\` refuse any other value with exit 6. A value that differs only
 in case is accepted and stored in the configured spelling. Read the set
-before you write: \`quest manifest --json\` reports it as \`data.taskVocabulary\`,
+before you write: \`${COMMAND_NAME} manifest --json\` reports it as \`data.taskVocabulary\`,
 where \`null\` means the field is open and accepts anything. A workspace
-without a \`[tasks]\` table is open on both fields. \`quest doctor\` reports an
+without a \`[tasks]\` table is open on both fields. \`${COMMAND_NAME} doctor\` reports an
 existing record whose value falls outside the set, and nothing rewrites it.
 
 ## Dependencies must already exist
@@ -257,8 +259,8 @@ either create the target first, or create this task without \`--dependency\`/
 \`--parent\` and add the edge afterward:
 
 \`\`\`
-quest task create "<title>" --actor <actor> --actor-kind human --json
-quest task edit <id> --add-dependency <target-id> --actor <actor> --actor-kind human --json
+${COMMAND_NAME} task create "<title>" --actor <actor> --actor-kind human --json
+${COMMAND_NAME} task edit <id> --add-dependency <target-id> --actor <actor> --actor-kind human --json
 \`\`\`
 
 Use \`--parent <target-id>\` on that same \`task edit\` instead when the edge is a
@@ -275,7 +277,7 @@ is a validation refusal (exit 6) whose \`input\` carries \`key\`, \`alias\`,
 \`taskIds\`, \`aliasOwnerId\` and \`claims\` (each task's stored spelling and
 whether it is its canonical id or an alias). Repair it by removing the
 duplicate alias from the task the diagnostic names:
-\`quest task edit <id> --remove-alias <alias>\`. Removal matches the stored alias
+\`${COMMAND_NAME} task edit <id> --remove-alias <alias>\`. Removal matches the stored alias
 exactly and fails loud on a miss (exit 6, nothing removed). A clash the
 committed store does not hold twice -- a transient write race -- keeps exit 5
 conflict and is retried like any other write conflict. Removing an alias never
@@ -293,7 +295,7 @@ deferred to 1.0.1.
 \`--check-ac\`/\`--uncheck-ac\`/\`--remove-ac\` (and the \`--*-dod\` equivalents)
 address an acceptance-criteria/definition-of-done item by its 1-based
 \`position\` field (QCLI-269) -- every acceptanceCriteria/definitionOfDone entry
-\`quest task view\` (and every other checklist-bearing command) prints carries
+\`${COMMAND_NAME} task view\` (and every other checklist-bearing command) prints carries
 one; read it and pass it straight back. Each entry also keeps a 0-based
 \`index\` for programmatic addressing (position is always index + 1); \`index\`
 is not what these flags take. Removing an item shifts every later item's
@@ -301,26 +303,26 @@ position and index down by one, so a position computed before a removal is
 stale after it. Re-read the task rather than assume:
 
 \`\`\`
-quest task create "<title>" --acceptance-criteria '["<observable outcome>","<observable outcome>"]' --actor <actor> --actor-kind human --json
-quest task edit <checklist-id> --check-ac 1 --actor <actor> --actor-kind human --json
-quest task edit <checklist-id> --remove-ac 1 --actor <actor> --actor-kind human --json
-quest task view <checklist-id> --json
-quest task edit <checklist-id> --check-ac 1 --actor <actor> --actor-kind human --json
+${COMMAND_NAME} task create "<title>" --acceptance-criteria '["<observable outcome>","<observable outcome>"]' --actor <actor> --actor-kind human --json
+${COMMAND_NAME} task edit <checklist-id> --check-ac 1 --actor <actor> --actor-kind human --json
+${COMMAND_NAME} task edit <checklist-id> --remove-ac 1 --actor <actor> --actor-kind human --json
+${COMMAND_NAME} task view <checklist-id> --json
+${COMMAND_NAME} task edit <checklist-id> --check-ac 1 --actor <actor> --actor-kind human --json
 \`\`\`
 
 The second item was position 2 when created; once position 1 is removed it
 becomes position 1, which is what the final \`--check-ac 1\` above actually
 addresses -- rereading first is what makes that safe rather than a guess.
 
-Use \`quest draft create\` instead when the idea is not yet committed work;
-\`quest draft promote\` turns it into a task when it is.
+Use \`${COMMAND_NAME} draft create\` instead when the idea is not yet committed work;
+\`${COMMAND_NAME} draft promote\` turns it into a task when it is.
 `;
 
 const taskExecution = `# Working a task
 
 ## Before you touch code
 
-Read the task: \`quest task view <id> --json\`. Confirm it is eligible, its
+Read the task: \`${COMMAND_NAME} task view <id> --json\`. Confirm it is eligible, its
 dependencies are satisfied, and its scope still matches what was asked. Do not
 trust an approach proposed when the task was filed; the code has moved since.
 
@@ -333,8 +335,8 @@ specific than "it is no longer blocking."
 Claim it, then record the plan you actually intend to follow:
 
 \`\`\`
-quest task edit <id> --status "In Progress" --actor <actor> --actor-kind human --json
-quest task edit <id> --plan '["1. ...", "2. ..."]' --actor <actor> --actor-kind human --json
+${COMMAND_NAME} task edit <id> --status "In Progress" --actor <actor> --actor-kind human --json
+${COMMAND_NAME} task edit <id> --plan '["1. ...", "2. ..."]' --actor <actor> --actor-kind human --json
 \`\`\`
 
 ## While you work
@@ -344,7 +346,7 @@ what a later reader would need and could not reconstruct from the diff — a
 decision and its reason, a blocker, a validation result:
 
 \`\`\`
-quest task edit <id> --add-note "<what changed and why>" --actor <actor> --actor-kind human --json
+${COMMAND_NAME} task edit <id> --add-note "<what changed and why>" --actor <actor> --actor-kind human --json
 \`\`\`
 
 Checkbox edits are addressed by the 1-based \`position\` that \`task view\` prints,
@@ -371,14 +373,14 @@ fails without the change, command output, an observed result. Code being
 present is not evidence, and neither is intent.
 
 \`\`\`
-quest task edit <id> --check-ac 1 --check-ac 2 --actor <actor> --actor-kind human --json
+${COMMAND_NAME} task edit <id> --check-ac 1 --check-ac 2 --actor <actor> --actor-kind human --json
 \`\`\`
 
 An acceptance criterion you cannot prove stays unchecked, and the reason belongs
 in the notes. A criterion checked on faith is worse than one left open, because
 it stops anyone else from looking.
 
-\`quest task complete\` does not refuse or require checking every item first
+\`${COMMAND_NAME} task complete\` does not refuse or require checking every item first
 (QCLI-252) -- but completing with any acceptance criterion or definition-of-done
 item still unchecked is not silent either: it prints a stderr warning naming
 the unresolved items and adds an \`unresolvedAtCompletion\` field to the JSON
@@ -391,7 +393,7 @@ The final summary is for someone deciding whether to trust this work: what
 changed, why, and how it was verified.
 
 \`\`\`
-quest task edit <id> --final-summary "<what changed, why, how it was verified>" \\
+${COMMAND_NAME} task edit <id> --final-summary "<what changed, why, how it was verified>" \\
   --actor <actor> --actor-kind human --json
 \`\`\`
 
@@ -399,25 +401,25 @@ If review then changes the picture, extend the summary rather than retyping it,
 and close only once it is right:
 
 \`\`\`
-quest task edit <id> --append-final-summary "<what review changed>" \\
+${COMMAND_NAME} task edit <id> --append-final-summary "<what review changed>" \\
   --actor <actor> --actor-kind human --json
-quest task complete <id> --actor <actor> --actor-kind human --json
+${COMMAND_NAME} task complete <id> --actor <actor> --actor-kind human --json
 \`\`\`
 
-\`quest task complete\` moves the record to its terminal status; \`quest task
-archive\` retires it afterwards, and \`quest task demote <id> --to "<status>"\`
+\`${COMMAND_NAME} task complete\` moves the record to its terminal status; \`${COMMAND_NAME} task
+archive\` retires it afterwards, and \`${COMMAND_NAME} task demote <id> --to "<status>"\`
 walks it back to an explicit earlier status if closing turns out to be wrong.
 None of the three destroys a task: an archived task stays readable, and there
 is no \`task delete\` at all — not an omission but a decision (DEC-8,
 QCLI-164). Milestone and decision each carry delete alongside archive; task
 deliberately does not, because a task record is audit-significant in a way
-those two are not. A throwaway probe task is archived like any other. (\`quest
+those two are not. A throwaway probe task is archived like any other. (\`${COMMAND_NAME}
 cleanup\` is unrelated to tasks — it removes closed, unreferenced milestones
 and superseded decisions.)
 
 ## The commit that carries a completion
 
-\`quest task complete\` relocates the record -- \`.opum/tasks/tasks/\` to
+\`${COMMAND_NAME} task complete\` relocates the record -- \`.opum/tasks/tasks/\` to
 \`.opum/tasks/completed/\` -- and nothing stages that rename, so a commit
 delivering a completion must carry both the removal of the old path and the
 addition of the new one. Stage it with a scoped add --
@@ -444,14 +446,14 @@ session.
 
 ## When the outcome did not happen: close, do not complete
 
-\`quest task complete\` asserts the outcome happened. When it did not -- the
+\`${COMMAND_NAME} task complete\` asserts the outcome happened. When it did not -- the
 task duplicates another, a later task superseded it, or it will not be done --
-retire it with \`quest task close\` instead:
+retire it with \`${COMMAND_NAME} task close\` instead:
 
 \`\`\`
-quest task close <duplicate-id> --resolution duplicate --survivor <survivor-id> \\
+${COMMAND_NAME} task close <duplicate-id> --resolution duplicate --survivor <survivor-id> \\
   --actor <actor> --actor-kind human --json
-quest task close <abandoned-id> --resolution wont-do --final-summary "<why it will not be done>" \\
+${COMMAND_NAME} task close <abandoned-id> --resolution wont-do --final-summary "<why it will not be done>" \\
   --actor <actor> --actor-kind human --json
 \`\`\`
 
@@ -461,24 +463,24 @@ takes none. Close works straight from To Do, In Progress, or the paused status,
 so do not step a never-worked task through In Progress to reach Done: that
 records a start that never happened and a completion that never happened, and
 the status field cannot say otherwise. The record reaches "Closed", a second
-terminal status beside Done, and moves to completed/. \`quest task demote\`
+terminal status beside Done, and moves to completed/. \`${COMMAND_NAME} task demote\`
 reopens it and withdraws the resolution.
 
 Records already retired by the old In-Progress-then-Done workaround stay as they
 are: nothing requires rewriting them. When you need to know whether a task is
-finished, never compare against "Done". Read \`quest task status-flow\` and
+finished, never compare against "Done". Read \`${COMMAND_NAME} task status-flow\` and
 treat a task as finished when its status is in \`terminalStatuses\` OR equals
 \`closedStatus\`. \`terminalStatuses\` does not list Closed yet; it will in a
 later release.
 
 An In Progress task that is paused rather than closed does not go through
-demote: \`quest task pause <id>\` parks it at the paused status, a BUILT-IN
+demote: \`${COMMAND_NAME} task pause <id>\` parks it at the paused status, a BUILT-IN
 literal ("Paused") that is NOT workspace-configurable -- no knob sets it, and
 \`task status-flow\` reports \`pausedStatusConfigurable: false\` beside it
-(QCLI-325) -- without erasing that work was started, and \`quest task
+(QCLI-325) -- without erasing that work was started, and \`${COMMAND_NAME} task
 start <id>\` brings it back to In Progress. A record parked before 0.7.0 sits
-at the retired literal "Blocked" instead; \`quest task start <id>\` is its one
-sanctioned exit too, \`quest doctor\` names any such record, and nothing
+at the retired literal "Blocked" instead; \`${COMMAND_NAME} task start <id>\` is its one
+sanctioned exit too, \`${COMMAND_NAME} doctor\` names any such record, and nothing
 migrates it silently (QCLI-302).
 
 Status and on-disk location are deliberately independent (QCLI-221): only
@@ -494,7 +496,7 @@ const workspace = `# Workspace setup
 
 ## Initializing
 
-\`quest init\` requires an existing Git worktree; it does not create one. On a
+\`${COMMAND_NAME} init\` requires an existing Git worktree; it does not create one. On a
 real terminal with no flags it prompts for a project name, a task-id prefix, and
 whether to write the managed instructions block. Pass \`--json\` or any flag to
 skip the prompts and take scriptable defaults.
@@ -505,7 +507,7 @@ or \`quest init\`) rather than creating the files by hand.
 
 ## Managed agent instructions
 
-\`quest agents --update-instructions\` writes a small versioned block into
+\`${COMMAND_NAME} agents --update-instructions\` writes a small versioned block into
 AGENTS.md and installs the Quest skill: at \`.agents/skills/tasks/SKILL.md\` for
 the codex and antigravity targets (where Codex reads repository skills; the
 same one file) and at
@@ -519,19 +521,19 @@ antigravity (GEMINI.md), exactly one per call. Pass the same \`--target\` to
 reads AGENTS.md only, and exits 6 naming the \`--target\` to use when AGENTS.md
 has no Quest block but CLAUDE.md or GEMINI.md carries one.
 
-\`quest agents --check\` exits 0 when the block is current and 6 when it is
+\`${COMMAND_NAME} agents --check\` exits 0 when the block is current and 6 when it is
 drifted or malformed; a missing block exits 0 unless \`--require-installed\` is
 given, which makes it exit 6. Run it with \`--require-installed\` in CI to catch
 a Quest upgrade that moved the contract out from under a consumer. A
 block that differs from the installed CLI only in its one embedded version
 number reports \`"version-only"\` and exits 0 -- a routine patch/minor bump
 alone is not drift; any other difference still exits 6.
-\`quest agents --update-instructions\` always refreshes to the exact current
+\`${COMMAND_NAME} agents --update-instructions\` always refreshes to the exact current
 bytes regardless, so the file never falls permanently behind.
 
 ## The opum-tasks marketplace plugin
 
-With the claude or codex target, \`quest init\` and \`quest agents\` also report
+With the claude or codex target, \`${COMMAND_NAME} init\` and \`${COMMAND_NAME} agents\` also report
 whether that agent runtime has the \`opum-tasks\` plugin, read through the
 runtime's own \`claude plugin list --json\` or \`codex plugin list --json\`:
 \`installed\`, \`disabled\` (installed but switched off, so its skill does not
@@ -567,9 +569,9 @@ stdout, so a \`--json\` caller's bytes are unchanged.
 
 ## Coming from Backlog.md
 
-\`quest migration backlog preview --source <path> --json\` reports a digest and
+\`${COMMAND_NAME} migration backlog preview --source <path> --json\` reports a digest and
 the record mappings without writing. Review both, then pass the digest back to
-\`quest migration backlog apply\`. \`status\` and \`rollback\` cover the rest of the
+\`${COMMAND_NAME} migration backlog apply\`. \`status\` and \`rollback\` cover the rest of the
 lifecycle.
 
 An apply refuses rather than renumbering, and both refusals name the same next

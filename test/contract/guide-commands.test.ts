@@ -75,9 +75,9 @@ function recipesIn(guide: string, content: string): readonly string[] {
     for (const raw of joined.split("\n")) {
       const line = raw.trim().replace(/^\$\s+/, "");
       if (line.length === 0) continue;
-      if (!line.startsWith("quest "))
+      if (!line.startsWith("opum-tasks "))
         throw new Error(
-          `guide ${guide} has a fenced line that is not a quest command, so nothing would run it: ${line}`,
+          `guide ${guide} has a fenced line that is not an opum-tasks command, so nothing would run it: ${line}`,
         );
       found.push(line);
     }
@@ -99,7 +99,7 @@ function recipesIn(guide: string, content: string): readonly string[] {
  * here rather than as a machine-verified reference.
  */
 function mentionsIn(content: string): readonly string[] {
-  return [...content.matchAll(/`(quest [^`]+)`/g)].map((span) =>
+  return [...content.matchAll(/`(opum-tasks [^`]+)`/g)].map((span) =>
     (span[1] ?? "").replaceAll("\n", " ").trim(),
   );
 }
@@ -111,7 +111,7 @@ const manifestNames = new Set(
 /** The manifest command a mention names, or undefined if it names none. */
 function namedCommand(mention: string): string | undefined {
   const words = mention
-    .slice("quest ".length)
+    .slice("opum-tasks ".length)
     .split(/\s+/)
     .filter(
       (word) =>
@@ -228,7 +228,12 @@ test("every quest command and flag the guides mention is real (QCLI-148)", () =>
     const unknownCommands: string[] = [];
     const unknownFlags: string[] = [];
     const unknownGuides: string[] = [];
-    for (const mention of mentionsIn(guide.content)) {
+    const mentions = mentionsIn(guide.content);
+    expect({ guide: guide.name, mentions: mentions.length > 0 }).toEqual({
+      guide: guide.name,
+      mentions: true,
+    });
+    for (const mention of mentions) {
       const command = namedCommand(mention);
       if (command === undefined) {
         unknownCommands.push(mention);
@@ -247,7 +252,7 @@ test("every quest command and flag the guides mention is real (QCLI-148)", () =>
       // A cross-reference to another guide must name one that exists.
       if (command === "instructions")
         for (const word of mention
-          .slice("quest instructions".length)
+          .slice("opum-tasks instructions".length)
           .split(/\s+/))
           if (word.length > 0 && !word.startsWith("-") && !guideNames.has(word))
             unknownGuides.push(`${mention} -> ${word}`);
