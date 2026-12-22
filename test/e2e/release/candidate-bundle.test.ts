@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync } from "node:fs";
@@ -13,6 +13,9 @@ import {
 import { promisify } from "node:util";
 
 const execFile = promisify(execFileCallback);
+// Every case here runs real `npm pack` over candidate fixtures; under a slow
+// sandbox the default 5000ms cap trips before the packing work finishes.
+setDefaultTimeout(60_000);
 
 /**
  * Fleet finding 9: buildCandidateBundle runs a real host `npm pack`, which
@@ -152,18 +155,18 @@ async function fixture(
   return directory;
 }
 
-/**
- * A fixture that is also a Git repository with everything committed, so the
- * comparison against the committed blobs (QCLI-419) has a repository to run
- * in. It needs one: outside a repository `git diff` runs in --no-index mode
- * and exits 1 for an inaccessible path, which reads as "rebuilt".
- */
 async function commitAll(directory: string, message: string): Promise<string> {
   await run("git", ["add", "-A"], directory);
   await run("git", ["commit", "-qm", message], directory);
   return (await run("git", ["rev-parse", "HEAD"], directory)).trim();
 }
 
+/**
+ * A fixture that is also a Git repository with everything committed, so the
+ * comparison against the committed blobs (QCLI-419) has a repository to run
+ * in. It needs one: outside a repository `git diff` runs in --no-index mode
+ * and exits 1 for an inaccessible path, which reads as "rebuilt".
+ */
 async function commitFixture(directory: string): Promise<string> {
   await run("git", ["init", "-q"], directory);
   await run("git", ["config", "user.email", "t@example.com"], directory);
@@ -454,6 +457,78 @@ test("the packed root carries re-derived digests, and the working tree is left u
     await rm(out, { recursive: true, force: true });
   }
 });
+
+/**
+ * OTSK-707 review N1: in rebuild mode the committed checksum map may describe
+ * earlier bytes, so packing must re-derive it from the programs actually
+ * present. This fixture rebuilds linux-x64 in the working tree (its manifest
+ * digest updated, the committed root map left stale), which is exactly the
+ * branch-dispatch shape.
+ */
+async function staleMapRebuild(directory: string): Promise<{
+  commit: string;
+  rebuiltDigest: string;
+}> {
+  const commit = await commitFixture(directory);
+  const marker = buildInputMarker({ directory, commit });
+  const rebuilt = `binary for linux-x64 rebuilt\n${marker}\n`;
+  const packageDirectory = join(directory, "npm", "tasks-linux-x64");
+  await writeFile(join(packageDirectory, "bin", "opum-tasks"), rebuilt);
+  const manifestPath = join(packageDirectory, "package.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  await writeFile(
+    manifestPath,
+    JSON.stringify({ ...manifest, taskBinarySha256: sha256(rebuilt) }),
+  );
+  return { commit, rebuiltDigest: sha256(rebuilt) };
+}
+
+test("rebuild mode re-derives a stale committed checksum map into the packed root", async () => {
+  const directory = await fixture();
+  const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+  try {
+    const { commit, rebuiltDigest } = await staleMapRebuild(directory);
+    const committed = JSON.parse(
+      await readFile(join(directory, "package.json"), "utf8"),
+    ).taskPlatformPackages["@opum-ai/tasks-linux-x64"];
+    expect(committed).not.toBe(rebuiltDigest);
+    const built = await buildCandidateBundle({ commit, out, directory });
+    expect(built.artifactProvenance).toBe("rebuilt");
+    const extracted = join(out, "root-rebuild");
+    await mkdir(extracted, { recursive: true });
+    await execFile("tar", [
+      "xzf",
+      join(out, "tarballs", "opum-ai-tasks-9.9.9-rc.1.tgz"),
+      "-C",
+      extracted,
+    ]);
+    const shipped = JSON.parse(
+      await readFile(join(extracted, "package", "package.json"), "utf8"),
+    );
+    expect(shipped.taskPlatformPackages["@opum-ai/tasks-linux-x64"]).toBe(
+      rebuiltDigest,
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await rm(out, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("a successful rebuild-mode pack restores the stale committed package.json", async () => {
+  const directory = await fixture();
+  const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+  try {
+    const { commit, rebuiltDigest } = await staleMapRebuild(directory);
+    const packagePath = join(directory, "package.json");
+    const before = await readFile(packagePath, "utf8");
+    expect(before).not.toContain(rebuiltDigest);
+    await buildCandidateBundle({ commit, out, directory });
+    expect(await readFile(packagePath, "utf8")).toBe(before);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await rm(out, { recursive: true, force: true });
+  }
+}, 60_000);
 
 test("DEC-317 (a13) Q1: candidate mode packs the launcher and alias at exactly X", async () => {
   // The qualifying candidate's bytes must be the bytes that ship, so N never

@@ -51,6 +51,17 @@ try {
   buildInputsNotComputed =
     error instanceof Error ? error.message : String(error);
 }
+// OTSK-707 review N2: "not computed" cannot be green in source-gates. An input
+// the digest cannot be derived from (for example a renamed bunfig.toml) must
+// fail the required context rather than print a line and pass. Outside
+// source-gates it stays an informational line for development checkouts.
+if (
+  expectedBuildInputs === null &&
+  process.env.QUEST_QUALIFICATION_SOURCE === "1"
+)
+  throw new Error(
+    `Build digest: not computed in source-gates (${buildInputsNotComputed}).`,
+  );
 const staleBuildInputs = [];
 
 for (const directory of packages.sort()) {

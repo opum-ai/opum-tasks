@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { execFile as execFileCallback } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   cp,
   mkdir,
@@ -14,8 +15,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { load } from "js-yaml";
 import {
   buildInputMarker,
+  CARRY_BUILD_DIGEST_OPTION,
   INPUT_FILES,
   MARKER_PREFIX,
   markerForBuild,
@@ -202,29 +205,77 @@ test("an edited, untracked or ignored file under src is drift", async () => {
   }
 }, 60_000);
 
-test("a release build refuses drift; a development build embeds nothing and warns", async () => {
+test("the build digest needs --carry-build-digest together with QUEST_RELEASE_BUILD=1", async () => {
   const repo = await makeRepo();
   try {
+    const expected = buildInputMarker({ directory: repo, commit: "HEAD" });
+    // Both signals: the marker is computed.
+    expect(
+      markerForBuild({
+        directory: repo,
+        bunVersion: "1.4.2",
+        carryBuildDigest: true,
+        releaseBuild: true,
+      }),
+    ).toBe(expected);
+    // The option without the release variable is an error.
+    expect(() =>
+      markerForBuild({
+        directory: repo,
+        bunVersion: "1.4.2",
+        carryBuildDigest: true,
+        releaseBuild: false,
+      }),
+    ).toThrow(/--carry-build-digest.*QUEST_RELEASE_BUILD=1/);
+    // The release variable without the option carries no marker, and says so.
+    const warnings: string[] = [];
+    expect(
+      markerForBuild({
+        directory: repo,
+        bunVersion: "1.4.2",
+        carryBuildDigest: false,
+        releaseBuild: true,
+        warn: (message: string) => warnings.push(message),
+      }),
+    ).toBeNull();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("reports no build digest");
+    expect(warnings[0]).toContain("cannot be packed");
+    // QUEST_BUN_TARGETS_DIR (a foreign runtime) cannot carry the digest either.
+    expect(() =>
+      markerForBuild({
+        directory: repo,
+        bunVersion: "1.4.2",
+        carryBuildDigest: true,
+        releaseBuild: true,
+        foreignRuntime: true,
+      }),
+    ).toThrow(/--carry-build-digest.*QUEST_BUN_TARGETS_DIR/);
+    const foreignWarnings: string[] = [];
+    expect(
+      markerForBuild({
+        directory: repo,
+        bunVersion: "1.4.2",
+        carryBuildDigest: false,
+        releaseBuild: false,
+        foreignRuntime: true,
+        warn: (message: string) => foreignWarnings.push(message),
+      }),
+    ).toBeNull();
+    expect(foreignWarnings[0]).toContain("QUEST_BUN_TARGETS_DIR");
+    expect(foreignWarnings[0]).toContain("cannot be packed");
+
     await writeFile(join(repo, "src", "cli", "main.ts"), "// dirty\n");
     expect(() =>
       markerForBuild({
         directory: repo,
         bunVersion: "1.4.2",
+        carryBuildDigest: true,
         releaseBuild: true,
       }),
     ).toThrow(
       /refusing a release build: the working tree differs from HEAD in src\/cli\/main\.ts/,
     );
-    const warnings: string[] = [];
-    const marker = markerForBuild({
-      directory: repo,
-      bunVersion: "1.4.2",
-      releaseBuild: false,
-      warn: (message: string) => warnings.push(message),
-    });
-    expect(marker).toBeNull();
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain("reports no build digest");
   } finally {
     await rm(repo, { recursive: true, force: true });
   }
@@ -347,8 +398,28 @@ test("the native job compares the printed marker with the bytes", async () => {
   expect(source).toContain('record("candidate_build_inputs", "passed"');
 });
 
-test("the real build script compiles a program that prints the one marker it carries", async () => {
+test("the real build script embeds the digest only with --carry-build-digest and QUEST_RELEASE_BUILD=1", async () => {
   const repo = await mkdtemp(join(tmpdir(), "build-digest-real-"));
+  const failureOf = async (
+    args: readonly string[],
+    env: NodeJS.ProcessEnv,
+  ): Promise<string> => {
+    try {
+      await execFile(process.execPath, args, {
+        cwd: repo,
+        env,
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      return "";
+    } catch (error) {
+      const failed = error as {
+        stdout?: string;
+        stderr?: string;
+        message?: string;
+      };
+      return `${failed.stdout ?? ""}${failed.stderr ?? ""}${failed.message ?? ""}`;
+    }
+  };
   try {
     await cp(join(repoRoot, "src"), join(repo, "src"), { recursive: true });
     for (const path of [...INPUT_FILES, "package.json", "LICENSE"]) {
@@ -370,16 +441,10 @@ test("the real build script compiles a program that prints the one marker it car
       ...process.env,
       npm_execpath: process.execPath,
       QUEST_BUN_TARGET: target,
-      QUEST_RELEASE_BUILD: "1",
     };
+    delete env.QUEST_RELEASE_BUILD;
     delete env.QUEST_BUN_TARGETS_DIR;
-    const started = performance.now();
-    await execFile(process.execPath, ["scripts/build-platform-packages.mjs"], {
-      cwd: repo,
-      env,
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    const buildMs = performance.now() - started;
+    const script = "scripts/build-platform-packages.mjs";
     const binary = join(
       repo,
       "npm",
@@ -387,6 +452,20 @@ test("the real build script compiles a program that prints the one marker it car
       "bin",
       process.platform === "win32" ? "opum-tasks.exe" : "opum-tasks",
     );
+    const expected = buildInputMarker({
+      directory: repo,
+      commit,
+      bunVersion: Bun.version,
+    });
+
+    // Both: the option together with QUEST_RELEASE_BUILD=1 carries the marker.
+    const started = performance.now();
+    await execFile(process.execPath, [script, CARRY_BUILD_DIGEST_OPTION], {
+      cwd: repo,
+      env: { ...env, QUEST_RELEASE_BUILD: "1" },
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    const buildMs = performance.now() - started;
     const bytes = await readFile(binary);
     const { marker: found, problem } = readProgramMarker(bytes);
     expect(problem).toBeNull();
@@ -400,28 +479,243 @@ test("the real build script compiles a program that prints the one marker it car
       maxBuffer: 32 * 1024 * 1024,
     });
     const manifest = JSON.parse(stdout);
-    const printed = manifest.data?.buildInputs;
-    const expected = buildInputMarker({
-      directory: repo,
-      commit,
-      bunVersion: Bun.version,
-    });
-    expect(printed).toBe(expected);
+    expect(manifest.data?.buildInputs).toBe(expected);
     expect(found).toBe(expected);
+
+    // The option without the release variable is an error with clear text.
+    const missingRelease = await failureOf(
+      [script, CARRY_BUILD_DIGEST_OPTION],
+      env,
+    );
+    expect(missingRelease).toMatch(
+      /--carry-build-digest without QUEST_RELEASE_BUILD=1/,
+    );
+
+    // The release variable without the option carries no marker, and packing
+    // refuses it for reporting no build digest.
+    const releaseOnly = await execFile(process.execPath, [script], {
+      cwd: repo,
+      env: { ...env, QUEST_RELEASE_BUILD: "1" },
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    expect(`${releaseOnly.stdout}${releaseOnly.stderr}`).toContain(
+      "reports no build digest and cannot be packed",
+    );
+    const noMarkerBytes = await readFile(binary);
+    expect(readProgramMarker(noMarkerBytes)).toEqual({
+      marker: null,
+      problem: "reports no build digest",
+    });
+    expect(programProblem({ bytes: noMarkerBytes, expected })).toBe(
+      "reports no build digest",
+    );
+    const { stdout: noDigestOut } = await execFile(
+      binary,
+      ["manifest", "--json"],
+      {
+        cwd: repo,
+        env: {
+          ...process.env,
+          OPUM_TASKS_AGENT_PLUGINS: "off",
+          OPUM_TASKS_TASK_STORE: repo,
+        },
+        maxBuffer: 32 * 1024 * 1024,
+      },
+    );
+    expect(JSON.parse(noDigestOut).data?.buildInputs).toBeNull();
+
+    // The option also refuses a foreign Bun runtime.
+    const foreign = await failureOf([script, CARRY_BUILD_DIGEST_OPTION], {
+      ...env,
+      QUEST_RELEASE_BUILD: "1",
+      QUEST_BUN_TARGETS_DIR: join(repo, "targets"),
+    });
+    expect(foreign).toMatch(/--carry-build-digest with QUEST_BUN_TARGETS_DIR/);
 
     // A source line changed without a commit refuses a release build.
     await writeFile(join(repo, "src", "cli", "main.ts"), "// changed\n");
+    const failure = await failureOf([script, CARRY_BUILD_DIGEST_OPTION], {
+      ...env,
+      QUEST_RELEASE_BUILD: "1",
+    });
+    expect(failure).toMatch(
+      /refusing a release build: the working tree differs from HEAD in src\/cli\/main\.ts/,
+    );
+    console.log(`T18 real compile: ${Math.round(buildMs)} ms`);
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+  }
+}, 120_000);
+
+test("every workflow release build step carries the option right after a frozen install", async () => {
+  interface Step {
+    name?: string;
+    uses?: string;
+    run?: string;
+    env?: Record<string, unknown>;
+  }
+  interface Job {
+    env?: Record<string, unknown>;
+    steps?: Step[];
+  }
+  interface Workflow {
+    env?: Record<string, unknown>;
+    jobs?: Record<string, Job>;
+  }
+  const workflowsDir = join(repoRoot, ".github", "workflows");
+  const files = (await readdir(workflowsDir))
+    .filter((file) => /\.ya?ml$/.test(file))
+    .sort();
+  const releaseBuilds: string[] = [];
+  const violations: string[] = [];
+  for (const file of files) {
+    const parsed = load(
+      await readFile(join(workflowsDir, file), "utf8"),
+    ) as Workflow | null;
+    if (!parsed || typeof parsed !== "object")
+      throw new Error(`${file} did not parse as a YAML mapping`);
+    const workflowEnv = parsed.env ?? {};
+    for (const [jobName, job] of Object.entries(parsed.jobs ?? {})) {
+      const jobEnv = { ...workflowEnv, ...(job.env ?? {}) };
+      const steps = job.steps ?? [];
+      for (const [index, step] of steps.entries()) {
+        const env = { ...jobEnv, ...(step.env ?? {}) };
+        if (String(env.QUEST_RELEASE_BUILD ?? "") !== "1") continue;
+        const label = `${file} :: ${jobName} :: step ${index + 1}`;
+        releaseBuilds.push(label);
+        const run = typeof step.run === "string" ? step.run : "";
+        if (!run.includes("build:packages"))
+          violations.push(
+            `${label} sets QUEST_RELEASE_BUILD=1 without running build:packages`,
+          );
+        if (!run.includes(CARRY_BUILD_DIGEST_OPTION))
+          violations.push(`${label} lacks ${CARRY_BUILD_DIGEST_OPTION}`);
+        const previous = index > 0 ? steps[index - 1] : undefined;
+        if (
+          !previous ||
+          typeof previous.run !== "string" ||
+          !/^\s*bun install --frozen-lockfile(?:\s|$)/.test(previous.run)
+        )
+          violations.push(
+            `${label} is not immediately after bun install --frozen-lockfile`,
+          );
+      }
+    }
+  }
+  expect(releaseBuilds.length).toBeGreaterThan(0);
+  expect(violations).toEqual([]);
+});
+
+async function checkPackagesFixture(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "check-packages-fixture-"));
+  const scriptsDirectory = join(root, "scripts");
+  await mkdir(scriptsDirectory, { recursive: true });
+  for (const name of [
+    "check-package-artifacts.mjs",
+    "build-input-digest.mjs",
+    "release-binary-probe.mjs",
+    "npm-package-directories.mjs",
+    "quest-alias-package.mjs",
+  ])
+    await cp(join(repoRoot, "scripts", name), join(scriptsDirectory, name));
+  const version = "9.9.9";
+  const repository = "git+https://github.com/opum-ai/opum-tasks.git";
+  const platforms: ReadonlyArray<readonly [string, string]> = [
+    ["darwin", "arm64"],
+    ["darwin", "x64"],
+    ["linux", "arm64"],
+    ["linux", "x64"],
+    ["win32", "arm64"],
+    ["win32", "x64"],
+  ];
+  const checksums: Record<string, string> = {};
+  const optionalDependencies: Record<string, string> = {};
+  for (const [os, cpu] of platforms) {
+    const platform = `${os}-${cpu}`;
+    const directory = join(root, "npm", `tasks-${platform}`);
+    await mkdir(join(directory, "bin"), { recursive: true });
+    const executable = os === "win32" ? "opum-tasks.exe" : "opum-tasks";
+    const bytes = `fixture binary for ${platform}\n`;
+    await writeFile(join(directory, "bin", executable), bytes);
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    checksums[`@opum-ai/tasks-${platform}`] = digest;
+    optionalDependencies[`@opum-ai/tasks-${platform}`] = version;
+    await writeFile(
+      join(directory, "package.json"),
+      `${JSON.stringify({
+        name: `@opum-ai/tasks-${platform}`,
+        version,
+        files: [`bin/${executable}`],
+        license: "MIT",
+        repository: { url: repository },
+        os: [os],
+        cpu: [cpu],
+        taskBinarySha256: digest,
+      })}\n`,
+    );
+    await writeFile(join(directory, "LICENSE"), "MIT\n");
+  }
+  const aliasDirectory = join(root, "npm", "quest-alias");
+  await mkdir(join(aliasDirectory, "bin"), { recursive: true });
+  await writeFile(
+    join(aliasDirectory, "package.json"),
+    `${JSON.stringify({
+      name: "@opum-ai/quest",
+      version,
+      publishConfig: { access: "public" },
+      bin: { quest: "./bin/quest.cjs" },
+      files: ["bin/quest.cjs"],
+      dependencies: { "@opum-ai/tasks": version },
+    })}\n`,
+  );
+  await writeFile(
+    join(aliasDirectory, "bin", "quest.cjs"),
+    "#!/usr/bin/env node\n",
+  );
+  await mkdir(join(root, "bin"), { recursive: true });
+  await writeFile(join(root, "bin", "opum-tasks.cjs"), "#!/usr/bin/env node\n");
+  await writeFile(join(root, "LICENSE"), "MIT\n");
+  await writeFile(join(root, "README.md"), "# Opum Tasks\n\nFixture.\n");
+  await writeFile(
+    join(root, "package.json"),
+    `${JSON.stringify({
+      name: "@opum-ai/tasks",
+      version,
+      bin: { "opum-tasks": "./bin/opum-tasks.cjs" },
+      files: ["bin/opum-tasks.cjs", "README.md", "LICENSE"],
+      engines: { node: ">=18" },
+      license: "MIT",
+      repository: { url: repository },
+      optionalDependencies,
+      taskPlatformPackages: checksums,
+    })}\n`,
+  );
+  return root;
+}
+
+test("check:packages fails in source-gates when the build digest cannot be computed", async () => {
+  const root = await checkPackagesFixture();
+  try {
+    const script = join(root, "scripts", "check-package-artifacts.mjs");
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    delete env.QUEST_QUALIFICATION_SOURCE;
+    delete env.QUEST_QUALIFICATION_TARGET;
+    delete env.QUEST_RELEASE_BINARY_PROBE;
+    // Outside source-gates the same state stays an informational line.
+    const outside = await execFile(process.execPath, [script], {
+      cwd: root,
+      env,
+      maxBuffer: 32 * 1024 * 1024,
+    });
+    expect(outside.stdout).toContain("Build digest: not computed");
+    // In source-gates it fails instead of staying green.
     let failure = "";
     try {
-      await execFile(
-        process.execPath,
-        ["scripts/build-platform-packages.mjs"],
-        {
-          cwd: repo,
-          env,
-          maxBuffer: 64 * 1024 * 1024,
-        },
-      );
+      await execFile(process.execPath, [script], {
+        cwd: root,
+        env: { ...env, QUEST_QUALIFICATION_SOURCE: "1" },
+        maxBuffer: 32 * 1024 * 1024,
+      });
     } catch (error) {
       const failed = error as {
         stdout?: string;
@@ -430,11 +724,8 @@ test("the real build script compiles a program that prints the one marker it car
       };
       failure = `${failed.stdout ?? ""}${failed.stderr ?? ""}${failed.message ?? ""}`;
     }
-    expect(failure).toMatch(
-      /refusing a release build: the working tree differs from HEAD in src\/cli\/main\.ts/,
-    );
-    console.log(`T18 real compile: ${Math.round(buildMs)} ms`);
+    expect(failure).toContain("Build digest: not computed in source-gates");
   } finally {
-    await rm(repo, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 }, 120_000);

@@ -147,7 +147,7 @@ jobs:
       # so it is executed as-is. Rebuilding it first would destroy exactly what
       # the receipt attests: Bun's --compile output is not byte-reproducible, so
       # a rebuild is a DIFFERENT artifact from the one shipped (QCLI-135).
-      - run: bun run build:packages
+      - run: bun run build:packages -- --carry-build-digest
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         # QCLI-296: this is the ONLY place the release signal is set. It makes
         # the candidate/release bytes embed the bare package.json version, so

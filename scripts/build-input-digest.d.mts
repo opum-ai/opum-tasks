@@ -1,6 +1,7 @@
 // Types for the build-input digest (OTSK-707).
 
 export const MARKER_PREFIX: string;
+export const CARRY_BUILD_DIGEST_OPTION: string;
 export const INPUT_FILES: readonly string[];
 
 /** package.json without the one map the build itself writes. */
@@ -20,7 +21,9 @@ export function workingTreeDrift(options: { directory: string }): string[];
 export function markerForBuild(options: {
   directory: string;
   bunVersion?: string;
+  carryBuildDigest?: boolean;
   releaseBuild?: boolean;
+  foreignRuntime?: boolean;
   warn?: (message: string) => void;
 }): string | null;
 

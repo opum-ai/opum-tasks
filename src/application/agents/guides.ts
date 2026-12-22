@@ -90,6 +90,10 @@ list\` carries \`scope\`, for instance. **\`principal\` is always the last key**
 a caller must tolerate a top-level key it does not recognize rather than
 treating the envelope as malformed.
 
+**\`quest manifest --json\` reports the build digest.** A compiled program's
+\`data.buildInputs\` is a SHA-256 digest of the inputs it was built from, or
+\`null\` when run from source.
+
 **Narrow a read with \`--fields\`.** \`task list\` and \`task view\` both accept
 \`--fields <a,b,...>\`, which projects \`data\` to exactly the top-level keys named,
 in the order given. Under \`--json\` each item carries exactly those keys -- a

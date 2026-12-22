@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const MARKER_PREFIX = "opum-tasks-build-inputs.v1.sha256.";
+export const CARRY_BUILD_DIGEST_OPTION = "--carry-build-digest";
 const SOURCE_DIRECTORY = "src";
 const ENTRY_POINT = "src/cli/main.ts";
 const CHECKSUM_MAP = "taskPlatformPackages";
@@ -122,13 +123,38 @@ export function workingTreeDrift({ directory }) {
   return changed;
 }
 
-/** What a build embeds. null means the program will report nothing. */
+/**
+ * What a build embeds. null means the program will report nothing.
+ *
+ * The digest is carried ONLY when the build was explicitly given
+ * --carry-build-digest AND QUEST_RELEASE_BUILD=1 (opum-doc's ruling). It is
+ * never inferred from a CI environment variable: many tools set those, and a
+ * local build's node_modules is not checked against bun.lock.
+ */
 export function markerForBuild({
   directory,
   bunVersion,
-  releaseBuild,
+  carryBuildDigest = false,
+  releaseBuild = false,
+  foreignRuntime = false,
   warn = console.warn,
 }) {
+  if (!carryBuildDigest) {
+    warn(
+      foreignRuntime
+        ? "This build uses QUEST_BUN_TARGETS_DIR (a foreign Bun runtime), so it reports no build digest and cannot be packed."
+        : `This build reports no build digest and cannot be packed: it was not given ${CARRY_BUILD_DIGEST_OPTION}.`,
+    );
+    return null;
+  }
+  if (!releaseBuild)
+    throw new Error(
+      `refusing ${CARRY_BUILD_DIGEST_OPTION} without QUEST_RELEASE_BUILD=1: the build digest is carried only by a release build`,
+    );
+  if (foreignRuntime)
+    throw new Error(
+      `refusing ${CARRY_BUILD_DIGEST_OPTION} with QUEST_BUN_TARGETS_DIR: a program compiled with another Bun runtime cannot be packed`,
+    );
   let reason;
   try {
     const drift = workingTreeDrift({ directory });
@@ -138,9 +164,7 @@ export function markerForBuild({
   } catch (error) {
     reason = error instanceof Error ? error.message : String(error);
   }
-  if (releaseBuild) throw new Error(`refusing a release build: ${reason}`);
-  warn(`This build reports no build digest and cannot be packed: ${reason}`);
-  return null;
+  throw new Error(`refusing a release build: ${reason}`);
 }
 
 /** Find the marker in a program's bytes, as 8-bit or UTF-16 text. */

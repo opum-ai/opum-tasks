@@ -10,7 +10,11 @@ import {
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { markerForBuild, programProblem } from "./build-input-digest.mjs";
+import {
+  CARRY_BUILD_DIGEST_OPTION,
+  markerForBuild,
+  programProblem,
+} from "./build-input-digest.mjs";
 import { deriveBuildVersion } from "./derive-build-version.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -34,6 +38,10 @@ const BUN = process.env.npm_execpath ?? process.execPath;
 // the bare package.json version instead of a -dev suffix. `deriveBuildVersion`
 // is pure; the git call below is the only side effect.
 const releaseBuild = process.env.QUEST_RELEASE_BUILD === "1";
+const carryBuildDigest = process.argv
+  .slice(2)
+  .includes(CARRY_BUILD_DIGEST_OPTION);
+const targetDirectory = process.env.QUEST_BUN_TARGETS_DIR;
 const describeLong = Bun.spawnSync(["git", "describe", "--tags", "--long"], {
   cwd: root,
   stdout: "pipe",
@@ -48,10 +56,11 @@ const buildVersion = deriveBuildVersion({
 const inputMarker = markerForBuild({
   directory: root,
   bunVersion: Bun.version,
+  carryBuildDigest,
   releaseBuild,
+  foreignRuntime: Boolean(targetDirectory),
 });
 const checksums = { ...(rootPackage.taskPlatformPackages ?? {}) };
-const targetDirectory = process.env.QUEST_BUN_TARGETS_DIR;
 const requestedTarget = process.env.QUEST_BUN_TARGET;
 const platforms = [
   ["darwin", "arm64"],
