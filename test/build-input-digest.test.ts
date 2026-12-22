@@ -303,26 +303,60 @@ test("a marker is read from 8-bit and from UTF-16 bytes", () => {
   expect(readProgramMarker(sixteen)).toEqual({ marker, problem: null });
 });
 
+test("a bare or quoted prefix reports no build digest", () => {
+  for (const suffix of ["", '"', "'"]) {
+    const bytes = Buffer.from(`prefix ${MARKER_PREFIX}${suffix}`, "latin1");
+    expect(readProgramMarker(bytes), JSON.stringify(suffix)).toEqual({
+      marker: null,
+      problem: "reports no build digest",
+    });
+  }
+  const sixteen = Buffer.from(`prefix ${MARKER_PREFIX}`, "utf16le");
+  expect(readProgramMarker(sixteen)).toEqual({
+    marker: null,
+    problem: "reports no build digest",
+  });
+});
+
 test("a documentation mention of the prefix beside one marker is ignored", () => {
   const marker = `${MARKER_PREFIX}${"a".repeat(64)}`;
-  const bytes = Buffer.from(
-    `help names ${MARKER_PREFIX} followed by 64 hex digits\n${marker}\n`,
-    "latin1",
+  const mentions = [
+    `help names ${MARKER_PREFIX} followed by 64 hex digits`,
+    `help names (${MARKER_PREFIX}\` followed by 64 hex digits)`,
+    `guide names \`${MARKER_PREFIX}\` followed by 64 hex digits`,
+    `guide names \`${MARKER_PREFIX}\\\` followed by 64 hex digits`,
+  ];
+  for (const mention of mentions) {
+    const bytes = Buffer.from(`${mention}\n${marker}\n`, "latin1");
+    expect(readProgramMarker(bytes), mention).toEqual({
+      marker,
+      problem: null,
+    });
+    expect(programProblem({ bytes, expected: marker }), mention).toBeNull();
+  }
+  const sixteen = Buffer.from(
+    `help names (${MARKER_PREFIX}\` followed by 64 hex digits)\n${marker}\n`,
+    "utf16le",
   );
-  expect(readProgramMarker(bytes)).toEqual({ marker, problem: null });
-  expect(programProblem({ bytes, expected: marker })).toBeNull();
+  expect(readProgramMarker(sixteen)).toEqual({ marker, problem: null });
 });
 
 test("two markers are refused, also one of each encoding", () => {
   const first = `${MARKER_PREFIX}${"a".repeat(64)}`;
   const second = `${MARKER_PREFIX}${"b".repeat(64)}`;
-  const twoEight = Buffer.from(`${first} ${second}`, "latin1");
-  expect(readProgramMarker(twoEight).problem).toContain(
-    "carries 2 build digests",
-  );
-  expect(programProblem({ bytes: twoEight, expected: first })).toContain(
-    "carries 2 build digests",
-  );
+  for (const bytes of [
+    Buffer.from(`${first} ${second}`, "latin1"),
+    Buffer.from(`${first} ${first}`, "latin1"),
+    Buffer.from(`${first} ${second}`, "utf16le"),
+    Buffer.from(`${first} ${first}`, "utf16le"),
+  ]) {
+    expect(readProgramMarker(bytes).problem).toContain(
+      "carries 2 build digests",
+    );
+    expect(programProblem({ bytes, expected: first })).toContain(
+      "carries 2 build digests",
+    );
+  }
   const mixed = Buffer.concat([
     Buffer.from(`${first} `, "latin1"),
     Buffer.from(second, "utf16le"),
@@ -330,6 +364,34 @@ test("two markers are refused, also one of each encoding", () => {
   expect(readProgramMarker(mixed).problem).toContain("carries 2 build digests");
   expect(programProblem({ bytes: mixed, expected: first })).toContain(
     "carries 2 build digests",
+  );
+});
+
+test("a cut or split marker is refused", () => {
+  const valid = `${MARKER_PREFIX}${"c".repeat(64)}`;
+  const cut = Buffer.from(`prefix ${MARKER_PREFIX}${"a".repeat(32)}`, "latin1");
+  expect(readProgramMarker(cut).problem).toBe(
+    "carries a malformed build digest",
+  );
+  expect(programProblem({ bytes: cut, expected: valid })).toBe(
+    "carries a malformed build digest",
+  );
+  const split = Buffer.from(
+    `prefix ${MARKER_PREFIX}${"a".repeat(32)}\n${"b".repeat(32)}\n`,
+    "latin1",
+  );
+  expect(readProgramMarker(split).problem).toBe(
+    "carries a malformed build digest",
+  );
+  expect(programProblem({ bytes: split, expected: valid })).toBe(
+    "carries a malformed build digest",
+  );
+  const cutSixteen = Buffer.from(
+    `prefix ${MARKER_PREFIX}${"a".repeat(32)}`,
+    "utf16le",
+  );
+  expect(readProgramMarker(cutSixteen).problem).toBe(
+    "carries a malformed build digest",
   );
 });
 
@@ -347,6 +409,58 @@ test("a marker without 64 hex characters is refused", () => {
   expect(readProgramMarker(nonHex).problem).toContain("malformed build digest");
   expect(programProblem({ bytes: nonHex, expected: valid })).toContain(
     "malformed build digest",
+  );
+  const shortSixteen = Buffer.from(`prefix ${MARKER_PREFIX}abc\n`, "utf16le");
+  expect(readProgramMarker(shortSixteen)).toEqual({
+    marker: null,
+    problem: "carries a malformed build digest",
+  });
+});
+
+test("a malformed marker beside a good one is refused", () => {
+  const good = `${MARKER_PREFIX}${"a".repeat(64)}`;
+  for (const damaged of [
+    `prefix ${MARKER_PREFIX}abc\n`,
+    `${MARKER_PREFIX}${"c".repeat(32)}\n`,
+    `${MARKER_PREFIX}${"g".repeat(64)}\n`,
+  ]) {
+    for (const bytes of [
+      Buffer.from(`${good}\n${damaged}`, "latin1"),
+      Buffer.from(`${damaged}\n${good}`, "latin1"),
+    ]) {
+      expect(readProgramMarker(bytes), damaged).toEqual({
+        marker: null,
+        problem: "carries a malformed build digest",
+      });
+      expect(programProblem({ bytes, expected: good }), damaged).toBe(
+        "carries a malformed build digest",
+      );
+    }
+  }
+  const mixed = Buffer.concat([
+    Buffer.from(`${good}\n`, "latin1"),
+    Buffer.from(`${MARKER_PREFIX}abc\n`, "utf16le"),
+  ]);
+  expect(readProgramMarker(mixed)).toEqual({
+    marker: null,
+    problem: "carries a malformed build digest",
+  });
+  const sixteen = Buffer.from(`${good}\n${MARKER_PREFIX}abc\n`, "utf16le");
+  expect(readProgramMarker(sixteen)).toEqual({
+    marker: null,
+    problem: "carries a malformed build digest",
+  });
+});
+
+test("prefix followed by abc beside a good marker is refused", () => {
+  const good = `${MARKER_PREFIX}${"a".repeat(64)}`;
+  const bytes = Buffer.from(`${good}\n${MARKER_PREFIX}abc\n`, "latin1");
+  expect(readProgramMarker(bytes)).toEqual({
+    marker: null,
+    problem: "carries a malformed build digest",
+  });
+  expect(programProblem({ bytes, expected: good })).toBe(
+    "carries a malformed build digest",
   );
 });
 
@@ -600,6 +714,8 @@ test("every workflow release build step carries the option right after a frozen 
     run?: string;
     env?: Record<string, unknown>;
     with?: Record<string, unknown>;
+    "continue-on-error"?: unknown;
+    if?: unknown;
   }
   interface Job {
     env?: Record<string, unknown>;
@@ -611,6 +727,13 @@ test("every workflow release build step carries the option right after a frozen 
   }
   const installLine = "bun install --frozen-lockfile --linker=isolated";
   const buildLine = `bun run build:packages -- ${CARRY_BUILD_DIGEST_OPTION}`;
+  const buildCondition = "${{ !startsWith(github.ref, 'refs/tags/v') }}";
+  // The repository pins its tool setup actions by commit. Any other owner or
+  // ref is not the setup the repository uses.
+  const setupActions = new Set([
+    "actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903",
+    "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
+  ]);
   const workflowsDir = join(repoRoot, ".github", "workflows");
   const files = (await readdir(workflowsDir))
     .filter((file) => /\.ya?ml$/.test(file))
@@ -666,13 +789,32 @@ test("every workflow release build step carries the option right after a frozen 
           );
         if (run.trim() !== buildLine)
           violations.push(`${label} run is not exactly: ${buildLine}`);
+        if (Object.hasOwn(step, "continue-on-error"))
+          violations.push(
+            `${label} sets continue-on-error to ${JSON.stringify(step["continue-on-error"])}`,
+          );
+        if (step.if !== buildCondition)
+          violations.push(
+            `${label} if is ${JSON.stringify(step.if ?? null)}, not ${JSON.stringify(buildCondition)}`,
+          );
         const previous = index > 0 ? steps[index - 1] : undefined;
         if (!previous || typeof previous.run !== "string")
           violations.push(`${label} has no install step before it`);
-        else if (previous.run.trim() !== installLine)
-          violations.push(
-            `${label} is not immediately after the line: ${installLine}`,
-          );
+        else {
+          const installLabel = `${file} :: ${jobName} :: step ${index}`;
+          if (previous.run.trim() !== installLine)
+            violations.push(
+              `${label} is not immediately after the line: ${installLine}`,
+            );
+          if (Object.hasOwn(previous, "continue-on-error"))
+            violations.push(
+              `${installLabel} sets continue-on-error to ${JSON.stringify(previous["continue-on-error"])}`,
+            );
+          if (previous.if !== undefined)
+            violations.push(
+              `${installLabel} has if: ${JSON.stringify(previous.if)}`,
+            );
+        }
         let hasCheckout = false;
         for (let before = 0; before < index - 1; before += 1) {
           const earlier = steps[before];
@@ -683,9 +825,9 @@ test("every workflow release build step carries the option right after a frozen 
           if (earlierRun !== "")
             violations.push(`${earlierLabel} runs before the install`);
           if (/^actions\/checkout@/.test(uses)) hasCheckout = true;
-          else if (!/^[^/]+\/setup-[^@]+@/.test(uses))
+          else if (!setupActions.has(uses))
             violations.push(
-              `${earlierLabel} is not a checkout or tool setup before the install (uses: ${JSON.stringify(earlier.uses ?? null)})`,
+              `${earlierLabel} is not a checkout or a pinned setup action the repository uses before the install (uses: ${JSON.stringify(earlier.uses ?? null)})`,
             );
         }
         if (!hasCheckout)

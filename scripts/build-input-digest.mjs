@@ -177,7 +177,7 @@ export function markerForBuild({
 /** Find the marker in a program's bytes, as 8-bit or UTF-16 text. */
 export function readProgramMarker(bytes) {
   const markers = [];
-  let mentions = 0;
+  let malformed = 0;
   for (const [encoding, width] of [
     ["latin1", 1],
     ["utf16le", 2],
@@ -189,21 +189,17 @@ export function readProgramMarker(bytes) {
       const hex = bytes.subarray(start, start + 64 * width).toString(encoding);
       // The prefix also appears in the CLI's own help and guide text, which
       // is compiled into the binary. A suffix that does not even begin with an
-      // alphanumeric character (the docs put the prefix in a code span) is a
-      // mention, not a malformed digest.
+      // alphanumeric character (the docs put the prefix in a code span, plain
+      // or backslash-escaped) is a mention, not a malformed digest.
       if (/^[0-9a-f]{64}$/.test(hex)) markers.push(`${MARKER_PREFIX}${hex}`);
-      else if (/^[0-9A-Za-z]$/.test(hex[0] ?? "")) mentions += 1;
+      else if (/^[0-9A-Za-z]$/.test(hex[0] ?? "")) malformed += 1;
       at = bytes.indexOf(needle, start);
     }
   }
+  if (malformed > 0)
+    return { marker: null, problem: "carries a malformed build digest" };
   if (markers.length === 0)
-    return {
-      marker: null,
-      problem:
-        mentions === 0
-          ? "reports no build digest"
-          : "carries a malformed build digest",
-    };
+    return { marker: null, problem: "reports no build digest" };
   if (markers.length > 1)
     return {
       marker: null,

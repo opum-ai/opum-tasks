@@ -189,7 +189,7 @@ published") is the normal, correct procedure, not an exception to this rule.
 
 - CLAUDE.md's managed Quest block (the "Quest CLI `<version>`" sentence), via
   `quest agents --update-instructions --target claude`. Run it against the
-  **freshly built local binary** for this machine's own architecture (e.g.
+  **CI-built binary** for this machine's own architecture (e.g.
   `./npm/quest-darwin-arm64/bin/quest agents --update-instructions --target
   claude`), never the globally installed CLI on `PATH` -- it reads its own
   running version, not `package.json`. Regenerating against a stale global
@@ -271,9 +271,10 @@ flaky. Context runs the mirror check against Tasks.
 The Prerequisites bullet above used to say platform binaries are built
 "locally, before any commit, not via a CI dispatch on the branch," and the first
 version of this section said a CI dispatch was simply the normal procedure.
-**Both were retired, and the disagreement was real rather than a wording
-difference** -- recorded here rather than silently resolved, because the
-mechanism underneath is what a bump actually has to obey.
+**The local-build procedure was retired, and the CI dispatch is now the only
+route; the disagreement was real rather than a wording difference** -- recorded
+here rather than silently resolved, because the mechanism underneath is what a
+bump actually has to obey.
 
 `check-package-artifacts.mjs` tests three things *independently*: that every
 version string agrees (root `.version`, each `optionalDependencies` pin, each
@@ -393,13 +394,16 @@ succeed.
 
 ## Steps
 
-1. Build candidates from the reviewed commit. Record the source SHA, Bun
-   version, root checksum, each platform checksum, and every compiler fallback
-   used. A local compiler cache is build infrastructure, never a package
-   payload. Before committing a rebuilt `npm/quest-darwin-arm64/bin/quest`,
-   see "A locally-rebuilt darwin-arm64 binary can SIGKILL git on this host"
-   below -- executing it before the final delete-and-recreate, not after,
-   avoids a real host-level hazard.
+1. Build candidates from the reviewed commit through the qualification
+   workflow's `immutable-candidates` job -- the CI build is the only way --
+   and install its artifacts with `install:platform-candidates` (see "Why
+   strings first, then bytes"). Record the source SHA, Bun version, root
+   checksum, each platform checksum, and every compiler fallback used. A
+   compiler cache is build infrastructure, never a package payload. Before
+   committing the installed `npm/quest-darwin-arm64/bin/quest`, see "A
+   locally-rebuilt darwin-arm64 binary can SIGKILL git on this host" below --
+   executing it before the final delete-and-recreate, not after, avoids a
+   real host-level hazard.
 
 2. Run the artifact and packed-tarball gates:
 
@@ -632,7 +636,7 @@ build step -- see opum-doc's fleet-wide reference,
 `npm/*/bin/` packaging on a build-in-CI, never-commit shape) would remove
 this repository's exposure to it as a side effect, but is not a substitute
 for the execution-ordering discipline above wherever a native binary is
-still built and committed locally.
+still built and committed.
 
 ## Publishing locally when CI cannot
 

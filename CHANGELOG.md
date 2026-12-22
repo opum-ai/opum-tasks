@@ -26,9 +26,9 @@ history before the rename follows in full under "Quest history" below
 ### Added
 
 - **`manifest --json` reports `data.buildInputs`**, a digest of the source a
-  program was built from, or `null` when run from source. Packing refuses
-  unless all six platform programs report the digest of the commit being
-  packed.
+  program was built from, or `null` when run from source or built without
+  carrying a digest. Packing refuses unless all six platform programs report
+  the digest of the commit being packed.
 
 - **`opum tasks migrate`** (`quest migrate`, OTSK-602, DEC-317 Q3, ADR section 11)
   moves the legacy `.quest/` data directory to `.opum/tasks/`, rewrites every
