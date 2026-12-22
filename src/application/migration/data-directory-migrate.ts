@@ -10,7 +10,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join, posix, relative } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 
 import {
   LEGACY_DATA_DIRECTORY,
@@ -94,10 +94,12 @@ export interface MigrationReport {
 /** A refusal that maps to exit 5 (conflict): nothing was written. */
 export class MigrationConflict extends Error {}
 
-/** The move and the rewrites succeeded, but staging them did not. Maps to exit
- * 6 (drift): the workspace changed, and re-running migrate reports it as
- * already migrated rather than repairing the index, so the remedy is the git
- * command the message names, not a retry. */
+/** The workspace is migrated on disk but its git index still records the old
+ * location (staging them did not, or an earlier run was killed between the
+ * move and the index update), or git could not be asked. Maps to exit 6
+ * (drift): the next run detects the stale index and names the same git command
+ * rather than reporting already-migrated, so the remedy is the command the
+ * message names, not a retry. */
 export class MigrationStagingFailure extends Error {}
 
 /** `.quest` -> `.opum/tasks` in a path value: `scheme://` and a bare fragment
@@ -209,16 +211,102 @@ function rewritePathValue(value: string): string {
     .replace(/\.quest(?=\\)/gu, NEW_DATA_DIRECTORY);
 }
 
-function git(
-  root: string,
-  args: readonly string[],
-): { code: number; stdout: string; stderr: string } {
+interface GitResult {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly error: string | null;
+}
+
+function git(root: string, args: readonly string[]): GitResult {
   const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
   return {
     code: result.status ?? 1,
     stdout: result.stdout ?? "",
     stderr: result.stderr ?? "",
+    error: result.error ? result.error.message : null,
   };
+}
+
+function gitFailureReason(result: GitResult): string {
+  const stderr = result.stderr.trim();
+  if (stderr.length > 0) return stderr;
+  if (result.error !== null) return result.error;
+  return `git exited with status ${result.code}`;
+}
+
+/** The nearest `.git` entry at or above `root`, as an absolute path, or null
+ * when there is none. A linked worktree has a `.git` FILE and a workspace
+ * below the repository top has it at an ancestor, so existence -- never
+ * directory-ness -- is the test. That difference is also how "no repository
+ * here" is told apart from "a repository is here but git failed": when no
+ * `.git` entry exists at or above the root there is nothing to ask, so a
+ * repository-free folder needs no git executable at all. */
+function findGitEntry(root: string): string | null {
+  let current = resolve(root);
+  for (;;) {
+    const candidate = join(current, ".git");
+    if (existsSync(candidate)) return candidate;
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+
+/** Whether git lists any path under the legacy folder in the index, as an
+ * index-backed check rather than a worktree scan. NUL separated, so a path is
+ * never split on spaces or decoded through a locale. */
+function indexedLegacyPaths(root: string, gitEntry: string): readonly string[] {
+  const result = git(root, ["ls-files", "-z", "--", LEGACY_DATA_DIRECTORY]);
+  if (result.code !== 0)
+    throw new MigrationStagingFailure(
+      `Could not ask git whether ${LEGACY_DATA_DIRECTORY}/ is still in the index: a .git entry exists at ${gitEntry}, but git ls-files failed: ${gitFailureReason(result)}. Nothing was written.`,
+    );
+  return result.stdout.split("\0").filter((path) => path.length > 0);
+}
+
+/** The index lock's path for this worktree, or null when git cannot say. */
+function indexLockPath(root: string): string | null {
+  const result = git(root, ["rev-parse", "--git-path", "index.lock"]);
+  if (result.code !== 0) return null;
+  const value = result.stdout.trim();
+  if (value === "") return null;
+  return isAbsolute(value) ? value : resolve(root, value);
+}
+
+/** A sentence naming a lock that is actually present, or empty text. */
+function lockNotice(root: string): string {
+  const lock = indexLockPath(root);
+  if (lock === null || !existsSync(lock)) return "";
+  return `A git index lock is present at ${lock}: remove it only when no git process is running, then run the command named below.`;
+}
+
+function shellQuote(value: string): string {
+  if (/^[A-Za-z0-9_./:@%+,-]+$/u.test(value)) return value;
+  const escaped = value
+    .replaceAll("\\", "\\\\")
+    .replaceAll('"', '\\"')
+    .replaceAll("$", "\\$")
+    .replaceAll("`", "\\`");
+  return `"${escaped}"`;
+}
+
+/** The one git command text both staging gaps name. The old folder is named
+ * only when the index still lists it: `git add` fails on a pathspec git does
+ * not know, and the deletion of the old paths belongs to this command. */
+function stagingCommand(
+  oldFolderIndexed: boolean,
+  paths: readonly string[],
+): string {
+  const named = [
+    ...(oldFolderIndexed ? [LEGACY_DATA_DIRECTORY] : []),
+    ...paths.filter((path) => path !== LEGACY_DATA_DIRECTORY),
+  ];
+  return `git add -A -- ${named.map(shellQuote).join(" ")}`;
+}
+
+function migrationFailureMessage(parts: readonly string[]): string {
+  return parts.filter((part) => part.length > 0).join(" ");
 }
 
 async function isDirectory(path: string): Promise<boolean> {
@@ -326,14 +414,37 @@ export async function migrateDataDirectory(
     throw new MigrationConflict(
       `Both ${LEGACY_DATA_DIRECTORY}/ and ${NEW_DATA_DIRECTORY}/ exist, so migrate will not merge them. Reconcile the two into ${NEW_DATA_DIRECTORY}/ by hand; nothing was written.`,
     );
-  if (!hasLegacy)
+  if (!hasLegacy) {
+    if (!hasNew)
+      return {
+        ...base,
+        outcome: "nothing-to-migrate",
+        message: `Nothing to migrate: neither ${LEGACY_DATA_DIRECTORY}/ nor ${NEW_DATA_DIRECTORY}/ exists. Nothing was written.`,
+      };
+    // The new directory is in place and the old one is gone, so the move
+    // happened on disk. A kill (or a failed staging) can leave the old paths
+    // in the git index; that is not "already migrated" until the index says so.
+    const gitEntry = findGitEntry(root);
+    if (gitEntry !== null) {
+      const oldPaths = indexedLegacyPaths(root, gitEntry);
+      if (oldPaths.length > 0) {
+        const count = oldPaths.length;
+        const command = stagingCommand(true, [NEW_DATA_DIRECTORY]);
+        throw new MigrationStagingFailure(
+          migrationFailureMessage([
+            `A previous migrate moved ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ on disk, but the git index still lists ${count} ${count === 1 ? "path" : "paths"} under ${LEGACY_DATA_DIRECTORY}/. Nothing was written.`,
+            lockNotice(root),
+            `Run: ${command}`,
+          ]),
+        );
+      }
+    }
     return {
       ...base,
-      outcome: hasNew ? "already-migrated" : "nothing-to-migrate",
-      message: hasNew
-        ? `Already migrated: ${NEW_DATA_DIRECTORY}/ is the data directory and ${LEGACY_DATA_DIRECTORY}/ is absent. Nothing was written.`
-        : `Nothing to migrate: neither ${LEGACY_DATA_DIRECTORY}/ nor ${NEW_DATA_DIRECTORY}/ exists. Nothing was written.`,
+      outcome: "already-migrated",
+      message: `Already migrated: ${NEW_DATA_DIRECTORY}/ is the data directory and ${LEGACY_DATA_DIRECTORY}/ is absent. Nothing was written.`,
     };
+  }
 
   // The plan: which files change, and where each one is written BEFORE the
   // move. `write` is the file's current (legacy) path; `report` is the path it
@@ -370,8 +481,16 @@ export async function migrateDataDirectory(
     edits.push({ write: file, before, content: after });
   }
 
-  const inWorktree =
-    git(root, ["rev-parse", "--is-inside-work-tree"]).stdout.trim() === "true";
+  const gitEntry = findGitEntry(root);
+  let inWorktree = false;
+  if (gitEntry !== null) {
+    const probe = git(root, ["rev-parse", "--is-inside-work-tree"]);
+    if (probe.code !== 0)
+      throw new MigrationStagingFailure(
+        `Could not ask git about this workspace: a .git entry exists at ${gitEntry}, but git rev-parse failed: ${gitFailureReason(probe)}. Nothing was written.`,
+      );
+    inWorktree = probe.stdout.trim() === "true";
+  }
   const touched = [
     LEGACY_DATA_DIRECTORY,
     ...rewrites
@@ -388,8 +507,8 @@ export async function migrateDataDirectory(
       ...touched,
     ]);
     if (status.code !== 0)
-      throw new MigrationConflict(
-        `git status failed, so a clean tree cannot be confirmed: ${status.stderr.trim()}`,
+      throw new MigrationStagingFailure(
+        `Could not ask git whether the tree is clean: a .git entry exists at ${gitEntry ?? join(root, ".git")}, but git status failed: ${gitFailureReason(status)}. Nothing was written.`,
       );
     dirty = status.stdout
       .split("\n")
@@ -428,9 +547,8 @@ export async function migrateDataDirectory(
   // the whole sequence -- writes, the directory that holds the new path, and
   // the move itself -- is undone on a throw. A failure (a read-only file, a
   // read-only parent, a racing `.opum/tasks`) therefore leaves the workspace
-  // exactly as it was: not a moved directory whose rewrites never ran, which
-  // `already-migrated` would report as finished and never repair, and not a
-  // legacy tree migrate itself made dirty, which the next run would refuse.
+  // exactly as it was: not a moved directory whose rewrites never ran, and not
+  // a legacy tree migrate itself made dirty, which the next run would refuse.
   const newParent = dirname(newPath);
   const parentExisted = await pathExists(newParent);
   const written: { readonly path: string; readonly before: string }[] = [];
@@ -474,7 +592,7 @@ export async function migrateDataDirectory(
       );
     throw error;
   }
-  if (inWorktree) {
+  if (inWorktree && gitEntry !== null) {
     // `git mv` already staged the move of every tracked file; the rewrites and
     // an untracked directory moved by plain rename still need adding.
     const paths = [
@@ -483,15 +601,24 @@ export async function migrateDataDirectory(
     ];
     const add =
       paths.length === 0 ? null : git(root, ["add", "-A", "--", ...paths]);
-    if (add !== null && add.code !== 0)
+    if (add !== null && add.code !== 0) {
       // Deliberately NOT rolled back: the workspace is migrated and correct on
       // disk, and undoing it to leave only the index consistent would be the
-      // worse of the two states. Exit 6 (drift) because a retry reports this as
-      // already migrated and would never repair the index; the remedy is the
-      // git command named here.
+      // worse of the two states. Exit 6 (drift): the next run detects a stale
+      // index (the old paths still listed, or a lock blocking staging) and
+      // names this same command rather than reporting already-migrated; the
+      // remedy is the git command named here, after removing any lock it
+      // names.
+      const oldFolderIndexed = indexedLegacyPaths(root, gitEntry).length > 0;
+      const command = stagingCommand(oldFolderIndexed, paths);
       throw new MigrationStagingFailure(
-        `Moved ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrote ${rewrites.length} file(s), but staging them failed: ${add.stderr.trim()} Run: git add -A -- ${paths.join(" ")}`,
+        migrationFailureMessage([
+          `Moved ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrote ${rewrites.length} file(s), but staging them failed: ${gitFailureReason(add)}`,
+          lockNotice(root),
+          `Run: ${command}`,
+        ]),
       );
+    }
   }
   return {
     ...planned,

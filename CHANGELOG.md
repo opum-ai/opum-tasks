@@ -8,6 +8,12 @@ npm (`@opum-ai/quest` before the 1.0.0 rename, `@opum-ai/tasks` from 1.0.0),
 read from the registry's `time` field. 0.6.1, 0.8.0 and 0.14.0 never reached
 npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
+## Unreleased
+
+### Fixed
+
+- **`migrate` reports a half-recorded folder move instead of already migrated** (OTSK-713): when `.opum/tasks/` is in place and `.quest/` is gone but the git index still lists old paths, it exits 6 naming the `git add -A -- .quest .opum/tasks` command and any left `.git/index.lock`; a retry after running it exits 0 already-migrated.
+
 ## 1.0.0
 
 **The rebrand release: Quest becomes Opum Tasks.** The module publishes as

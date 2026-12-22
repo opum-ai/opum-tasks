@@ -2484,8 +2484,9 @@ async function runQuestInvocation(
       } catch (error) {
         if (error instanceof MigrationConflict)
           return failure("conflict", error.message);
-        // Exit 6: the workspace moved and was rewritten, and only the index is
-        // behind. A retry reports already-migrated and never repairs it.
+        // Exit 6: the workspace moved and was rewritten and only the index is
+        // behind, or git could not be asked. A retry re-checks the index and
+        // exits 6 naming the same command rather than reporting already-migrated.
         if (error instanceof MigrationStagingFailure)
           return failure("drift", error.message);
         throw error;

@@ -7,6 +7,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   stat,
   symlink,
@@ -37,9 +38,12 @@ import { runQuest } from "../src/cli/main.ts";
 
 const roots: string[] = [];
 const previousStore = process.env.OPUM_TASKS_TASK_STORE;
+const previousPath = process.env.PATH;
 afterEach(async () => {
   if (previousStore === undefined) delete process.env.OPUM_TASKS_TASK_STORE;
   else process.env.OPUM_TASKS_TASK_STORE = previousStore;
+  if (previousPath === undefined) delete process.env.PATH;
+  else process.env.PATH = previousPath;
   for (const root of roots.splice(0))
     await rm(root, { recursive: true, force: true });
 });
@@ -99,42 +103,72 @@ async function legacyRepo(
     extra?: readonly { readonly name: string; readonly bytes: Buffer }[];
     /** A `.gitignore` body committed with the fixture. */
     gitignore?: string;
+    /** Place the workspace this far below the repository top. */
+    workspace?: string;
+    /** Put the workspace directory itself under a name with a space. */
+    spaceInRoot?: boolean;
   } = {},
 ) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "otsk602-")));
-  roots.push(root);
-  git(root, ["init", "-q", "-b", "work"]);
-  await mkdir(join(root, ".quest", "tasks"), { recursive: true });
+  const base = await realpath(await mkdtemp(join(tmpdir(), "otsk602-")));
+  roots.push(base);
+  let repoRoot = base;
+  let root = base;
+  if (options.workspace !== undefined) {
+    root = join(base, options.workspace);
+  } else if (options.spaceInRoot) {
+    root = join(base, "work space");
+    repoRoot = root;
+  }
+  if (root !== base) await mkdir(root, { recursive: true });
+  const canonicalRoot = await realpath(root);
+  git(repoRoot, ["init", "-q", "-b", "work"]);
+  await mkdir(join(canonicalRoot, ".quest", "tasks"), { recursive: true });
   await writeFile(
-    join(root, ".quest", "workspace.toml"),
+    join(canonicalRoot, ".quest", "workspace.toml"),
     "schemaVersion = 1\n",
   );
-  await writeFile(join(root, ".quest", "tasks", "T-1.json"), TASK);
+  await writeFile(join(canonicalRoot, ".quest", "tasks", "T-1.json"), TASK);
   for (const file of options.extra ?? [])
-    await writeFile(join(root, ".quest", "tasks", file.name), file.bytes);
-  await writeFile(join(root, "CLAUDE.md"), options.block ?? BLOCK_TEXT);
+    await writeFile(
+      join(canonicalRoot, ".quest", "tasks", file.name),
+      file.bytes,
+    );
+  await writeFile(
+    join(canonicalRoot, "CLAUDE.md"),
+    options.block ?? BLOCK_TEXT,
+  );
   if (options.instructions)
     for (const name of ["AGENTS.md", "GEMINI.md"])
-      await writeFile(join(root, name), `${name} header\n${BLOCK_TEXT}`);
-  await writeFile(join(root, "README.md"), "see .quest/ for records\n");
+      await writeFile(
+        join(canonicalRoot, name),
+        `${name} header\n${BLOCK_TEXT}`,
+      );
+  await writeFile(
+    join(canonicalRoot, "README.md"),
+    "see .quest/ for records\n",
+  );
   if (options.gitignore !== undefined)
-    await writeFile(join(root, ".gitignore"), options.gitignore);
+    await writeFile(join(canonicalRoot, ".gitignore"), options.gitignore);
   if (options.skill) {
-    await mkdir(join(root, ".claude", "skills", "quest"), { recursive: true });
+    await mkdir(join(canonicalRoot, ".claude", "skills", "quest"), {
+      recursive: true,
+    });
     await writeFile(
-      join(root, ".claude", "skills", "quest", "SKILL.md"),
+      join(canonicalRoot, ".claude", "skills", "quest", "SKILL.md"),
       options.skillBody ?? GENERATED_SKILL,
     );
   }
   if (options.codexSkill) {
-    await mkdir(join(root, ".agents", "skills", "quest"), { recursive: true });
+    await mkdir(join(canonicalRoot, ".agents", "skills", "quest"), {
+      recursive: true,
+    });
     await writeFile(
-      join(root, ".agents", "skills", "quest", "SKILL.md"),
+      join(canonicalRoot, ".agents", "skills", "quest", "SKILL.md"),
       options.skillBody ?? GENERATED_SKILL,
     );
   }
-  git(root, ["add", "-A"]);
-  git(root, [
+  git(canonicalRoot, ["add", "-A"]);
+  git(canonicalRoot, [
     "-c",
     "user.email=t@example.com",
     "-c",
@@ -144,12 +178,44 @@ async function legacyRepo(
     "-m",
     "init",
   ]);
-  return root;
+  return canonicalRoot;
 }
 
 async function migrate(root: string, ...extra: string[]) {
   process.env.OPUM_TASKS_TASK_STORE = root;
   return runQuest(["migrate", ...extra, "--json"], false, false);
+}
+
+/** The state a kill between the folder move on disk and the index update
+ * leaves: the old directory is gone, the new one is in its place, and the
+ * index still lists every file under the old path. */
+async function halfMoved(root: string): Promise<void> {
+  await mkdir(join(root, ".opum"), { recursive: true });
+  await rename(join(root, ".quest"), join(root, ".opum", "tasks"));
+}
+
+/** The command text the message names after `Run: `, taken from the message
+ * itself rather than rebuilt by the test. */
+function printedCommand(message: string): string {
+  const marker = "Run: ";
+  const at = message.lastIndexOf(marker);
+  if (at === -1) throw new Error(`message names no command: ${message}`);
+  return message.slice(at + marker.length).trim();
+}
+
+/** Run the command the message printed, from the workspace root, the way the
+ * user would. */
+function runPrintedCommand(root: string, message: string): void {
+  const command = printedCommand(message);
+  const result = spawnSync(command, {
+    cwd: root,
+    shell: true,
+    encoding: "utf8",
+  });
+  if (result.status !== 0)
+    throw new Error(
+      `printed command failed (${result.status}): ${command}\n${result.stderr}`,
+    );
 }
 
 async function snapshot(root: string): Promise<string> {
@@ -199,6 +265,15 @@ test("idempotent: on a migrated workspace it exits 0, says so, and writes nothin
   expect(data.message).toContain("Nothing was written");
   expect(await snapshot(root)).toBe(before);
   expect(git(root, ["status", "--porcelain"])).toBe("");
+});
+
+test("a staged move is not a half-recorded move: a repeat exits 0 already-migrated", async () => {
+  const root = await legacyRepo();
+  expect((await migrate(root)).exitCode).toBe(0);
+  // The move is staged and uncommitted; the index no longer lists .quest/.
+  const again = await migrate(root);
+  expect(again.exitCode).toBe(0);
+  expect(JSON.parse(again.stdout).data.outcome).toBe("already-migrated");
 });
 
 test("--dry-run prints the full plan and writes nothing", async () => {
@@ -470,6 +545,8 @@ test("outside a git worktree the move is a plain rename and nothing is staged", 
   expect(
     await readFile(join(root, ".opum/tasks/tasks/T-1.json"), "utf8"),
   ).toContain(TASK_SCHEMA_AFTER);
+  const again = await migrateDataDirectory(root, { dryRun: false });
+  expect(again.outcome).toBe("already-migrated");
 });
 
 test("every instruction file migrate rewrites is covered, not just CLAUDE.md", async () => {
@@ -564,6 +641,11 @@ test("a gitignored .quest still moves: plain rename, and the new directory is st
   expect(git(root, ["status", "--porcelain"])).toContain(
     "A  .opum/tasks/tasks/T-1.json",
   );
+  // The ignored old folder was never in the index, so the repeat is not a
+  // half-recorded move.
+  const again = await migrate(root);
+  expect(again.exitCode).toBe(0);
+  expect(JSON.parse(again.stdout).data.outcome).toBe("already-migrated");
 });
 
 test("a move that fails after the rewrites is undone, so the workspace is byte-identical and a re-run completes", async () => {
@@ -601,10 +683,244 @@ test("a staging failure after a successful move says so, keeps the move, and exi
   expect(error.error_type).toBe("drift");
   expect(error.message).toContain("staging them failed");
   expect(error.message).toContain("git add -A --");
+  expect(error.message).not.toContain("git add -A -- .quest");
   expect(await exists(join(root, ".quest"))).toBe(false);
   expect(
     await readFile(join(root, ".opum/tasks/tasks/T-1.json"), "utf8"),
   ).toContain(TASK_SCHEMA_AFTER);
+});
+
+test("half-recorded move: exit 6, nothing written, names the count and the command, which completes the move", async () => {
+  const root = await legacyRepo();
+  await halfMoved(root);
+  const before = await snapshot(root);
+  const statusBefore = git(root, ["status", "--porcelain"]);
+  const result = await migrate(root);
+  expect(result.exitCode).toBe(6);
+  expect(result.stdout).toBe("");
+  const error = JSON.parse(result.stderr);
+  expect(error.error_type).toBe("drift");
+  expect(error.message).toContain("lists 2 paths");
+  expect(error.message).toContain("git add -A -- .quest .opum/tasks");
+  expect(error.message).toContain("Nothing was written");
+  expect(await snapshot(root)).toBe(before);
+  expect(git(root, ["status", "--porcelain"])).toBe(statusBefore);
+  runPrintedCommand(root, error.message);
+  const again = await migrate(root);
+  expect(again.exitCode).toBe(0);
+  expect(JSON.parse(again.stdout).data.outcome).toBe("already-migrated");
+});
+
+test("half-recorded move obeys --dry-run and --json: exit 6, error envelope, nothing written", async () => {
+  const root = await legacyRepo();
+  await halfMoved(root);
+  const before = await snapshot(root);
+  const dry = await migrate(root, "--dry-run");
+  expect(dry.exitCode).toBe(6);
+  expect(dry.stdout).toBe("");
+  const error = JSON.parse(dry.stderr);
+  expect(error.error_type).toBe("drift");
+  expect(error.message).toContain("git add -A -- .quest .opum/tasks");
+  process.env.OPUM_TASKS_TASK_STORE = root;
+  const plain = await runQuest(
+    ["migrate", "--dry-run", "--plain"],
+    false,
+    false,
+  );
+  expect(plain.exitCode).toBe(6);
+  expect(plain.stderr).toContain("git add -A -- .quest .opum/tasks");
+  expect(await snapshot(root)).toBe(before);
+});
+
+test("outside a git repository a repeat migrate stays exit 0 even when git is not installed", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "otsk602-nogit-")));
+  roots.push(root);
+  await mkdir(join(root, ".opum", "tasks"), { recursive: true });
+  await writeFile(
+    join(root, ".opum", "tasks", "workspace.toml"),
+    "schemaVersion = 1\n",
+  );
+  process.env.PATH = join(root, "no-git-bin");
+  try {
+    const result = await migrate(root);
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout).data.outcome).toBe("already-migrated");
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+  }
+});
+
+test("an old folder that was never tracked is not a half-recorded move", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "otsk602-")));
+  roots.push(root);
+  git(root, ["init", "-q", "-b", "work"]);
+  await writeFile(join(root, "README.md"), "x\n");
+  git(root, ["add", "README.md"]);
+  git(root, [
+    "-c",
+    "user.email=t@example.com",
+    "-c",
+    "user.name=t",
+    "commit",
+    "-q",
+    "-m",
+    "init",
+  ]);
+  await mkdir(join(root, ".quest", "tasks"), { recursive: true });
+  await writeFile(join(root, ".quest", "tasks", "T-1.json"), TASK);
+  await mkdir(join(root, ".opum"), { recursive: true });
+  await rename(join(root, ".quest"), join(root, ".opum", "tasks"));
+  const result = await migrate(root);
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(result.stdout).data.outcome).toBe("already-migrated");
+});
+
+test("git cannot be read: a damaged index exits 6, names why, and writes nothing", async () => {
+  const root = await legacyRepo();
+  await halfMoved(root);
+  const before = await snapshot(root);
+  await writeFile(join(root, ".git", "index"), "not an index\n");
+  const result = await migrate(root);
+  expect(result.exitCode).toBe(6);
+  expect(result.stdout).toBe("");
+  const error = JSON.parse(result.stderr);
+  expect(error.error_type).toBe("drift");
+  expect(error.message).toContain("Could not ask git");
+  expect(error.message).toContain(join(root, ".git"));
+  expect(error.message).toContain("Nothing was written");
+  expect(await snapshot(root)).toBe(before);
+});
+
+test("git cannot be read: git not installed in a repository exits 6, names why, and writes nothing", async () => {
+  const root = await legacyRepo();
+  await halfMoved(root);
+  const before = await snapshot(root);
+  process.env.PATH = join(root, "no-git-bin");
+  try {
+    const result = await migrate(root);
+    expect(result.exitCode).toBe(6);
+    expect(result.stdout).toBe("");
+    const error = JSON.parse(result.stderr);
+    expect(error.error_type).toBe("drift");
+    expect(error.message).toContain("Could not ask git");
+    expect(error.message).toContain(join(root, ".git"));
+    expect(error.message).toContain("Nothing was written");
+    expect(await snapshot(root)).toBe(before);
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+  }
+});
+
+test("a left index.lock is named, and removing it then running the named command finishes the move", async () => {
+  const root = await legacyRepo();
+  await halfMoved(root);
+  const lock = join(root, ".git", "index.lock");
+  await writeFile(lock, "");
+  const before = await snapshot(root);
+  const result = await migrate(root);
+  expect(result.exitCode).toBe(6);
+  const error = JSON.parse(result.stderr);
+  expect(error.error_type).toBe("drift");
+  expect(error.message).toContain(lock);
+  expect(error.message).toContain("no git process is running");
+  expect(error.message).toContain("git add -A -- .quest .opum/tasks");
+  expect(await snapshot(root)).toBe(before);
+  expect(await exists(lock)).toBe(true);
+  await rm(lock);
+  runPrintedCommand(root, error.message);
+  const again = await migrate(root);
+  expect(again.exitCode).toBe(0);
+  expect(JSON.parse(again.stdout).data.outcome).toBe("already-migrated");
+});
+
+test("a lock that defeats git mv still names the old folder and the lock, and following the message completes the move", async () => {
+  const root = await legacyRepo();
+  const lock = join(root, ".git", "index.lock");
+  await writeFile(lock, "");
+  const result = await migrate(root);
+  expect(result.exitCode).toBe(6);
+  const error = JSON.parse(result.stderr);
+  expect(error.error_type).toBe("drift");
+  expect(error.message).toContain("staging them failed");
+  expect(error.message).toContain(lock);
+  expect(error.message).toContain("no git process is running");
+  const command = printedCommand(error.message);
+  expect(command).toContain(".quest");
+  expect(command).toContain(".opum/tasks");
+  expect(git(root, ["ls-files", "--", ".quest"])).toContain(
+    ".quest/tasks/T-1.json",
+  );
+  await rm(lock);
+  runPrintedCommand(root, error.message);
+  const again = await migrate(root);
+  expect(again.exitCode).toBe(0);
+  expect(JSON.parse(again.stdout).data.outcome).toBe("already-migrated");
+});
+
+test("the staging command names the old folder only when the index lists it", async () => {
+  const root = await legacyRepo({ gitignore: ".quest/\n.opum/\n" });
+  const result = await migrate(root);
+  expect(result.exitCode).toBe(6);
+  const error = JSON.parse(result.stderr);
+  expect(error.message).toContain("staging them failed");
+  const command = printedCommand(error.message);
+  expect(command).toContain(".opum/tasks");
+  expect(command).not.toContain(".quest");
+});
+
+test("a path with a space is quoted in the named command and the printed command completes the move", async () => {
+  const root = await legacyRepo({
+    spaceInRoot: true,
+    extra: [{ name: "T 1.json", bytes: Buffer.from(TASK) }],
+  });
+  const lock = join(root, ".git", "index.lock");
+  await writeFile(lock, "");
+  const result = await migrate(root);
+  expect(result.exitCode).toBe(6);
+  const error = JSON.parse(result.stderr);
+  const command = printedCommand(error.message);
+  expect(command).toContain('".opum/tasks/tasks/T 1.json"');
+  expect(command).toContain(".quest");
+  await rm(lock);
+  runPrintedCommand(root, error.message);
+  const again = await migrate(root);
+  expect(again.exitCode).toBe(0);
+  expect(JSON.parse(again.stdout).data.outcome).toBe("already-migrated");
+});
+
+test("a workspace below the repository top names paths relative to that workspace root", async () => {
+  const root = await legacyRepo({ workspace: "packages/app" });
+  const top = git(root, ["rev-parse", "--show-toplevel"]).trim();
+  expect(top).not.toBe(root);
+  await halfMoved(root);
+  const result = await migrate(root);
+  expect(result.exitCode).toBe(6);
+  const error = JSON.parse(result.stderr);
+  expect(error.message).toContain("git add -A -- .quest .opum/tasks");
+  runPrintedCommand(root, error.message);
+  const again = await migrate(root);
+  expect(again.exitCode).toBe(0);
+  expect(JSON.parse(again.stdout).data.outcome).toBe("already-migrated");
+});
+
+test("a linked git worktree detects the stale index and its printed command completes the move", async () => {
+  const root = await legacyRepo();
+  const parent = await realpath(await mkdtemp(join(tmpdir(), "otsk602-wt-")));
+  roots.push(parent);
+  const linked = join(parent, "linked");
+  git(root, ["worktree", "add", "-q", "-b", "linked", linked]);
+  expect((await stat(join(linked, ".git"))).isFile()).toBe(true);
+  await halfMoved(linked);
+  const result = await migrate(linked);
+  expect(result.exitCode).toBe(6);
+  const error = JSON.parse(result.stderr);
+  expect(error.message).toContain("git add -A -- .quest .opum/tasks");
+  runPrintedCommand(linked, error.message);
+  const again = await migrate(linked);
+  expect(again.exitCode).toBe(0);
+  expect(JSON.parse(again.stdout).data.outcome).toBe("already-migrated");
 });
 
 test("the rewrite functions touch only $schema values and the managed block", () => {
