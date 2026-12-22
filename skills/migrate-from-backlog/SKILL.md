@@ -7,7 +7,7 @@ description: "Move a repository's Backlog.md records into Quest, from inside Cla
 
 If `opum-tasks` is not found, use `quest` in its place: that is the command name of the older package, `@opum-ai/quest`.
 
-`opum-tasks migration backlog` is a four-step lifecycle: `preview` writes nothing,
+The migration backlog lifecycle is four steps: `preview` writes nothing,
 `apply` writes exactly what one preview described, `status` reports what landed,
 and `rollback` undoes an applied migration. This skill drives that lifecycle and
 stops at every step that writes, for the person to approve.

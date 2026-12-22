@@ -27,11 +27,29 @@ const FALLBACK =
   "If `opum-tasks` is not found, use `quest` in its place: that is the command name of the older package, `@opum-ai/quest`.";
 const OLD_COMMAND =
   /(?<![\w@/.-])quest (?=(?:--?version\b|manifest\b|help\b|init\b|instructions\b|agents\b|completion\b|migrate\b|migration\b|task\b|search\b|draft\b|milestone\b|decision\b|question\b|overview\b|board\b|doctor\b|check\b|cleanup\b|browser\b))/g;
-const COMMAND_NAMES = new Set(
-  manifestCommandsFor(false).map((entry) => entry.name.split(" ")[0]),
+
+/** The path words of a manifest command name: options and placeholders are not part of it. */
+function commandPathOf(name: string): string {
+  const words: string[] = [];
+  for (const token of name.trim().split(/\s+/u)) {
+    if (/^[a-z][a-z0-9-]*$/u.test(token)) words.push(token);
+    else break;
+  }
+  return words.join(" ");
+}
+
+const COMMAND_PATHS = new Set(
+  manifestCommandsFor(false)
+    .map((entry) => commandPathOf(entry.name))
+    .filter((path) => path.length > 0),
 );
-const ALL_COMMAND_NAMES = new Set(
-  manifestCommandsFor(true).map((entry) => entry.name.split(" ")[0]),
+const ALL_COMMAND_PATHS = new Set(
+  manifestCommandsFor(true)
+    .map((entry) => commandPathOf(entry.name))
+    .filter((path) => path.length > 0),
+);
+const ALL_COMMAND_ROOTS = new Set(
+  [...ALL_COMMAND_PATHS].map((path) => path.split(" ")[0] ?? ""),
 );
 
 function cli(...args: readonly string[]) {
@@ -43,37 +61,106 @@ interface NamedCommand {
   readonly command: string;
 }
 
+/** Leading lowercase words of a command remainder, stopping at an argument or option. */
+function leadingWords(rest: string): readonly string[] {
+  const words: string[] = [];
+  for (const token of rest.trim().split(/\s+/u)) {
+    if (!/^[a-z][a-z0-9-]*$/u.test(token)) break;
+    words.push(token);
+  }
+  return words;
+}
+
+/** The longest manifest path among the leading words, or null when none matches. */
+function knownPath(
+  words: readonly string[],
+  paths: ReadonlySet<string>,
+): string | null {
+  for (let take = words.length; take > 0; take -= 1) {
+    const candidate = words.slice(0, take).join(" ");
+    if (paths.has(candidate)) return candidate;
+  }
+  return null;
+}
+
+/** The whole command path named after `opum-tasks `, arguments excluded. */
+function commandFromOpumSpan(content: string): string {
+  const rest = content.slice("opum-tasks ".length);
+  const words = leadingWords(rest);
+  if (words.length === 0) {
+    return rest.trim().split(/\s+/u)[0] ?? "";
+  }
+  return knownPath(words, COMMAND_PATHS) ?? words.join(" ");
+}
+
+/**
+ * Command paths a bare command-table span names, including the slash shorthand
+ * (`draft create/list/view`). Only spans that resolve to a path in the full
+ * (alias) manifest count as command mentions, so a legacy-only row such as
+ * `browser` is still collected and later rejected against the non-legacy set.
+ */
+function bareCommandPaths(content: string): readonly string[] {
+  const tokens = content.replace(/\s+/gu, " ").trim().split(" ");
+  const first = tokens[0] ?? "";
+  if (!ALL_COMMAND_ROOTS.has(first)) return [];
+  const found: string[] = [];
+  const build = (index: number, words: readonly string[]): void => {
+    if (index >= tokens.length) {
+      const path = knownPath(words, ALL_COMMAND_PATHS);
+      if (path !== null) found.push(path);
+      return;
+    }
+    const token = tokens[index] ?? "";
+    if (/^[a-z][a-z0-9-]*$/u.test(token)) {
+      build(index + 1, [...words, token]);
+      return;
+    }
+    const parts = token.split("/");
+    if (
+      parts.length > 1 &&
+      parts.every((part) => /^[a-z][a-z0-9-]*$/u.test(part))
+    ) {
+      for (const part of parts) build(index + 1, [...words, part]);
+      return;
+    }
+    const path = knownPath(words, ALL_COMMAND_PATHS);
+    if (path !== null) found.push(path);
+  };
+  build(0, []);
+  return [...new Set(found)];
+}
+
 /**
  * Every command named in `text`: an `opum-tasks <command>` span or line, and a
- * bare command-table span such as the overview guide's browser row.
- * Bare spans are recognised by the command root the full (alias) manifest
- * declares, so a legacy-only row is still collected and then rejected against
- * the non-legacy manifest.
+ * bare command-table span such as the overview guide's browser row. A command
+ * split over two lines is joined before its path is read.
  */
 function namedCommandsIn(text: string): readonly NamedCommand[] {
   const found: NamedCommand[] = [];
-  for (const line of text.split("\n")) {
-    const withoutFallback = line.replaceAll(FALLBACK, "");
-    for (const span of withoutFallback.matchAll(/`([^`]+)`/g)) {
-      const content = span[1] ?? "";
-      if (content.startsWith("opum-tasks ")) {
-        found.push({
-          span: content,
-          command: content.split(/\s+/)[1] ?? "",
-        });
-        continue;
-      }
-      const token = content.trim().split(/\s+/)[0] ?? "";
-      if (ALL_COMMAND_NAMES.has(token))
-        found.push({ span: content, command: token });
+  const withoutFallback = text.replaceAll(FALLBACK, "");
+  for (const match of withoutFallback.matchAll(/(?<!`)`([^`]+)`(?!`)/gu)) {
+    const raw = match[1] ?? "";
+    const content = raw.replace(/\s+/gu, " ").trim();
+    if (content.startsWith("opum-tasks ")) {
+      found.push({ span: content, command: commandFromOpumSpan(content) });
+      continue;
     }
-    const trimmed = withoutFallback.trim();
-    if (
-      trimmed.startsWith("opum-tasks ") ||
-      trimmed.startsWith("$ opum-tasks ")
-    ) {
-      const span = trimmed.replace(/^\$ /, "");
-      found.push({ span, command: span.split(/\s+/)[1] ?? "" });
+    for (const command of bareCommandPaths(content)) {
+      found.push({ span: content, command });
+    }
+  }
+  const lines = withoutFallback.split("\n");
+  for (let index = 0; index < lines.length; index += 1) {
+    let raw = lines[index] ?? "";
+    while (raw.trimEnd().endsWith("\\") && index + 1 < lines.length) {
+      index += 1;
+      raw = `${raw.trimEnd().slice(0, -1)} ${lines[index] ?? ""}`;
+    }
+    const trimmed = raw.trim();
+    const line = trimmed.startsWith("$ ") ? trimmed.slice(2).trim() : trimmed;
+    if (line.startsWith("opum-tasks ")) {
+      const content = line.replace(/\s+/gu, " ");
+      found.push({ span: content, command: commandFromOpumSpan(content) });
     }
   }
   return found;
@@ -118,15 +205,15 @@ test("fixed texts name opum-tasks, carry the fallback line, and never start a co
       source,
       fallback: true,
     });
-    for (const line of text.split("\n")) {
-      const withoutFallback = line.replaceAll(FALLBACK, "");
-      for (const match of withoutFallback.matchAll(OLD_COMMAND))
-        oldCommands.push(`${source}: ${line}`);
-    }
+    const withoutFallback = text.replaceAll(FALLBACK, "");
+    // Whitespace is collapsed so a command split over two lines still reads.
+    const flat = withoutFallback.replace(/\s+/gu, " ");
+    for (const match of flat.matchAll(OLD_COMMAND))
+      oldCommands.push(`${source}: ${match[0]}`);
     for (const { span, command } of namedCommandsIn(text)) {
       if (command.startsWith("-")) continue;
       foundCommands += 1;
-      if (!COMMAND_NAMES.has(command))
+      if (!COMMAND_PATHS.has(command))
         unknownCommands.push(`${source}: ${span}`);
     }
   }
@@ -134,6 +221,27 @@ test("fixed texts name opum-tasks, carry the fallback line, and never start a co
   expect(foundCommands).toBeGreaterThan(0);
   expect(oldCommands).toEqual([]);
   expect(unknownCommands).toEqual([]);
+});
+
+test("command paths are compared whole, without arguments, options or placeholders", () => {
+  const commandsOf = (span: string) =>
+    namedCommandsIn(`\`${span}\``)
+      .map((entry) => entry.command)
+      .filter((command) => command.length > 0);
+
+  expect(commandsOf("opum-tasks task finish")).toEqual(["task finish"]);
+  expect(COMMAND_PATHS.has("task finish")).toBe(false);
+  expect(commandsOf("opum-tasks task view OTSK-1")).toEqual(["task view"]);
+  expect(COMMAND_PATHS.has("task view")).toBe(true);
+  expect(commandsOf("opum-tasks task view OTSK-1 --json")).toEqual([
+    "task view",
+  ]);
+  expect(commandsOf("opum-tasks init --reconfigure")).toEqual(["init"]);
+  expect(commandsOf("opum-tasks instructions <guide>")).toEqual([
+    "instructions",
+  ]);
+  // A command split over two lines is read too.
+  expect(commandsOf("opum-tasks task\nview OTSK-1")).toEqual(["task view"]);
 });
 
 test("guides and printed help name only commands the non-legacy manifest declares", () => {
@@ -152,7 +260,7 @@ test("guides and printed help name only commands the non-legacy manifest declare
     for (const { span, command } of namedCommandsIn(text)) {
       if (command.startsWith("-")) continue;
       found += 1;
-      if (!COMMAND_NAMES.has(command))
+      if (!COMMAND_PATHS.has(command))
         unknownCommands.push(`${source}: ${span}`);
     }
     expect({ source, found: found > 0 }).toEqual({ source, found: true });

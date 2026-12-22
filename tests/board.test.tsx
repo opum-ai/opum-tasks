@@ -2401,6 +2401,37 @@ async function settleMicrotasks(): Promise<void> {
   }
 }
 
+/**
+ * What a Text node with this content and `wrap` prop draws inside `width`
+ * columns: `truncate` cuts each line, `wrap` breaks at word boundaries.
+ */
+function drawnAtWidth(
+  text: string,
+  width: number,
+  wrap: string | undefined,
+): string {
+  if (wrap !== "wrap") {
+    return text
+      .split("\n")
+      .map((line) => line.slice(0, width))
+      .join("\n");
+  }
+  const lines: string[] = [];
+  for (const paragraph of text.split("\n")) {
+    let line = "";
+    for (const word of paragraph.split(/\s+/u).filter(Boolean)) {
+      if (line.length === 0) line = word;
+      else if (line.length + 1 + word.length <= width) line += ` ${word}`;
+      else {
+        lines.push(line);
+        line = word;
+      }
+    }
+    lines.push(line);
+  }
+  return lines.join("\n");
+}
+
 test(
   "the board looks up opum-tasks first, falls back to quest only when it cannot start, and looks up again next session",
   { options: { alerts: "off" } },
@@ -2436,10 +2467,18 @@ test(
       props: PANE,
     });
     await ui.press({ key: "tab-list" });
-    const first = calls.find((argv) => argv[0] === "opum-tasks");
-    expect(first, "the first real call is opum-tasks").toBeDefined();
-    expect(first).toContain("list");
-    expect(first).not.toContain("--version");
+    // The probe tries the new name first, then the lookup falls back to quest
+    // for the real read.
+    expect(calls.find((argv) => argv[0] === "opum-tasks")).toEqual([
+      "opum-tasks",
+      "--version",
+    ]);
+    const firstReal = calls.find(
+      (argv) => argv[0] !== "git" && !argv.includes("--version"),
+    );
+    expect(firstReal, "the first real call follows the probe").toBeDefined();
+    expect(firstReal?.[0]).toBe("quest");
+    expect(firstReal).toContain("list");
     expect(
       calls.some((argv) => argv[0] === "quest" && argv.includes("list")),
     ).toBe(true);
@@ -2521,7 +2560,7 @@ test(
 );
 
 test(
-  "the pane says what to install when neither tracker command exists",
+  "the pane says what to install when neither tracker command exists, and the install command is drawn in full at 64 columns",
   { options: { alerts: "off" } },
   async ($, on) => {
     mock.clock(on, { now: Date.UTC(2026, 9, 2, 4, 30, 0) });
@@ -2548,12 +2587,25 @@ test(
       props: PANE,
     });
     await ui.press({ key: "tab-list" });
-    expect(
-      await ui.find({
-        type: "Text",
-        text: /Opum Tasks is not installed: neither `opum-tasks` nor `quest` was found on PATH\. Install it with `npm install -g @opum-ai\/tasks`, then press Refresh\./,
-      }),
-    ).toBeDefined();
+    const errorNode = await ui.find({
+      type: "Text",
+      text: /Opum Tasks is not installed: neither `opum-tasks` nor `quest` was found on PATH\./,
+    });
+    expect(errorNode).toBeDefined();
+    // What 64 columns actually draws -- not the uncut prop: truncate would cut
+    // the install command off after column 64, wrap keeps it.
+    const node = errorNode as unknown as {
+      text?: string;
+      props?: { wrap?: string };
+    };
+    const drawn = drawnAtWidth(
+      node.text ?? "",
+      PANE.bodyColumns,
+      node.props?.wrap,
+    );
+    expect(drawn.replace(/\s+/gu, " ")).toContain(
+      "Install it with `npm install -g @opum-ai/tasks`, then press Refresh.",
+    );
     expect(calls.filter((argv) => argv[0] === "opum-tasks")).toHaveLength(1);
     expect(calls.filter((argv) => argv[0] === "quest")).toHaveLength(1);
 
@@ -2562,6 +2614,468 @@ test(
     await ui.press({ key: "refresh" });
     expect(calls.filter((argv) => argv[0] === "opum-tasks")).toHaveLength(1);
     expect(calls.filter((argv) => argv[0] === "quest")).toHaveLength(1);
+    await ui.unmount();
+  },
+);
+
+test(
+  "only quest is installed: a failed start and exit 127 both fall back to quest",
+  { options: { alerts: "off" } },
+  async ($, on) => {
+    mock.clock(on, { now: Date.UTC(2026, 9, 2, 4, 30, 0) });
+    mock.store(on);
+    mock.env(on, {});
+    on("session.root", async () => ({ value: "/repos/opum-cli" }));
+    on("session.start", async (_$, e) => ({ cwd: e.cwd }));
+    on("tool.register", async (_$, e) => ({
+      value: { tool: `mcp__opum-tasks__${e.name}` },
+    }));
+    let missingShape: "start-fails" | "exit-127" = "start-fails";
+    const calls: string[][] = [];
+    on("process.run", async (_$, e) => {
+      calls.push([...e.argv]);
+      if (e.argv[0] === "git") return ok("");
+      if (e.argv[0] === "opum-tasks") {
+        if (missingShape === "start-fails") {
+          throw new Error("spawn opum-tasks ENOENT");
+        }
+        return {
+          value: {
+            exitCode: 127,
+            stdout: "",
+            stderr: "command not found",
+            isStdoutTruncated: false,
+            isStderrTruncated: false,
+          },
+        };
+      }
+      if (e.argv.includes("--version")) return ok("1.0.0\n");
+      if (e.argv.includes("view")) return ok(VIEW);
+      return ok(LISTING);
+    });
+
+    for (const shape of ["start-fails", "exit-127"] as const) {
+      missingShape = shape;
+      calls.length = 0;
+      await $.session.start({ ...START, isInteractive: false });
+      const ui = await $.ui.mount({
+        plugin: "opum-tasks",
+        surface: "terminal",
+        component: "Pane",
+        requestId: "quest-board",
+        props: PANE,
+      });
+      await ui.press({ key: "tab-list" });
+      expect(
+        await ui.find({
+          type: "Text",
+          text: /1 in progress task in opum-cli/,
+        }),
+      ).toBeDefined();
+      expect(calls.filter((argv) => argv[0] === "opum-tasks")).toEqual([
+        ["opum-tasks", "--version"],
+      ]);
+      expect(
+        calls.some((argv) => argv[0] === "quest" && argv.includes("list")),
+      ).toBe(true);
+      expect(
+        await ui.find({ type: "Text", text: /is not installed/ }),
+      ).toBeUndefined();
+      await ui.unmount();
+    }
+  },
+);
+
+test(
+  "a slow opum-tasks probe that times out is not a hit, so quest is tried",
+  { options: { alerts: "off" } },
+  async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 2, 4, 30, 0) });
+    mock.store(on);
+    mock.env(on, {});
+    on("session.root", async () => ({ value: "/repos/opum-cli" }));
+    on("session.start", async (_$, e) => ({ cwd: e.cwd }));
+    on("tool.register", async (_$, e) => ({
+      value: { tool: `mcp__opum-tasks__${e.name}` },
+    }));
+    const calls: string[][] = [];
+    let releaseSlow!: () => void;
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    on("process.run", async (_$, e) => {
+      calls.push([...e.argv]);
+      if (e.argv[0] === "git") return ok("");
+      if (e.argv[0] === "opum-tasks") {
+        if (e.argv.includes("--version")) {
+          await slowGate;
+          throw new Error("timed out");
+        }
+        return ok(LISTING);
+      }
+      if (e.argv.includes("--version")) return ok("1.0.0\n");
+      if (e.argv.includes("view")) return ok(VIEW);
+      return ok(LISTING);
+    });
+    await $.session.start({ ...START, isInteractive: false });
+
+    const ui = await $.ui.mount({
+      plugin: "opum-tasks",
+      surface: "terminal",
+      component: "Pane",
+      requestId: "quest-board",
+      props: PANE,
+    });
+    const pressed = ui.press({ key: "tab-list" });
+    await settleMicrotasks();
+    await clock.advance(20_000);
+    releaseSlow();
+    await pressed;
+    expect(
+      await ui.find({
+        type: "Text",
+        text: /1 in progress task in opum-cli/,
+      }),
+    ).toBeDefined();
+    expect(calls.filter((argv) => argv[0] === "opum-tasks")).toEqual([
+      ["opum-tasks", "--version"],
+    ]);
+    expect(
+      calls.some((argv) => argv[0] === "quest" && argv.includes("list")),
+    ).toBe(true);
+
+    // quest answered and is the remembered hit: a refresh does not probe
+    // opum-tasks again.
+    calls.length = 0;
+    await ui.press({ key: "refresh" });
+    expect(calls.some((argv) => argv[0] === "opum-tasks")).toBe(false);
+    expect(
+      calls.some((argv) => argv[0] === "quest" && argv.includes("list")),
+    ).toBe(true);
+    await ui.unmount();
+  },
+);
+
+test(
+  "a timed-out probe is neither a hit nor missing: the pane says the command did not answer and remembers nothing",
+  { options: { alerts: "off" } },
+  async ($, on) => {
+    const clock = mock.clock(on, { now: Date.UTC(2026, 9, 2, 4, 30, 0) });
+    mock.store(on);
+    mock.env(on, {});
+    on("session.root", async () => ({ value: "/repos/opum-cli" }));
+    on("session.start", async (_$, e) => ({ cwd: e.cwd }));
+    on("tool.register", async (_$, e) => ({
+      value: { tool: `mcp__opum-tasks__${e.name}` },
+    }));
+    let slow = true;
+    let releaseSlow!: () => void;
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    const calls: string[][] = [];
+    on("process.run", async (_$, e) => {
+      calls.push([...e.argv]);
+      if (e.argv[0] === "git") return ok("");
+      if (e.argv[0] === "opum-tasks") {
+        if (e.argv.includes("--version")) {
+          if (slow) {
+            await slowGate;
+            return {
+              value: {
+                exitCode: 1,
+                stdout: "",
+                stderr: "",
+                isStdoutTruncated: false,
+                isStderrTruncated: false,
+              },
+            };
+          }
+          return ok("1.0.0\n");
+        }
+        if (e.argv.includes("view")) return ok(VIEW);
+        return ok(LISTING);
+      }
+      throw new Error("spawn quest ENOENT");
+    });
+    await $.session.start({ ...START, isInteractive: false });
+
+    const ui = await $.ui.mount({
+      plugin: "opum-tasks",
+      surface: "terminal",
+      component: "Pane",
+      requestId: "quest-board",
+      props: PANE,
+    });
+    const pressed = ui.press({ key: "tab-list" });
+    await settleMicrotasks();
+    await clock.advance(20_000);
+    releaseSlow();
+    await pressed;
+    expect(
+      await ui.find({
+        type: "Text",
+        text: /Opum Tasks did not answer: `opum-tasks` timed out/,
+      }),
+    ).toBeDefined();
+    expect(
+      await ui.find({ type: "Text", text: /is not installed/ }),
+    ).toBeUndefined();
+    expect(calls.filter((argv) => argv[0] === "opum-tasks")).toEqual([
+      ["opum-tasks", "--version"],
+    ]);
+    expect(
+      calls.some((argv) => argv[0] === "quest" && argv.includes("--version")),
+    ).toBe(true);
+
+    // Nothing was remembered: a refresh probes again, and a healthy
+    // opum-tasks now answers.
+    slow = false;
+    calls.length = 0;
+    await ui.press({ key: "refresh" });
+    expect(
+      calls.some((argv) => argv[0] === "opum-tasks" && argv.includes("list")),
+    ).toBe(true);
+    expect(
+      await ui.find({
+        type: "Text",
+        text: /1 in progress task in opum-cli/,
+      }),
+    ).toBeDefined();
+    await ui.unmount();
+  },
+);
+
+test(
+  "a write whose command disappears is never started a second time",
+  { options: { alerts: "off" } },
+  async ($, on) => {
+    mock.clock(on, { now: Date.UTC(2026, 9, 2, 4, 30, 0) });
+    mock.store(on);
+    mock.env(on, {});
+    on("session.root", async () => ({ value: "/repos/opum-cli" }));
+    on("session.start", async (_$, e) => ({ cwd: e.cwd }));
+    on("tool.register", async (_$, e) => ({
+      value: { tool: `mcp__opum-tasks__${e.name}` },
+    }));
+    const calls: string[][] = [];
+    const toasts: string[] = [];
+    on("ui.toast", async (_$, e) => {
+      toasts.push(e.text);
+      return { value: undefined };
+    });
+    let disappeared = false;
+    on("process.run", async (_$, e) => {
+      calls.push([...e.argv]);
+      if (e.argv[0] === "git") {
+        if (e.argv.includes("user.name")) return ok("alex\n");
+        return ok("");
+      }
+      if (e.argv[0] === "opum-tasks") {
+        if (e.argv.includes("--version")) {
+          if (disappeared) throw new Error("spawn opum-tasks ENOENT");
+          return ok("1.0.0\n");
+        }
+        if (disappeared) {
+          return {
+            value: {
+              exitCode: 127,
+              stdout: "",
+              stderr: "command not found",
+              isStdoutTruncated: false,
+              isStderrTruncated: false,
+            },
+          };
+        }
+        if (e.argv.includes("view")) return ok(VIEW);
+        if (e.argv.includes("pause")) {
+          return ok(
+            JSON.stringify({ kind: "task.paused", data: { id: "OCLI-8" } }),
+          );
+        }
+        return ok(LISTING);
+      }
+      if (e.argv.includes("--version")) return ok("1.0.0\n");
+      if (e.argv.includes("view")) return ok(VIEW);
+      return ok(LISTING);
+    });
+    await $.session.start({ ...START, isInteractive: false });
+
+    const ui = await $.ui.mount({
+      plugin: "opum-tasks",
+      surface: "terminal",
+      component: "Pane",
+      requestId: "quest-board",
+      props: PANE,
+    });
+    await ui.press({ key: "tab-list" });
+    await ui.press({ key: "row:opum-cli:OCLI-8" });
+    expect(
+      await ui.find({ type: "Text", text: /Acceptance criteria/ }),
+    ).toBeDefined();
+
+    disappeared = true;
+    calls.length = 0;
+    await ui.press({ key: "pause" });
+    const pauses = calls.filter((argv) => argv.includes("pause"));
+    expect(pauses).toEqual([
+      [
+        "opum-tasks",
+        "task",
+        "pause",
+        "OCLI-8",
+        "--actor",
+        "alex",
+        "--actor-kind",
+        "human",
+        "--json",
+      ],
+    ]);
+    expect(
+      calls.some((argv) => argv[0] === "quest" && argv.includes("pause")),
+    ).toBe(false);
+    // The shared lookup ran once more after the disappearance.
+    expect(
+      calls.filter(
+        (argv) => argv[0] === "opum-tasks" && argv.includes("--version"),
+      ),
+    ).toHaveLength(1);
+    expect(
+      calls.filter((argv) => argv[0] === "quest" && argv.includes("--version")),
+    ).toHaveLength(1);
+    expect(
+      toasts.some(
+        (text) =>
+          /not known whether this change was made/.test(text) &&
+          /Refresh/.test(text),
+      ),
+    ).toBe(true);
+    await ui.unmount();
+  },
+);
+
+test(
+  "a read whose command disappears is repeated once on the newly found command",
+  { options: { alerts: "off" } },
+  async ($, on) => {
+    mock.clock(on, { now: Date.UTC(2026, 9, 2, 4, 30, 0) });
+    mock.store(on);
+    mock.env(on, {});
+    on("session.root", async () => ({ value: "/repos/opum-cli" }));
+    on("session.start", async (_$, e) => ({ cwd: e.cwd }));
+    on("tool.register", async (_$, e) => ({
+      value: { tool: `mcp__opum-tasks__${e.name}` },
+    }));
+    const calls: string[][] = [];
+    let disappeared = false;
+    on("process.run", async (_$, e) => {
+      calls.push([...e.argv]);
+      if (e.argv[0] === "git") {
+        if (e.argv.includes("user.name")) return ok("alex\n");
+        return ok("");
+      }
+      if (e.argv[0] === "opum-tasks") {
+        if (disappeared) {
+          if (e.argv.includes("--version")) {
+            throw new Error("spawn opum-tasks ENOENT");
+          }
+          return {
+            value: {
+              exitCode: 127,
+              stdout: "",
+              stderr: "command not found",
+              isStdoutTruncated: false,
+              isStderrTruncated: false,
+            },
+          };
+        }
+        if (e.argv.includes("--version")) return ok("1.0.0\n");
+        if (e.argv.includes("view")) return ok(VIEW);
+        return ok(LISTING);
+      }
+      if (e.argv.includes("--version")) return ok("1.0.0\n");
+      if (e.argv.includes("view")) return ok(VIEW);
+      return ok(LISTING);
+    });
+    await $.session.start({ ...START, isInteractive: false });
+
+    const ui = await $.ui.mount({
+      plugin: "opum-tasks",
+      surface: "terminal",
+      component: "Pane",
+      requestId: "quest-board",
+      props: PANE,
+    });
+    await ui.press({ key: "tab-list" });
+    expect(
+      await ui.find({
+        type: "Text",
+        text: /1 in progress task in opum-cli/,
+      }),
+    ).toBeDefined();
+
+    disappeared = true;
+    calls.length = 0;
+    await ui.press({ key: "refresh" });
+    expect(
+      await ui.find({
+        type: "Text",
+        text: /1 in progress task in opum-cli/,
+      }),
+    ).toBeDefined();
+    expect(
+      calls.filter((argv) => argv[0] === "opum-tasks" && argv.includes("list")),
+    ).toHaveLength(1);
+    expect(
+      calls.some((argv) => argv[0] === "quest" && argv.includes("list")),
+    ).toBe(true);
+    await ui.unmount();
+  },
+);
+
+test(
+  "a rejected git status never blocks the board",
+  { options: { alerts: "off" } },
+  async ($, on) => {
+    mock.clock(on, { now: Date.UTC(2026, 9, 2, 4, 30, 0) });
+    mock.store(on);
+    mock.env(on, {});
+    on("session.root", async () => ({ value: "/repos/opum-cli" }));
+    on("session.start", async (_$, e) => ({ cwd: e.cwd }));
+    on("tool.register", async (_$, e) => ({
+      value: { tool: `mcp__opum-tasks__${e.name}` },
+    }));
+    on("process.run", async (_$, e) => {
+      if (e.argv[0] === "git" && e.argv.includes("user.name")) {
+        return ok("alex\n");
+      }
+      if (e.argv[0] === "git" && e.argv.includes("status")) {
+        throw new Error("git status timed out");
+      }
+      if (e.argv[0] === "git") return ok("");
+      if (e.argv.includes("--version")) return ok("1.0.0\n");
+      if (e.argv.includes("view")) return ok(VIEW);
+      return ok(LISTING);
+    });
+    await $.session.start({ ...START, isInteractive: false });
+
+    const ui = await $.ui.mount({
+      plugin: "opum-tasks",
+      surface: "terminal",
+      component: "Pane",
+      requestId: "quest-board",
+      props: PANE,
+    });
+    await ui.press({ key: "tab-list" });
+    expect(
+      await ui.find({
+        type: "Text",
+        text: /1 in progress task in opum-cli/,
+      }),
+    ).toBeDefined();
+    expect(
+      await ui.find({ type: "Text", text: /not committed yet/ }),
+    ).toBeUndefined();
     await ui.unmount();
   },
 );

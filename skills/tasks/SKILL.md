@@ -26,4 +26,4 @@ Drive tracker state through `opum-tasks`, never by editing `.opum/tasks/` (or an
 `.quest/`) by hand.
 
 Coming from Backlog.md? The `migrate-from-backlog` skill drives
-`opum-tasks migration backlog` preview, apply, status and rollback.
+`opum-tasks migration backlog preview`, apply, status and rollback.

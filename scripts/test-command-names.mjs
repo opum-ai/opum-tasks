@@ -49,6 +49,10 @@ const FALLBACK =
 // occurrences from the shipped texts, or it is a proof that proved nothing.
 const MINIMUM_COMMANDS = 60;
 const TARGETS = ["claude", "codex", "antigravity"];
+// Every started process carries a time limit, so a hung child fails the proof
+// instead of stalling it.
+const COMMAND_TIMEOUT_MS = 120_000;
+const BUILD_TIMEOUT_MS = 300_000;
 
 function findOnPath(name, pathValue = process.env.PATH ?? "") {
   const exts =
@@ -75,7 +79,11 @@ const BUN = process.versions.bun
   : (findOnPath("bun", process.env.PATH) ?? "bun");
 
 function spawn(command, args, options = {}) {
-  const result = spawnSync(command, args, { encoding: "utf8", ...options });
+  const result = spawnSync(command, args, {
+    encoding: "utf8",
+    timeout: COMMAND_TIMEOUT_MS,
+    ...options,
+  });
   if (result.error) {
     throw new Error(`${command} could not run: ${result.error.message}`);
   }
@@ -224,8 +232,28 @@ async function installArm(name, expected, hidden, packages) {
     );
   }
   const binDir = process.platform === "win32" ? prefix : join(prefix, "bin");
-  for (const entry of await readdir(binDir, { withFileTypes: true })) {
-    const bare = entry.name.replace(/\.(?:cmd|ps1|bat)$/iu, "");
+  const binEntries = await readdir(binDir, { withFileTypes: true });
+  const bareName = (entryName) => entryName.replace(/\.(?:cmd|ps1|bat)$/iu, "");
+  // The alias package is the only package that may provide `quest`. Check what
+  // the installed packages brought BEFORE hiding anything, so "quest absent"
+  // cannot pass only because this loop deleted a command another package
+  // shipped.
+  if (expected !== "quest" && hidden === "quest") {
+    const brought = binEntries.filter(
+      (entry) => bareName(entry.name) === "quest",
+    );
+    if (brought.length > 0) {
+      throw new Error(
+        `${name}: the installed packages brought ${hidden} (${brought
+          .map((entry) => entry.name)
+          .join(
+            ", ",
+          )}), but only the @opum-ai/quest alias package may provide it`,
+      );
+    }
+  }
+  for (const entry of binEntries) {
+    const bare = bareName(entry.name);
     const path = join(binDir, entry.name);
     if (process.platform === "win32" && entry.isDirectory()) continue;
     if (bare !== expected) await rm(path, { recursive: true, force: true });
@@ -257,6 +285,7 @@ async function installArm(name, expected, hidden, packages) {
     cwd: work,
     env,
     encoding: "utf8",
+    timeout: COMMAND_TIMEOUT_MS,
   });
   if (!hiddenSpawn.error) {
     throw new Error(
@@ -397,26 +426,27 @@ async function fixedSources(arm) {
   ];
 }
 
-/** Command paths declared by the manifest, with placeholder/flag tokens cut. */
+/** Command paths declared by the manifest: leading lowercase words only. */
 function commandPaths(names) {
   const paths = new Set();
-  const prefixes = new Set();
   for (const name of names) {
     const words = [];
     for (const token of name.trim().split(/\s+/u)) {
       if (/^[a-z][a-z0-9-]*$/u.test(token)) words.push(token);
       else break;
     }
-    if (words.length === 0) continue;
-    paths.add(words.join(" "));
-    for (let take = 1; take < words.length; take += 1) {
-      prefixes.add(words.slice(0, take).join(" "));
-    }
+    if (words.length > 0) paths.add(words.join(" "));
   }
-  return { paths, prefixes };
+  return paths;
 }
 
-function commandWords(rest, { paths, prefixes }) {
+/**
+ * The whole command path named by `rest`: the longest manifest path among its
+ * leading lowercase words. Arguments, options and placeholders are no part of
+ * the path; when no manifest path matches, the whole leading sequence is
+ * returned so validation can reject it rather than cut it to a prefix.
+ */
+function commandWords(rest, paths) {
   const words = [];
   for (const token of rest.trim().split(/\s+/u)) {
     if (!/^[a-z][a-z0-9-]*$/u.test(token)) break;
@@ -425,33 +455,43 @@ function commandWords(rest, { paths, prefixes }) {
   if (words.length === 0) return null;
   for (let take = words.length; take > 0; take -= 1) {
     const candidate = words.slice(0, take).join(" ");
-    if (paths.has(candidate) || prefixes.has(candidate)) {
+    if (paths.has(candidate)) {
       return { path: candidate, words: words.slice(0, take) };
     }
   }
   return { path: words.join(" "), words };
 }
 
-function extractCommands(source, text, known) {
+function extractCommands(source, text, paths) {
   const commands = [];
   const violations = [];
   const withoutFallback = text.replaceAll(FALLBACK, "");
   const spans = [];
-  for (const match of withoutFallback.matchAll(/`([^`\n]+)`/gu)) {
-    spans.push(match[1].trim());
+  const compact = (value) => value.replace(/\s+/gu, " ").trim();
+  // Inline code may wrap across lines; a triple-backtick fence is not an
+  // inline span, so spans adjacent to another backtick are left to the
+  // line-based pass below.
+  for (const match of withoutFallback.matchAll(/(?<!`)`([^`]+)`(?!`)/gu)) {
+    spans.push(compact(match[1]));
   }
-  for (const raw of withoutFallback.split("\n")) {
+  const lines = withoutFallback.split("\n");
+  for (let index = 0; index < lines.length; index += 1) {
+    let raw = lines[index];
+    while (raw.trimEnd().endsWith("\\") && index + 1 < lines.length) {
+      index += 1;
+      raw = `${raw.trimEnd().slice(0, -1)} ${lines[index]}`;
+    }
     const trimmed = raw.trim();
     const line = trimmed.startsWith("$ ") ? trimmed.slice(2).trim() : trimmed;
     if (line.startsWith("opum-tasks ") || line.startsWith("quest ")) {
-      spans.push(line);
+      spans.push(compact(line));
     }
   }
   for (const span of spans) {
     const match = /^(opum-tasks|quest)\s+(.+)$/u.exec(span);
     if (!match) continue;
     const name = match[1];
-    const parsed = commandWords(match[2], known);
+    const parsed = commandWords(match[2], paths);
     if (!parsed) continue;
     if (name === "quest") {
       violations.push(`${source}: old command named: ${span}`);
@@ -489,7 +529,13 @@ function validate(arm, label, sources, known) {
     if (!unique.has(command.path)) unique.set(command.path, command.words);
   }
   const failures = [];
-  for (const words of unique.values()) {
+  for (const [path, words] of unique) {
+    if (!known.has(path)) {
+      failures.push(
+        `${label}: ${arm.command} ${words.join(" ")} is not a command in the manifest`,
+      );
+      continue;
+    }
     const result = spawn(arm.executable, ["help", ...words], {
       cwd: arm.workspace,
       env: arm.env,
@@ -556,13 +602,27 @@ try {
   const committedHelp = existsSync(committedBinary)
     ? spawnSync(committedBinary, ["help", "init", "--plain"], {
         encoding: "utf8",
+        timeout: COMMAND_TIMEOUT_MS,
       })
     : null;
   const committedIsCurrent =
     committedHelp?.status === 0 &&
     (committedHelp.stdout || "").includes("opum-tasks init");
+  const onTag =
+    process.env.GITHUB_REF_TYPE === "tag" ||
+    (process.env.GITHUB_REF ?? "").startsWith("refs/tags/") ||
+    spawnSync(gitPath, ["describe", "--tags", "--exact-match", "HEAD"], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: COMMAND_TIMEOUT_MS,
+    }).status === 0;
   let packedPlatformDirectory = platformDirectory;
   if (!committedIsCurrent) {
+    if (onTag) {
+      throw new Error(
+        `on a release tag the committed npm/tasks-${hostTarget} program must be current; refusing to replace it with a source build`,
+      );
+    }
     packedPlatformDirectory = join(work, "platform-package");
     await mkdir(join(packedPlatformDirectory, "bin"), { recursive: true });
     await cp(
@@ -586,7 +646,7 @@ try {
         "src/cli/main.ts",
         `--outfile=${binary}`,
       ],
-      { cwd: root, stdio: "inherit" },
+      { cwd: root, stdio: "inherit", timeout: BUILD_TIMEOUT_MS },
     );
     if (built.status !== 0) {
       throw new Error("could not build the host platform binary from source");

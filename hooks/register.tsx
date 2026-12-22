@@ -72,8 +72,40 @@ const REFRESH_MS = 60_000;
 // `task view` it uses to tell a Done task from a Closed one.
 const MAX_TICK_CHILDREN = 3;
 const TRACKER_COMMANDS = ["opum-tasks", "quest"] as const;
+const TRACKER_TIMEOUT_MS = 20_000;
 const TRACKER_NOT_INSTALLED =
   "Opum Tasks is not installed: neither `opum-tasks` nor `quest` was found on PATH. Install it with `npm install -g @opum-ai/tasks`, then press Refresh.";
+const TRACKER_WRITE_UNKNOWN =
+  "It is not known whether this change was made: the tracker command disappeared before it answered. Refresh the board before trying again.";
+// Command paths that read and never change the tracker. Anything else, an
+// unknown shape included, is treated as a write so it is never repeated.
+const READ_TRACKER_PATHS = new Set([
+  "task list",
+  "task view",
+  "task status-flow",
+  "task binding",
+  "draft list",
+  "draft view",
+  "milestone list",
+  "milestone view",
+  "decision list",
+  "decision view",
+  "question list",
+  "question view",
+  "search",
+  "overview",
+  "board",
+  "board export",
+  "doctor",
+  "check",
+  "manifest",
+  "version",
+  "help",
+  "instructions",
+  "completion",
+  "migration backlog preview",
+  "migration backlog status",
+]);
 const PREFS_KEY = "opum-tasks.board.view";
 
 const board = atom({ plugin: "opum-tasks", key: "board" } as const, {
@@ -108,8 +140,7 @@ const edits = atom({ plugin: "opum-tasks", key: "edits" } as const, {
 // the session on first need, so a process the auto-start gate left alone runs
 // no `git` until something actually reads.
 let localRepo: string | null = null;
-let trackerCommand: Promise<(typeof TRACKER_COMMANDS)[number] | null> | null =
-  null;
+let trackerCommand: Promise<TrackerLookup> | null = null;
 let pluginOptions: Record<string, unknown> = {};
 const dirs = new Map<string, string>();
 
@@ -217,64 +248,186 @@ async function resolveLocal($: EngineInterface): Promise<string> {
 }
 
 type TrackerCommand = (typeof TRACKER_COMMANDS)[number];
-type TrackerRun = Awaited<ReturnType<EngineInterface["process"]["run"]>>;
+type TrackerRun = {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly truncated: boolean;
+  readonly timedOutMs?: number;
+};
+type TrackerLookup = {
+  readonly command: TrackerCommand | null;
+  readonly timedOut: readonly TrackerCommand[];
+};
 
-async function runTracker(
+/**
+ * Whether the run was still going when the engine's timeout budget ran out.
+ *
+ * The engine enforces that budget by killing the child, and neither shape it
+ * can take says so: a resolved call may read as exit 1, and a rejected one as
+ * an error. Elapsed time is the one signal both shapes carry, so each run is
+ * measured against its own budget on the way out, resolved or rejected.
+ */
+async function timedOutMs(
   $: EngineInterface,
-  repo: string,
+  startedAt: number,
+): Promise<number | null> {
+  const elapsed = (await $.clock.now()) - startedAt;
+
+  return elapsed >= TRACKER_TIMEOUT_MS ? TRACKER_TIMEOUT_MS : null;
+}
+
+async function runCommand(
+  $: EngineInterface,
+  cwd: string | null,
   command: TrackerCommand,
-  args: string[],
+  argv: readonly string[],
 ): Promise<TrackerRun> {
-  return await $.process.run([command, ...args, "--json"], {
-    cwd: dirFor(repo),
-    timeoutMs: 20_000,
-  });
+  const startedAt = await $.clock.now();
+  try {
+    const result = await $.process.run([command, ...argv], {
+      ...(cwd ? { cwd } : {}),
+      timeoutMs: TRACKER_TIMEOUT_MS,
+    });
+    const timed = await timedOutMs($, startedAt);
+
+    return {
+      code: result.exitCode,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      truncated: result.isStdoutTruncated || result.isStderrTruncated,
+      ...(timed === null ? {} : { timedOutMs: timed }),
+    };
+  } catch (error) {
+    const timed = await timedOutMs($, startedAt);
+
+    return {
+      code: -1,
+      stdout: "",
+      stderr: error instanceof Error ? error.message : String(error),
+      truncated: false,
+      ...(timed === null ? {} : { timedOutMs: timed }),
+    };
+  }
 }
 
 /**
- * The first real tracker call is also the lookup: `opum-tasks` is tried first,
- * and `quest` only when `opum-tasks` could not be started. A command that ran
- * and reported a failure resolves without throwing, so it is never retried
- * under the other name.
+ * A run that says its command is not there: the spawn never started (code -1)
+ * or the engine reports the shell's not-found exit (127), and the run did not
+ * use up its time budget. A timed-out run is a hang, not a missing command.
  */
-async function lookupTracker(
+function commandMissing(run: TrackerRun): boolean {
+  return run.timedOutMs === undefined && (run.code === -1 || run.code === 127);
+}
+
+function missingTrackerRun(lookup: TrackerLookup): TrackerRun {
+  const message =
+    lookup.timedOut.length > 0
+      ? `Opum Tasks did not answer: ${lookup.timedOut.map((one) => `\`${one}\``).join(", ")} timed out. Check the command, then press Refresh.`
+      : TRACKER_NOT_INSTALLED;
+
+  return { code: -1, stdout: "", stderr: message, truncated: false };
+}
+
+/**
+ * Which CLI this machine has: the new command first, then the legacy alias. A
+ * probe that timed out is neither a hit nor "not installed": the next name is
+ * tried, and nothing about that probe is remembered.
+ */
+async function findTrackerCommand($: EngineInterface): Promise<TrackerLookup> {
+  const timedOut: TrackerCommand[] = [];
+  for (const command of TRACKER_COMMANDS) {
+    const run = await runCommand($, null, command, ["--version"]);
+    if (run.timedOutMs !== undefined) {
+      timedOut.push(command);
+      continue;
+    }
+    if (!commandMissing(run)) {
+      return { command, timedOut };
+    }
+  }
+
+  return { command: null, timedOut };
+}
+
+/** Resolves the command once per session while a hit is remembered; a miss retries next time. */
+function lookupTrackerCommand($: EngineInterface): Promise<TrackerLookup> {
+  if (trackerCommand !== null) {
+    return trackerCommand;
+  }
+  let mine: Promise<TrackerLookup>;
+  mine = findTrackerCommand($).then((lookup) => {
+    if (trackerCommand === mine && lookup.command === null) {
+      trackerCommand = null;
+    }
+
+    return lookup;
+  });
+  trackerCommand = mine;
+
+  return mine;
+}
+
+/** Whether these tracker arguments name a read, which alone may be repeated. */
+function isTrackerRead(args: readonly string[]): boolean {
+  const words: string[] = [];
+  for (const token of args) {
+    if (!/^[a-z][a-z0-9-]*$/u.test(token) || words.length >= 3) break;
+    words.push(token);
+  }
+  for (let take = Math.min(3, words.length); take > 0; take -= 1) {
+    if (READ_TRACKER_PATHS.has(words.slice(0, take).join(" "))) return true;
+  }
+
+  return false;
+}
+
+/**
+ * Runs one tracker command: the probe resolves the CLI name, a command that
+ * disappears mid-session is looked up once more (shared by every caller), and
+ * only a READ is repeated on the newly found command. A write is never started
+ * a second time; the person is told it is unknown whether it happened.
+ */
+async function runTracker(
   $: EngineInterface,
   repo: string,
   args: string[],
-): Promise<{ command: TrackerCommand; ran: TrackerRun } | null> {
-  for (const command of TRACKER_COMMANDS) {
-    try {
-      const ran = await runTracker($, repo, command, args);
-      return { command, ran };
-    } catch {
-      // Could not be started: try the other command name.
-    }
+): Promise<TrackerRun> {
+  const hit = lookupTrackerCommand($);
+  const lookup = await hit;
+  if (lookup.command === null) {
+    return missingTrackerRun(lookup);
+  }
+  const ran = await runCommand($, dirFor(repo), lookup.command, [
+    ...args,
+    "--json",
+  ]);
+  if (!commandMissing(ran)) {
+    return ran;
+  }
+  if (trackerCommand === hit) {
+    trackerCommand = null;
+  }
+  const again = await lookupTrackerCommand($);
+  if (!isTrackerRead(args)) {
+    return {
+      code: -1,
+      stdout: "",
+      stderr: TRACKER_WRITE_UNKNOWN,
+      truncated: false,
+    };
+  }
+  if (again.command === null) {
+    return missingTrackerRun(again);
   }
 
-  return null;
+  return await runCommand($, dirFor(repo), again.command, [...args, "--json"]);
 }
 
 async function quest($: EngineInterface, repo: string, args: string[]) {
-  let ran: TrackerRun;
-  if (trackerCommand === null) {
-    const lookup = lookupTracker($, repo, args);
-    trackerCommand = lookup.then((found) => found?.command ?? null);
-    const found = await lookup;
-    if (found === null) {
-      trackerCommand = null;
-      throw new Error(TRACKER_NOT_INSTALLED);
-    }
-    ran = found.ran;
-  } else {
-    const command = await trackerCommand;
-    if (command === null) {
-      trackerCommand = null;
-      throw new Error(TRACKER_NOT_INSTALLED);
-    }
-    ran = await runTracker($, repo, command, args);
-  }
-  if (ran.exitCode !== 0) {
-    let reason = ran.stderr.trim().split("\n")[0] || `exit ${ran.exitCode}`;
+  const ran = await runTracker($, repo, args);
+  if (ran.code !== 0) {
+    let reason = ran.stderr.trim().split("\n")[0] || `exit ${ran.code}`;
     try {
       const body = JSON.parse(ran.stdout || ran.stderr) as {
         message?: unknown;
@@ -285,7 +438,7 @@ async function quest($: EngineInterface, repo: string, args: string[]) {
     } catch {
       // Not JSON: keep the first stderr line.
     }
-    throw Object.assign(new Error(reason), { exitCode: ran.exitCode });
+    throw Object.assign(new Error(reason), { exitCode: ran.code });
   }
 
   return ran.stdout;
@@ -429,17 +582,24 @@ async function countUncommitted($: EngineInterface): Promise<void> {
   if (!localRepo) {
     return;
   }
-  const ran = await $.process.run(
-    ["git", "status", "--porcelain", "--", ".quest", ".opum/tasks"],
-    {
-      cwd: dirFor(localRepo),
-      timeoutMs: 10_000,
-    },
-  );
-  const uncommitted =
-    ran.exitCode === 0
-      ? ran.stdout.split("\n").filter((line) => line.trim() !== "").length
-      : 0;
+  let uncommitted = 0;
+  try {
+    const ran = await $.process.run(
+      ["git", "status", "--porcelain", "--", ".quest", ".opum/tasks"],
+      {
+        cwd: dirFor(localRepo),
+        timeoutMs: 10_000,
+      },
+    );
+    if (ran.exitCode === 0) {
+      uncommitted = ran.stdout
+        .split("\n")
+        .filter((line) => line.trim() !== "").length;
+    }
+  } catch {
+    // A failing or timed-out git status never blocks the board: the number of
+    // uncommitted files is left out and the rest of the read goes on.
+  }
   await update($, edits, (current) => ({ ...current, uncommitted }));
 }
 
@@ -1882,7 +2042,7 @@ export const register: Register = (on, options) => {
               <Box flexDirection="column" marginTop={1}>
                 <Text color="red">Could not read:</Text>
                 {failed.map((row) => (
-                  <Text key={row.repo} dimColor wrap="truncate">
+                  <Text key={row.repo} dimColor wrap="wrap">
                     {"  "}
                     {row.repo}: {row.error}
                   </Text>

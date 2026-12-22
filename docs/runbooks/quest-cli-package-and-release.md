@@ -191,7 +191,7 @@ published") is the normal, correct procedure, not an exception to this rule.
 - CLAUDE.md's managed Quest block (the "Quest CLI `<version>`" sentence), via
   `quest agents --update-instructions --target claude`. Run it against the
   **freshly built local binary** for this machine's own architecture (e.g.
-  `./npm/quest-darwin-arm64/bin/quest agents --update-instructions --target
+  `./npm/tasks-darwin-arm64/bin/opum-tasks agents --update-instructions --target
   claude`), never the globally installed CLI on `PATH` -- it reads its own
   running version, not `package.json`. Regenerating against a stale global
   install silently reports `state: current` against itself; this exact
@@ -336,9 +336,9 @@ The way through is two commits:
    binary's sha256 and **refuses, writing nothing, unless it matches that
    artifact's own `questBinarySha256`** -- the digest check runs over every
    artifact before anything is copied. It then writes each manifest, LICENSE
-   and binary into `npm/quest-<target>/`, chmods the binary, and rewrites root
+   and binary into `npm/tasks-<target>/`, chmods the binary, and rewrites root
    `package.json`'s `questPlatformPackages` map to the recomputed digests.
-   `npm/quest-darwin-arm64/bin/quest` is the last thing it writes, and it never
+   `npm/tasks-darwin-arm64/bin/opum-tasks` is the last thing it writes, and it never
    executes a downloaded binary (see "A locally-rebuilt darwin-arm64 binary can
    SIGKILL git on this host"). Add `--dry-run` to download and verify a run id
    and write nothing:
@@ -362,7 +362,7 @@ changes step 1, which is required either way.
 1. Build candidates from the reviewed commit. Record the source SHA, Bun
    version, root checksum, each platform checksum, and every compiler fallback
    used. A local compiler cache is build infrastructure, never a package
-   payload. Before committing a rebuilt `npm/quest-darwin-arm64/bin/quest`,
+   payload. Before committing a rebuilt `npm/tasks-darwin-arm64/bin/opum-tasks`,
    see "A locally-rebuilt darwin-arm64 binary can SIGKILL git on this host"
    below -- executing it before the final delete-and-recreate, not after,
    avoids a real host-level hazard.
@@ -553,7 +553,7 @@ never checks `main` out.
 ## A locally-rebuilt darwin-arm64 binary can SIGKILL git on this host
 
 Host-specific, not a code defect, confirmed via live kernel log capture
-(QCLI-271): once a freshly built `npm/quest-darwin-arm64/bin/quest` has been
+(QCLI-271): once a freshly built `npm/tasks-darwin-arm64/bin/opum-tasks` has been
 **executed** on a machine that code-signs and validates Mach-O binaries at
 mmap time, any subsequent git operation that reads that exact file --
 `status`, `diff`, `add`, `hash-object`, `commit`, even an unscoped `git
