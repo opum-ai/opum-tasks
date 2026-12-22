@@ -1,3 +1,5 @@
+import { writeLockCounter } from "../application/write-lock-counter.ts";
+
 /**
  * OTSK-571 / DEC-282 (a2) item 2: the native half of the wrapper's lifeline.
  *
@@ -16,6 +18,19 @@
  * is needed. `net.Socket` on fd 3 never sees the EOF under Bun;
  * `createReadStream` does.
  *
+ * OTSK-714: the watcher shares one `SharedArrayBuffer` counter with
+ * src/ports/write-lock.ts (via src/application/write-lock-counter.ts, because
+ * cli may import only application). When the pipe closes, the watcher lets a
+ * write that holds the lock finish for at most
+ * WRITE_LOCK_DRAIN_MILLISECONDS (2000 ms, polled every 5 ms) before it kills
+ * exactly as before; with no lock held it does not wait at all. The write-lock
+ * module marks the counter closed atomically on EOF so no second acquire can
+ * begin after the last hold falls. A failure to start the protection (a
+ * synchronous Worker construction error or the watcher's error event) prints
+ * one line on stderr naming the reason and the command goes on; the lifeline
+ * is then inert. It never writes stdout, never spawns another process, never
+ * creates a file, and reads no new environment variable.
+ *
  * Residuals, stated rather than hidden:
  *   - pid reuse between the descendant walk and the signal: a descendant that
  *     exits in that window can have its pid reused by an unrelated process of
@@ -33,10 +48,44 @@
  * native is reparented and `process.ppid` no longer names it; the captured value
  * still does, so the lifeline arms and reads the already-closed pipe's EOF. */
 const LAUNCH_PARENT = process.ppid;
+/** How long a write that holds the lock may finish once the pipe closes. */
+export const WRITE_LOCK_DRAIN_MILLISECONDS = 2000;
+const WRITE_LOCK_DRAIN_POLL_MILLISECONDS = 5;
 const WATCHER_SOURCE = String.raw`
 import { createReadStream, readdirSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 const own = __OWN__;
+const drainMilliseconds = __DRAIN_MS__;
+const drainPollMilliseconds = __DRAIN_POLL_MS__;
+function heldCount(value) {
+  return value >= 0 ? value : -value - 1;
+}
+function closeCounter(counter) {
+  // Turn the shared cell negative atomically: after this CAS no acquire can
+  // raise the count, and the returned value is the holds already in flight.
+  for (;;) {
+    const value = Atomics.load(counter, 0);
+    if (value < 0) return heldCount(value);
+    if (Atomics.compareExchange(counter, 0, value, -value - 1) === value)
+      return value;
+  }
+}
+function waitForHeldWrites(counter) {
+  let held = closeCounter(counter);
+  const deadline = Date.now() + drainMilliseconds;
+  while (held > 0) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const observed = Atomics.load(counter, 0);
+    Atomics.wait(
+      counter,
+      0,
+      observed,
+      Math.min(drainPollMilliseconds, remaining),
+    );
+    held = heldCount(Atomics.load(counter, 0));
+  }
+}
 function processTable() {
   // [pid, ppid] for every process. Linux reads /proc directly, so the walk does
   // not depend on procps being installed; other platforms ask ps, and the ps
@@ -106,33 +155,105 @@ function reap() {
   }
   process.exit(1);
 }
-const lifeline = createReadStream("", { fd: 3, autoClose: true });
-lifeline.on("data", () => {});
-lifeline.on("error", () => {});
-lifeline.on("close", reap);
+let started = false;
+function begin(counter) {
+  if (started) return;
+  started = true;
+  const lifeline = createReadStream("", { fd: 3, autoClose: true });
+  lifeline.on("data", () => {});
+  lifeline.on("error", () => {});
+  lifeline.on("close", () => {
+    waitForHeldWrites(counter);
+    reap();
+  });
+}
+self.onmessage = (event) => {
+  begin(new Int32Array(event.data));
+};
 `;
+
+function rawStartErrorReason(reason: unknown): string {
+  if (reason instanceof Error) return reason.message;
+  if (typeof reason === "string") return reason;
+  if (reason !== null && typeof reason === "object") {
+    const record = reason as {
+      message?: unknown;
+      error?: unknown;
+      reason?: unknown;
+    };
+    if (typeof record.message === "string" && record.message.length > 0)
+      return record.message;
+    if (record.error !== undefined) return rawStartErrorReason(record.error);
+    if (typeof record.reason === "string") return record.reason;
+  }
+  return String(reason);
+}
+
+function startErrorReason(reason: unknown): string {
+  const raw = rawStartErrorReason(reason);
+  const lines = raw
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const errorLine = lines.find((line) => /^error:\s*/iu.test(line));
+  const chosen = errorLine
+    ? errorLine.replace(/^error:\s*/iu, "")
+    : (lines[0] ?? "");
+  return chosen.replace(/\s+/gu, " ").trim() || "unknown reason";
+}
+
+function reportStartError(reason: unknown): void {
+  process.stderr.write(
+    `Warning: the protection against left-over processes did not start: ${startErrorReason(reason)}\n`,
+  );
+}
 
 export function armLifeline(
   env: NodeJS.ProcessEnv = process.env,
   parentPid: number = LAUNCH_PARENT,
   platform: string = process.platform,
+  watcherSource: string = WATCHER_SOURCE,
 ): boolean {
   const value = env.OPUM_TASKS_LIFELINE;
   delete env.OPUM_TASKS_LIFELINE;
   const match = /^(\d+):(own|shared)$/.exec(value ?? "");
   if (!match || Number(match[1]) !== parentPid || platform === "win32")
     return false;
-  const source = WATCHER_SOURCE.replace("__OWN__", String(match[2] === "own"));
+  const source = watcherSource
+    .replace("__OWN__", String(match[2] === "own"))
+    .replace("__DRAIN_MS__", String(WRITE_LOCK_DRAIN_MILLISECONDS))
+    .replace("__DRAIN_POLL_MS__", String(WRITE_LOCK_DRAIN_POLL_MILLISECONDS));
+  let worker: Worker;
   try {
-    const worker = new Worker(
+    worker = new Worker(
       URL.createObjectURL(new Blob([source], { type: "text/javascript" })),
     );
-    // A worker that fails to load must not take the run down with it; the
-    // lifeline is then inert, which is the pre-change behaviour.
-    worker.onerror = () => {};
+  } catch (error) {
+    reportStartError(error);
+    return false;
+  }
+  let reported = false;
+  // A worker that fails to load must not take the run down with it; the
+  // lifeline is then inert, and the failure is named on stderr once.
+  worker.onerror = (event: ErrorEvent) => {
+    if (reported) return;
+    reported = true;
+    reportStartError(event);
+  };
+  try {
+    worker.postMessage(writeLockCounter.buffer);
     // Bun's Worker has unref(); the web Worker typing does not declare it.
     (worker as unknown as { unref(): void }).unref();
-  } catch {
+  } catch (error) {
+    if (!reported) {
+      reported = true;
+      reportStartError(error);
+    }
+    try {
+      worker.terminate();
+    } catch {
+      // The worker is already gone.
+    }
     return false;
   }
   return true;
