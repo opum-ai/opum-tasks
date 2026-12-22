@@ -479,14 +479,14 @@ succeed.
    `native-execution-receipt` artifact. Download it and run the gate:
 
    ```sh
-   bun run receipt:require -- --receipt native-execution-receipt.json
+   bun run receipt:require -- --receipt native-execution-receipt.json --ref "refs/tags/v<version>"
    ```
 
    The gate re-derives every digest from the artifacts on disk rather than
-   trusting the document, and refuses a receipt bound to any other commit or
-   version. A failure here is publication-blocking: without it the run proves
-   only that a binary built from this source executes on each target, not that
-   the bytes about to be published do.
+   trusting the document, and refuses a receipt bound to any other commit,
+   version or ref. A failure here is publication-blocking: without it the run
+   proves only that a binary built from this source executes on each target,
+   not that the bytes about to be published do.
 
    Before the tag exists, a dispatch on `dev` at the candidate's exact commit
    with `gh workflow run prepublication-qualification.yml --ref dev -f committed_programs=true`

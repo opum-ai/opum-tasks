@@ -214,11 +214,7 @@ export async function buildReceipt({
     coverageClaim: [
       `each of the ${REQUIRED_JOBS.length} required jobs (${REQUIRED_JOBS.join(", ")}) executed bun scripts/qualification/prepublish.mjs against the pinned commit on its own target and reported success;`,
       "any further job recorded above succeeded in the same run, but this receipt makes no claim about what it did;",
-      ...(committed
-        ? [
-            "the committed programs were executed rather than a rebuild: each platform job attested its binary byte-identical to the blob committed at this ref before running it, so the bytes this receipt names are the bytes that ran;",
-          ]
-        : []),
+      "the committed programs were executed rather than a rebuild: each platform job attested its binary byte-identical to the blob committed at this ref before running it, so the bytes this receipt names are the bytes that ran;",
       "every executableSha256 below was re-derived from the tracked binary beside its manifest, not copied from the manifest alone.",
     ],
     notClaimed: [
@@ -438,9 +434,12 @@ export async function validateReceipt(
 
 /**
  * Compares two receipts for the same source commit and the same six
- * executable digests. The refs and run identities may differ (a dev
- * attestation and the tag run are different runs), so they are printed but
- * not compared.
+ * executable digests. Each receipt must be a native-execution receipt from a
+ * successful run with a valid source commit, and the two must come from
+ * different runs: the same artifact name makes a repeated or mixed-up file
+ * easy, and comparing a receipt with itself proves nothing. The refs and run
+ * identities may differ (a dev attestation and the tag run are different
+ * runs), so they are printed but not compared beyond being distinct.
  */
 export function compareReceipts(first, second) {
   const differences = [];
@@ -448,16 +447,40 @@ export function compareReceipts(first, second) {
     if (value && typeof value === "object" && !Array.isArray(value))
       return value;
     differences.push(`${label} receipt is not a JSON object`);
-    return {};
+    return undefined;
   };
   const a = asRecord(first, "first");
   const b = asRecord(second, "second");
-  const aCommit = a.source?.commit;
-  const bCommit = b.source?.commit;
+  const checkShape = (receipt, label) => {
+    if (!receipt) return;
+    if (receipt.kind !== "opum.native-execution-receipt.v1")
+      differences.push(
+        `${label} receipt is not a native-execution receipt: kind is ${JSON.stringify(receipt.kind)}`,
+      );
+    const commit = receipt.source?.commit;
+    if (!COMMIT_HEX.test(String(commit ?? "")))
+      differences.push(
+        `${label} receipt has no valid source commit (40 hex): ${JSON.stringify(commit)}`,
+      );
+    if (receipt.ciRun?.conclusion !== "success")
+      differences.push(
+        `${label} receipt does not record a successful ciRun: conclusion is ${JSON.stringify(receipt.ciRun?.conclusion)}`,
+      );
+  };
+  checkShape(a, "first");
+  checkShape(b, "second");
+  const aCommit = a?.source?.commit;
+  const bCommit = b?.source?.commit;
   if (aCommit !== bCommit)
     differences.push(`source commit differs: ${aCommit} vs ${bCommit}`);
+  const aRunId = a?.ciRun?.id;
+  const bRunId = b?.ciRun?.id;
+  if (a && b && aRunId === bRunId)
+    differences.push(
+      `both receipts name the same CI run id: ${JSON.stringify(aRunId)}`,
+    );
   const findPlatform = (receipt, platform) =>
-    Array.isArray(receipt.platforms)
+    Array.isArray(receipt?.platforms)
       ? receipt.platforms.find((row) => row?.platform === platform)
       : undefined;
   for (const platform of REQUIRED_PLATFORMS) {

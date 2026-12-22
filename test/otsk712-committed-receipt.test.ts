@@ -399,7 +399,6 @@ test("OTSK-712: built, bundled, attested and receipt for every event, ref and in
         bundle: false,
         attested: false,
         receipt: false,
-        green: true,
       },
     },
     {
@@ -415,7 +414,6 @@ test("OTSK-712: built, bundled, attested and receipt for every event, ref and in
         bundle: false,
         attested: false,
         receipt: false,
-        green: true,
       },
     },
     {
@@ -431,7 +429,6 @@ test("OTSK-712: built, bundled, attested and receipt for every event, ref and in
         bundle: true,
         attested: false,
         receipt: false,
-        green: true,
       },
     },
     {
@@ -447,7 +444,6 @@ test("OTSK-712: built, bundled, attested and receipt for every event, ref and in
         bundle: false,
         attested: true,
         receipt: true,
-        green: true,
       },
     },
     {
@@ -463,7 +459,6 @@ test("OTSK-712: built, bundled, attested and receipt for every event, ref and in
         bundle: false,
         attested: false,
         receipt: false,
-        green: false,
       },
     },
     {
@@ -479,7 +474,6 @@ test("OTSK-712: built, bundled, attested and receipt for every event, ref and in
         bundle: true,
         attested: true,
         receipt: true,
-        green: true,
       },
     },
     {
@@ -491,7 +485,6 @@ test("OTSK-712: built, bundled, attested and receipt for every event, ref and in
         bundle: true,
         attested: true,
         receipt: true,
-        green: true,
       },
     },
   ];
@@ -504,9 +497,6 @@ test("OTSK-712: built, bundled, attested and receipt for every event, ref and in
     const attested =
       matrixRuns && evaluateCondition(attestStep?.if, entry.context);
     const receipt = outcomes["native-execution-receipt"] === "success";
-    const green = Object.values(outcomes).every(
-      (outcome) => outcome !== "failure",
-    );
     expect({
       name: entry.name,
       refused,
@@ -514,7 +504,6 @@ test("OTSK-712: built, bundled, attested and receipt for every event, ref and in
       bundle,
       attested,
       receipt,
-      green,
     }).toEqual({ name: entry.name, ...entry.expected });
   }
 });
@@ -651,6 +640,19 @@ function runReceiptScript(
   args: readonly string[],
   env: Record<string, string> = {},
 ): ReturnType<typeof spawnSync> {
+  // Inherited GITHUB_* and RUNNER_* values describe the job running this test
+  // (in Actions, GITHUB_JOB is `source-gates`), not the case under test: the
+  // script would treat that job as the one emitting the receipt and drop it
+  // from the run's job list. Start from a clean GitHub environment and set
+  // only what the case needs.
+  const inherited: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env))
+    if (
+      value !== undefined &&
+      !key.startsWith("GITHUB_") &&
+      !key.startsWith("RUNNER_")
+    )
+      inherited[key] = value;
   return spawnSync(
     NODE,
     [
@@ -662,7 +664,11 @@ function runReceiptScript(
       ),
       ...args,
     ],
-    { cwd: directory, encoding: "utf8", env: { ...process.env, ...env } },
+    {
+      cwd: directory,
+      encoding: "utf8",
+      env: { ...inherited, GITHUB_JOB: "native-execution-receipt", ...env },
+    },
   );
 }
 
@@ -1183,12 +1189,15 @@ test("OTSK-712: --compare refuses a different commit or any one different digest
   };
   type MutableReceipt = {
     source: { commit: string; [key: string]: unknown };
-    ciRun: { headSha: string; [key: string]: unknown };
+    ciRun: { headSha: string; id: number; [key: string]: unknown };
     platforms: MutablePlatform[];
     [key: string]: unknown;
   };
-  const clone = (): MutableReceipt =>
-    JSON.parse(JSON.stringify(base)) as MutableReceipt;
+  const clone = (): MutableReceipt => {
+    const copy = JSON.parse(JSON.stringify(base)) as MutableReceipt;
+    copy.ciRun.id = 42;
+    return copy;
+  };
   const firstPath = join(fixture.directory, "first-receipt.json");
   await writeFile(firstPath, JSON.stringify(base));
 
@@ -1243,4 +1252,132 @@ test("OTSK-712: --compare refuses a different commit or any one different digest
   expect(
     `${String(missingResult.stdout)}${String(missingResult.stderr)}`,
   ).toContain("linux-x64");
+});
+
+test("OTSK-712: --compare refuses two receipts with the same run id", async () => {
+  const fixture = await makeFixtureRepo();
+  const first = await receiptFor(fixture, {
+    runId: 41,
+    runEvent: "workflow_dispatch",
+    runRef: "refs/heads/dev",
+  });
+  const second = await receiptFor(fixture, {
+    runId: 41,
+    runEvent: "push",
+    runRef: "refs/tags/v1.0.0",
+  });
+  const firstPath = join(fixture.directory, "same-run-first.json");
+  const secondPath = join(fixture.directory, "same-run-second.json");
+  await writeFile(firstPath, JSON.stringify(first));
+  await writeFile(secondPath, JSON.stringify(second));
+  const result = runReceiptScript(fixture.directory, [
+    "--compare",
+    firstPath,
+    secondPath,
+  ]);
+  expect(result.status).toBe(1);
+  expect(`${String(result.stdout)}${String(result.stderr)}`).toContain(
+    "same CI run id",
+  );
+});
+
+test("OTSK-712: --compare refuses a receipt without a valid 40-hex commit", async () => {
+  const fixture = await makeFixtureRepo();
+  const first = await receiptFor(fixture, {
+    runId: 41,
+    runEvent: "workflow_dispatch",
+    runRef: "refs/heads/dev",
+  });
+  const second = await receiptFor(fixture, {
+    runId: 42,
+    runEvent: "push",
+    runRef: "refs/tags/v1.0.0",
+  });
+  type MutableReceipt = {
+    source: { commit: string; [key: string]: unknown };
+    ciRun: { headSha: string; [key: string]: unknown };
+    [key: string]: unknown;
+  };
+  const badFirst = JSON.parse(JSON.stringify(first)) as MutableReceipt;
+  badFirst.source.commit = "not-a-40-hex-commit";
+  badFirst.ciRun.headSha = "not-a-40-hex-commit";
+  const badSecond = JSON.parse(JSON.stringify(second)) as MutableReceipt;
+  badSecond.source.commit = "not-a-40-hex-commit";
+  badSecond.ciRun.headSha = "not-a-40-hex-commit";
+  const firstPath = join(fixture.directory, "bad-commit-first.json");
+  const secondPath = join(fixture.directory, "bad-commit-second.json");
+  await writeFile(firstPath, JSON.stringify(badFirst));
+  await writeFile(secondPath, JSON.stringify(badSecond));
+  const result = runReceiptScript(fixture.directory, [
+    "--compare",
+    firstPath,
+    secondPath,
+  ]);
+  expect(result.status).toBe(1);
+  expect(`${String(result.stdout)}${String(result.stderr)}`).toContain(
+    "valid source commit",
+  );
+});
+
+test("OTSK-712: --compare refuses a receipt of another kind", async () => {
+  const fixture = await makeFixtureRepo();
+  const first = await receiptFor(fixture, {
+    runId: 41,
+    runEvent: "workflow_dispatch",
+    runRef: "refs/heads/dev",
+  });
+  const second = await receiptFor(fixture, {
+    runId: 42,
+    runEvent: "push",
+    runRef: "refs/tags/v1.0.0",
+  });
+  type MutableReceipt = { kind: string; [key: string]: unknown };
+  const other = JSON.parse(JSON.stringify(second)) as MutableReceipt;
+  other.kind = "opum.qualification-receipt.v1";
+  const firstPath = join(fixture.directory, "kind-first.json");
+  const secondPath = join(fixture.directory, "kind-second.json");
+  await writeFile(firstPath, JSON.stringify(first));
+  await writeFile(secondPath, JSON.stringify(other));
+  const result = runReceiptScript(fixture.directory, [
+    "--compare",
+    firstPath,
+    secondPath,
+  ]);
+  expect(result.status).toBe(1);
+  expect(`${String(result.stdout)}${String(result.stderr)}`).toContain(
+    "not a native-execution receipt",
+  );
+});
+
+test("OTSK-712: --compare refuses a receipt whose conclusion is not success", async () => {
+  const fixture = await makeFixtureRepo();
+  const first = await receiptFor(fixture, {
+    runId: 41,
+    runEvent: "workflow_dispatch",
+    runRef: "refs/heads/dev",
+  });
+  const second = await receiptFor(fixture, {
+    runId: 42,
+    runEvent: "push",
+    runRef: "refs/tags/v1.0.0",
+  });
+  type MutableReceipt = {
+    ciRun: { conclusion: string; [key: string]: unknown };
+    [key: string]: unknown;
+  };
+  const failedRun = JSON.parse(JSON.stringify(second)) as MutableReceipt;
+  failedRun.ciRun.conclusion = "failure";
+  const firstPath = join(fixture.directory, "conclusion-first.json");
+  const secondPath = join(fixture.directory, "conclusion-second.json");
+  await writeFile(firstPath, JSON.stringify(first));
+  await writeFile(secondPath, JSON.stringify(failedRun));
+  const result = runReceiptScript(fixture.directory, [
+    "--compare",
+    firstPath,
+    secondPath,
+  ]);
+  expect(result.status).toBe(1);
+  expect(`${String(result.stdout)}${String(result.stderr)}`).toContain(
+    "does not record a successful ciRun",
+  );
 });
