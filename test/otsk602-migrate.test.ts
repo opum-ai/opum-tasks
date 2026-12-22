@@ -63,8 +63,7 @@ const NOT_UTF8 = Buffer.from(
 const TASK =
   '{"$schema":"../../.quest/schemas/task.json","id":"T-1","title":"mentions .quest/ in a title"}\n';
 /** A page under `.quest/` with its own `$schema` line, moved and rewritten. */
-const PAGE =
-  '{"$schema":"../../.quest/schemas/page.json","id":"P-1"}\n';
+const PAGE = '{"$schema":"../../.quest/schemas/page.json","id":"P-1"}\n';
 /** A user-owned page outside the moving folder, carrying a `$schema` line of
  * its own; migrate does not rewrite pages outside the data directory. */
 const USER_PAGE =
@@ -275,12 +274,12 @@ function printedCommand(message: string): string {
   return message.slice(at + marker.length).trim();
 }
 
-/** Run the command the message printed, from the workspace root, the way the
- * user would. */
-function runPrintedCommand(root: string, message: string): void {
+/** Run the command the message printed through a shell, the way the user
+ * would, from the workspace root or from `cwd`. */
+function runPrintedCommand(root: string, message: string, cwd = root): void {
   const command = printedCommand(message);
   const result = spawnSync(command, {
-    cwd: root,
+    cwd,
     shell: true,
     encoding: "utf8",
   });
@@ -701,18 +700,16 @@ test("a write that fails midway is rolled back, so a re-run after the fix comple
   );
 });
 
-test("a gitignored .quest still moves: plain rename, and the new directory is staged", async () => {
+test("a gitignored .quest still moves: what was never in the index is not added to it", async () => {
   const root = await legacyRepo({ gitignore: ".quest/\n" });
   const result = await migrate(root);
   expect(result.exitCode).toBe(0);
-  expect(JSON.parse(result.stdout).data.staged).toBe(true);
   expect(await exists(join(root, ".quest"))).toBe(false);
   expect(
     await readFile(join(root, ".opum/tasks/tasks/T-1.json"), "utf8"),
   ).toContain(TASK_SCHEMA_AFTER);
-  expect(git(root, ["status", "--porcelain"])).toContain(
-    "A  .opum/tasks/tasks/T-1.json",
-  );
+  expect(git(root, ["status", "--porcelain"])).toContain("M  CLAUDE.md");
+  expect(git(root, ["ls-files", "--", ".opum"])).toBe("");
   // The ignored old folder was never in the index, so the repeat is not a
   // half-recorded move.
   const again = await migrate(root);
@@ -744,22 +741,36 @@ test("a move that fails after the rewrites is undone, so the workspace is byte-i
   ).toContain(TASK_SCHEMA_AFTER);
 });
 
-test("a staging failure after a successful move says so, keeps the move, and exits 6", async () => {
-  // `.opum/` ignored makes `git add` refuse the moved paths. The move itself
-  // still succeeds, so the honest answer is "moved and rewritten, staging
-  // failed" with the git command, not a rollback of correct work.
+test("a new folder git ignores is refused before anything is written, and named with its rule", async () => {
   const root = await legacyRepo({ gitignore: ".opum/\n" });
+  const before = await snapshot(root);
+  for (const extra of [[], ["--dry-run"]]) {
+    const result = await migrate(root, ...extra);
+    expect(result.exitCode).toBe(6);
+    const error = JSON.parse(result.stderr);
+    expect(error.error_type).toBe("drift");
+    expect(error.message).toContain(".gitignore:1:.opum/");
+    expect(error.message).toContain("Nothing was written");
+    expect(error.message).not.toContain("git add");
+    expect(await snapshot(root)).toBe(before);
+  }
+  await commitFiles(root, { ".gitignore": "" });
+  expect((await migrate(root)).exitCode).toBe(0);
+});
+
+test("after a kill, a new folder git ignores is named with its rule, and no command", async () => {
+  const root = await legacyRepo({ gitignore: ".opum/\n" });
+  await halfDoneAsMigrateLeavesIt(root);
   const result = await migrate(root);
   expect(result.exitCode).toBe(6);
-  const error = JSON.parse(result.stderr);
-  expect(error.error_type).toBe("drift");
-  expect(error.message).toContain("staging them failed");
-  expect(error.message).toContain("git add -A --");
-  expect(error.message).not.toContain("git add -A -- .quest");
-  expect(await exists(join(root, ".quest"))).toBe(false);
-  expect(
-    await readFile(join(root, ".opum/tasks/tasks/T-1.json"), "utf8"),
-  ).toContain(TASK_SCHEMA_AFTER);
+  const message = JSON.parse(result.stderr).message;
+  expect(message).toContain(".gitignore:1:.opum/");
+  expect(message).not.toContain("git add");
+  await writeFile(join(root, ".gitignore"), "");
+  const next = await migrate(root);
+  expect(next.exitCode).toBe(6);
+  runPrintedCommand(root, JSON.parse(next.stderr).message);
+  expect((await migrate(root)).exitCode).toBe(0);
 });
 
 test("half-recorded move: exit 6, nothing written, names the count and the command, which completes the move", async () => {
@@ -773,7 +784,7 @@ test("half-recorded move: exit 6, nothing written, names the count and the comma
   const error = JSON.parse(result.stderr);
   expect(error.error_type).toBe("drift");
   expect(error.message).toContain("lists 2 paths");
-  expect(error.message).toContain("git add -A -- .quest .opum/tasks");
+  expect(error.message).toContain("add -A -- .quest .opum/tasks");
   expect(error.message).toContain("Nothing was written");
   expect(await snapshot(root)).toBe(before);
   expect(git(root, ["status", "--porcelain"])).toBe(statusBefore);
@@ -792,7 +803,7 @@ test("half-recorded move obeys --dry-run and --json: exit 6, error envelope, not
   expect(dry.stdout).toBe("");
   const error = JSON.parse(dry.stderr);
   expect(error.error_type).toBe("drift");
-  expect(error.message).toContain("git add -A -- .quest .opum/tasks");
+  expect(error.message).toContain("add -A -- .quest .opum/tasks");
   process.env.OPUM_TASKS_TASK_STORE = root;
   const plain = await runQuest(
     ["migrate", "--dry-run", "--plain"],
@@ -800,7 +811,7 @@ test("half-recorded move obeys --dry-run and --json: exit 6, error envelope, not
     false,
   );
   expect(plain.exitCode).toBe(6);
-  expect(plain.stderr).toContain("git add -A -- .quest .opum/tasks");
+  expect(plain.stderr).toContain("add -A -- .quest .opum/tasks");
   expect(await snapshot(root)).toBe(before);
 });
 
@@ -866,33 +877,7 @@ test("an outside file whose disk text holds more than migrate's rewrite is not n
   expect(JSON.parse(again.stdout).data.outcome).toBe("already-migrated");
 });
 
-test("old paths gone from the index but a certain outside rewrite unstaged: exit 6 for those files, and the command completes it", async () => {
-  const root = await legacyRepo();
-  await halfDoneAsMigrateLeavesIt(root);
-  // git mv staged the folder move, then the run was killed before git add.
-  git(root, ["add", "-A", "--", ".quest", ".opum/tasks"]);
-  expect(git(root, ["ls-files", "--", ".quest"])).toBe("");
-  expect(git(root, ["diff", "--name-only"]).trim()).toBe("CLAUDE.md");
-  const before = await snapshot(root);
-  const result = await migrate(root);
-  expect(result.exitCode).toBe(6);
-  expect(result.stdout).toBe("");
-  const error = JSON.parse(result.stderr);
-  expect(error.error_type).toBe("drift");
-  const command = printedCommand(error.message);
-  expect(command).toContain("CLAUDE.md");
-  expect(command).not.toContain(".quest");
-  expect(command).not.toContain(".opum/tasks");
-  expect(error.message).toContain("Nothing was written");
-  expect(await snapshot(root)).toBe(before);
-  runPrintedCommand(root, error.message);
-  expect(git(root, ["diff", "--name-only"])).toBe("");
-  const again = await migrate(root);
-  expect(again.exitCode).toBe(0);
-  expect(JSON.parse(again.stdout).data.outcome).toBe("already-migrated");
-});
-
-test("a file that only the user changed never causes exit 6", async () => {
+test("once the index no longer lists the old folder, whatever else is unstaged is already migrated", async () => {
   const root = await legacyRepo();
   expect((await migrate(root)).exitCode).toBe(0);
   await writeFile(
@@ -902,17 +887,6 @@ test("a file that only the user changed never causes exit 6", async () => {
   const result = await migrate(root);
   expect(result.exitCode).toBe(0);
   expect(JSON.parse(result.stdout).data.outcome).toBe("already-migrated");
-
-  // The move is staged and the instruction file's indexed text is still old,
-  // but the disk holds only the user's text, not migrate's rewrite.
-  const moved = await legacyRepo();
-  await applyMigrateRewrites(moved);
-  await writeFile(join(moved, "CLAUDE.md"), "the user's own text\n");
-  await halfMoved(moved);
-  git(moved, ["add", "-A", "--", ".quest", ".opum/tasks"]);
-  const second = await migrate(moved);
-  expect(second.exitCode).toBe(0);
-  expect(JSON.parse(second.stdout).data.outcome).toBe("already-migrated");
 });
 
 test("core.autocrlf=true: CRLF on disk and LF in the index still make the rewrite certain", async () => {
@@ -973,7 +947,7 @@ test("the old folder is present and git cannot be read: exit 6 and nothing moved
   expect(await exists(join(damaged, ".opum"))).toBe(false);
 });
 
-test("when git mv fails and plain rename works, the first git add also names the old folder so nothing stays indexed", async () => {
+test("a git too old for the index step keeps the move and names a command that completes it", async () => {
   const root = await legacyRepo({ instructions: true });
   const stubDir = await mkdtemp(join(tmpdir(), "otsk602-gitstub-"));
   roots.push(stubDir);
@@ -982,21 +956,18 @@ test("when git mv fails and plain rename works, the first git add also names the
   }).stdout.trim();
   await writeFile(
     join(stubDir, "git"),
-    `#!/bin/sh\ncase " $* " in\n  *" mv "*) exit 1 ;;\nesac\nexec ${JSON.stringify(realGit)} "$@"\n`,
+    `#!/bin/sh\ncase " $* " in\n  *"--pathspec-from-file"*) echo "unknown option" >&2; exit 129 ;;\nesac\nexec ${JSON.stringify(realGit)} "$@"\n`,
     { mode: 0o755 },
   );
   process.env.PATH = `${stubDir}:${previousPath ?? ""}`;
   try {
     const result = await migrate(root);
-    expect(result.exitCode).toBe(0);
-    expect(JSON.parse(result.stdout).data.staged).toBe(true);
+    expect(result.exitCode).toBe(6);
+    const error = JSON.parse(result.stderr);
+    expect(error.message).toContain("unknown option");
+    runPrintedCommand(root, error.message);
     expect(git(root, ["ls-files", "--", ".quest"])).toBe("");
     expect(git(root, ["diff", "--name-only"])).toBe("");
-    expect(
-      git(root, ["status", "--porcelain"])
-        .split("\n")
-        .filter((line) => /^ D/u.test(line)),
-    ).toEqual([]);
     const again = await migrate(root);
     expect(again.exitCode).toBe(0);
     expect(JSON.parse(again.stdout).data.outcome).toBe("already-migrated");
@@ -1099,7 +1070,7 @@ test("a left index.lock is named, and removing it then running the named command
   expect(error.error_type).toBe("drift");
   expect(error.message).toContain(lock);
   expect(error.message).toContain("no git process is running");
-  expect(error.message).toContain("git add -A -- .quest .opum/tasks");
+  expect(error.message).toContain("add -A -- .quest .opum/tasks");
   expect(await snapshot(root)).toBe(before);
   expect(await exists(lock)).toBe(true);
   await rm(lock);
@@ -1109,7 +1080,7 @@ test("a left index.lock is named, and removing it then running the named command
   expect(JSON.parse(again.stdout).data.outcome).toBe("already-migrated");
 });
 
-test("a lock that defeats git mv still names the old folder and the lock, and following the message completes the move", async () => {
+test("a lock that defeats the index step still names the old folder and the lock, and following the message completes the move", async () => {
   const root = await legacyRepo();
   const lock = join(root, ".git", "index.lock");
   await writeFile(lock, "");
@@ -1134,28 +1105,28 @@ test("a lock that defeats git mv still names the old folder and the lock, and fo
 });
 
 test("the staging command names the old folder only when the index lists it", async () => {
-  const root = await legacyRepo({ gitignore: ".quest/\n.opum/\n" });
+  const root = await legacyRepo({ gitignore: ".quest/\n" });
+  const lock = join(root, ".git", "index.lock");
+  await writeFile(lock, "");
   const result = await migrate(root);
   expect(result.exitCode).toBe(6);
   const error = JSON.parse(result.stderr);
   expect(error.message).toContain("staging them failed");
   const command = printedCommand(error.message);
-  expect(command).toContain(".opum/tasks");
+  expect(command).toContain("CLAUDE.md");
   expect(command).not.toContain(".quest");
+  expect(command).not.toContain(".opum");
 });
 
-test("a path with a space is quoted in the named command and the printed command completes the move", async () => {
-  const root = await legacyRepo({
-    spaceInRoot: true,
-    extra: [{ name: "T 1.json", bytes: Buffer.from(TASK) }],
-  });
+test("a root with a space is quoted in the named command and the printed command completes the move", async () => {
+  const root = await legacyRepo({ spaceInRoot: true });
   const lock = join(root, ".git", "index.lock");
   await writeFile(lock, "");
   const result = await migrate(root);
   expect(result.exitCode).toBe(6);
   const error = JSON.parse(result.stderr);
   const command = printedCommand(error.message);
-  expect(command).toContain('".opum/tasks/tasks/T 1.json"');
+  expect(command).toContain(`git -C "${root}" add`);
   expect(command).toContain(".quest");
   await rm(lock);
   runPrintedCommand(root, error.message);
@@ -1172,7 +1143,7 @@ test("a workspace below the repository top names paths relative to that workspac
   const result = await migrate(root);
   expect(result.exitCode).toBe(6);
   const error = JSON.parse(result.stderr);
-  expect(error.message).toContain("git add -A -- .quest .opum/tasks");
+  expect(error.message).toContain("add -A -- .quest .opum/tasks");
   expect(printedCommand(error.message)).toContain("CLAUDE.md");
   runPrintedCommand(root, error.message);
   const again = await migrate(root);
@@ -1191,11 +1162,267 @@ test("a linked git worktree detects the stale index and its printed command comp
   const result = await migrate(linked);
   expect(result.exitCode).toBe(6);
   const error = JSON.parse(result.stderr);
-  expect(error.message).toContain("git add -A -- .quest .opum/tasks");
+  expect(error.message).toContain("add -A -- .quest .opum/tasks");
   runPrintedCommand(linked, error.message);
   const again = await migrate(linked);
   expect(again.exitCode).toBe(0);
   expect(JSON.parse(again.stdout).data.outcome).toBe("already-migrated");
+});
+
+/* OTSK-713: the program is killed at every step it passes, then run again. */
+
+const STEPS = ["rewrite", "rewritten", "renamed", "indexed"] as const;
+const MODULE = join(
+  import.meta.dir,
+  "../src/application/migration/data-directory-migrate.ts",
+);
+
+/** A real SIGKILL of a process running the real code, at one step. */
+function killAt(root: string, step: (typeof STEPS)[number]): void {
+  const script = `import { migrateDataDirectory } from ${JSON.stringify(MODULE)};
+await migrateDataDirectory(${JSON.stringify(root)}, { dryRun: false, onStep: (at) => { if (at === ${JSON.stringify(step)}) process.kill(process.pid, "SIGKILL"); } });`;
+  const result = spawnSync(process.execPath, ["-e", script], {
+    encoding: "utf8",
+  });
+  expect(result.signal, result.stderr).toBe("SIGKILL");
+}
+
+/** Run again, run the printed command when there is one, and run once more. */
+async function finish(root: string, cwd = root): Promise<void> {
+  const next = await migrate(root);
+  if (next.exitCode === 6)
+    runPrintedCommand(root, JSON.parse(next.stderr).message, cwd);
+  else expect(next.exitCode, next.stderr).toBe(0);
+  const last = await migrate(root);
+  expect(last.exitCode, last.stderr).toBe(0);
+}
+
+const endState = (root: string): string =>
+  `${git(root, ["ls-files", "-s"])}--\n${git(root, ["status", "--porcelain"])}`;
+
+/** Every step of one kind of repository ends as an undisturbed run ends. */
+async function everyStepEndsAsUndisturbed(
+  build: () => Promise<string>,
+  commandFrom: (root: string) => string = (root) => root,
+): Promise<string> {
+  const plain = await build();
+  expect((await migrate(plain)).exitCode).toBe(0);
+  const expected = endState(plain);
+  for (const step of STEPS) {
+    const root = await build();
+    killAt(root, step);
+    await finish(root, commandFrom(root));
+    expect(endState(root), step).toBe(expected);
+  }
+  return expected;
+}
+
+/** Two instruction files, so "after the first rewrite" is a half; pages with
+ * pattern characters; and two edits that are not migrate's. */
+async function busyRepo(
+  options: Parameters<typeof legacyRepo>[0] = {},
+): Promise<string> {
+  const root = await legacyRepo({
+    instructions: true,
+    extra: [
+      { name: "[id].json", bytes: Buffer.from(TASK) },
+      { name: "T 2.json", bytes: Buffer.from(TASK) },
+    ],
+    ...options,
+  });
+  await commitFiles(root, {
+    "docs/[id].md": USER_PAGE,
+    "notes.txt": "unrelated notes\n",
+  });
+  await writeFile(join(root, "docs/[id].md"), "edited by user\n");
+  await writeFile(join(root, "notes.txt"), "edited by user\n");
+  return root;
+}
+
+test("killed at every step: the end state is that of an undisturbed run", async () => {
+  const state = await everyStepEndsAsUndisturbed(() => busyRepo());
+  expect(state).toContain(" M notes.txt");
+  expect(state).toContain(" M docs/[id].md");
+}, 60_000);
+
+test("killed at every step below the top, in a root with a space: the command runs from a subfolder", async () => {
+  await everyStepEndsAsUndisturbed(
+    () => busyRepo({ workspace: "my packages/app" }),
+    (root) => join(root, "docs"),
+  );
+}, 60_000);
+
+test("killed at every step in a linked worktree", async () => {
+  await everyStepEndsAsUndisturbed(async () => {
+    const root = await busyRepo();
+    git(root, ["checkout", "-q", "--", "."]);
+    const parent = await realpath(await mkdtemp(join(tmpdir(), "otsk602-wt-")));
+    roots.push(parent);
+    const linked = join(parent, "linked");
+    git(root, ["worktree", "add", "-q", "-b", "linked", linked]);
+    await writeFile(join(linked, "notes.txt"), "edited by user\n");
+    return linked;
+  });
+}, 60_000);
+
+test("killed at every step with core.autocrlf=true", async () => {
+  await everyStepEndsAsUndisturbed(async () => {
+    const root = await busyRepo();
+    git(root, ["config", "core.autocrlf", "true"]);
+    for (const name of ["AGENTS.md", "CLAUDE.md", "GEMINI.md"]) {
+      const file = join(root, name);
+      const text = await readFile(file, "utf8");
+      await writeFile(file, text.replaceAll("\n", "\r\n"));
+      // As a checkout leaves them: LF in the index, its stat of the CRLF file.
+      git(root, ["add", name]);
+    }
+    expect(git(root, ["show", ":CLAUDE.md"]).includes("\r")).toBe(false);
+    return root;
+  });
+}, 60_000);
+
+test("killed at every step with rules for subfolders of .quest: what was never tracked stays out", async () => {
+  const build = async () => {
+    const root = await busyRepo({
+      gitignore: ".quest/cache/\n*.log\n",
+      extra: [{ name: "[id].json", bytes: Buffer.from(TASK) }],
+    });
+    // One ignored file that is tracked all the same, and two that are not.
+    await writeFile(join(root, ".quest/tasks/kept.log"), "kept\n");
+    git(root, ["add", "-f", ".quest/tasks/kept.log"]);
+    git(root, [
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=t",
+      "commit",
+      "-q",
+      "-m",
+      "log",
+      "--",
+      ".quest/tasks/kept.log",
+    ]);
+    await mkdir(join(root, ".quest/cache"), { recursive: true });
+    await writeFile(join(root, ".quest/cache/a.tmp"), "junk\n");
+    await writeFile(join(root, ".quest/tasks/new.log"), "junk\n");
+    return root;
+  };
+  const state = await everyStepEndsAsUndisturbed(build);
+  expect(state).toContain(".opum/tasks/tasks/kept.log");
+  expect(state).not.toContain(".opum/tasks/cache/a.tmp");
+  const root = await build();
+  killAt(root, "renamed");
+  const message = JSON.parse((await migrate(root)).stderr).message;
+  expect(message).toContain("Left out of the command");
+  expect(message).toContain(".opum/tasks/cache");
+}, 60_000);
+
+test("3,000 records: the index step and the command after a kill need no long command line", async () => {
+  const extra = Array.from({ length: 3000 }, (_, at) => ({
+    name: `T-${at + 2}.json`,
+    bytes: Buffer.from(TASK),
+  }));
+  const plain = await legacyRepo({ extra });
+  expect((await migrate(plain)).exitCode).toBe(0);
+  const root = await legacyRepo({ extra });
+  killAt(root, "renamed");
+  await finish(root);
+  expect(endState(root)).toBe(endState(plain));
+}, 120_000);
+
+test("a run killed before the move is finished without calling its rewrites the user's changes", async () => {
+  const root = await legacyRepo();
+  killAt(root, "rewritten");
+  const preview = await migrate(root, "--dry-run");
+  expect(preview.exitCode).toBe(0);
+  expect(JSON.parse(preview.stdout).data.dirty).toEqual([]);
+  const result = await migrate(root);
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(result.stdout).data.rewrites).toHaveLength(2);
+});
+
+test("outside git, a value pointing into the data folder is not rewritten a second time", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "otsk602-nogit-")));
+  roots.push(root);
+  await mkdir(join(root, ".quest", "tasks"), { recursive: true });
+  await writeFile(join(root, ".quest", "tasks", "T-1.json"), TASK);
+  killAt(root, "rewritten");
+  expect((await migrate(root)).exitCode).toBe(0);
+  expect(
+    await readFile(join(root, ".opum/tasks/tasks/T-1.json"), "utf8"),
+  ).toContain(TASK_SCHEMA_AFTER);
+});
+
+test("a moved file edited since stays in the command and is named; an unmerged page is named and left alone", async () => {
+  const root = await legacyRepo({ instructions: true });
+  killAt(root, "renamed");
+  await writeFile(
+    join(root, ".opum/tasks/tasks/T-1.json"),
+    "edited after the kill\n",
+  );
+  const blob = git(root, ["rev-parse", "HEAD:CLAUDE.md"]).trim();
+  const stages = [1, 2, 3].map((stage) => `100644 ${blob} ${stage}\tCLAUDE.md`);
+  const merged = spawnSync(
+    "git",
+    ["-C", root, "update-index", "--index-info"],
+    {
+      input: `0 ${"0".repeat(40)}\tCLAUDE.md\n${stages.join("\n")}\n`,
+      encoding: "utf8",
+    },
+  );
+  expect(merged.status, merged.stderr).toBe(0);
+  const result = await migrate(root);
+  expect(result.exitCode).toBe(6);
+  const message = JSON.parse(result.stderr).message;
+  expect(message).toContain("edited since");
+  expect(message).toContain(".opum/tasks/tasks/T-1.json");
+  expect(message).toContain("unmerged");
+  expect(printedCommand(message)).not.toContain("CLAUDE.md");
+  runPrintedCommand(root, message);
+  expect(git(root, ["ls-files", "-u", "--", "CLAUDE.md"])).toContain(blob);
+  expect(git(root, ["diff", "--name-only", "--", ".opum"])).toBe("");
+  expect((await migrate(root)).exitCode).toBe(0);
+});
+
+test("at the top of the workspace the command has no -C", async () => {
+  const root = await legacyRepo();
+  await halfMoved(root);
+  const from = process.cwd();
+  process.chdir(root);
+  try {
+    const result = await migrate(root);
+    expect(printedCommand(JSON.parse(result.stderr).message)).toStartWith(
+      "git add -A",
+    );
+  } finally {
+    process.chdir(from);
+  }
+});
+
+test("a repository git refuses to read is named with git's reason, not as no repository", async () => {
+  const root = await legacyRepo();
+  delete process.env.OPUM_TASKS_TASK_STORE;
+  const set = {
+    GIT_TEST_ASSUME_DIFFERENT_OWNER: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
+  const before = Object.keys(set).map((key) => [key, process.env[key]]);
+  const from = process.cwd();
+  Object.assign(process.env, set);
+  process.chdir(root);
+  try {
+    const result = await runQuest(["migrate", "--json"], false, false);
+    expect(result.exitCode).toBe(6);
+    const message = JSON.parse(result.stderr).message;
+    expect(message).toContain("dubious ownership");
+    expect(message).not.toContain("git init");
+  } finally {
+    process.chdir(from);
+    for (const [key, value] of before)
+      if (value === undefined) delete process.env[key as string];
+      else process.env[key as string] = value;
+  }
 });
 
 test("the rewrite functions touch only $schema values and the managed block", () => {
