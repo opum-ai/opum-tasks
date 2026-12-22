@@ -249,7 +249,7 @@ test("an unlanded record is drawn as the id-collision window it is", async ($, o
 });
 
 const SET_ACTOR =
-  'Set "Quest actor id" in the options of the opum-tasks plugin (/plugin), then restart the session.';
+  'Set "Quest actor id" in the options of the opum-tasks plugin (/plugin), then restart the session; or set git\'s user.name, which needs no restart.';
 
 const actorOf = (argv: string[] | undefined): string | undefined => {
   const at = argv?.indexOf("--actor") ?? -1;
@@ -291,6 +291,19 @@ test("chooseActor picks option, git, or refuses", () => {
   expect(chooseActor("--x", null)).toEqual({
     id: null,
     refusal: `The tracker does not accept "--x": it begins with --. ${SET_ACTOR}`,
+  });
+  expect(chooseActor("-h", null)).toEqual({
+    id: null,
+    refusal: `The tracker does not accept "-h": it is the help flag. ${SET_ACTOR}`,
+  });
+  expect(chooseActor("", { exitCode: 0, stdout: "-h\n" })).toEqual({
+    id: null,
+    refusal: `The tracker does not accept "-h": it is the help flag. ${SET_ACTOR}`,
+  });
+  expect(chooseActor("-x", null)).toEqual({
+    id: "-x",
+    from: "plugin option",
+    refusal: null,
   });
 });
 
@@ -427,5 +440,98 @@ test("a changed git name is used by the next edit", async ($, on) => {
   await ui.press({ key: "pause" });
   expect(pauses()).toHaveLength(2);
   expect(actorOf(pauses()[1])).toBe("sam");
+  await ui.unmount();
+});
+
+test("a changed git name is shown after one refresh", async ($, on) => {
+  mock.clock(on, { now: Date.UTC(2026, 9, 2, 14, 30) });
+  mock.store(on);
+  on("session.root", async () => ({ value: "/tmp/opum-cli" }));
+  let name = "alex\n";
+  on("process.run", async (_$, e) => {
+    if (e.argv[0] === "git" && e.argv.includes("user.name")) return ok(name);
+    if (e.argv[0] === "git" && e.argv.includes("--git-common-dir"))
+      return ok("/tmp/opum-cli/.git\n");
+    if (e.argv[0] === "git") return ok("");
+    if (e.argv.includes("view")) return ok(viewOf("In Progress"));
+    if (e.argv.includes("list")) return ok(list("In Progress"));
+    return ok(JSON.stringify({ kind: "task.edit", data: { id: "OCLI-8" } }));
+  });
+
+  const ui = await $.ui.mount({
+    plugin: "opum-tasks",
+    surface: "terminal",
+    component: "Pane",
+    requestId: "quest-board",
+    props: PANE,
+  });
+  await ui.press({ key: "tab-list" });
+  await ui.press({ key: "refresh" });
+  expect(
+    await ui.find({
+      type: "Text",
+      text: "Edits are recorded as alex (git user.name)",
+    }),
+  ).toBeDefined();
+
+  name = "sam\n";
+  await ui.press({ key: "refresh" });
+  expect(
+    await ui.find({
+      type: "Text",
+      text: "Edits are recorded as sam (git user.name)",
+    }),
+  ).toBeDefined();
+  expect(
+    await ui.find({
+      type: "Text",
+      text: "Edits are recorded as alex (git user.name)",
+    }),
+  ).toBeUndefined();
+  await ui.unmount();
+});
+
+test("a changed session repository shows its own name after one refresh", async ($, on) => {
+  mock.clock(on, { now: Date.UTC(2026, 9, 2, 14, 30) });
+  mock.store(on);
+  let root = "/tmp/opum-cli";
+  on("session.root", async () => ({ value: root }));
+  on("process.run", async (_$, e) => {
+    if (e.argv[0] === "git" && e.argv.includes("user.name")) {
+      return ok(e.argv.includes("/tmp/other-cli") ? "sam\n" : "alex\n");
+    }
+    if (e.argv[0] === "git" && e.argv.includes("--git-common-dir"))
+      return ok(`${root}/.git\n`);
+    if (e.argv[0] === "git") return ok("");
+    if (e.argv.includes("view")) return ok(viewOf("In Progress"));
+    if (e.argv.includes("list")) return ok(list("In Progress"));
+    return ok(JSON.stringify({ kind: "task.edit", data: { id: "OCLI-8" } }));
+  });
+
+  const ui = await $.ui.mount({
+    plugin: "opum-tasks",
+    surface: "terminal",
+    component: "Pane",
+    requestId: "quest-board",
+    props: PANE,
+  });
+  await ui.press({ key: "tab-list" });
+  await ui.press({ key: "refresh" });
+  expect(
+    await ui.find({
+      type: "Text",
+      text: "Edits are recorded as alex (git user.name)",
+    }),
+  ).toBeDefined();
+
+  root = "/tmp/other-cli";
+  await ui.press({ key: "refresh" });
+  expect(
+    await ui.find({
+      type: "Text",
+      text: "Edits are recorded as sam (git user.name)",
+    }),
+  ).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /in other-cli/ })).toBeDefined();
   await ui.unmount();
 });

@@ -501,7 +501,7 @@ export function filterRows(rows: RepoRow[], query: string): RepoRow[] {
 }
 
 const SET_ACTOR =
-  'Set "Quest actor id" in the options of the opum-tasks plugin (/plugin), then restart the session.';
+  'Set "Quest actor id" in the options of the opum-tasks plugin (/plugin), then restart the session; or set git\'s user.name, which needs no restart.';
 
 export function chooseActor(
   option: unknown,
@@ -518,6 +518,8 @@ export function chooseActor(
   if (!id) return refuse("There is no name to record edits as.");
   if (id.startsWith("--"))
     return refuse(`The tracker does not accept "${id}": it begins with --.`);
+  if (id === "-h")
+    return refuse(`The tracker does not accept "${id}": it is the help flag.`);
   return { id, from: set ? "plugin option" : "git user.name", refusal: null };
 }
 

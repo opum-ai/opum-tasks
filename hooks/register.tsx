@@ -297,7 +297,7 @@ async function refresh($: EngineInterface): Promise<void> {
 async function readScopes($: EngineInterface): Promise<void> {
   await resolveLocal($);
   await ensureUncommitted($);
-  if ((await read($, edits)).actor === null) await showActor($);
+  await showActor($);
   const { status: picked, tab, readRefs } = await read($, view);
   const status: StatusFilter = tab === "kanban" ? "open" : picked;
   await update($, board, (current) => ({ ...current, isLoading: true }));
@@ -704,8 +704,8 @@ async function showActor($: EngineInterface): Promise<ActorChoice> {
   const option = pluginOptions.actor;
   let git: { exitCode: number; stdout: string } | null = null;
   if (typeof option !== "string" || !option.trim()) {
-    const root = await $.session.root();
     try {
+      const root = await $.session.root();
       git = await $.process.run(["git", "-C", root, "config", "user.name"], {
         timeoutMs: 10_000,
       });
@@ -1655,7 +1655,7 @@ export const register: Register = (on, options) => {
             key="refresh"
             label="Refresh"
             hotkey="r"
-            onPress={() => void showActor($).then(() => refresh($))}
+            onPress={() => void refresh($)}
           />
           <Text> </Text>
           <Button
