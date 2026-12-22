@@ -238,8 +238,12 @@ jobs:
   candidate-bundle:
     name: candidate-bundle
     needs: immutable-candidates
+    # OTSK-712: a dispatch attesting the committed programs packs no bundle.
+    # The bundler refuses that shape off a release ref (nothing was rebuilt),
+    # and the receipt job needs immutable-candidates, not this job.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' &&
+      inputs.committed_programs != true) ||
       startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
@@ -306,6 +310,7 @@ jobs:
         run: node scripts/qualification/native-execution-receipt.mjs --out native-execution-receipt.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          QUEST_COMMITTED_PROGRAMS: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.committed_programs == true) }}
       # The same gate the release runbook applies, run here so a receipt that
       # could not authorize a publish never becomes an artifact at all.
       - name: Gate the receipt

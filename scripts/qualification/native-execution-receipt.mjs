@@ -132,6 +132,7 @@ export async function buildReceipt({
   runEvent,
   runRef,
   jobs,
+  committedPrograms = false,
   selfJobName = "native-execution-receipt",
   directory = root,
 }) {
@@ -148,6 +149,12 @@ export async function buildReceipt({
   if (typeof runRef !== "string" || !runRef.startsWith("refs/"))
     throw new Error(
       `the CI run ref must be a full ref (refs/...), got ${JSON.stringify(runRef)}`,
+    );
+  const committed =
+    committedPrograms === true || runRef.startsWith("refs/tags/v");
+  if (!committed)
+    throw new Error(
+      "a native-execution receipt is emitted only when the committed programs were executed: a tag ref, or workflow_dispatch with committed_programs=true",
     );
 
   const present = (jobs ?? []).filter((job) => job.name !== selfJobName);
@@ -207,7 +214,11 @@ export async function buildReceipt({
     coverageClaim: [
       `each of the ${REQUIRED_JOBS.length} required jobs (${REQUIRED_JOBS.join(", ")}) executed bun scripts/qualification/prepublish.mjs against the pinned commit on its own target and reported success;`,
       "any further job recorded above succeeded in the same run, but this receipt makes no claim about what it did;",
-      "the committed programs were executed rather than a rebuild: each platform job attested its binary byte-identical to the blob committed at this ref before running it, so the bytes this receipt names are the bytes that ran;",
+      ...(committed
+        ? [
+            "the committed programs were executed rather than a rebuild: each platform job attested its binary byte-identical to the blob committed at this ref before running it, so the bytes this receipt names are the bytes that ran;",
+          ]
+        : []),
       "every executableSha256 below was re-derived from the tracked binary beside its manifest, not copied from the manifest alone.",
     ],
     notClaimed: [
@@ -369,14 +380,18 @@ export async function validateReceipt(
     problems.push(
       `receipt describes version ${doc.source?.version}, but the release is ${version}`,
     );
-  if (typeof doc.ciRun?.ref !== "string" || !doc.ciRun.ref.startsWith("refs/"))
-    problems.push(
-      `ciRun.ref must be the full ref the run was made at (refs/...), got ${JSON.stringify(doc.ciRun?.ref)}`,
-    );
-  else if (ref !== undefined && doc.ciRun.ref !== ref)
-    problems.push(
-      `receipt describes a run at ${doc.ciRun.ref}, but the release is at ${ref}`,
-    );
+  const receiptRef =
+    typeof doc.ciRun?.ref === "string" ? doc.ciRun.ref : undefined;
+  if (ref !== undefined) {
+    if (typeof receiptRef !== "string" || !receiptRef.startsWith("refs/"))
+      problems.push(
+        `ciRun.ref must be the full ref the run was made at (refs/...), got ${JSON.stringify(doc.ciRun?.ref)}`,
+      );
+    else if (receiptRef !== ref)
+      problems.push(
+        `receipt describes a run at ${receiptRef}, but the release is at ${ref}`,
+      );
+  }
   if (doc.ciRun?.headSha !== doc.source?.commit)
     problems.push("ciRun.headSha does not equal the source commit");
   if (doc.ciRun?.conclusion !== "success")
@@ -414,7 +429,69 @@ export async function validateReceipt(
       problems.push(`${platform}: ${error.message}`);
     }
   }
-  return { ok: problems.length === 0, problems };
+  return {
+    ok: problems.length === 0,
+    problems,
+    ref: receiptRef === undefined || receiptRef === "" ? "unknown" : receiptRef,
+  };
+}
+
+/**
+ * Compares two receipts for the same source commit and the same six
+ * executable digests. The refs and run identities may differ (a dev
+ * attestation and the tag run are different runs), so they are printed but
+ * not compared.
+ */
+export function compareReceipts(first, second) {
+  const differences = [];
+  const asRecord = (value, label) => {
+    if (value && typeof value === "object" && !Array.isArray(value))
+      return value;
+    differences.push(`${label} receipt is not a JSON object`);
+    return {};
+  };
+  const a = asRecord(first, "first");
+  const b = asRecord(second, "second");
+  const aCommit = a.source?.commit;
+  const bCommit = b.source?.commit;
+  if (aCommit !== bCommit)
+    differences.push(`source commit differs: ${aCommit} vs ${bCommit}`);
+  const findPlatform = (receipt, platform) =>
+    Array.isArray(receipt.platforms)
+      ? receipt.platforms.find((row) => row?.platform === platform)
+      : undefined;
+  for (const platform of REQUIRED_PLATFORMS) {
+    const left = findPlatform(a, platform);
+    const right = findPlatform(b, platform);
+    if (!left || !right) {
+      differences.push(
+        `${platform}: missing from ${
+          !left && !right
+            ? "both receipts"
+            : !left
+              ? "the first receipt"
+              : "the second receipt"
+        }`,
+      );
+      continue;
+    }
+    const leftDigest = left.executableSha256;
+    const rightDigest = right.executableSha256;
+    if (
+      typeof leftDigest !== "string" ||
+      leftDigest === "" ||
+      typeof rightDigest !== "string" ||
+      rightDigest === ""
+    ) {
+      differences.push(
+        `${platform}: executable digests are not both recorded (${JSON.stringify(leftDigest)} vs ${JSON.stringify(rightDigest)})`,
+      );
+      continue;
+    }
+    if (leftDigest !== rightDigest)
+      differences.push(`${platform}: ${leftDigest} vs ${rightDigest}`);
+  }
+  return { ok: differences.length === 0, differences };
 }
 
 /**
@@ -467,6 +544,33 @@ export async function verifyCommitted(target, { directory = root } = {}) {
   };
 }
 
+async function readReceiptFile(path) {
+  try {
+    return JSON.parse(await readFile(path, "utf8"));
+  } catch (error) {
+    throw new Error(`cannot read receipt ${path}: ${error.message}`);
+  }
+}
+
+function describeReceiptRun(doc) {
+  const ciRun =
+    doc && typeof doc === "object" && !Array.isArray(doc)
+      ? doc.ciRun
+      : undefined;
+  const id = ciRun?.id ?? "unknown";
+  const ref =
+    typeof ciRun?.ref === "string" && ciRun.ref !== "" ? ciRun.ref : "unknown";
+  const event =
+    typeof ciRun?.event === "string" && ciRun.event !== ""
+      ? ciRun.event
+      : "unknown";
+  const url =
+    typeof ciRun?.url === "string" && ciRun.url !== "" ? ` ${ciRun.url}` : "";
+  const commit =
+    typeof doc?.source?.commit === "string" ? doc.source.commit : "unknown";
+  return `run ${id} at ${ref} (${event}) for commit ${commit}${url}`;
+}
+
 async function main(argv) {
   // A missing value must not silently consume the next flag: on the mode whose
   // whole job is to distinguish "not published" from "wrong invocation", that
@@ -502,6 +606,36 @@ async function main(argv) {
     }
     console.log(
       `${target}: executing the committed artifact ${result.digest}, unmodified.`,
+    );
+    return;
+  }
+
+  if (argv.includes("--compare")) {
+    const index = argv.indexOf("--compare");
+    const firstPath = argv[index + 1];
+    const secondPath = argv[index + 2];
+    if (
+      firstPath === undefined ||
+      firstPath.startsWith("--") ||
+      secondPath === undefined ||
+      secondPath.startsWith("--")
+    )
+      throw new Error(
+        "--compare requires two receipt paths: --compare <a> <b>",
+      );
+    const first = await readReceiptFile(firstPath);
+    const second = await readReceiptFile(secondPath);
+    console.log(`First receipt:  ${describeReceiptRun(first)}`);
+    console.log(`Second receipt: ${describeReceiptRun(second)}`);
+    const comparison = compareReceipts(first, second);
+    if (!comparison.ok) {
+      console.error("The two receipts do not agree; nothing is staged:");
+      for (const difference of comparison.differences)
+        console.error(`  - ${difference}`);
+      process.exit(1);
+    }
+    console.log(
+      "Both receipts name the same source commit and the same six executable digests.",
     );
     return;
   }
@@ -542,7 +676,7 @@ async function main(argv) {
       process.exit(1);
     }
     console.log(
-      `Native-execution receipt binds ${version} at ${commit.slice(0, 7)} across all six platforms.`,
+      `Native-execution receipt binds ${version} at ${commit.slice(0, 7)} across all six platforms (run ref: ${structural.ref ?? "unknown"}).`,
     );
     return;
   }
@@ -592,6 +726,7 @@ async function main(argv) {
     runEvent: process.env.GITHUB_EVENT_NAME,
     runRef: process.env.GITHUB_REF,
     jobs,
+    committedPrograms: process.env.QUEST_COMMITTED_PROGRAMS === "true",
     selfJobName: process.env.GITHUB_JOB ?? "native-execution-receipt",
   });
   const out =

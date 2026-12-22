@@ -40,6 +40,12 @@ export interface NativeExecutionReceipt {
 export interface ValidationResult {
   readonly ok: boolean;
   readonly problems: readonly string[];
+  readonly ref?: string;
+}
+
+export interface ReceiptComparison {
+  readonly ok: boolean;
+  readonly differences: readonly string[];
 }
 
 export const REQUIRED_PLATFORMS: readonly string[];
@@ -61,6 +67,7 @@ export function buildReceipt(options: {
   runEvent: string;
   runRef: string;
   jobs: readonly CiJob[];
+  committedPrograms?: boolean;
   selfJobName?: string;
   directory?: string;
 }): Promise<NativeExecutionReceipt>;
@@ -74,6 +81,11 @@ export function validateReceipt(
     ref?: string;
   },
 ): Promise<ValidationResult>;
+
+export function compareReceipts(
+  first: unknown,
+  second: unknown,
+): ReceiptComparison;
 
 export function verifyPublished(
   receipt: NativeExecutionReceipt,

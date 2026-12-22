@@ -492,8 +492,15 @@ succeed.
    with `gh workflow run prepublication-qualification.yml --ref dev -f committed_programs=true`
    skips the rebuild, attests and executes the committed programs, and emits
    its own `native-execution-receipt` artifact. After the tag has moved, the
-   tag run makes its own receipt; the two must name the same package digests,
-   otherwise nothing is staged.
+   tag run makes its own receipt. Compare the two:
+
+   ```sh
+   node scripts/qualification/native-execution-receipt.mjs --compare <dev-receipt.json> <tag-receipt.json>
+   ```
+
+   It prints both runs and refs and exits 0 only when the two receipts name the
+   same source commit and the same six executable digests; a difference means
+   nothing is staged.
 
 6. Immediately before a separately authorized publish, recheck the registry
    name and conflicts, the repository identity, current Lore release gate, and

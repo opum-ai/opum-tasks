@@ -52,6 +52,7 @@ const successfulJobs = REQUIRED_JOBS.map((name: string) => ({
 const CI_RUN = {
   runEvent: "workflow_dispatch",
   runRef: "refs/heads/dev",
+  committedPrograms: true,
 };
 
 test("the receipt records the run faithfully, excluding only the job writing it", async () => {
@@ -199,7 +200,7 @@ test("the gate refuses a receipt bound to a different commit or version", async 
         version: "1.0.0",
         directory,
       }),
-    ).toEqual({ ok: true, problems: [] });
+    ).toEqual({ ok: true, problems: [], ref: "refs/heads/dev" });
 
     // The exact failure QCLI-135 was filed for: a receipt that outlived the
     // release it described.

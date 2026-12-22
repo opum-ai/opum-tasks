@@ -28,9 +28,11 @@ interface Step {
   name?: string;
   if?: unknown;
   run?: string;
+  env?: Record<string, string>;
 }
 
 interface Job {
+  needs?: string | string[];
   if?: unknown;
   steps?: Step[];
 }
@@ -317,17 +319,62 @@ const buildStep = matrixJob.steps?.find(
 const attestStep = matrixJob.steps?.find(
   (step) => step.name === "Attest the committed artifact",
 );
+const bundleJob = workflow.jobs["candidate-bundle"];
 const receiptJob = workflow.jobs["native-execution-receipt"];
 const receiptGateStep = receiptJob.steps?.find(
   (step) => step.name === "Gate the receipt",
 );
+const emitStep = receiptJob.steps?.find(
+  (step) => step.name === "Emit the receipt",
+);
+
+function needsOf(job: Job | undefined): string[] {
+  if (!job?.needs) return [];
+  return Array.isArray(job.needs) ? job.needs.map(String) : [String(job.needs)];
+}
+
+/**
+ * Evaluates each job from the workflow's own `needs:` links and `if:` texts.
+ * A job runs only when every job it needs succeeded; a skipped or failed need
+ * skips it, exactly as GitHub does for a condition with no status function.
+ */
+function jobOutcomes(
+  context: Record<string, unknown>,
+  refused: boolean,
+): Record<string, "success" | "failure" | "skipped"> {
+  const outcomes: Record<string, "success" | "failure" | "skipped"> = {
+    "source-gates": refused ? "failure" : "success",
+  };
+  const remaining = Object.keys(workflow.jobs).filter(
+    (name) => name !== "source-gates",
+  );
+  while (remaining.length) {
+    let progressed = false;
+    for (let index = remaining.length - 1; index >= 0; index -= 1) {
+      const name = remaining[index];
+      const job = workflow.jobs[name];
+      const needs = needsOf(job);
+      if (!needs.every((need) => need in outcomes)) continue;
+      const needsOk = needs.every((need) => outcomes[need] === "success");
+      outcomes[name] =
+        needsOk && evaluateCondition(job.if, context) ? "success" : "skipped";
+      remaining.splice(index, 1);
+      progressed = true;
+    }
+    if (!progressed)
+      throw new Error("workflow needs graph is cyclic or names an unknown job");
+  }
+  return outcomes;
+}
 
 test("OTSK-712: the workflow nodes this test evaluates are the ones present", () => {
   expect(refusalStep).toBeDefined();
   expect(buildStep).toBeDefined();
   expect(attestStep).toBeDefined();
+  expect(bundleJob).toBeDefined();
   expect(receiptJob).toBeDefined();
   expect(receiptGateStep).toBeDefined();
+  expect(emitStep).toBeDefined();
   expect(workflow.concurrency?.group).toContain("github.workflow");
 });
 
@@ -341,7 +388,7 @@ test("OTSK-712: the committed programs are used through one shared expression", 
   );
 });
 
-test("OTSK-712: built, attested and receipt for every event, ref and input", () => {
+test("OTSK-712: built, bundled, attested and receipt for every event, ref and input", () => {
   const cases = [
     {
       name: "push to dev",
@@ -349,8 +396,10 @@ test("OTSK-712: built, attested and receipt for every event, ref and input", () 
       expected: {
         refused: false,
         built: false,
+        bundle: false,
         attested: false,
         receipt: false,
+        green: true,
       },
     },
     {
@@ -363,8 +412,10 @@ test("OTSK-712: built, attested and receipt for every event, ref and input", () 
       expected: {
         refused: false,
         built: false,
+        bundle: false,
         attested: false,
         receipt: false,
+        green: true,
       },
     },
     {
@@ -377,8 +428,10 @@ test("OTSK-712: built, attested and receipt for every event, ref and input", () 
       expected: {
         refused: false,
         built: true,
+        bundle: true,
         attested: false,
         receipt: false,
+        green: true,
       },
     },
     {
@@ -391,8 +444,10 @@ test("OTSK-712: built, attested and receipt for every event, ref and input", () 
       expected: {
         refused: false,
         built: false,
+        bundle: false,
         attested: true,
         receipt: true,
+        green: true,
       },
     },
     {
@@ -405,8 +460,10 @@ test("OTSK-712: built, attested and receipt for every event, ref and input", () 
       expected: {
         refused: true,
         built: false,
+        bundle: false,
         attested: false,
         receipt: false,
+        green: false,
       },
     },
     {
@@ -419,8 +476,10 @@ test("OTSK-712: built, attested and receipt for every event, ref and input", () 
       expected: {
         refused: false,
         built: false,
+        bundle: true,
         attested: true,
         receipt: true,
+        green: true,
       },
     },
     {
@@ -429,28 +488,87 @@ test("OTSK-712: built, attested and receipt for every event, ref and input", () 
       expected: {
         refused: false,
         built: false,
+        bundle: true,
         attested: true,
         receipt: true,
+        green: true,
       },
     },
   ];
   for (const entry of cases) {
     const refused = evaluateCondition(refusalStep?.if, entry.context);
-    const matrixRuns =
-      !refused && evaluateCondition(matrixJob.if, entry.context);
+    const outcomes = jobOutcomes(entry.context, refused);
+    const matrixRuns = outcomes["immutable-candidates"] === "success";
     const built = matrixRuns && evaluateCondition(buildStep?.if, entry.context);
+    const bundle = outcomes["candidate-bundle"] === "success";
     const attested =
       matrixRuns && evaluateCondition(attestStep?.if, entry.context);
-    const receipt =
-      matrixRuns && evaluateCondition(receiptJob.if, entry.context);
+    const receipt = outcomes["native-execution-receipt"] === "success";
+    const green = Object.values(outcomes).every(
+      (outcome) => outcome !== "failure",
+    );
     expect({
       name: entry.name,
       refused,
       built,
+      bundle,
       attested,
       receipt,
+      green,
     }).toEqual({ name: entry.name, ...entry.expected });
   }
+});
+
+test("OTSK-712: a dev attestation skips candidate-bundle and still runs the receipt job", () => {
+  const context = contextFor({
+    eventName: "workflow_dispatch",
+    ref: "refs/heads/dev",
+    inputs: { committed_programs: true },
+  });
+  const outcomes = jobOutcomes(
+    context,
+    evaluateCondition(refusalStep?.if, context),
+  );
+  expect(outcomes["immutable-candidates"]).toBe("success");
+  expect(outcomes["candidate-bundle"]).toBe("skipped");
+  expect(needsOf(receiptJob)).not.toContain("candidate-bundle");
+  expect(outcomes["native-execution-receipt"]).toBe("success");
+  expect(
+    Object.values(outcomes).every(
+      (outcome) => outcome === "success" || outcome === "skipped",
+    ),
+  ).toBe(true);
+});
+
+test("OTSK-712: the receipt step is told whether the committed programs ran", () => {
+  const expression = emitStep?.env?.QUEST_COMMITTED_PROGRAMS;
+  expect(expression).toBeDefined();
+  expect(
+    renderTemplate(
+      String(expression),
+      contextFor({
+        eventName: "workflow_dispatch",
+        ref: "refs/heads/dev",
+        inputs: { committed_programs: true },
+      }),
+    ),
+  ).toBe("true");
+  expect(
+    renderTemplate(
+      String(expression),
+      contextFor({
+        eventName: "workflow_dispatch",
+        ref: "refs/heads/dev",
+        inputs: { committed_programs: false },
+      }),
+    ),
+  ).toBe("false");
+  expect(
+    renderTemplate(
+      String(expression),
+      contextFor({ eventName: "push", ref: "refs/tags/v1.2.3" }),
+    ),
+  ).toBe("true");
 });
 
 test("OTSK-712: an input true on any ref but dev is refused in the first job", () => {
@@ -531,6 +649,7 @@ test("OTSK-712: a dev dispatch with the input has its own concurrency group", ()
 function runReceiptScript(
   directory: string,
   args: readonly string[],
+  env: Record<string, string> = {},
 ): ReturnType<typeof spawnSync> {
   return spawnSync(
     NODE,
@@ -543,7 +662,7 @@ function runReceiptScript(
       ),
       ...args,
     ],
-    { cwd: directory, encoding: "utf8" },
+    { cwd: directory, encoding: "utf8", env: { ...process.env, ...env } },
   );
 }
 
@@ -623,6 +742,7 @@ async function receiptFor(
     runId: 42,
     runEvent: "workflow_dispatch",
     runRef: "refs/tags/v1.0.0",
+    committedPrograms: true,
     jobs: REQUIRED_JOBS.map((name) => ({ name, conclusion: "success" })),
     directory: fixture.directory,
     ...overrides,
@@ -760,7 +880,11 @@ test("OTSK-712: a dev dispatch receipt is refused for the tag and accepted for d
     directory: fixture.directory,
     ref: "refs/heads/dev",
   });
-  expect(forDev).toEqual({ ok: true, problems: [] });
+  expect(forDev).toEqual({
+    ok: true,
+    problems: [],
+    ref: "refs/heads/dev",
+  });
 });
 
 test("OTSK-712: prove-run refuses a dev dispatch run when the tag is expected", () => {
@@ -860,4 +984,263 @@ test("OTSK-712: every reader chooses the tag run and the tag receipt", async () 
       (args) => args[0] === "api" && args[1].endsWith("/actions/runs/7"),
     ),
   ).toBe(true);
+});
+
+test("OTSK-712: a skipped candidate-bundle in the job list leaves the receipt green", async () => {
+  const fixture = await makeFixtureRepo();
+  const receipt = await buildReceipt({
+    commit: fixture.commit,
+    version: fixture.version,
+    runId: 77,
+    runEvent: "workflow_dispatch",
+    runRef: "refs/heads/dev",
+    committedPrograms: true,
+    jobs: [
+      ...REQUIRED_JOBS.map((name) => ({ name, conclusion: "success" })),
+      { name: "candidate-bundle", conclusion: "skipped" },
+      { name: "native-execution-receipt", conclusion: null },
+    ],
+    directory: fixture.directory,
+  });
+  expect(receipt.ciRun.jobs.map((job) => job.name)).toEqual([...REQUIRED_JOBS]);
+  expect(
+    receipt.ciRun.jobs.some((job) => job.name === "candidate-bundle"),
+  ).toBe(false);
+  expect(receipt.ciRun.conclusion).toBe("success");
+  const gate = await validateReceipt(receipt, {
+    commit: fixture.commit,
+    version: fixture.version,
+    directory: fixture.directory,
+    ref: "refs/heads/dev",
+  });
+  expect(gate.ok).toBe(true);
+  expect(gate.problems).toEqual([]);
+});
+
+test("OTSK-712: a run that did not execute the committed programs emits no receipt", async () => {
+  const fixture = await makeFixtureRepo();
+  await expect(
+    buildReceipt({
+      commit: fixture.commit,
+      version: fixture.version,
+      runId: 5,
+      runEvent: "workflow_dispatch",
+      runRef: "refs/heads/dev",
+      committedPrograms: false,
+      jobs: REQUIRED_JOBS.map((name) => ({ name, conclusion: "success" })),
+      directory: fixture.directory,
+    }),
+  ).rejects.toThrow(/committed programs/);
+
+  const jobsPath = join(fixture.directory, "jobs.json");
+  await writeFile(
+    jobsPath,
+    JSON.stringify(
+      REQUIRED_JOBS.map((name) => ({ name, conclusion: "success" })),
+    ),
+  );
+  const outPath = join(fixture.directory, "emitted.json");
+  const refused = runReceiptScript(
+    fixture.directory,
+    ["--commit", fixture.commit, "--jobs", jobsPath, "--out", outPath],
+    {
+      GITHUB_EVENT_NAME: "workflow_dispatch",
+      GITHUB_REF: "refs/heads/dev",
+      GITHUB_RUN_ID: "9",
+      QUEST_COMMITTED_PROGRAMS: "false",
+    },
+  );
+  expect(refused.status).not.toBe(0);
+  expect(`${String(refused.stdout)}${String(refused.stderr)}`).toContain(
+    "committed programs",
+  );
+  await expect(readFile(outPath, "utf8")).rejects.toThrow();
+
+  const emitted = runReceiptScript(
+    fixture.directory,
+    ["--commit", fixture.commit, "--jobs", jobsPath, "--out", outPath],
+    {
+      GITHUB_EVENT_NAME: "workflow_dispatch",
+      GITHUB_REF: "refs/heads/dev",
+      GITHUB_RUN_ID: "9",
+      QUEST_COMMITTED_PROGRAMS: "true",
+    },
+  );
+  expect(emitted.status).toBe(0);
+  const doc = JSON.parse(await readFile(outPath, "utf8")) as {
+    coverageClaim: string[];
+    ciRun: { ref: string };
+  };
+  expect(doc.coverageClaim.join(" ")).toContain(
+    "the committed programs were executed",
+  );
+  expect(doc.ciRun.ref).toBe("refs/heads/dev");
+
+  const taggedOut = join(fixture.directory, "tag-emitted.json");
+  const tagged = runReceiptScript(
+    fixture.directory,
+    ["--commit", fixture.commit, "--jobs", jobsPath, "--out", taggedOut],
+    {
+      GITHUB_EVENT_NAME: "push",
+      GITHUB_REF: "refs/tags/v1.0.0",
+      GITHUB_RUN_ID: "10",
+      QUEST_COMMITTED_PROGRAMS: "false",
+    },
+  );
+  expect(tagged.status).toBe(0);
+  const taggedDoc = JSON.parse(await readFile(taggedOut, "utf8")) as {
+    coverageClaim: string[];
+  };
+  expect(taggedDoc.coverageClaim.join(" ")).toContain(
+    "the committed programs were executed",
+  );
+});
+
+test("OTSK-712: a receipt without ciRun.ref is accepted without --ref and reported unknown", async () => {
+  const fixture = await makeFixtureRepo();
+  const receipt = await receiptFor(fixture);
+  type LegacyReceipt = {
+    ciRun: { [key: string]: unknown };
+    [key: string]: unknown;
+  };
+  const legacy = JSON.parse(JSON.stringify(receipt)) as LegacyReceipt;
+  delete legacy.ciRun.ref;
+  const legacyPath = join(fixture.directory, "legacy-receipt.json");
+  await writeFile(legacyPath, JSON.stringify(legacy));
+
+  const validation = await validateReceipt(legacy, {
+    commit: fixture.commit,
+    version: fixture.version,
+    directory: fixture.directory,
+  });
+  expect(validation.ok).toBe(true);
+  expect(validation.problems).toEqual([]);
+  expect(validation.ref).toBe("unknown");
+
+  const accepted = runReceiptScript(fixture.directory, [
+    "--require",
+    "--receipt",
+    legacyPath,
+  ]);
+  expect(accepted.status).toBe(0);
+  expect(`${String(accepted.stdout)}${String(accepted.stderr)}`).toContain(
+    "unknown",
+  );
+
+  const refused = runReceiptScript(fixture.directory, [
+    "--require",
+    "--receipt",
+    legacyPath,
+    "--ref",
+    "refs/tags/v1.0.0",
+  ]);
+  expect(refused.status).toBe(1);
+  expect(`${String(refused.stdout)}${String(refused.stderr)}`).toContain(
+    "ciRun.ref must be the full ref",
+  );
+});
+
+test("OTSK-712: --compare accepts receipts with the same commit and six digests, printing both runs and refs", async () => {
+  const fixture = await makeFixtureRepo();
+  const dev = await receiptFor(fixture, {
+    runId: 41,
+    runEvent: "workflow_dispatch",
+    runRef: "refs/heads/dev",
+  });
+  const tag = await receiptFor(fixture, {
+    runId: 42,
+    runEvent: "push",
+    runRef: "refs/tags/v1.0.0",
+  });
+  const devPath = join(fixture.directory, "dev-receipt.json");
+  const tagPath = join(fixture.directory, "tag-receipt.json");
+  await writeFile(devPath, JSON.stringify(dev));
+  await writeFile(tagPath, JSON.stringify(tag));
+  const result = runReceiptScript(fixture.directory, [
+    "--compare",
+    devPath,
+    tagPath,
+  ]);
+  expect(result.status).toBe(0);
+  const output = `${String(result.stdout)}${String(result.stderr)}`;
+  expect(output).toContain("run 41");
+  expect(output).toContain("run 42");
+  expect(output).toContain("refs/heads/dev");
+  expect(output).toContain("refs/tags/v1.0.0");
+});
+
+test("OTSK-712: --compare refuses a different commit or any one different digest", async () => {
+  const fixture = await makeFixtureRepo();
+  const base = await receiptFor(fixture, {
+    runId: 41,
+    runEvent: "workflow_dispatch",
+    runRef: "refs/heads/dev",
+  });
+  type MutablePlatform = {
+    platform: string;
+    executableSha256: string;
+    [key: string]: unknown;
+  };
+  type MutableReceipt = {
+    source: { commit: string; [key: string]: unknown };
+    ciRun: { headSha: string; [key: string]: unknown };
+    platforms: MutablePlatform[];
+    [key: string]: unknown;
+  };
+  const clone = (): MutableReceipt =>
+    JSON.parse(JSON.stringify(base)) as MutableReceipt;
+  const firstPath = join(fixture.directory, "first-receipt.json");
+  await writeFile(firstPath, JSON.stringify(base));
+
+  const moved = clone();
+  moved.source.commit = "c".repeat(40);
+  moved.ciRun.headSha = "c".repeat(40);
+  const movedPath = join(fixture.directory, "moved-receipt.json");
+  await writeFile(movedPath, JSON.stringify(moved));
+  const movedResult = runReceiptScript(fixture.directory, [
+    "--compare",
+    firstPath,
+    movedPath,
+  ]);
+  expect(movedResult.status).toBe(1);
+  expect(
+    `${String(movedResult.stdout)}${String(movedResult.stderr)}`,
+  ).toContain("source commit differs");
+
+  for (const platform of REQUIRED_PLATFORMS) {
+    const changed = clone();
+    const entry = changed.platforms.find((row) => row.platform === platform);
+    if (!entry) throw new Error(`missing ${platform} in fixture receipt`);
+    entry.executableSha256 = "0".repeat(64);
+    const changedPath = join(fixture.directory, `changed-${platform}.json`);
+    await writeFile(changedPath, JSON.stringify(changed));
+    const result = runReceiptScript(fixture.directory, [
+      "--compare",
+      firstPath,
+      changedPath,
+    ]);
+    expect({ platform, status: result.status }).toEqual({
+      platform,
+      status: 1,
+    });
+    expect(`${String(result.stdout)}${String(result.stderr)}`).toContain(
+      platform,
+    );
+  }
+
+  const missing = clone();
+  missing.platforms = missing.platforms.filter(
+    (row) => row.platform !== "linux-x64",
+  );
+  const missingPath = join(fixture.directory, "missing-platform.json");
+  await writeFile(missingPath, JSON.stringify(missing));
+  const missingResult = runReceiptScript(fixture.directory, [
+    "--compare",
+    firstPath,
+    missingPath,
+  ]);
+  expect(missingResult.status).toBe(1);
+  expect(
+    `${String(missingResult.stdout)}${String(missingResult.stderr)}`,
+  ).toContain("linux-x64");
 });
