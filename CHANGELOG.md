@@ -12,7 +12,7 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ### Fixed
 
-- **`migrate` reports a half-recorded folder move instead of already migrated** (OTSK-713): when `.opum/tasks/` is in place and `.quest/` is gone but the git index still lists old paths, it exits 6 naming the `git add -A -- .quest .opum/tasks` command and any left `.git/index.lock`; a retry after running it exits 0 already-migrated.
+- **`migrate` reports a half-recorded folder move instead of already migrated** (OTSK-713): when `.opum/tasks/` is in place and `.quest/` is gone but the git index still lists old paths, or the index no longer lists them but an instruction file it certainly rewrote is still unstaged, it exits 6 naming a `git add -A` command that covers the old folder when indexed, the new folder, and only the instruction files whose disk text is exactly migrate's rewrite (CRLF and LF treated as equal); files holding other changes too are not named and the message points at `git status`. It names any left `.git/index.lock`, and a retry after running the named command exits 0 already-migrated.
 
 ## 1.0.0
 

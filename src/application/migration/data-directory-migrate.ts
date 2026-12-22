@@ -203,6 +203,23 @@ export function rewriteManagedBlock(text: string): string {
   );
 }
 
+/** The rewrite migrate applies to one file outside the moving folder -- the
+ * instruction files its plan walks -- or null when the path is not one it
+ * rewrites or the text would not change. Used by the plan and by the post-kill
+ * certainty check, so both rewrite the same bytes the same way. */
+function rewriteInstructionText(path: string, text: string): string | null {
+  if (!(INSTRUCTION_FILES as readonly string[]).includes(path)) return null;
+  const after = rewriteManagedBlock(text);
+  return after === text ? null : after;
+}
+
+/** CRLF and LF are equal when asking whether the disk holds exactly migrate's
+ * rewrite: git can keep a file on disk with different line endings from the
+ * blob its index holds (`core.autocrlf`). */
+function lineEndingsEqual(a: string, b: string): boolean {
+  return a.replaceAll("\r\n", "\n") === b.replaceAll("\r\n", "\n");
+}
+
 /** A repo-root-relative `.quest/` mention in prose, and nothing else. */
 function rewritePathValue(value: string): string {
   return value
@@ -218,8 +235,15 @@ interface GitResult {
   readonly error: string | null;
 }
 
+/** Large enough for `ls-files` and `diff` on a very large index; a run past
+ * it reports an error and is handled as "could not ask git", never as clean. */
+const GIT_MAX_BUFFER = 64 * 1024 * 1024;
+
 function git(root: string, args: readonly string[]): GitResult {
-  const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
+  const result = spawnSync("git", ["-C", root, ...args], {
+    encoding: "utf8",
+    maxBuffer: GIT_MAX_BUFFER,
+  });
   return {
     code: result.status ?? 1,
     stdout: result.stdout ?? "",
@@ -384,6 +408,78 @@ async function walk(directory: string): Promise<string[]> {
   return out;
 }
 
+interface OutsideRewriteState {
+  /** Files whose disk text is exactly the rewrite of their indexed text. */
+  readonly certain: readonly string[];
+  /** Files whose indexed text migrate would rewrite but whose disk text holds
+   * more than that, so migrate cannot tell its own work from the user's. */
+  readonly uncertain: readonly string[];
+}
+
+/** Which instruction files outside the moving folder migrate certainly
+ * rewrote, and which differ in a way migrate cannot attribute to itself. No
+ * journal exists: the indexed text is rewritten with the plan's own function
+ * and compared with the disk (line endings made equal), and only files that
+ * differ between the index and the disk are read, so an unrelated edit can
+ * neither be named nor trigger the drift condition. */
+async function checkOutsideRewrites(
+  root: string,
+  gitEntry: string,
+): Promise<OutsideRewriteState> {
+  const diff = git(root, [
+    "diff",
+    "--name-only",
+    "-z",
+    "--relative",
+    "--",
+    ...INSTRUCTION_FILES,
+  ]);
+  if (diff.code !== 0)
+    throw new MigrationStagingFailure(
+      `Could not ask git which rewritten files differ from the index: a .git entry exists at ${gitEntry}, but git diff failed: ${gitFailureReason(diff)}. Nothing was written.`,
+    );
+  const changed = diff.stdout.split("\0").filter((path) => path.length > 0);
+  if (changed.length === 0) return { certain: [], uncertain: [] };
+  const prefixResult = git(root, ["rev-parse", "--show-prefix"]);
+  if (prefixResult.code !== 0)
+    throw new MigrationStagingFailure(
+      `Could not ask git for this workspace's path in the repository: a .git entry exists at ${gitEntry}, but git rev-parse failed: ${gitFailureReason(prefixResult)}. Nothing was written.`,
+    );
+  const prefix = prefixResult.stdout.trim();
+  const certain: string[] = [];
+  const uncertain: string[] = [];
+  for (const path of changed) {
+    const show = git(root, ["show", `:${prefix}${path}`]);
+    if (show.code !== 0)
+      throw new MigrationStagingFailure(
+        `Could not ask git for the indexed copy of ${path}: a .git entry exists at ${gitEntry}, but git show failed: ${gitFailureReason(show)}. Nothing was written.`,
+      );
+    const rewritten = rewriteInstructionText(path, show.stdout);
+    if (rewritten === null) continue;
+    let disk: string | null = null;
+    try {
+      disk = await readUtf8(join(root, path));
+    } catch {
+      disk = null;
+    }
+    if (disk !== null && lineEndingsEqual(disk, rewritten))
+      certain.push(path);
+    else uncertain.push(path);
+  }
+  return { certain, uncertain };
+}
+
+/** One sentence naming the outside files whose disk text holds more than
+ * migrate's rewrite: at most five by name, then the rest by count. */
+function uncertainRewriteNotice(paths: readonly string[]): string {
+  if (paths.length === 0) return "";
+  const shown = paths.slice(0, 5);
+  const rest = paths.length - shown.length;
+  const named = shown.map(shellQuote).join(", ");
+  const list = rest > 0 ? `${named}, and ${rest} more` : named;
+  return `These files hold other changes too, so migrate cannot tell which part is its own: look at \`git status\` and add them yourself: ${list}.`;
+}
+
 export async function migrateDataDirectory(
   root: string,
   options: { readonly dryRun: boolean },
@@ -427,12 +523,29 @@ export async function migrateDataDirectory(
     const gitEntry = findGitEntry(root);
     if (gitEntry !== null) {
       const oldPaths = indexedLegacyPaths(root, gitEntry);
+      const outside = await checkOutsideRewrites(root, gitEntry);
       if (oldPaths.length > 0) {
         const count = oldPaths.length;
-        const command = stagingCommand(true, [NEW_DATA_DIRECTORY]);
+        const command = stagingCommand(true, [
+          NEW_DATA_DIRECTORY,
+          ...outside.certain,
+        ]);
         throw new MigrationStagingFailure(
           migrationFailureMessage([
             `A previous migrate moved ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ on disk, but the git index still lists ${count} ${count === 1 ? "path" : "paths"} under ${LEGACY_DATA_DIRECTORY}/. Nothing was written.`,
+            uncertainRewriteNotice(outside.uncertain),
+            lockNotice(root),
+            `Run: ${command}`,
+          ]),
+        );
+      }
+      if (outside.certain.length > 0) {
+        const count = outside.certain.length;
+        const command = stagingCommand(false, outside.certain);
+        throw new MigrationStagingFailure(
+          migrationFailureMessage([
+            `A previous migrate rewrote ${count} ${count === 1 ? "file" : "files"} outside ${LEGACY_DATA_DIRECTORY}/ before moving it, but the git index does not include ${count === 1 ? "that rewrite" : "those rewrites"}. Nothing was written.`,
+            uncertainRewriteNotice(outside.uncertain),
             lockNotice(root),
             `Run: ${command}`,
           ]),
@@ -475,8 +588,8 @@ export async function migrateDataDirectory(
     if (!existsSync(file)) continue;
     const before = await readUtf8(file);
     if (before === null) continue;
-    const after = rewriteManagedBlock(before);
-    if (after === before) continue;
+    const after = rewriteInstructionText(name, before);
+    if (after === null) continue;
     rewrites.push({ path: name, kind: "instruction-block" });
     edits.push({ write: file, before, content: after });
   }
@@ -594,8 +707,13 @@ export async function migrateDataDirectory(
   }
   if (inWorktree && gitEntry !== null) {
     // `git mv` already staged the move of every tracked file; the rewrites and
-    // an untracked directory moved by plain rename still need adding.
+    // an untracked directory moved by plain rename still need adding. When
+    // `git mv` failed and the plain rename succeeded, the index still lists the
+    // old folder, so the very same `git add` must name it too or the old paths
+    // stay indexed while the run reports that everything was staged.
+    const oldFolderIndexed = indexedLegacyPaths(root, gitEntry).length > 0;
     const paths = [
+      ...(oldFolderIndexed ? [LEGACY_DATA_DIRECTORY] : []),
       ...rewrites.map((r) => r.path),
       ...(moved ? [] : [NEW_DATA_DIRECTORY]),
     ];
@@ -605,11 +723,10 @@ export async function migrateDataDirectory(
       // Deliberately NOT rolled back: the workspace is migrated and correct on
       // disk, and undoing it to leave only the index consistent would be the
       // worse of the two states. Exit 6 (drift): the next run detects a stale
-      // index (the old paths still listed, or a lock blocking staging) and
-      // names this same command rather than reporting already-migrated; the
-      // remedy is the git command named here, after removing any lock it
-      // names.
-      const oldFolderIndexed = indexedLegacyPaths(root, gitEntry).length > 0;
+      // index (the old paths still listed, a still-unstaged outside rewrite,
+      // or a lock blocking staging) and names this same command rather than
+      // reporting already-migrated; the remedy is the git command named here,
+      // after removing any lock it names.
       const command = stagingCommand(oldFolderIndexed, paths);
       throw new MigrationStagingFailure(
         migrationFailureMessage([
