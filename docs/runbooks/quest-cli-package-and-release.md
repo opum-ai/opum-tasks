@@ -479,14 +479,28 @@ succeed.
    `native-execution-receipt` artifact. Download it and run the gate:
 
    ```sh
-   bun run receipt:require -- --receipt native-execution-receipt.json
+   bun run receipt:require -- --receipt native-execution-receipt.json --ref "refs/tags/v<version>"
    ```
 
    The gate re-derives every digest from the artifacts on disk rather than
-   trusting the document, and refuses a receipt bound to any other commit or
-   version. A failure here is publication-blocking: without it the run proves
-   only that a binary built from this source executes on each target, not that
-   the bytes about to be published do.
+   trusting the document, and refuses a receipt bound to any other commit,
+   version or ref. A failure here is publication-blocking: without it the run
+   proves only that a binary built from this source executes on each target,
+   not that the bytes about to be published do.
+
+   Before the tag exists, a dispatch on `dev` at the candidate's exact commit
+   with `gh workflow run prepublication-qualification.yml --ref dev -f committed_programs=true`
+   skips the rebuild, attests and executes the committed programs, and emits
+   its own `native-execution-receipt` artifact. After the tag has moved, the
+   tag run makes its own receipt. Compare the two:
+
+   ```sh
+   node scripts/qualification/native-execution-receipt.mjs --compare <dev-receipt.json> <tag-receipt.json>
+   ```
+
+   It prints both runs and refs and exits 0 only when the two receipts name the
+   same source commit and the same six executable digests; a difference means
+   nothing is staged.
 
 6. Immediately before a separately authorized publish, recheck the registry
    name and conflicts, the repository identity, current Lore release gate, and
