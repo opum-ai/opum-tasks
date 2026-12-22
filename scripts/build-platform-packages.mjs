@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import {
   chmod,
   copyFile,
@@ -10,6 +11,11 @@ import {
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  CARRY_BUILD_DIGEST_OPTION,
+  markerForBuild,
+  programProblem,
+} from "./build-input-digest.mjs";
 import { deriveBuildVersion } from "./derive-build-version.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -25,6 +31,27 @@ const version = rootPackage.version;
 // `process.execPath` fallback covers a direct `bun <file>` launch.
 const BUN = process.env.npm_execpath ?? process.execPath;
 
+function canonicalPath(path) {
+  const resolved = realpathSync(path);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function sameProgram(left, right) {
+  try {
+    return canonicalPath(left) === canonicalPath(right);
+  } catch {
+    return false;
+  }
+}
+
+// The digest records the running Bun's version, so the program that compiles
+// must be that same Bun. `npm_execpath` names the compiler (`BUN`); when it is
+// set to another program (or cannot be resolved), a build carrying the digest
+// refuses rather than recording a version the compiler did not use.
+const npmExecPath = process.env.npm_execpath;
+const foreignCompiler =
+  npmExecPath !== undefined && !sameProgram(npmExecPath, process.execPath);
+
 // The reported version is derived once, here, from the checkout's git state
 // (QCLI-296). It is injected as a build-time define so a dev binary reports a
 // version distinguishable from the last published one without introducing a
@@ -33,6 +60,10 @@ const BUN = process.env.npm_execpath ?? process.execPath;
 // the bare package.json version instead of a -dev suffix. `deriveBuildVersion`
 // is pure; the git call below is the only side effect.
 const releaseBuild = process.env.QUEST_RELEASE_BUILD === "1";
+const carryBuildDigest = process.argv
+  .slice(2)
+  .includes(CARRY_BUILD_DIGEST_OPTION);
+const targetDirectory = process.env.QUEST_BUN_TARGETS_DIR;
 const describeLong = Bun.spawnSync(["git", "describe", "--tags", "--long"], {
   cwd: root,
   stdout: "pipe",
@@ -44,8 +75,15 @@ const buildVersion = deriveBuildVersion({
     describeLong.exitCode === 0 ? describeLong.stdout.toString().trim() : null,
   releaseBuild,
 });
+const inputMarker = markerForBuild({
+  directory: root,
+  bunVersion: Bun.version,
+  carryBuildDigest,
+  releaseBuild,
+  foreignRuntime: Boolean(targetDirectory),
+  foreignCompiler,
+});
 const checksums = { ...(rootPackage.taskPlatformPackages ?? {}) };
-const targetDirectory = process.env.QUEST_BUN_TARGETS_DIR;
 const requestedTarget = process.env.QUEST_BUN_TARGET;
 const platforms = [
   ["darwin", "arm64"],
@@ -87,6 +125,11 @@ for (const [os, cpu] of selectedPlatforms) {
         ? [`--compile-executable-path=${targetExecutable}`]
         : []),
       `--define=__OPUM_TASKS_BUILD_VERSION__=${JSON.stringify(buildVersion)}`,
+      ...(inputMarker
+        ? [
+            `--define=__OPUM_TASKS_BUILD_INPUTS__=${JSON.stringify(inputMarker)}`,
+          ]
+        : []),
       "src/cli/main.ts",
       `--outfile=${binary}`,
     ],
@@ -94,9 +137,13 @@ for (const [os, cpu] of selectedPlatforms) {
   );
   if (result.exitCode !== 0) process.exit(result.exitCode);
   if (os !== "win32") await chmod(binary, 0o755);
-  const sha256 = createHash("sha256")
-    .update(await readFile(binary))
-    .digest("hex");
+  const bytes = await readFile(binary);
+  if (inputMarker) {
+    const problem = programProblem({ bytes, expected: inputMarker });
+    if (problem)
+      throw new Error(`tasks-${os}-${cpu}: the compiled program ${problem}`);
+  }
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
   const name = `@opum-ai/tasks-${os}-${cpu}`;
   checksums[name] = sha256;
   await writeFile(

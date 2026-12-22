@@ -2,6 +2,7 @@ import type { TaskVocabularyContext } from "../domain/tasks/vocabulary.ts";
 import { commandHelp } from "./command-help.ts";
 import { flagParameter, positionalParameters } from "./command-parameters.ts";
 import { LEGACY_ONLY_COMMANDS } from "./legacy-alias.ts";
+import { BUILD_INPUTS } from "./version.ts";
 import {
   type DiagnosticEnvelope,
   type ExitCode,
@@ -1001,6 +1002,7 @@ export function manifestResult(
             types: context.vocabulary.types ?? null,
             priorities: context.vocabulary.priorities ?? null,
           },
+    buildInputs: BUILD_INPUTS,
   });
 }
 

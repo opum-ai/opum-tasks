@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 // QCLI-296. The candidate-version predicate below is shared with the
 // derivation test, so the gate and the test that a release build satisfies it
 // cannot drift into two copies.
+import { buildInputMarker, programProblem } from "../build-input-digest.mjs";
 import { isCandidateReleaseVersion } from "./candidate-version.ts";
 // OTSK-670 (N1). Its own side-effect-free module so a test can exercise
 // command/record behaviourally without running the gates at import time.
@@ -236,6 +237,17 @@ async function runCandidateSmoke() {
     );
     if (manifest.kind !== "manifest.registry")
       throw new Error("candidate manifest failed");
+    if (requestedTarget) {
+      const problem = programProblem({
+        bytes: await readFile(quest),
+        expected: buildInputMarker({ directory: root, commit: "HEAD" }),
+        printed: manifest.data?.buildInputs ?? null,
+      });
+      if (problem) throw new Error(`candidate program ${problem}`);
+      record("candidate_build_inputs", "passed", {
+        buildInputs: manifest.data.buildInputs,
+      });
+    }
     await command(
       "candidate_task_create",
       quest,

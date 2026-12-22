@@ -224,6 +224,15 @@ jobs:
             fi
           done
           set -e
+          # OTSK-712: a dev dispatch with committed_programs=true can emit a
+          # receipt at the same commit and version. This release's receipt
+          # must be the one made at the release tag, across the committed
+          # programs, before it is used to verify the registry.
+          if ! node scripts/qualification/native-execution-receipt.mjs \
+            --require --ref "${GITHUB_REF}" --receipt receipt/native-execution-receipt.json; then
+            echo "::error::the staged receipt is not this release tag's: it does not bind ${version} at ${GITHUB_REF} with the six committed programs; refusing"
+            exit 1
+          fi
           if ! node scripts/qualification/native-execution-receipt.mjs \
             --verify-published "$version" --receipt receipt/native-execution-receipt.json; then
             echo "::error::registry content mismatch: all seven staged packages are visible as ${version}, but the published bytes do not match the native-execution receipt (mismatch detail above). This is a real defect, not propagation lag."

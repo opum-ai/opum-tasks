@@ -671,14 +671,16 @@ jobs:
       # commit. So every candidate is proved by the same script release-verify
       # runs (scripts/qualification/prove-run.mjs): event push or
       # workflow_dispatch, this repository as head repository, head_sha equal
-      # to GITHUB_SHA, and the qualification workflow's path. A pull_request
-      # run is refused by the event clause.
+      # to GITHUB_SHA, the qualification workflow's path, and head_branch
+      # equal to the release tag (OTSK-712: a dev dispatch can now emit a
+      # receipt at the same commit, and only the tag run's receipt is the
+      # tag's). A pull_request run is refused by the event clause.
       #
-      # Several runs can qualify on the ordinary path (the push to dev, the
-      # push to main at the same commit, a rerun). Every one of them has
-      # passed the same proof and built the same commit from the same
-      # workflow path here, so the newest by created_at is chosen, with the
-      # database id as the tiebreak, and the other qualifying ids are printed.
+      # Several runs can qualify on the ordinary path (a tag push, the
+      # dispatched tag run, a rerun). Every one of them has passed the same
+      # proof and built the same commit from the same workflow path here, so
+      # the newest by created_at is chosen, with the database id as the
+      # tiebreak, and the other qualifying ids are printed.
       - name: Find the qualification run that built this commit
         id: qualification
         env:
@@ -711,7 +713,8 @@ jobs:
             --event push \
             --event workflow_dispatch \
             --head-repository "${GITHUB_REPOSITORY}" \
-            --head-sha "${GITHUB_SHA}") || exit 1
+            --head-sha "${GITHUB_SHA}" \
+            --head-branch "${GITHUB_REF_NAME}") || exit 1
           printf '%s\n' "$proof"
           run_id=$(printf '%s\n' "$proof" | sed -n 's/^run_id=//p')
           test -n "$run_id" || { echo "::error::the run proof printed no run id; refusing"; exit 2; }
@@ -822,7 +825,7 @@ jobs:
           fi
 
       - name: Gate on the receipt
-        run: node scripts/qualification/native-execution-receipt.mjs --require --receipt receipt/native-execution-receipt.json
+        run: node scripts/qualification/native-execution-receipt.mjs --require --receipt receipt/native-execution-receipt.json --ref "${GITHUB_REF}"
 
       # QCLI-366, ADR harden-fleet-ci...-unqualified-publication ruling 3:
       # hard-refuse without an opum-e2e qualification receipt, on dry runs

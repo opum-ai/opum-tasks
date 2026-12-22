@@ -319,6 +319,8 @@ test("the publisher checks the run before downloading anything from it", async (
   const run = {
     path: ".github/workflows/prepublication-qualification.yml",
     head_sha: COMMIT,
+    head_branch: `v${VERSION}`,
+    event: "workflow_dispatch",
     conclusion: "success",
   };
   const gh = (answer: object) => async (args: string[]) => {
@@ -330,6 +332,8 @@ test("the publisher checks the run before downloading anything from it", async (
     { ...run, head_sha: "d".repeat(40) },
     { ...run, path: ".github/workflows/release.yml" },
     { ...run, conclusion: "failure" },
+    { ...run, event: "pull_request" },
+    { ...run, head_branch: "dev" },
   ]) {
     calls.length = 0;
     const result = await qualifyBundle({

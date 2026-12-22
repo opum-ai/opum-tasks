@@ -98,6 +98,11 @@ list\` carries \`scope\`, for instance. **\`principal\` is always the last key**
 a caller must tolerate a top-level key it does not recognize rather than
 treating the envelope as malformed.
 
+**\`quest manifest --json\` reports the build digest.** A compiled program
+built with a digest carries \`data.buildInputs\` as
+\`opum-tasks-build-inputs.v1.sha256.\` followed by 64 hex digits; a program
+built without one, or run from source, reports \`null\` there.
+
 **Narrow a read with \`--fields\`.** \`task list\` and \`task view\` both accept
 \`--fields <a,b,...>\`, which projects \`data\` to exactly the top-level keys named,
 in the order given. Under \`--json\` each item carries exactly those keys -- a

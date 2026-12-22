@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { buildInputMarker, programProblem } from "./build-input-digest.mjs";
 import {
   hostPlatformTarget,
   probeReleaseBinary,
@@ -42,6 +43,27 @@ if (aliasProblems.length > 0)
     `The quest alias is not well formed: ${aliasProblems.join("; ")}`,
   );
 
+let expectedBuildInputs = null;
+let buildInputsNotComputed = null;
+try {
+  expectedBuildInputs = buildInputMarker({ directory: root, commit: "HEAD" });
+} catch (error) {
+  buildInputsNotComputed =
+    error instanceof Error ? error.message : String(error);
+}
+// OTSK-707 review N2: "not computed" cannot be green in source-gates. An input
+// the digest cannot be derived from (for example a renamed bunfig.toml) must
+// fail the required context rather than print a line and pass. Outside
+// source-gates it stays an informational line for development checkouts.
+if (
+  expectedBuildInputs === null &&
+  process.env.QUEST_QUALIFICATION_SOURCE === "1"
+)
+  throw new Error(
+    `Build digest: not computed in source-gates (${buildInputsNotComputed}).`,
+  );
+const staleBuildInputs = [];
+
 for (const directory of packages.sort()) {
   const manifest = JSON.parse(
     await readFile(join(root, "npm", directory, "package.json"), "utf8"),
@@ -77,14 +99,18 @@ for (const directory of packages.sort()) {
   const binary = join(root, "npm", directory, "bin", executable);
   if (!(await stat(binary)).isFile())
     throw new Error(`Missing binary for ${directory}.`);
-  const digest = createHash("sha256")
-    .update(await readFile(binary))
-    .digest("hex");
+  const bytes = await readFile(binary);
+  const digest = createHash("sha256").update(bytes).digest("hex");
   if (
     manifest.taskBinarySha256 !== digest ||
     rootPackage.taskPlatformPackages?.[manifest.name] !== digest
   )
     throw new Error(`Checksum failed for ${directory}.`);
+  if (
+    expectedBuildInputs &&
+    programProblem({ bytes, expected: expectedBuildInputs })
+  )
+    staleBuildInputs.push(directory.replace(/^tasks-/, ""));
   const packed = await Bun.$`npm pack --dry-run --json --cache ${npmCache}`
     .cwd(join(root, "npm", directory))
     .json();
@@ -98,6 +124,17 @@ for (const directory of packages.sort()) {
     throw new Error(
       `Unexpected published files in ${directory}: ${files?.join(",")}`,
     );
+}
+if (expectedBuildInputs === null) {
+  console.log(`Build digest: not computed (${buildInputsNotComputed}).`);
+} else if (staleBuildInputs.length === 0) {
+  console.log(
+    `Build digest: ${packages.length} of ${packages.length} platform programs report this commit's inputs.`,
+  );
+} else {
+  console.log(
+    `Build digest: ${staleBuildInputs.length} of ${packages.length} platform programs do not report this commit's inputs (${staleBuildInputs.join(", ")}). Normal during development; packing refuses until they are rebuilt.`,
+  );
 }
 // QCLI-509 / DEC-204. The checksum comparison above is self-referential: both
 // the platform manifest's digest and root's map were regenerated from these

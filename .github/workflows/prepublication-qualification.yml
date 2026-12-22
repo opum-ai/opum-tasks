@@ -2,6 +2,12 @@ name: Prepublication qualification
 
 on:
   workflow_dispatch:
+    inputs:
+      committed_programs:
+        description: "Use the programs committed at this commit instead of rebuilding them, and emit the native-execution receipt. Allowed only when dispatched on dev."
+        type: boolean
+        default: false
+        required: false
   pull_request:
     branches:
       - main
@@ -66,14 +72,24 @@ permissions:
 # `main`, or a pull_request whose head is `dev`) -- unconditional
 # cancellation could kill a required check mid-run on the one path that
 # cannot afford it. Excluded explicitly rather than trusted to be rare.
+# OTSK-712: a dispatch on dev that attests the committed programs runs in its
+# own group, so it neither cancels nor is cancelled by an ordinary run of dev.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.committed_programs == true && '-committed-programs' || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/dev' && github.ref != 'refs/heads/main' && github.head_ref != 'dev' }}
 
 jobs:
   source-gates:
     runs-on: ubuntu-24.04
     steps:
+      # OTSK-712: attesting the committed programs by hand is allowed only on
+      # dev, at the candidate's exact commit before the tag exists. A tag run
+      # already uses the committed programs and needs no input.
+      - name: Refuse committed_programs on another ref
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.committed_programs == true && github.ref != 'refs/heads/dev' }}
+        run: |
+          echo "::error::committed_programs=true is allowed only when dispatched on dev (refs/heads/dev), not ${GITHUB_REF}; dispatch on dev at the candidate commit, or leave the input false on another ref."
+          exit 2
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
@@ -149,8 +165,8 @@ jobs:
       # so it is executed as-is. Rebuilding it first would destroy exactly what
       # the receipt attests: Bun's --compile output is not byte-reproducible, so
       # a rebuild is a DIFFERENT artifact from the one shipped (QCLI-135).
-      - run: bun run build:packages
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+      - run: bun run build:packages -- --carry-build-digest
+        if: ${{ !(startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.committed_programs == true)) }}
         # QCLI-296: this is the ONLY place the release signal is set. It makes
         # the candidate/release bytes embed the bare package.json version, so
         # prepublish.mjs's candidate-version check (bare semver) passes. Every
@@ -159,7 +175,7 @@ jobs:
           QUEST_BUN_TARGET: ${{ matrix.target }}
           QUEST_RELEASE_BUILD: "1"
       - name: Attest the committed artifact
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.committed_programs == true) }}
         run: node scripts/qualification/native-execution-receipt.mjs --verify-committed ${{ matrix.target }}
       - run: bun scripts/qualification/prepublish.mjs
         env:
@@ -224,8 +240,12 @@ jobs:
   candidate-bundle:
     name: candidate-bundle
     needs: immutable-candidates
+    # OTSK-712: a dispatch attesting the committed programs packs no bundle.
+    # The bundler refuses that shape off a release ref (nothing was rebuilt),
+    # and the receipt job needs immutable-candidates, not this job.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' &&
+      inputs.committed_programs != true) ||
       startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
@@ -279,7 +299,7 @@ jobs:
   native-execution-receipt:
     name: native-execution-receipt
     needs: immutable-candidates
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.committed_programs == true) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -292,10 +312,11 @@ jobs:
         run: node scripts/qualification/native-execution-receipt.mjs --out native-execution-receipt.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          QUEST_COMMITTED_PROGRAMS: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.committed_programs == true) }}
       # The same gate the release runbook applies, run here so a receipt that
       # could not authorize a publish never becomes an artifact at all.
       - name: Gate the receipt
-        run: node scripts/qualification/native-execution-receipt.mjs --require --receipt native-execution-receipt.json
+        run: node scripts/qualification/native-execution-receipt.mjs --require --receipt native-execution-receipt.json --ref "${GITHUB_REF}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: native-execution-receipt
