@@ -39,6 +39,7 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { commandContract, readCommands } from "./command-words.mjs";
+import { REGISTRY_PINS } from "./qualification/registry-visibility.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const rootPackage = JSON.parse(
@@ -218,6 +219,7 @@ async function installArm(name, expected, hidden, packages) {
       "--cache",
       npmCache,
       ...packages,
+      ...REGISTRY_PINS,
     ],
     {
       cwd: work,
