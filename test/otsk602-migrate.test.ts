@@ -1611,6 +1611,82 @@ test("more than 64 MB of indexed text is still recognised as migrate's own rewri
   expect(result.exitCode, result.stderr).toBe(0);
 }, 120_000);
 
+/* OTSK-713 repair 4: hidden edits in the instruction files. */
+
+const PRIVATE = "private notes\n";
+
+test("a flagged instruction file is refused before any write, and its private text is never staged", async () => {
+  for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
+    for (const gitignore of [undefined, ".quest/\n"]) {
+      const root = await legacyRepo(
+        gitignore === undefined ? {} : { gitignore },
+      );
+      git(root, ["update-index", flag, "CLAUDE.md"]);
+      await writeFile(join(root, "CLAUDE.md"), PRIVATE, { flag: "a" });
+      await refusal(root, "--dry-run");
+      const message = await refusal(root);
+      expect(message).toContain("CLAUDE.md");
+      expect(message).toContain(flag.replace("--", "--no-"));
+      runPrintedCommand(root, message);
+      expect((await migrate(root)).exitCode, flag).toBe(5);
+      git(root, ["checkout", "--", "CLAUDE.md"]);
+      const result = await migrate(root);
+      expect(result.exitCode, result.stderr).toBe(0);
+      const staged = git(root, ["show", ":CLAUDE.md"]);
+      expect(staged).toContain(".opum/tasks/");
+      expect(staged).not.toContain(PRIVATE);
+      expect((await migrate(root)).exitCode).toBe(0);
+    }
+  }
+});
+
+test("after a kill, a flagged instruction file is named before any git add command", async () => {
+  const root = await legacyRepo();
+  await halfDoneAsMigrateLeavesIt(root);
+  git(root, ["update-index", "--assume-unchanged", "CLAUDE.md"]);
+  const message = await refusal(root);
+  expect(message).toContain("CLAUDE.md");
+  expect(message).not.toContain("add -A");
+  runPrintedCommand(root, message);
+  await finish(root);
+  expect(git(root, ["show", ":CLAUDE.md"])).toContain(".opum/tasks/");
+});
+
+test("an index step that leaves an instruction file out is a failure, and nothing says staged", async () => {
+  const root = await legacyRepo({ gitignore: ".quest/\n" });
+  const stubDir = await mkdtemp(join(tmpdir(), "otsk602-gitstub-"));
+  roots.push(stubDir);
+  const realGit = spawnSync("sh", ["-c", "command -v git"], {
+    encoding: "utf8",
+  }).stdout.trim();
+  await writeFile(
+    join(stubDir, "git"),
+    `#!/bin/sh\ncase " $* " in\n  *"--pathspec-from-file"*) cat >/dev/null; exit 0 ;;\nesac\nexec ${JSON.stringify(realGit)} "$@"\n`,
+    { mode: 0o755 },
+  );
+  process.env.PATH = `${stubDir}:${previousPath ?? ""}`;
+  const result = await migrate(root);
+  expect(result.exitCode).toBe(6);
+  expect(result.stdout).toBe("");
+  const { message } = JSON.parse(result.stderr);
+  expect(message).toContain("does not hold what migrate wrote in CLAUDE.md");
+  expect(message).not.toContain("are staged");
+  runPrintedCommand(root, message);
+  expect((await migrate(root)).exitCode).toBe(0);
+  expect(git(root, ["show", ":CLAUDE.md"])).toContain(".opum/tasks/");
+});
+
+test("an instruction file committed with CRLF under core.autocrlf counts as staged", async () => {
+  const root = await legacyRepo({
+    gitignore: ".quest/\n",
+    block: BLOCK_TEXT.replaceAll("\n", "\r\n"),
+  });
+  git(root, ["config", "core.autocrlf", "true"]);
+  const result = await migrate(root);
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout).data.message).toContain("are staged");
+});
+
 test("the rewrite functions touch only $schema values and the managed block", () => {
   // `../../` from `.quest/tasks/` reaches the workspace root, so this names
   // `.quest/x.json`; the moved file reaches the same file one level up.
