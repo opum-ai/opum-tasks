@@ -1,6 +1,18 @@
 import { expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+import { load } from "js-yaml";
 
 import {
   rollbackLines,
@@ -392,4 +404,263 @@ test("require-latest refuses a mismatch and an unreadable tag set, naming each",
   const output = lines.join("\n");
   expect(output).toContain('a: latest reads "1.2.2", not 1.2.3');
   expect(output).toContain("b: dist-tags unreadable (503 Service Unavailable)");
+});
+
+interface WorkflowStep {
+  name?: string;
+  uses?: string;
+  if?: string;
+  env?: Record<string, unknown>;
+  run?: string;
+}
+
+interface WorkflowJob {
+  environment?: unknown;
+  steps?: WorkflowStep[];
+}
+
+interface WorkflowDoc {
+  jobs?: Record<string, WorkflowJob>;
+}
+
+const loadWorkflow = (text: string): WorkflowDoc =>
+  (load(text) ?? {}) as WorkflowDoc;
+
+const STAGE_DECISION_CALL =
+  /\bnode\s+scripts\/qualification\/stage-decision\.mjs\b/;
+const NPM_STAGE_CALL = /\bnpmc?\s+stage\s+(?:list|publish|approve|reject)\b/;
+
+/**
+ * OTSK-719: a credential-free job (no npm-release environment and no stage
+ * token) must not call stage-decision.mjs without its token-free flag, and
+ * must not call `npm stage` at all. The text of each such step is scanned line
+ * by line; a mutated control proves both clauses read.
+ */
+const credentialFreeStageCalls = (file: string, text: string): string[] => {
+  const doc = loadWorkflow(text);
+  const findings: string[] = [];
+  for (const [jobName, job] of Object.entries(doc.jobs ?? {})) {
+    if (job.environment !== undefined) continue;
+    if (JSON.stringify(job).includes("NPM_STAGE_TOKEN")) continue;
+    for (const step of job.steps ?? []) {
+      if (typeof step.run !== "string") continue;
+      for (const raw of step.run.split("\n")) {
+        const line = raw.trim();
+        if (line === "" || line.startsWith("#")) continue;
+        if (
+          STAGE_DECISION_CALL.test(line) &&
+          !line.includes("--without-staged-list")
+        ) {
+          findings.push(
+            `${file} job ${jobName} step ${step.name ?? "<unnamed>"}: stage-decision.mjs without --without-staged-list: ${line}`,
+          );
+        }
+        if (NPM_STAGE_CALL.test(line)) {
+          findings.push(
+            `${file} job ${jobName} step ${step.name ?? "<unnamed>"}: calls npm stage without a credential: ${line}`,
+          );
+        }
+      }
+    }
+  }
+  return findings;
+};
+
+test("OTSK-719: the plan job's stage decision needs no login and no credential-free job calls npm stage", async () => {
+  const workflow = await readFile(promotePath, "utf8");
+  const plan = job(workflow, "plan");
+  expect(plan).toContain(
+    'node scripts/qualification/stage-decision.mjs "$spec" --without-staged-list',
+  );
+  const dir = join(repo, ".github", "workflows");
+  const names = (await readdir(dir))
+    .filter((name) => name.endsWith(".yml"))
+    .sort();
+  const findings: string[] = [];
+  for (const name of names) {
+    const text = await readFile(join(dir, name), "utf8");
+    findings.push(...credentialFreeStageCalls(name, text));
+  }
+  expect(findings).toEqual([]);
+
+  // Positive controls: each clause is detected when violated, and a job that
+  // holds the stage credential (npm-release environment) is out of scope.
+  const broken = `jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: decide
+        run: |
+          decision=$(node scripts/qualification/stage-decision.mjs "@opum-ai/tasks@1.0.0")
+          listed=$(npm stage list "@opum-ai/tasks" --json)
+`;
+  const problems = credentialFreeStageCalls("control.yml", broken);
+  expect(problems).toHaveLength(2);
+  expect(problems[0]).toContain("without --without-staged-list");
+  expect(problems[1]).toContain("calls npm stage");
+  const credentialed = `jobs:
+  promote:
+    environment: npm-release
+    steps:
+      - name: stage
+        run: |
+          listed=$(npm stage list "@opum-ai/tasks" --json)
+`;
+  expect(credentialFreeStageCalls("control.yml", credentialed)).toEqual([]);
+});
+
+const ALREADY_STAGED_STEP =
+  "Refuse an already staged launcher before the first write";
+
+test("OTSK-719: the inline already-staged step runs on the real workflow text against a warning-printing npm", async () => {
+  const doc = loadWorkflow(await readFile(promotePath, "utf8"));
+  const bash = Bun.which("bash") ?? "bash";
+  const version = "1.0.0";
+  for (const { job: jobName, name } of [
+    { job: "promote", name: "@opum-ai/tasks" },
+    { job: "alias", name: "@opum-ai/quest" },
+  ] as const) {
+    const step = doc.jobs?.[jobName]?.steps?.find(
+      (candidate) => candidate.name === ALREADY_STAGED_STEP,
+    );
+    expect(step, jobName).toBeDefined();
+    const script = step?.run ?? "";
+    expect(script, jobName).not.toBe("");
+    // npm 12.2.3 warns on stderr on every call: only stdout may be captured.
+    expect(script, jobName).not.toContain("2>&1");
+    expect(script, jobName).not.toContain("npmc");
+
+    const dir = mkdtempSync(join(tmpdir(), "otsk719-"));
+    try {
+      const bin = join(dir, "bin");
+      mkdirSync(bin);
+      const npmLog = join(dir, "npm.log");
+      const stageList = join(dir, "stage-list.json");
+      const fakeNpm = join(bin, "npm");
+      writeFileSync(
+        fakeNpm,
+        `#!/bin/sh
+printf 'ARGV %s\\n' "$*" >> '${npmLog}'
+printf 'npm warn config always-auth is deprecated and must not reach stdout\\n' >&2
+if [ "$1" = "stage" ] && [ "$2" = "list" ]; then
+  [ "\${STAGE_LIST_EXIT:-0}" = "0" ] || exit "\${STAGE_LIST_EXIT}"
+  cat '${stageList}'
+fi
+exit 0
+`,
+      );
+      chmodSync(fakeNpm, 0o755);
+      const runStep = (listText: string, listExit = "0") => {
+        writeFileSync(stageList, listText);
+        const scriptFile = join(dir, "step.sh");
+        writeFileSync(scriptFile, script);
+        const result = spawnSync(
+          bash,
+          ["--noprofile", "--norc", "-eo", "pipefail", scriptFile],
+          {
+            cwd: dir,
+            encoding: "utf8",
+            env: {
+              ...process.env,
+              PATH: `${bin}:${process.env.PATH ?? ""}`,
+              VERSION: version,
+              NODE_AUTH_TOKEN: "npm_realtoken",
+              STAGE_LIST_EXIT: listExit,
+            },
+          },
+        );
+        return {
+          status: result.status,
+          stderr: result.stderr,
+          out: `${result.stdout}${result.stderr}`,
+        };
+      };
+
+      const empty = runStep("[]");
+      expect(empty.status, `${jobName}: ${empty.out}`).toBe(0);
+      expect(empty.stderr).toContain("always-auth");
+      expect(readFileSync(npmLog, "utf8")).toContain(
+        `ARGV stage list ${name} --json --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/`,
+      );
+
+      const staged = runStep(`[{"id":"stage-1","version":"${version}"}]`);
+      expect(staged.status, `${jobName}: ${staged.out}`).toBe(1);
+      expect(staged.out).toContain(`${name}@${version} is already staged`);
+      expect(staged.out).toContain("Staged Packages");
+      expect(staged.out).toContain("Nothing was moved and nothing was staged");
+
+      const other = runStep('[{"id":"stage-0","version":"0.9.0"}]');
+      expect(other.status, `${jobName}: ${other.out}`).toBe(0);
+
+      const failed = runStep("", "1");
+      expect(failed.status, `${jobName}: ${failed.out}`).toBe(1);
+      expect(failed.out).toContain(
+        `could not read the staged list for ${name}@${version}`,
+      );
+
+      const notJson = runStep("not json at all");
+      expect(notJson.status, `${jobName}: ${notJson.out}`).toBe(1);
+      expect(notJson.out).toContain(
+        `the staged list for ${name} is not an array of entries with a string version`,
+      );
+
+      const wrongShape = runStep(`{"version":"${version}"}`);
+      expect(wrongShape.status, `${jobName}: ${wrongShape.out}`).toBe(1);
+      expect(wrongShape.out).toContain(
+        `the staged list for ${name} is not an array of entries with a string version`,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("OTSK-719: the already-staged refusal precedes the first download and the first dist-tag move", async () => {
+  const doc = loadWorkflow(await readFile(promotePath, "utf8"));
+  for (const jobName of ["promote", "alias"] as const) {
+    const steps = doc.jobs?.[jobName]?.steps ?? [];
+    const at = steps.findIndex((step) => step.name === ALREADY_STAGED_STEP);
+    expect(at, jobName).toBeGreaterThan(-1);
+    const tokenAt = steps.findIndex(
+      (step) => step.name === "Require the npm-release stage token",
+    );
+    expect(tokenAt, jobName).toBeGreaterThan(-1);
+    expect(at, `${jobName}: not right after the stage-token step`).toBe(
+      tokenAt + 1,
+    );
+    expect(steps[at]?.if, jobName).toBe(
+      "needs.plan.outputs.stage_needed == 'true'",
+    );
+    expect(steps[at]?.env, jobName).toEqual({
+      NODE_AUTH_TOKEN: "${{ secrets.NPM_STAGE_TOKEN }}",
+      VERSION: "${{ needs.gate.outputs.version }}",
+    });
+    const downloadAt = steps.findIndex((step) =>
+      (step.uses ?? "").startsWith("actions/download-artifact@"),
+    );
+    expect(downloadAt, jobName).toBeGreaterThan(-1);
+    expect(at, `${jobName}: after the first download`).toBeLessThan(downloadAt);
+    const publishAt = steps.findIndex((step) =>
+      (step.run ?? "").includes(
+        'npm stage publish "staging-tarball/${TARBALL_BASENAME}"',
+      ),
+    );
+    expect(publishAt, jobName).toBeGreaterThan(-1);
+    expect(at, `${jobName}: after the first stage publish`).toBeLessThan(
+      publishAt,
+    );
+  }
+  const promoteSteps = doc.jobs?.promote?.steps ?? [];
+  const newAt = promoteSteps.findIndex(
+    (step) => step.name === ALREADY_STAGED_STEP,
+  );
+  const moveAt = promoteSteps.findIndex((step) =>
+    (step.run ?? "").includes("npm dist-tag add"),
+  );
+  expect(moveAt).toBeGreaterThan(-1);
+  expect(newAt, "after the first dist-tag move").toBeLessThan(moveAt);
+  const aliasSteps = doc.jobs?.alias?.steps ?? [];
+  expect(
+    aliasSteps.some((step) => (step.run ?? "").includes("npm dist-tag add")),
+  ).toBe(false);
 });

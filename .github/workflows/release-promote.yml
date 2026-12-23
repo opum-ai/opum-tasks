@@ -456,7 +456,9 @@ jobs:
           fi
           [ -f "$tarball" ] || { echo "::error::the staged bundle carries no ${tarball}; refusing"; exit 2; }
           set +e
-          decision=$(node scripts/qualification/stage-decision.mjs "$spec")
+          # The staged list needs a login this credential-free job does not hold
+          # (401); the credential job repeats the refusal inline (OTSK-719).
+          decision=$(node scripts/qualification/stage-decision.mjs "$spec" --without-staged-list)
           code=$?
           set -e
           stage_needed=true
@@ -567,6 +569,27 @@ jobs:
               ;;
           esac
           echo "::notice::Stage token present. It can stage, deprecate and move dist-tags; it cannot publish a version live."
+      # OTSK-719: the credential-free plan job cannot read the staged list, so
+      # the already-staged refusal repeats here before the first write.
+      - name: Refuse an already staged launcher before the first write
+        if: needs.plan.outputs.stage_needed == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          listed=$(npm stage list "@opum-ai/tasks" --json --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/) || {
+            echo "::error::could not read the staged list for @opum-ai/tasks@${VERSION}; refusing. Nothing was moved and nothing was staged."
+            exit 1
+          }
+          printf '%s' "${listed:-[]}" | jq -e 'type == "array" and all(.[]; type == "object" and (.version | type == "string"))' >/dev/null || {
+            echo "::error::the staged list for @opum-ai/tasks is not an array of entries with a string version; refusing. Nothing was moved and nothing was staged."
+            exit 1
+          }
+          if printf '%s' "${listed:-[]}" | jq -e --arg v "${VERSION}" 'any(.[]; .version == $v)' >/dev/null; then
+            echo "::error::@opum-ai/tasks@${VERSION} is already staged. The operator approves or rejects it on npmjs.com (Staged Packages); a re-run must not stage it again. Nothing was moved and nothing was staged."
+            exit 1
+          fi
       # RULING 5: the credential job receives the staged tarball by artifact id
       # from the credential-free plan job and binds it to the plan's sha512
       # before npm runs -- no checkout and no repository code here.
@@ -679,6 +702,26 @@ jobs:
               exit 1
               ;;
           esac
+      # OTSK-719: same inline refusal as promote, before the first download.
+      - name: Refuse an already staged launcher before the first write
+        if: needs.plan.outputs.stage_needed == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          listed=$(npm stage list "@opum-ai/quest" --json --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/) || {
+            echo "::error::could not read the staged list for @opum-ai/quest@${VERSION}; refusing. Nothing was moved and nothing was staged."
+            exit 1
+          }
+          printf '%s' "${listed:-[]}" | jq -e 'type == "array" and all(.[]; type == "object" and (.version | type == "string"))' >/dev/null || {
+            echo "::error::the staged list for @opum-ai/quest is not an array of entries with a string version; refusing. Nothing was moved and nothing was staged."
+            exit 1
+          }
+          if printf '%s' "${listed:-[]}" | jq -e --arg v "${VERSION}" 'any(.[]; .version == $v)' >/dev/null; then
+            echo "::error::@opum-ai/quest@${VERSION} is already staged. The operator approves or rejects it on npmjs.com (Staged Packages); a re-run must not stage it again. Nothing was moved and nothing was staged."
+            exit 1
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.plan.outputs.stage_needed == 'true'
         with:
