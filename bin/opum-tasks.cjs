@@ -7,6 +7,18 @@ const { isatty } = require("node:tty");
 const { existsSync } = require("node:fs");
 const { join } = require("node:path");
 
+// OTSK-714: touch stderr now, while the terminal is still open, so a closed
+// terminal does not leave this launcher behind for ever. Without this line,
+// when the terminal's master closes, the lifeline pipe on fd 3 closes, and
+// `Socket._destroy` in Node (node:net) reads `process.stderr`; its getter
+// makes a tty stream and `uv_tty_init` opens the terminal's device again, but
+// macOS blocks `open` of a terminal whose other end is gone, so the launcher
+// hangs. Creating the stream here, before the spawn, avoids that later open.
+// Measured: 0 of 32 hang (Tasks 16, Context 16, closed 40 to 340 ms after the
+// start); the launcher ends by SIGHUP or, when done already, exit 0. stdin and
+// stdout are not touched by Node here.
+if (process.platform !== "win32" && isatty(2)) void process.stderr;
+
 const platform = process.platform;
 const arch = process.arch;
 const packageName = `@opum-ai/tasks-${platform}-${arch}`;

@@ -783,6 +783,95 @@ ptyTest(
 );
 
 ptyTest(
+  "closing the terminal while task list runs ends the launcher at several moments",
+  async () => {
+    const workspace = await sharedWorkspace();
+    const rig = await sharedRig();
+
+    const timeTaskList = async (): Promise<number> => {
+      await rm(rig.pidFile, { force: true });
+      const normal = spawnInTerminal(workspace, rig, [
+        "task",
+        "list",
+        "--json",
+      ]);
+      try {
+        await waitFor("native pid", () => readPid(rig.pidFile), 5_000);
+        const nativeStarted = performance.now();
+        expect(
+          await waitForExit(normal.proc, 15_000),
+          "normal task list ends",
+        ).toBe(true);
+        expect(normal.proc.exitCode, "normal task list exit").toBe(0);
+        return performance.now() - nativeStarted;
+      } finally {
+        try {
+          normal.proc.terminal?.close();
+        } catch {
+          // Already closed.
+        }
+        await Promise.race([normal.proc.exited, sleep(1_000)]).catch(() => {});
+      }
+    };
+    // Warm the caches, then time a read in a real terminal, so the six closing
+    // moments span the run instead of guessing fixed delays.
+    await timeTaskList();
+    const normalMs = await timeTaskList();
+
+    // Six moments from near the start to near the end of the read. Closing the
+    // terminal at any of them must end the launcher: by SIGHUP while it runs,
+    // or with exit 0 if the read was done when the close landed.
+    let closedWhileRunning = 0;
+    for (const fraction of [0.05, 0.2, 0.35, 0.5, 0.65, 0.8]) {
+      await rm(rig.pidFile, { force: true });
+      const child = spawnInTerminal(workspace, rig, ["task", "list", "--json"]);
+      let closed = false;
+      try {
+        await waitFor("native pid", () => readPid(rig.pidFile), 5_000);
+        const delay = Math.round(normalMs * fraction);
+        if (delay > 0) await sleep(delay);
+        if (child.proc.exitCode === null && child.proc.signalCode === null) {
+          child.proc.terminal?.close();
+          closed = true;
+          closedWhileRunning += 1;
+        }
+        const exited = await waitForExit(child.proc, 5_000);
+        expect(exited, `closed at ${delay} ms: launcher ends`).toBe(true);
+        if (closed) {
+          const endedBy = child.proc.signalCode ?? child.proc.exitCode;
+          expect(
+            child.proc.signalCode === "SIGHUP" || child.proc.exitCode === 0,
+            `closed at ${delay} ms: ended by ${String(endedBy)}`,
+          ).toBe(true);
+        } else {
+          expect(
+            child.proc.exitCode,
+            `closed at ${delay} ms: already done`,
+          ).toBe(0);
+        }
+      } finally {
+        try {
+          if (child.proc.exitCode === null && child.proc.signalCode === null)
+            child.proc.kill("SIGKILL");
+        } catch {
+          // Already gone.
+        }
+        try {
+          child.proc.terminal?.close();
+        } catch {
+          // Already closed.
+        }
+        await Promise.race([child.proc.exited, sleep(1_000)]).catch(() => {});
+      }
+    }
+    expect(
+      closedWhileRunning,
+      "the terminal was closed while task list was still running",
+    ).toBeGreaterThan(0);
+  },
+);
+
+ptyTest(
   "SIGKILL to the launcher only during task, edit, planning and question writes lets the held write finish",
   async () => {
     const workspace = await sharedWorkspace();

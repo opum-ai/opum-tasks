@@ -41,6 +41,7 @@ import { writeLockCounter } from "../application/write-lock-counter.ts";
  *   - the invariant that no module may spawn a process at import time before
  *     armLifeline() runs: the variable is deleted there, and it is this module
  *     being the FIRST import of main.ts that captures the launch parent early.
+ *   - a SIGKILL of this process while it reaps: see THE GAP at reap (OTSK-714).
  */
 
 /** The parent at the moment this module is evaluated, before the rest of the
@@ -132,11 +133,27 @@ function descendants(root) {
 }
 function reap() {
   // Both modes walk descendants: a child started detached (its own group) is out
-  // of reach of the group kill but its ppid is still this process. Killing a
-  // leaf first would unblock this process's main thread, which would then start
-  // the next child before we die, so freeze the whole tree first (SIGSTOP,
-  // repeated until the walk finds nothing new), then SIGKILL it and this
-  // process in one go, with no re-walk in between.
+  // of reach of the group kill but its ppid is still this process.
+  //
+  // WHY IT FREEZES. Two things must not happen while we look for processes:
+  //  (a) Killing a child unblocks this process's main thread, which waits for it
+  //      in a synchronous call and then starts the next one. A stopped child does
+  //      not unblock it. So no walk may lie between the first SIGKILL and our own
+  //      death: with 5 ms there, a new child was left in 19 of 20 runs (measured
+  //      in opum-context, OCTX-953).
+  //  (b) A descendant can start a child after the walk has read the table. Once
+  //      that descendant is dead its child names pid 1 as its parent, and no later
+  //      walk from here finds it. A stopped descendant starts nothing and stays
+  //      the parent, so the next walk finds the child.
+  // Hence: SIGSTOP, walk again until nothing is new, then SIGKILL the tree and this
+  // process in one go, with no walk in between.
+  //
+  // THE GAP THAT REMAINS (OTSK-714). From the first SIGSTOP to the last SIGKILL,
+  // which is at least one walk, a SIGKILL of THIS process leaves the descendants
+  // stopped so far stopped for ever: nobody is left to kill or to continue them.
+  // (b) needs a walk while they are stopped, so no order of these steps closes it.
+  // The shipped launchers do not run this code themselves, so the launcher's sweep
+  // of our group does not meet a reaper there.
   const frozen = new Set();
   try {
     for (let round = 0; round < 5; round++) {
