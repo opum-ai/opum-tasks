@@ -29,7 +29,7 @@ by default, stable semantic exit codes, machine-readable `--json`).
 > and because `README.md` ships inside the tarball, the npm page then
 > advertises the wrong one permanently -- version pages are immutable. npm and
 > the repository's tags both show the current version already. Releases are
-> qualified in lockstep with `@opum-ai/lore`.
+> qualified in lockstep with `@opum-ai/context`.
 
 ---
 

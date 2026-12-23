@@ -374,6 +374,35 @@ test("guides and printed help name only commands the non-legacy manifest declare
   expect(unknownCommands).toEqual([]);
 });
 
+test("guides and printed help name quest or lore commands only in the ruled alias spans", () => {
+  const help = cli("help", "--plain");
+  expect(help.exitCode).toBe(0);
+  const texts: [string, string][] = [
+    ...questGuides.map((guide): [string, string] => [
+      `guide (${guide.name})`,
+      guide.content,
+    ]),
+    ["help (fresh)", help.stdout],
+  ];
+  // Only the two legacy alias spans Ruling 8 allows in the three-command
+  // sentences are permitted, listed by their exact text.
+  const RULED_ALIAS_SPANS = new Set(["quest init", "quest migrate"]);
+  const spans: string[] = [];
+  const unexpected: string[] = [];
+  for (const [source, text] of texts) {
+    for (const match of text.matchAll(/(?<!`)`([^`]+)`(?!`)/gu)) {
+      const span = (match[1] ?? "").replace(/\s+/gu, " ").trim();
+      if (!/^(?:quest|lore) /u.test(span)) continue;
+      spans.push(span);
+      if (!RULED_ALIAS_SPANS.has(span))
+        unexpected.push(`${source}: \`${span}\``);
+    }
+  }
+  expect(texts.length, "guides read").toBeGreaterThan(1);
+  expect(spans, "alias spans seen").toContain("quest init");
+  expect(unexpected).toEqual([]);
+});
+
 test("every mention of .quest in the texts frames it as an older or legacy workspace, never as a path to create", async () => {
   const texts = await fixedTexts();
   const problems: string[] = [];

@@ -13,9 +13,11 @@
 //   be absent, the fallback line in each text is read and applied, and every
 //   command must answer through `quest`.
 //
-// The committed platform binary predates the command-name change until a
-// release rebuilds it, so the host platform package is built from this source
-// tree for the proof; the output says so.
+// The host platform package must carry this commit's inputs: when the committed
+// binary does not (it belongs to another commit or the working tree is dirty),
+// it is built from this source tree for the proof; the output says so. The
+// guides each arm prints are read as sources too, with every named command
+// checked against that arm's program.
 
 import { spawnSync } from "node:child_process";
 import {
@@ -39,6 +41,7 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { commandContract, readCommands } from "./command-words.mjs";
+import { buildInputMarker, workingTreeDrift } from "./build-input-digest.mjs";
 import { REGISTRY_PINS } from "./qualification/registry-visibility.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -48,6 +51,15 @@ const rootPackage = JSON.parse(
 const hostTarget = `${process.platform}-${process.arch}`;
 const FALLBACK =
   "If `opum-tasks` is not found, use `quest` in its place: that is the command name of the older package, `@opum-ai/quest`.";
+// DEC-317 Ruling 8: the sentence naming all three spellings of migrate or init
+// is allowed exactly as ruled, by exact text -- never by a pattern. The wrapped
+// form is the workspace guide's own line break.
+const RULED_THREE_COMMAND_PHRASES = [
+  "`opum-tasks init` (or `opum tasks init`, or `quest init`)",
+  "`opum-tasks init` (or `opum tasks init`,\nor `quest init`)",
+  "`opum-tasks migrate` (or `opum tasks migrate`, or `quest migrate`)",
+  "`opum-tasks migrate` (or `opum tasks migrate`,\nor `quest migrate`)",
+];
 // Fixed control: the extractor must read at least this many command
 // occurrences from the shipped texts, or it is a proof that proved nothing.
 const MINIMUM_COMMANDS = 60;
@@ -444,10 +456,70 @@ async function fixedSources(arm) {
   ];
 }
 
-function extractCommands(source, text, contract) {
+/**
+ * Every guide the installed program lists, printed by that same program. The
+ * text follows the name the program was started under, so its commands are
+ * expected under this arm's command.
+ */
+function installedGuides(arm) {
+  const listed = JSON.parse(
+    must(arm.executable, ["instructions", "--list", "--json"], {
+      cwd: arm.workspace,
+      env: arm.env,
+    }),
+  ).data?.guides;
+  if (!Array.isArray(listed) || listed.length === 0) {
+    throw new Error(`${arm.command} instructions --list listed no guides`);
+  }
+  const guides = [];
+  for (const entry of listed) {
+    const name = entry?.name;
+    if (typeof name !== "string" || name.length === 0) {
+      throw new Error(
+        `${arm.command} instructions --list listed a guide with no name`,
+      );
+    }
+    const result = spawn(arm.executable, ["instructions", name, "--json"], {
+      cwd: arm.workspace,
+      env: arm.env,
+    });
+    if (result.status !== 0) {
+      throw new Error(
+        `${arm.command} instructions ${name} exited ${result.status}: ${(result.stderr || result.stdout || "").trim()}`,
+      );
+    }
+    let content;
+    try {
+      content = JSON.parse(result.stdout).data?.content;
+    } catch {
+      content = undefined;
+    }
+    if (typeof content !== "string" || content.length === 0) {
+      throw new Error(
+        `${arm.command} instructions ${name} printed no guide content`,
+      );
+    }
+    guides.push({
+      source: `guide (${name})`,
+      text: content,
+      programName: arm.command,
+    });
+  }
+  if (guides.length !== listed.length) {
+    throw new Error(
+      `${arm.command}: read ${guides.length} guides, but instructions --list listed ${listed.length}`,
+    );
+  }
+  return guides;
+}
+
+function extractCommands(source, text, contract, programName = "opum-tasks") {
   const commands = [];
   const violations = [];
-  const withoutFallback = text.replaceAll(FALLBACK, "");
+  let withoutFallback = text.replaceAll(FALLBACK, "");
+  for (const phrase of RULED_THREE_COMMAND_PHRASES) {
+    withoutFallback = withoutFallback.replaceAll(phrase, "");
+  }
   const spans = [];
   const compact = (value) => value.replace(/\s+/gu, " ").trim();
   // Inline code may wrap across lines; a triple-backtick fence is not an
@@ -474,8 +546,10 @@ function extractCommands(source, text, contract) {
     if (!match) continue;
     for (const parsed of readCommands(match[2], contract)) {
       const name = parsed.name ?? match[1];
-      if (name === "quest") {
-        violations.push(`${source}: old command named: ${span}`);
+      if (name !== programName) {
+        violations.push(
+          `${source}: command named ${name}, expected ${programName}: ${span}`,
+        );
       }
       // A command that is not in the manifest at all is reported by `validate`.
       if (parsed.refusal && contract.paths.has(parsed.path)) {
@@ -492,8 +566,8 @@ function validate(arm, label, sources, contract) {
   const commands = [];
   const violations = [];
   const perSource = [];
-  for (const { source, text } of sources) {
-    const extracted = extractCommands(source, text, contract);
+  for (const { source, text, programName } of sources) {
+    const extracted = extractCommands(source, text, contract, programName);
     commands.push(...extracted.commands);
     violations.push(...extracted.violations);
     perSource.push({ source, count: extracted.commands.length });
@@ -592,9 +666,37 @@ try {
         timeout: COMMAND_TIMEOUT_MS,
       })
     : null;
+  const committedManifest = existsSync(committedBinary)
+    ? spawnSync(committedBinary, ["manifest", "--json"], {
+        encoding: "utf8",
+        timeout: COMMAND_TIMEOUT_MS,
+      })
+    : null;
+  let committedBuildInputs = null;
+  if (committedManifest?.status === 0) {
+    try {
+      committedBuildInputs =
+        JSON.parse(committedManifest.stdout)?.data?.buildInputs ?? null;
+    } catch {
+      committedBuildInputs = null;
+    }
+  }
+  let expectedBuildInputs = null;
+  try {
+    if (workingTreeDrift({ directory: root }).length === 0) {
+      expectedBuildInputs = buildInputMarker({
+        directory: root,
+        commit: "HEAD",
+      });
+    }
+  } catch {
+    expectedBuildInputs = null;
+  }
   const committedIsCurrent =
     committedHelp?.status === 0 &&
-    (committedHelp.stdout || "").includes("opum-tasks init");
+    (committedHelp.stdout || "").includes("opum-tasks init") &&
+    committedBuildInputs !== null &&
+    committedBuildInputs === expectedBuildInputs;
   const onTag =
     process.env.GITHUB_REF_TYPE === "tag" ||
     (process.env.GITHUB_REF ?? "").startsWith("refs/tags/") ||
@@ -639,7 +741,7 @@ try {
       throw new Error("could not build the host platform binary from source");
     }
     console.log(
-      `platform program: built from source (npm/tasks-${hostTarget} committed binary predates the command-name change)`,
+      `platform program: built from source (npm/tasks-${hostTarget} committed binary was not built from this commit's inputs)`,
     );
   } else {
     console.log(`platform program: committed npm/tasks-${hostTarget} binary`);
@@ -658,7 +760,7 @@ try {
     platformTarball,
     ...dependencyTarballs,
   ]);
-  const sourcesA = await fixedSources(armA);
+  const sourcesA = [...(await fixedSources(armA)), ...installedGuides(armA)];
   const resultA = validate(
     armA,
     "arm A (@opum-ai/tasks)",
@@ -675,8 +777,9 @@ try {
     platformTarball,
     ...dependencyTarballs,
   ]);
-  const sourcesB = await fixedSources(armB);
-  const aliases = applyFallback(sourcesB, armB);
+  const fixedB = await fixedSources(armB);
+  const aliases = applyFallback(fixedB, armB);
+  const sourcesB = [...fixedB, ...installedGuides(armB)];
   const resultB = validate(
     armB,
     `arm B (${aliases.map((one) => `@opum-ai/${one}`).join(", ")})`,

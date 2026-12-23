@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a problem with quest
+about: Report a problem with Opum Tasks
 title: "bug: "
 labels: bug
 ---
@@ -11,10 +11,10 @@ A clear description of the bug.
 
 ## To reproduce
 
-Steps / the exact `quest` command(s) you ran. Include `--json` output where relevant.
+Steps / the exact `opum-tasks` command(s) you ran. Include `--json` output where relevant.
 
 ```sh
-quest ...
+opum-tasks ...
 ```
 
 ## Expected behavior
@@ -23,11 +23,10 @@ What you expected to happen.
 
 ## Environment
 
-- quest version (`quest --version`):
-- Bun version (`bun --version`), if relevant:
+- Opum Tasks version (`opum-tasks --version`):
 - OS:
 
 ## Additional context
 
-Logs (stderr), the relevant `.quest/` record (secrets should never be present, but redact
+Logs (stderr), the relevant `.opum/tasks/` record (or `.quest/` in an older workspace) (secrets should never be present, but redact
 actor/accountable-human ids if you'd rather not share them), or anything else relevant.

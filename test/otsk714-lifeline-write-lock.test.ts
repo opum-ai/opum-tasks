@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import {
   chmod,
   copyFile,
@@ -13,7 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { askQuestion } from "../src/domain/questions/questions.ts";
 import { createTask } from "../src/domain/tasks/tasks.ts";
 
@@ -39,6 +39,36 @@ const MAIN = join(ROOT, "src", "cli", "main.ts");
 const WRAPPER_SOURCE = join(ROOT, "bin", "opum-tasks.cjs");
 const LIFELINE_SOURCE = join(ROOT, "src", "cli", "lifeline.ts");
 const WRITE_LOCK_SOURCE = join(ROOT, "src", "ports", "write-lock.ts");
+// Optional programs under test: an installed launcher copied into the rig, and
+// a compiled program the native shim execs in place of Bun and main.ts. When
+// unset, everything runs from source as before.
+const LAUNCHER_SETTING = process.env.OTSK714_LAUNCHER;
+const NATIVE_SETTING = process.env.OTSK714_NATIVE;
+const LAUNCHER_SOURCE =
+  LAUNCHER_SETTING === undefined ? WRAPPER_SOURCE : resolve(LAUNCHER_SETTING);
+const NATIVE_PROGRAM =
+  NATIVE_SETTING === undefined ? undefined : resolve(NATIVE_SETTING);
+for (const [setting, path] of [
+  [
+    "OTSK714_LAUNCHER",
+    LAUNCHER_SETTING === undefined ? undefined : LAUNCHER_SOURCE,
+  ],
+  ["OTSK714_NATIVE", NATIVE_PROGRAM],
+] as const) {
+  if (path === undefined) continue;
+  let usable = false;
+  try {
+    usable = existsSync(path) && statSync(path).isFile();
+  } catch {
+    usable = false;
+  }
+  if (!usable) {
+    throw new Error(`${setting} is set, but its file is missing: ${path}`);
+  }
+}
+console.log(
+  `terminal tests program: launcher=${LAUNCHER_SETTING === undefined ? `repository ${WRAPPER_SOURCE}` : LAUNCHER_SOURCE}, native=${NATIVE_PROGRAM ?? `source under Bun (${MAIN})`}; __otsk714_fixture__ fixtures: source only`,
+);
 const ACTOR = ["--actor", "t", "--actor-kind", "human"] as const;
 const POSIX = process.platform !== "win32";
 const ENV = { ...process.env, OPUM_TASKS_AGENT_PLUGINS: "off" };
@@ -126,12 +156,17 @@ async function runQuest(
   workspace: string,
   args: readonly string[],
 ): Promise<RunResult> {
-  const child = Bun.spawn([process.execPath, MAIN, ...args], {
-    cwd: workspace,
-    stdout: "pipe",
-    stderr: "pipe",
-    env: ENV,
-  });
+  const child = Bun.spawn(
+    NATIVE_PROGRAM === undefined
+      ? [process.execPath, MAIN, ...args]
+      : [NATIVE_PROGRAM, ...args],
+    {
+      cwd: workspace,
+      stdout: "pipe",
+      stderr: "pipe",
+      env: ENV,
+    },
+  );
   const exitCode = await child.exited;
   return {
     exitCode,
@@ -298,7 +333,7 @@ async function makeRig(): Promise<Rig> {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "otsk714-rig-")));
   await mkdir(join(dir, "bin"), { recursive: true });
   const wrapper = join(dir, "bin", "opum-tasks.cjs");
-  await copyFile(WRAPPER_SOURCE, wrapper);
+  await copyFile(LAUNCHER_SOURCE, wrapper);
   const pkg = join(
     dir,
     "node_modules",
@@ -328,12 +363,16 @@ async function makeRig(): Promise<Rig> {
 });
 `,
   );
+  const nativeCommand =
+    NATIVE_PROGRAM === undefined
+      ? `${JSON.stringify(process.execPath)} ${JSON.stringify(MAIN)}`
+      : JSON.stringify(NATIVE_PROGRAM);
   const nativeScript = `#!/bin/sh
 echo $$ > ${JSON.stringify(pidFile)}
 if [ "$1" = "__otsk714_fixture__" ]; then
   exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fixture)} "$2"
 fi
-exec ${JSON.stringify(process.execPath)} ${JSON.stringify(MAIN)} "$@"
+exec ${nativeCommand} "$@"
 `;
   const native = join(pkg, "bin", "opum-tasks");
   await writeFile(native, nativeScript);
