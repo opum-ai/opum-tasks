@@ -363,7 +363,7 @@ afterAll(async () => {
     const rig = await rigPromise.catch(() => undefined);
     if (rig !== undefined) await rm(rig.dir, { recursive: true, force: true });
   }
-});
+}, 60_000);
 
 type Operation =
   | "task create"
