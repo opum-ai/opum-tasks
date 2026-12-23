@@ -641,7 +641,8 @@ jobs:
           set -euo pipefail
           spec="@opum-ai/tasks@${VERSION}"
           echo "::group::${spec}"
-          npm stage publish "staging-tarball/${TARBALL_BASENAME}" --provenance --access public --ignore-scripts --tag latest \
+          # npm reads a bare one-slash path as the GitHub address owner/repo; ./ keeps it a local file.
+          npm stage publish "./staging-tarball/${TARBALL_BASENAME}" --provenance --access public --ignore-scripts --tag latest \
             --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
           echo "::endgroup::"
       # The rollback itself was printed by the plan job's record step and is
@@ -754,7 +755,8 @@ jobs:
           set -euo pipefail
           spec="@opum-ai/quest@${VERSION}"
           echo "::group::${spec}"
-          npm stage publish "staging-tarball/${TARBALL_BASENAME}" --provenance --access public --ignore-scripts --tag latest \
+          # npm reads a bare one-slash path as the GitHub address owner/repo; ./ keeps it a local file.
+          npm stage publish "./staging-tarball/${TARBALL_BASENAME}" --provenance --access public --ignore-scripts --tag latest \
             --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
           echo "::endgroup::"
       - name: Print the finalize dispatch

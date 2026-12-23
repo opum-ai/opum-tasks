@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -203,7 +204,7 @@ test("promote holds the environment, records before it moves and stages the plan
     "for target in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64; do",
   );
   expect(promote).toContain(
-    'npm stage publish "staging-tarball/${TARBALL_BASENAME}"',
+    'npm stage publish "./staging-tarball/${TARBALL_BASENAME}"',
   );
   expect(promote).toContain("needs.plan.outputs.tarball_artifact_id");
   expect(promote).toContain("needs.plan.outputs.stage_needed");
@@ -223,7 +224,7 @@ test("alias waits for a consumer-side read before it stages, and stages at lates
   );
   expect(alias).not.toContain("require-platform-visibility");
   expect(alias).toContain(
-    'npm stage publish "staging-tarball/${TARBALL_BASENAME}"',
+    'npm stage publish "./staging-tarball/${TARBALL_BASENAME}"',
   );
   expect(alias).toContain("needs.plan.outputs.tarball_artifact_id");
 });
@@ -642,7 +643,7 @@ test("OTSK-719: the already-staged refusal precedes the first download and the f
     expect(at, `${jobName}: after the first download`).toBeLessThan(downloadAt);
     const publishAt = steps.findIndex((step) =>
       (step.run ?? "").includes(
-        'npm stage publish "staging-tarball/${TARBALL_BASENAME}"',
+        'npm stage publish "./staging-tarball/${TARBALL_BASENAME}"',
       ),
     );
     expect(publishAt, jobName).toBeGreaterThan(-1);
@@ -664,3 +665,263 @@ test("OTSK-719: the already-staged refusal precedes the first download and the f
     aliasSteps.some((step) => (step.run ?? "").includes("npm dist-tag add")),
   ).toBe(false);
 });
+
+/**
+ * OTSK-719: npm reads a path with exactly one slash and no leading `./` (or
+ * `/`) as a GitHub address, owner/repo, and refuses to fetch
+ * `github:<owner>/<repo>`. Every literal path argument of `npm`/`npmc`
+ * `stage publish` or `publish` in every workflow must therefore begin with
+ * `./` or `/`, or carry two or more slashes before the file (a deeper path
+ * such as `candidate/final/x.tgz` is not owner/repo).
+ */
+const PUBLISH_INVOCATION =
+  /(?:^|[;&|]\s*|\bif\s+!?\s*|\bthen\s+|\belse\s+|\bdo\s+)npmc?\s+(?:stage\s+)?publish\b(.*)$/;
+
+const VALUE_FLAGS = new Set([
+  "--tag",
+  "--access",
+  "--otp",
+  "--registry",
+  "--@opum-ai:registry",
+  "--cache",
+  "--prefix",
+  "--userconfig",
+]);
+
+const ASSIGNMENT =
+  /^(?:(?:export|local)\s+)?([A-Za-z_][A-Za-z0-9_]*)=(?:"([^"]*)"|'([^']*)'|([^\s"']+))$/;
+
+const shellTokens = (text: string): string[] => {
+  const tokens: string[] = [];
+  let current = "";
+  let quote = "";
+  for (const ch of text) {
+    if (quote !== "") {
+      if (ch === quote) quote = "";
+      else current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current !== "") tokens.push(current);
+      current = "";
+      continue;
+    }
+    if (";|&<>()".includes(ch)) {
+      if (current !== "") tokens.push(current);
+      break;
+    }
+    current += ch;
+  }
+  if (current !== "") tokens.push(current);
+  return tokens;
+};
+
+const publishPositional = (tokens: string[]): string | undefined => {
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (!token.startsWith("-")) return token;
+    if (VALUE_FLAGS.has(token)) i += 1;
+  }
+  return undefined;
+};
+
+const logicalLines = (run: string): string[] => {
+  const lines: string[] = [];
+  let pending = "";
+  for (const raw of run.split("\n")) {
+    const trimmed = raw.trim();
+    if (pending === "" && trimmed.startsWith("#")) {
+      lines.push(trimmed);
+      continue;
+    }
+    const joined = pending === "" ? trimmed : `${pending} ${trimmed}`;
+    if (joined.endsWith("\\")) {
+      pending = joined.slice(0, -1).trimEnd();
+      continue;
+    }
+    pending = "";
+    lines.push(joined);
+  }
+  if (pending !== "") lines.push(pending);
+  return lines;
+};
+
+const publishPathProblems = (file: string, text: string): string[] => {
+  const doc = loadWorkflow(text);
+  const findings: string[] = [];
+  for (const [jobName, job] of Object.entries(doc.jobs ?? {})) {
+    for (const step of job.steps ?? []) {
+      if (typeof step.run !== "string") continue;
+      const vars = new Map<string, string>();
+      for (const line of logicalLines(step.run)) {
+        if (line === "" || line.startsWith("#")) continue;
+        const assignment = ASSIGNMENT.exec(line);
+        if (assignment) {
+          vars.set(
+            assignment[1],
+            assignment[2] ?? assignment[3] ?? assignment[4] ?? "",
+          );
+          continue;
+        }
+        const invocation = PUBLISH_INVOCATION.exec(line);
+        if (!invocation) continue;
+        const positional = publishPositional(shellTokens(invocation[1]));
+        if (positional === undefined) continue;
+        let path = positional;
+        const variable =
+          /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/.exec(
+            positional,
+          );
+        if (variable) {
+          const bound = vars.get(variable[1] ?? variable[2]);
+          if (bound === undefined) continue;
+          path = bound;
+        }
+        if (path.startsWith("$") || path.startsWith("`")) continue;
+        if (path.startsWith("@")) continue;
+        if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) continue;
+        if (path.startsWith("./") || path.startsWith("/")) continue;
+        if (path.split("/").length - 1 >= 2) continue;
+        findings.push(
+          `${file} job ${jobName} step ${step.name ?? "<unnamed>"}: npm reads ${path} as owner/repo, not a local path`,
+        );
+      }
+    }
+  }
+  return findings;
+};
+
+test("OTSK-719: every workflow publish path is local to npm, never owner/repo", async () => {
+  const dir = join(repo, ".github", "workflows");
+  const names = (await readdir(dir))
+    .filter((name) => name.endsWith(".yml"))
+    .sort();
+  const findings: string[] = [];
+  for (const name of names) {
+    const text = await readFile(join(dir, name), "utf8");
+    findings.push(...publishPathProblems(name, text));
+  }
+  expect(findings).toEqual([]);
+
+  // Red on the old text: release-promote.yml before OTSK-719 put the bare
+  // one-slash staging path on both stage publish lines.
+  const oldText = `jobs:
+  promote:
+    steps:
+      - name: stage
+        run: |
+          set -euo pipefail
+          npm stage publish "staging-tarball/\${TARBALL_BASENAME}" --provenance --access public --ignore-scripts --tag latest \\
+            --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
+`;
+  const oldProblems = publishPathProblems("old.yml", oldText);
+  expect(oldProblems).toHaveLength(1);
+  expect(oldProblems[0]).toContain("staging-tarball/${TARBALL_BASENAME}");
+  expect(oldProblems[0]).toContain("owner/repo");
+
+  const promoteText = await readFile(promotePath, "utf8");
+  const reverted = promoteText.replaceAll(
+    'npm stage publish "./staging-tarball/',
+    'npm stage publish "staging-tarball/',
+  );
+  expect(reverted).not.toBe(promoteText);
+  expect(publishPathProblems("release-promote.yml", reverted)).toHaveLength(2);
+
+  // Positive controls: each accepted shape passes; a plain publish and a path
+  // assigned to a variable with one slash are still caught.
+  const clean = `jobs:
+  promote:
+    steps:
+      - name: stage
+        run: |
+          npm stage publish "./staging-tarball/x-1.0.0.tgz" --provenance
+          npmc stage publish "/abs/path/x-1.0.0.tgz" --provenance
+          npmc stage publish "candidate/final/opum-ai-tasks-1.0.0.tgz"
+          npm stage publish --help
+          file="candidate/tarballs/x-1.0.0.tgz"
+          npmc stage publish "\${file}" --provenance
+`;
+  expect(publishPathProblems("clean.yml", clean)).toEqual([]);
+
+  const broken = `jobs:
+  promote:
+    steps:
+      - name: stage
+        run: |
+          npm publish "staging-tarball/x-1.0.0.tgz"
+          npm publish --tag latest "staging-tarball/x-1.0.0.tgz"
+          file="staging-tarball/x-1.0.0.tgz"
+          npmc stage publish "\${file}" --provenance
+`;
+  const brokenProblems = publishPathProblems("broken.yml", broken);
+  expect(brokenProblems).toHaveLength(3);
+  for (const problem of brokenProblems) {
+    expect(problem).toContain("staging-tarball/x-1.0.0.tgz");
+  }
+});
+
+test("OTSK-719: the real npm reads ./staging-tarball/x-1.0.0.tgz as a local tarball", () => {
+  const dir = mkdtempSync(join(tmpdir(), "otsk719-npm-"));
+  const npm = Bun.which("npm") ?? "npm";
+  try {
+    const pkg = join(dir, "xpkg");
+    const staging = join(dir, "staging-tarball");
+    mkdirSync(pkg, { recursive: true });
+    mkdirSync(staging, { recursive: true });
+    writeFileSync(
+      join(pkg, "package.json"),
+      `${JSON.stringify({ name: "x", version: "1.0.0", license: "MIT" })}\n`,
+    );
+    const env = {
+      ...process.env,
+      npm_config_cache: join(dir, "npm-cache"),
+      npm_config_update_notifier: "false",
+    };
+    const pack = spawnSync(
+      npm,
+      [
+        "pack",
+        "./xpkg",
+        "--pack-destination",
+        "./staging-tarball",
+        "--ignore-scripts",
+        "--offline",
+        "--no-update-notifier",
+        "--json",
+      ],
+      { cwd: dir, encoding: "utf8", env },
+    );
+    expect(pack.status, `${pack.stdout}${pack.stderr}`).toBe(0);
+    expect(existsSync(join(staging, "x-1.0.0.tgz"))).toBe(true);
+
+    const dry = spawnSync(
+      npm,
+      [
+        "pack",
+        "--dry-run",
+        "--json",
+        "./staging-tarball/x-1.0.0.tgz",
+        "--offline",
+        "--no-update-notifier",
+      ],
+      { cwd: dir, encoding: "utf8", env },
+    );
+    expect(dry.status, `${dry.stdout}${dry.stderr}`).toBe(0);
+    const parsed = JSON.parse(dry.stdout) as
+      | Record<string, { name?: string; version?: string; filename?: string }>
+      | Array<{ name?: string; version?: string; filename?: string }>;
+    const entries = Array.isArray(parsed) ? parsed : Object.values(parsed);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      name: "x",
+      version: "1.0.0",
+      filename: "x-1.0.0.tgz",
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
