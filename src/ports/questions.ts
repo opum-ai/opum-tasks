@@ -18,8 +18,8 @@ export interface QuestionTransaction<T> {
  * inter-process lock (see `transact`), the same mechanism the task store uses,
  * so a concurrent ask cannot mint a duplicate id and a concurrent answer or
  * withdraw cannot lose a write -- the loser never overwrites: it reports
- * `question_not_open` (exit 6) when the record already moved, or a store
- * conflict (exit 5) when the lock wait expires.
+ * `question_not_open` (exit 6) when the record already moved, or throws
+ * `WriteLockHeldError` (exit 5 `write_lock_held`) when the lock wait expires.
  */
 export interface QuestionRepository {
   /** Every stored question, in ascending id order. */
@@ -27,8 +27,8 @@ export interface QuestionRepository {
   /**
    * Run one read-modify-write while holding the store lock. The callback is
    * handed the records read WHILE the lock is held; whatever it returns as
-   * `write` is persisted before the lock is released. Returns `conflict` when
-   * the lock cannot be taken within the wait budget.
+   * `write` is persisted before the lock is released. Rejects with
+   * `WriteLockHeldError` when the lock cannot be taken within the wait budget.
    */
   transact<T>(
     operation: (

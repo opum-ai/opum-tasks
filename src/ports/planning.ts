@@ -10,6 +10,8 @@ export interface PlanningSnapshot {
 /** Persistence boundary required by planning application use cases. */
 export interface PlanningRepository {
   read(): Promise<PlanningSnapshot>;
+  /** OTSK-714: throws now if the write lock cannot be taken. */
+  probeWriteLock?(): Promise<void>;
   write(request: {
     readonly expectedRevision: string;
     readonly milestones: readonly Milestone[];

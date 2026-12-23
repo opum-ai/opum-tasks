@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   type Decision,
@@ -12,6 +12,7 @@ import type {
   PlanningRepository,
   PlanningSnapshot,
 } from "../../ports/planning.ts";
+import { acquireWriteLock, releaseWriteLock } from "../../ports/write-lock.ts";
 
 interface StoredPlanning {
   readonly milestones: readonly Milestone[];
@@ -74,24 +75,18 @@ export class LocalPlanningRepository implements PlanningRepository {
     const value = await this.stored();
     return { revision: this.revision(value), ...value };
   }
-  private async acquireLock(): Promise<boolean> {
-    const deadline = Date.now() + 500;
-    while (Date.now() < deadline) {
-      try {
-        await mkdir(this.lockPath());
-        return true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-      await Bun.sleep(5);
-    }
-    return false;
+  /** OTSK-714: throws `WriteLockHeldError` now if the lock cannot be taken. */
+  async probeWriteLock(): Promise<void> {
+    await mkdir(dirname(this.path()), { recursive: true });
+    await acquireWriteLock(this.lockPath(), 500);
+    await releaseWriteLock(this.lockPath());
   }
   async write(request: Parameters<PlanningRepository["write"]>[0]) {
     if (!request.operationId.trim())
       throw new RecordValidationError("operation_id_required");
     await mkdir(dirname(this.path()), { recursive: true });
-    if (!(await this.acquireLock())) return { kind: "conflict" as const };
+    const lockPath = this.lockPath();
+    await acquireWriteLock(lockPath, 500);
     try {
       const current = await this.read();
       if (current.revision !== request.expectedRevision)
@@ -112,7 +107,7 @@ export class LocalPlanningRepository implements PlanningRepository {
       await rename(temporary, path);
       return { kind: "success" as const, revision: this.revision(value) };
     } finally {
-      await rm(this.lockPath(), { recursive: true, force: true });
+      await releaseWriteLock(lockPath);
     }
   }
 }

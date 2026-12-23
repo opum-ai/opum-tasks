@@ -31,6 +31,7 @@ import type {
 } from "../../ports/backlog-import.ts";
 import type { GitPort } from "../../ports/git.ts";
 import type { PlanningRepository } from "../../ports/planning.ts";
+import { WriteLockHeldError } from "../../ports/write-lock.ts";
 import {
   type IdBlockRequest,
   type IdReservation,
@@ -1358,23 +1359,34 @@ export class BacklogImportService {
       });
       if (taskChanges.length > 0) {
         const current = await repository.readAll();
-        const result = await repository.applyTransaction({
-          expectedTaskRevision: current.revision,
-          expectedPlanningRevision: planningSnapshot.revision,
-          operationId: `backlog-import-${digest}`,
-          ownedPaths: [
-            `${this.dataDirectory}/migrations/backlog`,
-            ...taskChanges.map(
-              ({ task }) => `${this.dataDirectory}/tasks/${task.id}.json`,
-            ),
-          ],
-          taskChanges,
-          milestones: [
-            ...planningSnapshot.milestones.filter((m) => !milestones.has(m.id)),
-            ...Array.from(milestones.values()),
-          ],
-          decisions: planningSnapshot.decisions,
-        });
+        const result = await repository
+          .applyTransaction({
+            expectedTaskRevision: current.revision,
+            expectedPlanningRevision: planningSnapshot.revision,
+            operationId: `backlog-import-${digest}`,
+            ownedPaths: [
+              `${this.dataDirectory}/migrations/backlog`,
+              ...taskChanges.map(
+                ({ task }) => `${this.dataDirectory}/tasks/${task.id}.json`,
+              ),
+            ],
+            taskChanges,
+            milestones: [
+              ...planningSnapshot.milestones.filter(
+                (m) => !milestones.has(m.id),
+              ),
+              ...Array.from(milestones.values()),
+            ],
+            decisions: planningSnapshot.decisions,
+          })
+          .catch((error: unknown) => {
+            // The receipt was saved above, so something did change.
+            throw error instanceof WriteLockHeldError
+              ? error.after(
+                  `No task or milestone was changed, only the migration receipt records the attempt, and running the same apply again finishes it`,
+                )
+              : error;
+          });
         if (result.kind === "conflict") {
           const failed = {
             ...receipt,
@@ -1431,14 +1443,32 @@ export class BacklogImportService {
     const path = receiptPath(root, dataDirectory, digest);
     const receipt = await this.status(digest);
     if (receipt.state === "rolled-back") return receipt;
+    // OTSK-714: ask for both locks before the first task is removed. Planning
+    // first: the task probe may settle a journal, after which "Nothing was
+    // changed" would not hold.
+    await this.planning.probeWriteLock?.();
+    await repository.probeWriteLock?.();
     const survivors: string[] = [];
     const removedIds = new Set<string>();
+    // Removed now or by an earlier run that stopped: none may stay linked.
+    const goneIds = new Set<string>();
+    // A lock taken midway stops the run; the receipt stays as it was, so the
+    // same command finishes the work.
+    const stopped = (error: unknown): unknown =>
+      error instanceof WriteLockHeldError && removedIds.size > 0
+        ? error.after(
+            `The rollback stopped partway: it removed ${[...removedIds].join(", ")}, their milestone links are still there, and running the same rollback again finishes it`,
+          )
+        : error;
     for (const mapping of receipt.mappings) {
       const snapshot = await repository.readAll();
       const located = snapshot.taskRecords.find(
         (entry) => entry.task.id === mapping.targetIdentifier,
       );
-      if (!located) continue;
+      if (!located) {
+        goneIds.add(mapping.targetIdentifier);
+        continue;
+      }
       if (
         fingerprint(located.task) !==
         receipt.taskFingerprints[mapping.targetIdentifier]
@@ -1446,36 +1476,57 @@ export class BacklogImportService {
         survivors.push(mapping.targetIdentifier);
         continue;
       }
-      const result = await repository.writeLifecycle({
-        expectedRevision: snapshot.revision,
-        operationId: `backlog-rollback-${digest}`,
-        ownedPaths: [
-          `${dataDirectory}/${located.location}/${located.task.id}.json`,
-        ],
-        taskChanges: [
-          { taskId: located.task.id, location: located.location, remove: true },
-        ],
-        draftChanges: [],
-      });
+      const result = await repository
+        .writeLifecycle({
+          expectedRevision: snapshot.revision,
+          operationId: `backlog-rollback-${digest}`,
+          ownedPaths: [
+            `${dataDirectory}/${located.location}/${located.task.id}.json`,
+          ],
+          taskChanges: [
+            {
+              taskId: located.task.id,
+              location: located.location,
+              remove: true,
+            },
+          ],
+          draftChanges: [],
+        })
+        .catch((error: unknown) => {
+          throw stopped(error);
+        });
       if (result.kind === "conflict") survivors.push(mapping.targetIdentifier);
-      else removedIds.add(mapping.targetIdentifier);
+      else {
+        removedIds.add(mapping.targetIdentifier);
+        goneIds.add(mapping.targetIdentifier);
+      }
     }
     // Keep forward/back closure: strip removed task ids from milestone
     // membership instead of leaving dangling milestone back-references.
-    if (removedIds.size > 0) {
-      const planningSnapshot = await this.planning.read();
-      const result = await this.planning.write({
-        expectedRevision: planningSnapshot.revision,
-        operationId: `backlog-rollback-${digest}`,
-        decisions: planningSnapshot.decisions,
-        milestones: planningSnapshot.milestones.map((m) => ({
-          ...m,
-          taskIds: m.taskIds.filter((id) => !removedIds.has(id)),
-        })),
-      });
+    const planningSnapshot = await this.planning.read();
+    if (
+      planningSnapshot.milestones.some((m) =>
+        m.taskIds.some((id) => goneIds.has(id)),
+      )
+    ) {
+      const result = await this.planning
+        .write({
+          expectedRevision: planningSnapshot.revision,
+          operationId: `backlog-rollback-${digest}`,
+          decisions: planningSnapshot.decisions,
+          milestones: planningSnapshot.milestones.map((m) => ({
+            ...m,
+            taskIds: m.taskIds.filter((id) => !goneIds.has(id)),
+          })),
+        })
+        .catch((error: unknown) => {
+          throw stopped(error);
+        });
+      // Never `rolled-back` with links left behind.
       if (result.kind === "conflict")
-        for (const mapping of receipt.mappings)
-          survivors.push(mapping.targetIdentifier);
+        throw new RecordConflictError(
+          "migration_rollback_planning_conflict: the tasks were removed but their milestone links were not, because planning changed meanwhile. Run the same rollback again to finish.",
+        );
     }
     const rolled = {
       ...receipt,

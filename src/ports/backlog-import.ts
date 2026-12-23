@@ -125,6 +125,8 @@ export type MigrationTransactionResult =
   | MigrationTransactionConflict;
 
 export interface MigrationTransactionRepository extends PublicTaskRepository {
+  /** OTSK-714: throws now if the write lock cannot be taken. */
+  probeWriteLock?(): Promise<void>;
   applyTransaction(
     request: MigrationTransactionRequest,
   ): Promise<MigrationTransactionResult>;

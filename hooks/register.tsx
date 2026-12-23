@@ -428,12 +428,22 @@ async function quest($: EngineInterface, repo: string, args: string[]) {
   const ran = await runTracker($, repo, args);
   if (ran.code !== 0) {
     let reason = ran.stderr.trim().split("\n")[0] || `exit ${ran.code}`;
+    let hint: string | undefined;
+    let reasonCode: string | undefined;
     try {
       const body = JSON.parse(ran.stdout || ran.stderr) as {
         message?: unknown;
+        hint?: unknown;
+        input?: { reason?: unknown };
       };
       if (typeof body.message === "string") {
         reason = body.message;
+      }
+      if (typeof body.hint === "string") {
+        hint = body.hint;
+      }
+      if (typeof body.input?.reason === "string") {
+        reasonCode = body.input.reason;
       }
     } catch {
       // Not JSON: keep the first stderr line.
@@ -441,6 +451,8 @@ async function quest($: EngineInterface, repo: string, args: string[]) {
     throw Object.assign(new Error(reason), {
       exitCode: ran.code,
       isOutcomeUnknown: ran.isOutcomeUnknown === true,
+      ...(hint === undefined ? {} : { hint }),
+      ...(reasonCode === undefined ? {} : { reason: reasonCode }),
     });
   }
 
@@ -977,13 +989,19 @@ async function write(
     const failure = error as Error & {
       exitCode?: number;
       isOutcomeUnknown?: boolean;
+      hint?: string;
+      reason?: string;
     };
+    const detail =
+      failure.reason === "write_lock_held" && failure.hint
+        ? `${failure.message} ${failure.hint}`
+        : failure.message;
     $.ui.toast(
       failure.isOutcomeUnknown
         ? `It is not known whether ${id} was saved. Refresh and look at the task before trying again.`
-        : failure.exitCode === 5
+        : failure.exitCode === 5 && failure.reason !== "write_lock_held"
           ? `${id} changed since you opened it. It has been reloaded; try again.`
-          : `Could not save ${id}: ${failure.message}`,
+          : `Could not save ${id}: ${detail}`,
     );
   } finally {
     await update($, edits, (current) => ({ ...current, isWriting: false }));
@@ -1038,11 +1056,21 @@ async function createTask($: EngineInterface, title: string): Promise<void> {
       await select($, repo, id);
     }
   } catch (error) {
-    const failure = error as Error & { isOutcomeUnknown?: boolean };
+    const failure = error as Error & {
+      isOutcomeUnknown?: boolean;
+      hint?: string;
+      reason?: string;
+    };
+    const detail =
+      failure.reason === "write_lock_held" && failure.hint
+        ? `${failure.message} ${failure.hint}`
+        : error instanceof Error
+          ? error.message
+          : String(error);
     $.ui.toast(
       failure.isOutcomeUnknown
         ? `It is not known whether the new task "${trimmed}" was saved. Refresh and look for it before creating it again.`
-        : `Could not create the task: ${error instanceof Error ? error.message : String(error)}`,
+        : `Could not create the task: ${detail}`,
     );
   }
 }

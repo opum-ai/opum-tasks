@@ -77,6 +77,16 @@ operations they advertise.
    conflict result means the reference advanced: re-read the task and retry
    only the intended operation; never overwrite a newer authored record.
 
+   A write can also fail because the write-lock folder is busy or was left by
+   an interrupted command: exit `5` with `error_type` `conflict` and
+   `input.reason` `write_lock_held`, which is not a stale revision. Nothing
+   was changed; `input.lockPath` is the full path of the lock folder and
+   `input.lockSince` is when it appeared. Try once more; if the lock folder is
+   still there afterwards, remove that folder only when no other `opum-tasks`
+   command is running. Do not treat it as a revision conflict and re-read in a
+   loop. `task edit-batch` itself removes a lock that a dead `edit-batch` on
+   this computer left.
+
 5. For claims and delegation, keep the accountable human stable for the whole
    lease. Renew only a live generation and treat an expired lease as
    reclaimable, not silently owned. A gate is satisfied only by eligible

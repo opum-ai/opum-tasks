@@ -110,7 +110,7 @@ test("red: journal receipts exist for before-write, after-write-before-mark, and
     });
     await appendFile(
       journalPath,
-      `${JSON.stringify({ schemaVersion: 1, sessionId: "deadbeef01", pid: 999_999_999, at: "2026-01-01T00:00:00.000Z", taskId: null })}\n`,
+      `${JSON.stringify({ schemaVersion: 1, sessionId: "deadbeef01", pid: 999_999_999, at: new Date().toISOString(), taskId: null })}\n`,
     );
     const a = await repo.beginTaskBatch((await repo.readAll()).revision);
     expect(a.kind).toBe("locked");
@@ -132,7 +132,7 @@ test("red: journal receipts exist for before-write, after-write-before-mark, and
           schemaVersion: 1,
           sessionId: "deadbeef02",
           pid: 999_999_999,
-          at: "2026-01-01T00:00:00.000Z",
+          at: new Date().toISOString(),
           operationId: "op-crashed",
           taskId: "T-1",
         }),
@@ -140,7 +140,7 @@ test("red: journal receipts exist for before-write, after-write-before-mark, and
           schemaVersion: 1,
           sessionId: "deadbeef02",
           pid: 999_999_999,
-          at: "2026-01-01T00:00:00.001Z",
+          at: new Date().toISOString(),
           operationId: "op-later",
           taskId: "T-1",
         }),
