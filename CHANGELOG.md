@@ -10,11 +10,6 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ## Unreleased
 
-### Fixed
-
-- **`migrate` records the move in one git step** (OTSK-713): it updates the index with one command after moving the folder, finishes a run that was killed before the move, and, when the index still lists `.quest/` afterwards, exits 6 naming a `git add` command that covers only what migrate changed (or, when git ignores `.opum/tasks/`, the rule to change). The outside files it rewrites in Tasks are the instruction files only, and where git cannot be read it names git's own reason instead of reporting no repository. It looks at the index after that command and never reports "migrated" when the move is not in it; it refuses, before writing anything, a sparse checkout without `.opum/tasks/`, assume-unchanged or skip-worktree entries under `.quest/` or on an instruction file it would rewrite, and a submodule inside `.quest/`, naming the git command that ends each; it says "staged" only when the move is staged; and it names folders git no longer ignores.
-- **An interrupted write leaves no lock, and a held write lock names itself** (OTSK-714): SIGINT, SIGTERM and SIGHUP during a task, planning or question write now defer while the write finishes and the lock is released, then the process ends by that same signal; a signal while waiting for the lock ends the command at once. A lock that cannot be taken (for example, a `.write.lock` folder left by a killed write) exits 5 with `error_type: "conflict"`, `input.reason: "write_lock_held"`, the folder's full path and its creation time (omitted if it vanished), and leaves the folder untouched: nothing was changed. The one exception is `task edit-batch`, which removes a lock that a dead `task edit-batch` on this computer left, when its journal belongs to that lock. Its hint says to try once more and then remove that folder only when no other `opum-tasks` command is running. A journal left by a killed command is settled by the next task write and never replayed over a newer record. `migration backlog rollback` asks for its locks before it removes anything, and a run that stops partway says so and is finished by running it again. When a command's launcher dies, a write that holds the lock has at most 2000 ms to finish before it is killed. Known limit: a SIGKILL of the command while it is stopping its own child processes can leave them stopped. Real revision conflicts keep their message and JSON unchanged.
-
 ## 1.0.0
 
 **The rebrand release: Quest becomes Opum Tasks.** The module publishes as
@@ -45,8 +40,8 @@ history before the rename follows in full under "Quest history" below
   `outcome: "planned"` rather than claiming a migration (DEC-329 rule 1).
   There is no backup copy: a dirty tree under the touched paths
   refuses with exit 5, as does a workspace holding both directories, which it
-  names and never merges. Inside a Git worktree it stages the move with
-  `git mv` and never commits. A `.quest/` that is a symbolic link is refused
+  names and never merges. Inside a Git worktree it stages the move in one
+  git step after moving the folder, and never commits. A `.quest/` that is a symbolic link is refused
   with exit 5 rather than followed, and a rewrite or a move that fails part way
   is undone, so a failed run leaves the workspace exactly as it was. If the
   move succeeds and staging it does not, it exits 6 naming the `git add` to
@@ -118,6 +113,11 @@ history before the rename follows in full under "Quest history" below
   detail and alert settings return to their defaults one time.
 
 - **Board edits carry your own name** (OTSK-708): from 1.0.0 a board edit carries the plugin's actor option, else git user.name, else the edit is refused. Earlier records may name someone else. Clear the plugin's Quest actor id option if it shows a name you did not enter, then restart the session.
+
+### Fixed
+
+- **`migrate` records the move in one git step** (OTSK-713): it updates the index with one command after moving the folder, finishes a run that was killed before the move, and, when the index still lists `.quest/` afterwards, exits 6 naming a `git add` command that covers only what migrate changed (or, when git ignores `.opum/tasks/`, the rule to change). The outside files it rewrites in Tasks are the instruction files only, and where git cannot be read it names git's own reason instead of reporting no repository. It looks at the index after that command and never reports "migrated" when the move is not in it; it refuses, before writing anything, a sparse checkout without `.opum/tasks/`, assume-unchanged or skip-worktree entries under `.quest/` or on an instruction file it would rewrite, and a submodule inside `.quest/`, naming the git command that ends each; it says "staged" only when the move is staged; and it names folders git no longer ignores.
+- **An interrupted write leaves no lock, and a held write lock names itself** (OTSK-714): SIGINT, SIGTERM and SIGHUP during a task, planning or question write now defer while the write finishes and the lock is released, then the process ends by that same signal; a signal while waiting for the lock ends the command at once. A lock that cannot be taken (for example, a `.write.lock` folder left by a killed write) exits 5 with `error_type: "conflict"`, `input.reason: "write_lock_held"`, the folder's full path and its creation time (omitted if it vanished), and leaves the folder untouched: nothing was changed. The one exception is `task edit-batch`, which removes a lock that a dead `task edit-batch` on this computer left, when its journal belongs to that lock. Its hint says to try once more and then remove that folder only when no other `opum-tasks` command is running. A journal left by a killed command is settled by the next task write and never replayed over a newer record. `migration backlog rollback` asks for its locks before it removes anything, and a run that stops partway says so and is finished by running it again. When a command's launcher dies, a write that holds the lock has at most 2000 ms to finish before it is killed. Known limit: a SIGKILL of the command while it is stopping its own child processes can leave them stopped. Real revision conflicts keep their message and JSON unchanged.
 
 ## Quest history
 
