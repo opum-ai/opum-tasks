@@ -161,6 +161,7 @@ import {
   MigrationConflict,
   MigrationStagingFailure,
   migrateDataDirectory,
+  assertGitReadable,
 } from "../application/migration/data-directory-migrate.ts";
 import { migrationSmokeResult } from "./migration-smoke.ts";
 import { renderHumanPayload, renderTabSeparatedRows } from "./render.ts";
@@ -2459,8 +2460,13 @@ async function runQuestInvocation(
         const migrateRoot = async () => {
           const override = taskStoreOverride();
           if (override !== undefined) return override;
-          return (await createWorkspacePort().inspect(process.cwd()))
-            .worktreePath;
+          try {
+            return (await createWorkspacePort().inspect(process.cwd()))
+              .worktreePath;
+          } catch (error) {
+            assertGitReadable(process.cwd());
+            throw error;
+          }
         };
         const report = await migrateDataDirectory(await migrateRoot(), {
           dryRun: parsed.values.has("--dry-run"),
@@ -2484,8 +2490,9 @@ async function runQuestInvocation(
       } catch (error) {
         if (error instanceof MigrationConflict)
           return failure("conflict", error.message);
-        // Exit 6: the workspace moved and was rewritten, and only the index is
-        // behind. A retry reports already-migrated and never repairs it.
+        // Exit 6: the workspace moved and was rewritten and only the index is
+        // behind, git ignores the new folder, or git could not be asked. A
+        // retry asks again rather than reporting already-migrated.
         if (error instanceof MigrationStagingFailure)
           return failure("drift", error.message);
         throw error;

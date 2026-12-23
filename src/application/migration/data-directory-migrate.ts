@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, realpathSync } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -10,7 +11,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join, posix, relative } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 
 import {
   LEGACY_DATA_DIRECTORY,
@@ -28,13 +29,15 @@ import {
  * and the managed instruction blocks, and nothing else. No backup (git is the
  * backup), never a commit, and it refuses rather than merge.
  *
- * Three orderings are load-bearing. Content is rewritten BEFORE the directory
+ * Four orderings are load-bearing. Content is rewritten BEFORE the directory
  * moves, and every step that fails is undone, so a failure leaves the workspace
- * exactly as it was. A `.quest` that is a symbolic link is refused rather than
- * followed. And a `$schema` value is rewritten by resolving the file it points
- * at, never by substituting the directory name: the data directory gets one
- * level deeper, so `.quest/tasks/x.json` holding `../../.quest/s` must come out
- * as `../../../.opum/tasks/s`, not `../../.opum/tasks/s`.
+ * exactly as it was. The index is updated LAST and by ONE git command, so a
+ * move is recorded in it or it is not (OTSK-713). A `.quest` that is a symbolic
+ * link is refused rather than followed. And a `$schema` value is rewritten by
+ * resolving the file it points at, never by substituting the directory name:
+ * the data directory gets one level deeper, so `.quest/tasks/x.json` holding
+ * `../../.quest/s` must come out as `../../../.opum/tasks/s`, not
+ * `../../.opum/tasks/s`.
  */
 
 const INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md", "GEMINI.md"] as const;
@@ -91,13 +94,17 @@ export interface MigrationReport {
   readonly message: string;
 }
 
+/** The points a run passes, in order; a test stops the program at one. */
+export type MigrationStep = "rewrite" | "rewritten" | "renamed" | "indexed";
+
 /** A refusal that maps to exit 5 (conflict): nothing was written. */
 export class MigrationConflict extends Error {}
 
-/** The move and the rewrites succeeded, but staging them did not. Maps to exit
- * 6 (drift): the workspace changed, and re-running migrate reports it as
- * already migrated rather than repairing the index, so the remedy is the git
- * command the message names, not a retry. */
+/** The workspace is migrated on disk but its git index still records the old
+ * location (the index step failed, or an earlier run was killed before it),
+ * git ignores the new location, or git could not be asked. Maps to exit 6
+ * (drift): a retry does not report already-migrated while the index lists the
+ * old folder, so the remedy is the one the message names. */
 export class MigrationStagingFailure extends Error {}
 
 /** `.quest` -> `.opum/tasks` in a path value: `scheme://` and a bare fragment
@@ -209,16 +216,565 @@ function rewritePathValue(value: string): string {
     .replace(/\.quest(?=\\)/gu, NEW_DATA_DIRECTORY);
 }
 
+/** `.quest/x` -> `.opum/tasks/x`. */
+function twin(path: string): string {
+  return `${NEW_DATA_DIRECTORY}${path.slice(LEGACY_DATA_DIRECTORY.length)}`;
+}
+
+/** The rewrite migrate applies to the file at `path` (relative to the root,
+ * before the move), or null when it would not change the text. The plan and the
+ * certainty checks share it, so both rewrite the same bytes the same way. */
+function migratedText(root: string, path: string, text: string): string | null {
+  let after = text;
+  if ((INSTRUCTION_FILES as readonly string[]).includes(path))
+    after = rewriteManagedBlock(text);
+  else if (
+    path.startsWith(`${LEGACY_DATA_DIRECTORY}/`) &&
+    REWRITABLE.test(path)
+  )
+    after = rewriteSchemaPaths(text, {
+      root,
+      from: dirname(join(root, path)),
+      to: dirname(join(root, twin(path))),
+    });
+  return after === text ? null : after;
+}
+
+/** git can keep a file on disk with other line endings than the blob its index
+ * holds (`core.autocrlf`), so CRLF and LF are equal in every comparison. */
+const lf = (value: string): string => value.replaceAll("\r\n", "\n");
+
+interface GitResult {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly error: string | null;
+}
+
+/** Large enough for `ls-files` and `diff` on a very large index; a run past
+ * it reports an error and is handled as "could not ask git", never as clean. */
+const GIT_MAX_BUFFER = 64 * 1024 * 1024;
+
 function git(
   root: string,
   args: readonly string[],
-): { code: number; stdout: string; stderr: string } {
-  const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
+  input?: string,
+  maxBuffer = GIT_MAX_BUFFER,
+): GitResult {
+  const result = spawnSync("git", ["-C", root, ...args], {
+    encoding: "utf8",
+    maxBuffer,
+    input,
+  });
   return {
     code: result.status ?? 1,
     stdout: result.stdout ?? "",
     stderr: result.stderr ?? "",
+    error: result.error ? result.error.message : null,
   };
+}
+
+function gitFailureReason(result: GitResult): string {
+  const stderr = result.stderr.trim();
+  if (stderr.length > 0) return stderr;
+  if (result.error !== null) return result.error;
+  return `git exited with status ${result.code}`;
+}
+
+/** The nearest `.git` entry at or above `root`, as an absolute path, or null
+ * when there is none. A linked worktree has a `.git` FILE and a workspace
+ * below the repository top has it at an ancestor, so existence -- never
+ * directory-ness -- is the test. That difference is also how "no repository
+ * here" is told apart from "a repository is here but git failed": when no
+ * `.git` entry exists at or above the root there is nothing to ask, so a
+ * repository-free folder needs no git executable at all. */
+function findGitEntry(root: string): string | null {
+  let current = resolve(root);
+  for (;;) {
+    const candidate = join(current, ".git");
+    if (existsSync(candidate)) return candidate;
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+
+function cannotAsk(
+  root: string,
+  command: string,
+  result: GitResult,
+): MigrationStagingFailure {
+  return new MigrationStagingFailure(
+    `Could not ask git about this workspace: a .git entry exists at ${findGitEntry(root)}, but git ${command} failed: ${gitFailureReason(result)}. Nothing was written.`,
+  );
+}
+
+/** git's output, or the refusal that names git's own reason. */
+function ask(root: string, args: readonly string[]): string {
+  const result = git(root, args);
+  if (result.code !== 0) throw cannotAsk(root, args[0] ?? "", result);
+  return result.stdout;
+}
+
+/** NUL separated, so a path is never split on spaces or decoded by a locale. */
+function askList(root: string, args: readonly string[]): string[] {
+  return ask(root, args)
+    .split("\0")
+    .filter((entry) => entry.length > 0);
+}
+
+/** For a caller that found no Git repository: where a `.git` entry says there
+ * is one, git's own reason is the answer, not "there is none". */
+export function assertGitReadable(directory: string): void {
+  if (findGitEntry(directory) !== null)
+    ask(directory, ["rev-parse", "--show-toplevel"]);
+}
+
+interface IndexEntry {
+  readonly mode: string;
+  readonly path: string;
+  readonly blob: string;
+}
+
+/** The index mode of a submodule. */
+const GITLINK = "160000";
+
+/** The index mode of a symbolic link, whose blob names a target, not content. */
+const SYMLINK = "120000";
+
+/** One `ls-files -s` record. */
+function indexEntry(record: string): IndexEntry {
+  const tab = record.indexOf("\t");
+  const [mode = "", blob = ""] = record.slice(0, tab).split(" ");
+  return { mode, path: record.slice(tab + 1), blob };
+}
+
+/** The index entries under `paths`: what git records, not a worktree scan. */
+function indexed(root: string, paths: readonly string[]): IndexEntry[] {
+  return askList(root, ["ls-files", "-s", "-z", "--", ...paths]).map(
+    indexEntry,
+  );
+}
+
+/** Which rewritten instruction files the index does not hold as migrate wrote
+ * them, or null when it holds them all. `git add` exits 0 on a file it was told
+ * not to look at. Git's filters decide the bytes, except that `git add` leaves
+ * CRLF alone where the index already had it, so the written bytes count too. */
+function unstagedRewrites(
+  root: string,
+  wrote: ReadonlyMap<string, string>,
+): string | null {
+  if (wrote.size === 0) return null;
+  const listed = git(root, ["ls-files", "-s", "-z", "--", ...wrote.keys()]);
+  if (listed.code !== 0) return gitFailureReason(listed);
+  const blobs = new Map(
+    listed.stdout
+      .split("\0")
+      .filter((record) => record.length > 0)
+      .map(indexEntry)
+      .map((entry) => [entry.path, entry.blob]),
+  );
+  const wrong: string[] = [];
+  for (const [path, content] of wrote) {
+    const hashed = git(
+      root,
+      ["hash-object", `--path=${path}`, "--stdin"],
+      content,
+    );
+    if (hashed.code !== 0) return gitFailureReason(hashed);
+    const blob = blobs.get(path) ?? "";
+    const raw = Buffer.from(content, "utf8").toString("latin1");
+    if (blob !== hashed.stdout.trim() && blob !== objectId(raw, blob))
+      wrong.push(path);
+  }
+  return wrong.length === 0
+    ? null
+    : `the index does not hold what migrate wrote in ${nameList(wrong)}`;
+}
+
+/** What the index still gets wrong after the move was recorded, or null when it
+ * lists nothing under the old folder and every new path that had an old one.
+ * The exit code of `git add` alone proves neither: it skips entries flagged
+ * assume-unchanged, and a sparse checkout refuses new paths. */
+function unrecorded(root: string, old: readonly IndexEntry[]): string | null {
+  const listed = git(root, [
+    "ls-files",
+    "-z",
+    "--",
+    LEGACY_DATA_DIRECTORY,
+    NEW_DATA_DIRECTORY,
+  ]);
+  if (listed.code !== 0) return gitFailureReason(listed);
+  const paths = new Set(listed.stdout.split("\0"));
+  const stale = old.filter((entry) => paths.has(entry.path)).length;
+  const missing = old.filter((entry) => !paths.has(twin(entry.path))).length;
+  return stale === 0 && missing === 0
+    ? null
+    : `the index still lists ${stale} of the old paths and lacks ${missing} of the new ones`;
+}
+
+/** Refuses, before anything is written, what a plain rename and one `git add`
+ * cannot record: a sparse checkout without the new folder, and entries under
+ * the old folder, or `instructions` files migrate rewrites, that git was told
+ * not to look at. */
+function assertNothingHidden(
+  root: string,
+  cwd: string,
+  old: readonly IndexEntry[],
+  instructions: readonly string[],
+): void {
+  const sparse =
+    old.length > 0 &&
+    git(root, ["config", "--bool", "core.sparseCheckout"]).stdout.trim() ===
+      "true";
+  let widen = "";
+  if (sparse) {
+    const line = (args: readonly string[]) =>
+      ask(root, args).replace(/\r?\n$/u, "");
+    const top = line(["rev-parse", "--show-toplevel"]);
+    const prefix = line(["rev-parse", "--show-prefix"]);
+    widen = gitCommand(cwd, top, [
+      "sparse-checkout",
+      "add",
+      shellQuote(`${prefix}${LEGACY_DATA_DIRECTORY}`),
+      shellQuote(`${prefix}${NEW_DATA_DIRECTORY}`),
+    ]);
+    const wanted = old.map((entry) => `${prefix}${twin(entry.path)}`);
+    // git before 2.41 has no check-rules, so the question stays unanswered.
+    const rules = git(
+      top,
+      ["sparse-checkout", "check-rules", "-z"],
+      `${wanted.join("\0")}\0`,
+    );
+    const inside = new Set(rules.stdout.split("\0"));
+    if (rules.code !== 0)
+      throw new MigrationStagingFailure(
+        `This is a sparse checkout, and git cannot say whether it includes ${NEW_DATA_DIRECTORY}/: ${gitFailureReason(rules)}. Nothing was written. End the sparse checkout, then run migrate again. Run: ${gitCommand(cwd, top, ["sparse-checkout", "disable"])}`,
+      );
+    if (wanted.some((path) => !inside.has(path)))
+      throw new MigrationStagingFailure(
+        `This sparse checkout does not include ${NEW_DATA_DIRECTORY}/, so git would not record the new paths. Nothing was written. Add the folder, then run migrate again. Run: ${widen}`,
+      );
+  }
+  const asked = [
+    ...(old.length > 0 ? [LEGACY_DATA_DIRECTORY] : []),
+    ...instructions,
+  ];
+  // No path at all would list the whole repository.
+  if (asked.length === 0) return;
+  const entries = askList(root, ["ls-files", "-v", "-z", "--", ...asked]).map(
+    (line) => ({ tag: line.slice(0, 1), path: line.slice(2) }),
+  );
+  const assumed = entries.filter(({ tag }) => tag !== tag.toUpperCase());
+  const skipped = entries.filter(({ tag }) => tag.toUpperCase() === "S");
+  const hidden = [...new Set([...assumed, ...skipped])].map((e) => e.path);
+  if (hidden.length === 0) return;
+  const moved = (path: string) => path.startsWith(`${LEGACY_DATA_DIRECTORY}/`);
+  const outside = hidden.filter((path) => !moved(path));
+  // Both halves go through a pipe, so no number of files makes a long command.
+  const listed = [
+    ...(hidden.some(moved) ? [LEGACY_DATA_DIRECTORY] : []),
+    ...outside,
+  ];
+  const unflag = (flag: string) =>
+    `${gitCommand(cwd, root, ["ls-files", "--", ...listed])} | ${gitCommand(cwd, root, ["update-index", flag, "--stdin"])}`;
+  const commands =
+    sparse && skipped.some(({ path }) => moved(path))
+      ? [widen]
+      : [
+          ...(assumed.length > 0 ? [unflag("--no-assume-unchanged")] : []),
+          ...(skipped.length > 0 ? [unflag("--no-skip-worktree")] : []),
+        ];
+  throw new MigrationStagingFailure(
+    `git was told not to look at ${hidden.length} ${hidden.length === 1 ? "file" : "files"} ${outside.length === 0 ? `under ${LEGACY_DATA_DIRECTORY}/` : "that migrate moves or rewrites"} (assume-unchanged or skip-worktree), so the move cannot be recorded correctly and local edits may be hidden:${nameList(hidden)}. Nothing was written. Clear the flag, look at \`git status\`, then run migrate again. Run: ${commands.join(" && ")}`,
+  );
+}
+
+/** A plain rename breaks a submodule's link to its repository; `git mv` does
+ * not, so the user moves it out first. */
+function assertNoSubmodule(
+  root: string,
+  cwd: string,
+  old: readonly IndexEntry[],
+): void {
+  const paths = old.filter((e) => e.mode === GITLINK).map((e) => e.path);
+  const [first] = paths;
+  if (first === undefined) return;
+  throw new MigrationStagingFailure(
+    `A submodule is inside ${LEGACY_DATA_DIRECTORY}/, and moving the folder would break it: ${nameList(paths)}. Nothing was written. Move it out of ${LEGACY_DATA_DIRECTORY}/, commit, then run migrate again. Run: ${gitCommand(cwd, root, ["mv", shellQuote(first), shellQuote(posix.basename(first))])}`,
+  );
+}
+
+/** A rule that ignores the new folder would keep the move out of the index, so
+ * it is named and no `git add` is printed. */
+function assertNewNotIgnored(root: string): void {
+  const target = `${NEW_DATA_DIRECTORY}/`;
+  const probe = git(root, ["check-ignore", "-q", "--", target]);
+  if (probe.code === 1) return;
+  if (probe.code !== 0) throw cannotAsk(root, "check-ignore", probe);
+  const rule = ask(root, ["check-ignore", "-v", "--", target]).split("\t")[0];
+  throw new MigrationStagingFailure(
+    `git ignores ${target}, so the move from ${LEGACY_DATA_DIRECTORY}/ cannot be recorded. The matching rule, as file:line:pattern, is ${rule}. Change that rule first, then run migrate again. Nothing was written.`,
+  );
+}
+
+/** One file's indexed text, whatever its size: a limit here would make migrate
+ * call its own rewrite of a large file the user's change. */
+function blobText(root: string, object: string): GitResult {
+  return git(
+    root,
+    ["cat-file", "blob", object],
+    undefined,
+    Number.POSITIVE_INFINITY,
+  );
+}
+
+/** Which files among `paths` that differ from the index hold exactly migrate's
+ * rewrite of their indexed text, and which hold something migrate cannot
+ * attribute to itself (unmerged and unreadable ones included). No journal
+ * exists: this comparison is how a killed run's work is recognised. */
+async function rewriteState(
+  root: string,
+  paths: readonly string[],
+): Promise<{ certain: string[]; uncertain: string[] }> {
+  const changed = askList(root, [
+    "diff",
+    "--name-only",
+    "-z",
+    "--relative",
+    "--",
+    ...paths,
+  ]);
+  const certain: string[] = [];
+  const uncertain: string[] = [];
+  for (const path of new Set(changed)) {
+    const show = blobText(root, `:./${path}`);
+    if (show.code !== 0) {
+      uncertain.push(path);
+      continue;
+    }
+    const rewritten = migratedText(root, path, show.stdout);
+    if (rewritten === null) continue;
+    const disk = await readUtf8(join(root, path)).catch(() => null);
+    if (disk !== null && lf(disk) === lf(rewritten)) certain.push(path);
+    else uncertain.push(path);
+  }
+  return { certain, uncertain };
+}
+
+/** The new-folder paths of moved files that hold more than the old index text
+ * or migrate's rewrite of it. Unchanged files are recognised by their object id,
+ * so only the others cost a git call. */
+async function editedSince(
+  root: string,
+  entries: readonly IndexEntry[],
+): Promise<string[]> {
+  const edited: string[] = [];
+  for (const { mode, path, blob } of entries) {
+    // A submodule's entry names a commit, which has no file text to compare.
+    if (mode === GITLINK) continue;
+    const moved = twin(path);
+    const bytes = await readFile(join(root, moved)).catch(() => null);
+    if (bytes !== null) {
+      const disk = bytes.toString("latin1");
+      if (objectId(disk, blob) === blob || objectId(lf(disk), blob) === blob)
+        continue;
+      const text = blobText(root, blob);
+      if (text.code !== 0) throw cannotAsk(root, "cat-file", text);
+      const rewritten = migratedText(root, path, text.stdout);
+      if (rewritten !== null && lf(rewritten) === lf(bytes.toString("utf8")))
+        continue;
+    }
+    edited.push(moved);
+  }
+  return edited;
+}
+
+/** The id git gives these bytes, in the hash the index entry `like` uses. */
+function objectId(latin1: string, like: string): string {
+  const bytes = Buffer.from(latin1, "latin1");
+  return createHash(like.length === 64 ? "sha256" : "sha1")
+    .update(`blob ${bytes.length}\0`)
+    .update(bytes)
+    .digest("hex");
+}
+
+/** Files migrate did not move, as entries to leave out: a whole folder where no
+ * moved file is inside it, else the file. */
+function collapse(
+  extras: readonly string[],
+  twins: ReadonlySet<string>,
+): string[] {
+  const holding = new Set<string>();
+  for (const path of twins)
+    for (let at = posix.dirname(path); at !== "."; at = posix.dirname(at))
+      holding.add(at);
+  const entries = extras.map((extra) => {
+    const parts = extra.replace(/\/$/u, "").split("/");
+    for (let depth = 1; depth < parts.length; depth += 1) {
+      const folder = parts.slice(0, depth).join("/");
+      if (!holding.has(folder)) return folder;
+    }
+    return parts.join("/");
+  });
+  return [...new Set(entries)];
+}
+
+/** A sentence naming a lock that is actually present, or empty text. */
+function lockNotice(root: string): string {
+  const result = git(root, ["rev-parse", "--git-path", "index.lock"]);
+  const value = result.stdout.trim();
+  if (result.code !== 0 || value === "") return "";
+  const lock = isAbsolute(value) ? value : resolve(root, value);
+  if (!existsSync(lock)) return "";
+  return `A git index lock is present at ${lock}: remove it only when no git process is running, then run the command named below.`;
+}
+
+/** Double quotes, which sh, cmd.exe and PowerShell all read. PowerShell also
+ * reads a bare `,` or a leading `@` as its own syntax. */
+function shellQuote(value: string): string {
+  if (/^(?!@)[A-Za-z0-9_./:@%+-]+$/u.test(value)) return value;
+  const escaped = value
+    .replaceAll("\\", "\\\\")
+    .replaceAll('"', '\\"')
+    .replaceAll("$", "\\$")
+    .replaceAll("`", "\\`");
+  return `"${escaped}"`;
+}
+
+/** One argument of the printed command: git reads `*`, `?`, `[` and a leading
+ * `:` as patterns unless told the path is literal. */
+function pathspec(path: string, ...magic: string[]): string {
+  if (/[*?[]|^:/u.test(path)) magic.push("literal");
+  return shellQuote(magic.length > 0 ? `:(${magic.join(",")})${path}` : path);
+}
+
+/** At most five paths by name, then the rest by count. */
+function nameList(paths: readonly string[]): string {
+  const named = paths.slice(0, 5).map(shellQuote).join(", ");
+  const rest = paths.length - 5;
+  return rest > 0 ? `${named}, and ${rest} more` : named;
+}
+
+function realOrGiven(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+/** `git ...` as the user runs it from `cwd`; `args` are already quoted. */
+function gitCommand(
+  cwd: string,
+  root: string,
+  args: readonly string[],
+): string {
+  const at =
+    realOrGiven(cwd) === realOrGiven(root)
+      ? []
+      : ["-C", shellQuote(process.platform === "win32" ? slashed(root) : root)];
+  return ["git", ...at, ...args].join(" ");
+}
+
+/** The sentences and the one `git add` command that record what migrate changed
+ * and nothing else: the old folder's entries, the new folder without what had no
+ * old path, and the outside files that certainly hold only migrate's rewrite.
+ * The command comes last, after `Run: `. */
+async function remedy(
+  root: string,
+  cwd: string,
+  old: readonly IndexEntry[],
+): Promise<string[]> {
+  const outside = await rewriteState(root, INSTRUCTION_FILES);
+  const spec: string[] = [];
+  let excluded: string[] = [];
+  let edited: string[] = [];
+  let force = false;
+  if (old.length > 0) {
+    const twins = new Set(old.map((entry) => twin(entry.path)));
+    const inNew = (...flags: string[]) =>
+      askList(root, ["ls-files", "-z", ...flags, "--", NEW_DATA_DIRECTORY]);
+    // A tracked file the new location's rules ignore is only added with -f,
+    // and then every file without an old path has to be left out by name.
+    force = inNew("--others", "--ignored", "--exclude-standard").some((path) =>
+      twins.has(path),
+    );
+    const others = force
+      ? inNew("--others")
+      : inNew("--others", "--exclude-standard");
+    excluded = collapse(
+      others.filter((path) => !twins.has(path)),
+      twins,
+    );
+    edited = await editedSince(root, old);
+    // git refuses a pathspec that matches nothing.
+    if (indexed(root, [LEGACY_DATA_DIRECTORY]).length > 0)
+      spec.push(LEGACY_DATA_DIRECTORY);
+    if (force || inNew("--cached", "--others", "--exclude-standard").length > 0)
+      spec.push(NEW_DATA_DIRECTORY);
+  }
+  spec.push(...outside.certain);
+  const command = gitCommand(cwd, root, [
+    "add",
+    "-A",
+    ...(force ? ["-f"] : []),
+    "--",
+    ...spec.map((path) => pathspec(path)),
+    ...excluded.map((path) => pathspec(path, "exclude")),
+  ]);
+  return [
+    excluded.length === 0
+      ? ""
+      : `Left out of the command, because git had no old path for them: ${nameList(excluded)}. Add to .gitignore those git should not see.`,
+    edited.length === 0
+      ? ""
+      : `These moved files were edited since, and the command adds them as they are now: ${nameList(edited)}.`,
+    outside.uncertain.length === 0
+      ? ""
+      : `These files hold other changes too, or are unmerged, so migrate cannot tell which part is its own: look at \`git status\` and add them yourself: ${nameList(outside.uncertain)}.`,
+    lockNotice(root),
+    spec.length === 0 ? "" : `Run: ${command}`,
+  ];
+}
+
+/** The sentence for what git ignored under the old folder and does not ignore
+ * under the new one (a rule that names `.quest/`), or empty text. */
+function noLongerIgnored(
+  root: string,
+  before: readonly string[],
+  old: readonly IndexEntry[],
+): string {
+  if (before.length === 0) return "";
+  const moved = before.map(twin);
+  const probe = git(
+    root,
+    ["check-ignore", "-z", "--stdin"],
+    `${moved.join("\0")}\0`,
+  );
+  // 1 means that none of them is ignored; anything else is no answer.
+  if (probe.code !== 0 && probe.code !== 1) return "";
+  const still = new Set(probe.stdout.split("\0"));
+  // A folder is named whole only when no tracked file is inside it.
+  const holding = new Set(
+    old.length > 0
+      ? [
+          ...old.map((entry) => twin(entry.path)),
+          `${NEW_DATA_DIRECTORY}/workspace.toml`,
+        ]
+      : [`${dirname(NEW_DATA_DIRECTORY)}/x`],
+  );
+  const names = collapse(
+    moved.filter((path) => !still.has(path)),
+    holding,
+  );
+  return names.length === 0
+    ? ""
+    : `git ignored these under ${LEGACY_DATA_DIRECTORY}/ and does not ignore them under ${NEW_DATA_DIRECTORY}/: ${nameList(names)}. Add them to .gitignore if git should not see them.`;
+}
+
+function sentences(parts: readonly string[]): string {
+  return parts.filter((part) => part.length > 0).join(" ");
 }
 
 async function isDirectory(path: string): Promise<boolean> {
@@ -298,8 +854,15 @@ async function walk(directory: string): Promise<string[]> {
 
 export async function migrateDataDirectory(
   root: string,
-  options: { readonly dryRun: boolean },
+  options: {
+    readonly dryRun: boolean;
+    /** Where the user's shell is; a printed command names the root from
+     * anywhere else. */
+    readonly cwd?: string;
+    readonly onStep?: (step: MigrationStep) => void;
+  },
 ): Promise<MigrationReport> {
+  const cwd = options.cwd ?? process.cwd();
   const legacyPath = join(root, LEGACY_DATA_DIRECTORY);
   const newPath = join(root, NEW_DATA_DIRECTORY);
   const [hasLegacy, hasNew] = await Promise.all([
@@ -326,14 +889,62 @@ export async function migrateDataDirectory(
     throw new MigrationConflict(
       `Both ${LEGACY_DATA_DIRECTORY}/ and ${NEW_DATA_DIRECTORY}/ exist, so migrate will not merge them. Reconcile the two into ${NEW_DATA_DIRECTORY}/ by hand; nothing was written.`,
     );
-  if (!hasLegacy)
+  const gitEntry = findGitEntry(root);
+  if (!hasLegacy) {
+    if (!hasNew)
+      return {
+        ...base,
+        outcome: "nothing-to-migrate",
+        message: `Nothing to migrate: neither ${LEGACY_DATA_DIRECTORY}/ nor ${NEW_DATA_DIRECTORY}/ exists. Nothing was written.`,
+      };
+    // The move happened on disk. Its one index step was made or was not, and
+    // the old paths in the index say which.
+    const old = gitEntry === null ? [] : indexed(root, [LEGACY_DATA_DIRECTORY]);
+    if (old.length > 0) {
+      assertNewNotIgnored(root);
+      // The files whose indexed text migrate would rewrite: `git diff` hides a
+      // flagged one, so the command below would leave it out without a word.
+      const unrewritten = indexed(root, INSTRUCTION_FILES).filter(
+        ({ mode, path, blob }) =>
+          mode !== SYMLINK &&
+          migratedText(root, path, blobText(root, blob).stdout) !== null,
+      );
+      assertNothingHidden(
+        root,
+        cwd,
+        old,
+        unrewritten.map((entry) => entry.path),
+      );
+      const count = new Set(old.map((entry) => entry.path)).size;
+      throw new MigrationStagingFailure(
+        sentences([
+          `A previous migrate moved ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ on disk, but the git index still lists ${count} ${count === 1 ? "path" : "paths"} under ${LEGACY_DATA_DIRECTORY}/. Nothing was written.`,
+          ...(await remedy(root, cwd, old)),
+        ]),
+      );
+    }
     return {
       ...base,
-      outcome: hasNew ? "already-migrated" : "nothing-to-migrate",
-      message: hasNew
-        ? `Already migrated: ${NEW_DATA_DIRECTORY}/ is the data directory and ${LEGACY_DATA_DIRECTORY}/ is absent. Nothing was written.`
-        : `Nothing to migrate: neither ${LEGACY_DATA_DIRECTORY}/ nor ${NEW_DATA_DIRECTORY}/ exists. Nothing was written.`,
+      outcome: "already-migrated",
+      message: `Already migrated: ${NEW_DATA_DIRECTORY}/ is the data directory and ${LEGACY_DATA_DIRECTORY}/ is absent. Nothing was written.`,
     };
+  }
+
+  const inWorktree =
+    gitEntry !== null &&
+    ask(root, ["rev-parse", "--is-inside-work-tree"]).trim() === "true";
+  // A run killed before the move left its rewrites in the old folder's place:
+  // they are not the user's changes, and are not rewritten a second time.
+  const done = new Set(
+    inWorktree
+      ? (
+          await rewriteState(root, [
+            LEGACY_DATA_DIRECTORY,
+            ...INSTRUCTION_FILES,
+          ])
+        ).certain
+      : [],
+  );
 
   // The plan: which files change, and where each one is written BEFORE the
   // move. `write` is the file's current (legacy) path; `report` is the path it
@@ -344,34 +955,30 @@ export async function migrateDataDirectory(
     readonly before: string;
     readonly content: string;
   }[] = [];
-  for (const file of await walk(legacyPath)) {
-    if (!REWRITABLE.test(file)) continue;
-    const before = await readUtf8(file);
-    if (before === null) continue;
-    const migrated = join(NEW_DATA_DIRECTORY, relative(legacyPath, file));
-    const after = rewriteSchemaPaths(before, {
-      root,
-      from: dirname(file),
-      to: dirname(join(root, migrated)),
-    });
-    if (after === before) continue;
-    const path = migrated.replaceAll("\\", "/");
-    rewrites.push({ path, kind: "schema-path" });
-    edits.push({ write: file, before, content: after });
-  }
-  for (const name of INSTRUCTION_FILES) {
-    const file = join(root, name);
-    if (!existsSync(file)) continue;
-    const before = await readUtf8(file);
-    if (before === null) continue;
-    const after = rewriteManagedBlock(before);
-    if (after === before) continue;
-    rewrites.push({ path: name, kind: "instruction-block" });
-    edits.push({ write: file, before, content: after });
+  /** The text of each rewritten instruction file, as it is on disk. */
+  const wrote = new Map<string, string>();
+  const files = (await walk(legacyPath)).map((file) =>
+    slashed(relative(root, file)),
+  );
+  for (const path of [...files, ...INSTRUCTION_FILES]) {
+    const instruction = !path.startsWith(`${LEGACY_DATA_DIRECTORY}/`);
+    const file = join(root, path);
+    if (instruction ? !existsSync(file) : !REWRITABLE.test(path)) continue;
+    if (!done.has(path)) {
+      const before = await readUtf8(file);
+      if (before === null) continue;
+      const content = migratedText(root, path, before);
+      if (content === null) continue;
+      edits.push({ write: file, before, content });
+      if (instruction) wrote.set(path, content);
+    } else if (instruction) wrote.set(path, (await readUtf8(file)) ?? "");
+    rewrites.push(
+      instruction
+        ? { path, kind: "instruction-block" }
+        : { path: twin(path), kind: "schema-path" },
+    );
   }
 
-  const inWorktree =
-    git(root, ["rev-parse", "--is-inside-work-tree"]).stdout.trim() === "true";
   const touched = [
     LEGACY_DATA_DIRECTORY,
     ...rewrites
@@ -380,29 +987,70 @@ export async function migrateDataDirectory(
   ];
   let dirty: string[] = [];
   if (inWorktree) {
-    const status = git(root, [
+    const prefix = ask(root, ["rev-parse", "--show-prefix"]).replace(
+      /\r?\n$/u,
+      "",
+    );
+    dirty = askList(root, [
       "status",
       "--porcelain=v1",
+      "-z",
+      "--no-renames",
       "--untracked-files=all",
       "--",
       ...touched,
-    ]);
-    if (status.code !== 0)
-      throw new MigrationConflict(
-        `git status failed, so a clean tree cannot be confirmed: ${status.stderr.trim()}`,
-      );
-    dirty = status.stdout
-      .split("\n")
-      .filter((line) => line.length > 0)
+    ])
+      .filter(
+        (line) =>
+          !(line.startsWith(" M") && done.has(line.slice(3 + prefix.length))),
+      )
       .map((line) => line.slice(3));
     // DEC-329 rule 1: the refusal survives the preview. A dry run reports the
     // plan and the dirty entries and lets the caller exit 5; only a real run
     // refuses here, before anything is written.
     if (dirty.length > 0 && !options.dryRun)
       throw new MigrationConflict(
-        `The tree has uncommitted changes under the paths migrate would touch (${touched.join(", ")}): ${dirty.join(", ")}. Commit or stash them first; nothing was written.`,
+        `The tree has uncommitted changes under the paths migrate would touch (${touched.join(", ")}): ${dirty.join(", ")}. Commit or stash them first (a file that an interrupted run cut off is restored with \`git restore\` instead); nothing was written.`,
       );
   }
+  // What the one index step will name, read BEFORE anything is written.
+  const old = inWorktree ? indexed(root, [LEGACY_DATA_DIRECTORY]) : [];
+  if (old.length > 0) {
+    assertNewNotIgnored(root);
+    assertNoSubmodule(root, cwd, old);
+  }
+  const entries = inWorktree ? indexed(root, INSTRUCTION_FILES) : [];
+  const tracked = new Set(entries.map((entry) => entry.path));
+  assertNothingHidden(
+    root,
+    cwd,
+    old,
+    [...wrote.keys()].filter((path) => tracked.has(path)),
+  );
+  // A link's own entry does not change; its target is in this list by name.
+  const links = new Set(
+    entries.filter((e) => e.mode === SYMLINK).map((e) => e.path),
+  );
+  const staging = new Map(
+    [...wrote].filter(([path]) => tracked.has(path) && !links.has(path)),
+  );
+  const ignored = inWorktree
+    ? askList(root, [
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--",
+        LEGACY_DATA_DIRECTORY,
+      ])
+    : [];
+  const toIndex = [
+    ...(old.length > 0
+      ? [LEGACY_DATA_DIRECTORY, ...old.map((entry) => twin(entry.path))]
+      : []),
+    ...rewrites.map((r) => r.path).filter((path) => tracked.has(path)),
+  ];
 
   const moves = [
     { from: `${LEGACY_DATA_DIRECTORY}/`, to: `${NEW_DATA_DIRECTORY}/` },
@@ -412,7 +1060,6 @@ export async function migrateDataDirectory(
     moves,
     rewrites,
     dirty,
-    staged: inWorktree,
   };
   if (options.dryRun)
     return {
@@ -420,7 +1067,7 @@ export async function migrateDataDirectory(
       outcome: "planned",
       message:
         dirty.length === 0
-          ? `Dry run: would move ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrite ${rewrites.length} file(s)${inWorktree ? ", staging with git and never committing" : ""}. Nothing was written.`
+          ? `Dry run: would move ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrite ${rewrites.length} file(s)${old.length > 0 ? ", staging with git and never committing" : inWorktree ? "; git does not track the folder, so the move would not be staged" : ""}. Nothing was written.`
           : `Dry run: would move ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrite ${rewrites.length} file(s). Nothing was written. The tree has uncommitted changes under the paths migrate would touch (${touched.join(", ")}): ${dirty.join(", ")}; a real run refuses until they are committed or stashed, so this dry run exits 5.`,
     };
 
@@ -428,29 +1075,20 @@ export async function migrateDataDirectory(
   // the whole sequence -- writes, the directory that holds the new path, and
   // the move itself -- is undone on a throw. A failure (a read-only file, a
   // read-only parent, a racing `.opum/tasks`) therefore leaves the workspace
-  // exactly as it was: not a moved directory whose rewrites never ran, which
-  // `already-migrated` would report as finished and never repair, and not a
-  // legacy tree migrate itself made dirty, which the next run would refuse.
+  // exactly as it was: not a moved directory whose rewrites never ran, and not
+  // a legacy tree migrate itself made dirty, which the next run would refuse.
   const newParent = dirname(newPath);
   const parentExisted = await pathExists(newParent);
   const written: { readonly path: string; readonly before: string }[] = [];
-  let moved = false;
   try {
     for (const edit of edits) {
       await writeFile(edit.write, edit.content, "utf8");
       written.push({ path: edit.write, before: edit.before });
+      options.onStep?.("rewrite");
     }
+    options.onStep?.("rewritten");
     await mkdir(newParent, { recursive: true });
-    if (inWorktree) {
-      const result = git(root, [
-        "mv",
-        LEGACY_DATA_DIRECTORY,
-        NEW_DATA_DIRECTORY,
-      ]);
-      moved = result.code === 0;
-    }
-    // Outside a worktree, or when the directory is not tracked by git at all.
-    if (!moved) await rename(legacyPath, newPath);
+    await rename(legacyPath, newPath);
   } catch (error) {
     const unrestored: string[] = [];
     for (const undo of written.reverse()) {
@@ -474,29 +1112,56 @@ export async function migrateDataDirectory(
       );
     throw error;
   }
-  if (inWorktree) {
-    // `git mv` already staged the move of every tracked file; the rewrites and
-    // an untracked directory moved by plain rename still need adding.
-    const paths = [
-      ...rewrites.map((r) => r.path),
-      ...(moved ? [] : [NEW_DATA_DIRECTORY]),
-    ];
-    const add =
-      paths.length === 0 ? null : git(root, ["add", "-A", "--", ...paths]);
-    if (add !== null && add.code !== 0)
-      // Deliberately NOT rolled back: the workspace is migrated and correct on
-      // disk, and undoing it to leave only the index consistent would be the
-      // worse of the two states. Exit 6 (drift) because a retry reports this as
-      // already migrated and would never repair the index; the remedy is the
-      // git command named here.
+  options.onStep?.("renamed");
+  if (toIndex.length > 0) {
+    // One command, so git replaces its index in one step. The paths go on
+    // stdin and literally, so neither their number nor `[id].md` matters; -f,
+    // because a tracked file stays tracked whatever the rules now say.
+    const add = git(
+      root,
+      [
+        "--literal-pathspecs",
+        "add",
+        "-A",
+        "-f",
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+      ],
+      toIndex.join("\0"),
+    );
+    // Deliberately NOT rolled back: the workspace is migrated and correct on
+    // disk, and undoing it to leave only the index consistent would be the
+    // worse of the two states.
+    const failure =
+      add.code !== 0
+        ? gitFailureReason(add)
+        : ((old.length > 0 ? unrecorded(root, old) : null) ??
+          unstagedRewrites(root, staging));
+    if (failure !== null)
       throw new MigrationStagingFailure(
-        `Moved ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrote ${rewrites.length} file(s), but staging them failed: ${add.stderr.trim()} Run: git add -A -- ${paths.join(" ")}`,
+        sentences([
+          `Moved ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrote ${rewrites.length} file(s), but staging them failed: ${failure}`,
+          ...(await remedy(root, cwd, old)),
+        ]),
       );
+    options.onStep?.("indexed");
   }
+  // Only a tracked folder's move is in the index; the instruction files alone
+  // being staged is not the move.
+  const staged = old.length > 0;
+  const outcome = staged
+    ? "; staged with git, not committed."
+    : inWorktree
+      ? `. git does not track the moved folder, so the move is not staged.${staging.size > 0 ? " The rewritten instruction files are staged, not committed." : ""}`
+      : ".";
   return {
     ...planned,
+    staged,
     outcome: "migrated",
-    message: `Moved ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrote ${rewrites.length} file(s)${inWorktree ? "; staged with git, not committed" : ""}.`,
+    message: sentences([
+      `Moved ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrote ${rewrites.length} file(s)${outcome}`,
+      noLongerIgnored(root, ignored, old),
+    ]),
   };
 }
 

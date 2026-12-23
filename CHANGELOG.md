@@ -8,6 +8,12 @@ npm (`@opum-ai/quest` before the 1.0.0 rename, `@opum-ai/tasks` from 1.0.0),
 read from the registry's `time` field. 0.6.1, 0.8.0 and 0.14.0 never reached
 npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
+## Unreleased
+
+### Fixed
+
+- **`migrate` records the move in one git step** (OTSK-713): it updates the index with one command after moving the folder, finishes a run that was killed before the move, and, when the index still lists `.quest/` afterwards, exits 6 naming a `git add` command that covers only what migrate changed (or, when git ignores `.opum/tasks/`, the rule to change). The outside files it rewrites in Tasks are the instruction files only, and where git cannot be read it names git's own reason instead of reporting no repository. It looks at the index after that command and never reports "migrated" when the move is not in it; it refuses, before writing anything, a sparse checkout without `.opum/tasks/`, assume-unchanged or skip-worktree entries under `.quest/` or on an instruction file it would rewrite, and a submodule inside `.quest/`, naming the git command that ends each; it says "staged" only when the move is staged; and it names folders git no longer ignores.
+
 ## 1.0.0
 
 **The rebrand release: Quest becomes Opum Tasks.** The module publishes as
