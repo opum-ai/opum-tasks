@@ -84,7 +84,8 @@ operations they advertise.
    `input.lockSince` is when it appeared. Try once more; if the lock folder is
    still there afterwards, remove that folder only when no other `opum-tasks`
    command is running. Do not treat it as a revision conflict and re-read in a
-   loop.
+   loop. `task edit-batch` itself removes a lock that a dead `edit-batch` on
+   this computer left.
 
 5. For claims and delegation, keep the accountable human stable for the whole
    lease. Renew only a live generation and treat an expired lease as

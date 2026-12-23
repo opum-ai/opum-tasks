@@ -197,20 +197,33 @@ export class WriteLockHeldError extends Error {
     readonly lockPath: string,
     readonly lockSince: string | null,
     readonly lockAgeMilliseconds: number | null,
+    /** What the command had done. A command that wrote before it met the
+     * lock says so here. */
+    done: string = "Nothing was changed",
   ) {
     const sinceClause =
       lockSince === null || lockAgeMilliseconds === null
         ? ""
         : ` It has been there since ${lockSince} (${formatLockAge(lockAgeMilliseconds)} ago).`;
     super(
-      `write_lock_held: Nothing was changed; another write holds the lock or was cut off. The lock folder is ${lockPath}.${sinceClause}`,
+      `write_lock_held: ${done}; another write holds the lock or was cut off. The lock folder is ${lockPath}.${sinceClause}`,
     );
     this.name = "WriteLockHeldError";
+  }
+
+  /** The same held lock, met after the command had already written `done`. */
+  after(done: string): WriteLockHeldError {
+    return new WriteLockHeldError(
+      this.lockPath,
+      this.lockSince,
+      this.lockAgeMilliseconds,
+      done,
+    );
   }
 }
 
 export function writeLockHeldHint(error: WriteLockHeldError): string {
-  return `Try the command once more. If the lock folder ${error.lockPath} is still there afterwards, remove that folder only when no other \`${COMMAND_NAME}\` command is running.`;
+  return `Try the command once more. If the lock folder ${error.lockPath} is still there afterwards, remove that folder only when no other \`${COMMAND_NAME}\` command is running. \`${COMMAND_NAME} task edit-batch\` removes by itself a task lock that a dead \`task edit-batch\` on this computer left.`;
 }
 
 async function readLockSince(lockPath: string): Promise<number | null> {

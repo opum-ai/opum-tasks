@@ -75,6 +75,12 @@ export class LocalPlanningRepository implements PlanningRepository {
     const value = await this.stored();
     return { revision: this.revision(value), ...value };
   }
+  /** OTSK-714: throws `WriteLockHeldError` now if the lock cannot be taken. */
+  async probeWriteLock(): Promise<void> {
+    await mkdir(dirname(this.path()), { recursive: true });
+    await acquireWriteLock(this.lockPath(), 500);
+    await releaseWriteLock(this.lockPath());
+  }
   async write(request: Parameters<PlanningRepository["write"]>[0]) {
     if (!request.operationId.trim())
       throw new RecordValidationError("operation_id_required");

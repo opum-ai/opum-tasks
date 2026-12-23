@@ -327,6 +327,9 @@ test.skipIf(!POSIX)(
       "planning write",
       "question write",
     ];
+    // A shot can land after the handlers are removed, and the command then
+    // exits 0. That is rare; many of them mean signals are being lost.
+    let exitedCleanly = 0;
     for (const signal of SIGNALS) {
       for (const operation of operations) {
         const lockPath = lockFor(operation, workspace);
@@ -343,7 +346,14 @@ test.skipIf(!POSIX)(
             const exitCode = await child.exited;
             const stderr = await new Response(child.stderr).text();
             if (child.signalCode !== signal) {
-              if (exitCode === 0) continue;
+              if (exitCode === 0) {
+                exitedCleanly += 1;
+                expect(
+                  exitedCleanly,
+                  `${signal} ${operation}: too many signalled writes exited 0, so a signal is being lost`,
+                ).toBeLessThanOrEqual(2);
+                continue;
+              }
               throw new Error(
                 `expected ${signal} for ${operation}, got exit ${exitCode}, signal ${child.signalCode}: ${stderr}`,
               );

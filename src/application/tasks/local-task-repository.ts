@@ -5,6 +5,7 @@ import {
   readFile,
   rename,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -112,11 +113,15 @@ export class LocalTaskRepository
   }
 
   /**
-   * Reads a leftover batch journal and verifies it really belongs to a dead
-   * process on this host. Anything ambiguous returns null so callers treat
-   * the lock as live.
+   * Reads a leftover batch journal and verifies it really owns THIS lock and
+   * that its process on this host is dead. Anything ambiguous returns
+   * undefined so callers treat the lock as live.
+   *
+   * OTSK-714: a journal can outlive its lock (the folder removed by hand), so
+   * the owner is the LAST header, and it must not be older than the lock
+   * folder. An old journal never condemns a lock another process took later.
    */
-  private async readOrphanJournal(): Promise<
+  private async readOrphanJournal(lock: string): Promise<
     | undefined
     | {
         readonly sessionId: string;
@@ -129,15 +134,17 @@ export class LocalTaskRepository
         .filter((line) => line.trim().length > 0);
       if (lines.length === 0) return undefined;
       const parsed = lines.map((line) => JSON.parse(line));
-      const sessionId =
-        typeof parsed[0]?.sessionId === "string"
-          ? (parsed[0].sessionId as string)
-          : undefined;
-      const pid =
-        typeof parsed[0]?.pid === "number"
-          ? (parsed[0].pid as number)
-          : undefined;
+      // Every line carries the header fields of the session that wrote it.
+      const header = parsed.findLast(
+        (entry) =>
+          typeof entry.sessionId === "string" && typeof entry.pid === "number",
+      );
+      const sessionId = header?.sessionId as string | undefined;
+      const pid = header?.pid as number | undefined;
       if (!sessionId || !pid) return undefined;
+      // The lock folder's mtime is its creation: nothing is written inside it.
+      const lockSince = Math.floor((await stat(lock)).mtimeMs);
+      if (!(Date.parse(header.at) >= lockSince)) return undefined;
       // Local liveness proof: the recorded pid must be ours-or-dead on the
       // same host to qualify as an orphan.
       if (pid === process.pid) return undefined;
@@ -275,12 +282,136 @@ export class LocalTaskRepository
     }
     for (const path of removals) await rm(path, { force: true });
   }
+  /** The records a journal writes and removes, keyed by path under the root. */
+  private journalTargets(request: LifecycleWriteRequest) {
+    const writes: {
+      readonly key: string;
+      readonly id: string;
+      readonly record: object;
+      /** Drafts carry no timestamp. */
+      readonly updatedAt?: string;
+    }[] = [];
+    const removals: { readonly key: string; readonly id: string }[] = [];
+    const key = (location: string, id: string) => `${location}/${id}.json`;
+    for (const change of request.taskChanges) {
+      if ("remove" in change)
+        removals.push({
+          key: key(change.location, change.taskId),
+          id: change.taskId,
+        });
+      else
+        writes.push({
+          key: key(change.location, change.task.id),
+          id: change.task.id,
+          record: change.task,
+          updatedAt: change.task.updatedAt,
+        });
+    }
+    for (const change of request.draftChanges) {
+      if ("remove" in change)
+        removals.push({
+          key: key(change.location, change.draftId),
+          id: change.draftId,
+        });
+      else
+        writes.push({
+          key: key(change.location, change.draft.id),
+          id: change.draft.id,
+          record: change.draft,
+        });
+    }
+    return { writes, removals };
+  }
+
+  private recordHash(value: unknown): string {
+    return new Bun.CryptoHasher("sha256")
+      .update(JSON.stringify(value))
+      .digest("hex");
+  }
+
+  private async storedRecord(
+    key: string,
+  ): Promise<{ revision: string; updatedAt?: unknown } | undefined> {
+    let text: string;
+    try {
+      text = await readFile(join(this.root(), key), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+    const value = JSON.parse(text);
+    return { revision: this.recordHash(value), updatedAt: value.updatedAt };
+  }
+
+  /** The revision of every record a journal is about to touch, before it does. */
+  private async journalBase(
+    request: LifecycleWriteRequest,
+  ): Promise<Record<string, string | null>> {
+    const { writes, removals } = this.journalTargets(request);
+    const base: Record<string, string | null> = {};
+    for (const { key } of [...writes, ...removals])
+      base[key] = (await this.storedRecord(key))?.revision ?? null;
+    return base;
+  }
+
+  /**
+   * OTSK-714: true when a record the journal touches has changed since the
+   * journal was written, so replaying it would overwrite newer data. A record
+   * is current when it still has its `base` revision, or already has what the
+   * journal writes. A journal from 0.15.1 has no `base`: there the record's
+   * `updatedAt` decides.
+   */
+  private async journalIsStale(
+    request: LifecycleWriteRequest,
+    base: Record<string, string | null> | undefined,
+  ): Promise<boolean> {
+    const { writes, removals } = this.journalTargets(request);
+    const newer = (updatedAt: unknown, than: string | undefined) =>
+      typeof updatedAt === "string" && (than === undefined || updatedAt > than);
+    let written = true;
+    for (const write of writes) {
+      const stored = await this.storedRecord(write.key);
+      if (stored?.revision === this.recordHash(write.record)) continue;
+      written = false;
+      if (base) {
+        if ((stored?.revision ?? null) !== base[write.key]) return true;
+      } else if (stored && newer(stored.updatedAt, write.updatedAt))
+        return true;
+    }
+    for (const removal of removals) {
+      const stored = await this.storedRecord(removal.key);
+      if (base) {
+        if (stored) {
+          if (stored.revision !== base[removal.key]) return true;
+        } else if (base[removal.key] !== null && !written) return true;
+      } else if (stored) {
+        const stamp = (
+          writes.find((write) => write.id === removal.id) ?? writes[0]
+        )?.updatedAt;
+        if (stamp !== undefined) {
+          if (newer(stored.updatedAt, stamp)) return true;
+        } else if (
+          writes.length === 0 &&
+          (await this.readAll()).revision !== request.expectedRevision
+        )
+          return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Settles a journal left by a dead command: replayed, or dropped when the
+   * store has newer data. Only call while holding the write lock.
+   */
   private async recoverLifecycle(): Promise<void> {
     try {
-      const request = this.validateLifecycleRequest(
-        JSON.parse(await readFile(this.lifecycleJournalPath(), "utf8")),
+      const journal = JSON.parse(
+        await readFile(this.lifecycleJournalPath(), "utf8"),
       );
-      await this.applyLifecycle(request);
+      const request = this.validateLifecycleRequest(journal);
+      if (!(await this.journalIsStale(request, journal.base)))
+        await this.applyLifecycle(request);
       await rm(this.lifecycleJournalPath(), { force: true });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
@@ -597,7 +728,7 @@ export class LocalTaskRepository
       // holder crashed before finishing. Bounded single retry — never
       // recursion — and the recovered receipt travels to the caller. Without
       // that proof the typed busy-lock error is what the caller receives.
-      const orphan = await this.readOrphanJournal();
+      const orphan = await this.readOrphanJournal(lock);
       if (!orphan) throw error;
       // Window A (crash before any marked write) still carries the session
       // id with an EMPTY operation receipt; windows B/C list what was
@@ -623,6 +754,7 @@ export class LocalTaskRepository
     try {
       let current: Awaited<ReturnType<LocalTaskRepository["readAll"]>>;
       try {
+        await this.recoverLifecycle();
         current = await this.readAll();
       } catch (error) {
         await releaseOwnedLock();
@@ -666,6 +798,7 @@ export class LocalTaskRepository
     try {
       // The revision check occurs while holding an inter-process lock, so a
       // stale read can only become a structured conflict, never a lost write.
+      await this.recoverLifecycle();
       const current = await this.readAll();
       if (current.revision !== request.expectedRevision) {
         return {
@@ -724,13 +857,31 @@ export class LocalTaskRepository
           operationId: request.operationId,
           ownedPaths: request.ownedPaths,
         };
-      await this.writeLifecycleRecord(this.lifecycleJournalPath(), request);
+      await this.writeLifecycleRecord(this.lifecycleJournalPath(), {
+        ...request,
+        base: await this.journalBase(request),
+      });
       await this.applyLifecycle(request);
       await rm(this.lifecycleJournalPath(), { force: true });
       return {
         kind: "success" as const,
         revision: (await this.readAll()).revision,
       };
+    } finally {
+      await releaseWriteLock(lock);
+    }
+  }
+
+  /**
+   * OTSK-714: throws `WriteLockHeldError` now if the lock cannot be taken, and
+   * settles a dead command's journal so that the caller reads settled records.
+   */
+  async probeWriteLock(): Promise<void> {
+    await mkdir(this.directory, { recursive: true });
+    const lock = join(this.directory, ".write.lock");
+    await acquireWriteLock(lock, LOCK_WAIT_MS);
+    try {
+      await this.recoverLifecycle();
     } finally {
       await releaseWriteLock(lock);
     }
