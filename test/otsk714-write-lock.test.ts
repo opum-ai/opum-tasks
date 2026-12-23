@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
+  realpath,
   readdir,
   readFile,
   rm,
@@ -46,7 +47,7 @@ function nextSeq(): number {
 let workspacePromise: Promise<string> | undefined;
 
 async function makeWorkspace(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "otsk714-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "otsk714-")));
   for (const args of [
     ["git", "init", "-q"],
     ["git", "config", "user.email", "test@example.invalid"],
@@ -836,7 +837,9 @@ test("a real revision conflict keeps its text and JSON unchanged", async () => {
 
 test("a lock folder that vanished before the timeout stat leaves since-when out without crashing", async () => {
   const baseline = SIGNALS.map((signal) => process.listenerCount(signal));
-  const directory = await mkdtemp(join(tmpdir(), "otsk714-vanish-"));
+  const directory = await realpath(
+    await mkdtemp(join(tmpdir(), "otsk714-vanish-")),
+  );
   try {
     const lockPath = join(directory, ".write.lock");
     const error: unknown = await acquireWriteLock(lockPath, 0).catch(
@@ -863,7 +866,7 @@ test("a lock folder that vanished before the timeout stat leaves since-when out 
 test("signal handlers are removed after success, after a busy-lock error and after nested writes", async () => {
   const baseline = SIGNALS.map((signal) => process.listenerCount(signal));
   const directory = join(
-    await mkdtemp(join(tmpdir(), "otsk714-unit-")),
+    await realpath(await mkdtemp(join(tmpdir(), "otsk714-unit-"))),
     "tasks",
   );
   try {
@@ -902,7 +905,7 @@ test("signal handlers are removed after success, after a busy-lock error and aft
     await rm(join(directory, ".."), { recursive: true, force: true });
   }
 
-  const root = await mkdtemp(join(tmpdir(), "otsk714-nested-"));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "otsk714-nested-")));
   try {
     const planning = new LocalPlanningRepository(root, ".opum/tasks");
     const repository = new LocalTaskRepository(
