@@ -416,7 +416,11 @@ describe("planStart: Windows command files", () => {
     expect(plan.argv).toEqual([command, "x"]);
     const defaultPlan = planStart(command, []);
     expect(defaultPlan.env.NoDefaultCurrentDirectoryInExePath).toBe("1");
-    expect(defaultPlan.env.PATH).toBe(process.env.PATH);
+    // Windows spells it Path; the variable is handed on under the name it has.
+    const pathIn = (all: Record<string, string | undefined>) =>
+      Object.entries(all).filter(([name]) => name.toLowerCase() === "path");
+    expect(pathIn(defaultPlan.env)).toEqual(pathIn(process.env));
+    expect(pathIn(defaultPlan.env)).toHaveLength(1);
   });
 
   test("the cmd.exe line keeps backslashes before the closing quote and an equals sign in the folder", () => {
