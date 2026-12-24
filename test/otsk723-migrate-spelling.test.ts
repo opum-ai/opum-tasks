@@ -116,10 +116,7 @@ interface Repo {
   readonly root: string;
 }
 
-function repository(
-  files: Record<string, string> = FILES,
-  below = "",
-): Repo {
+function repository(files: Record<string, string> = FILES, below = ""): Repo {
   const top = temporary();
   const root = join(top, below);
   git(top, ["init", "-q", "-b", "work"]);
@@ -233,26 +230,32 @@ async function repaired(
   return message;
 }
 
-folded(`a folder: two commands, then the healthy tree ${NOT_HERE}`, async () => {
-  const repo = repository();
-  rename(repo, ".quest/tasks", ".quest/Tasks");
-  const message = await repaired(repo, await healthyTree());
-  expect(message).toContain(".quest/tasks (on disk: .quest/Tasks)");
-  expect(commandsOf(message)).toEqual([
-    "git mv .quest/tasks .quest/tasks-tmp",
-    "git mv .quest/tasks-tmp .quest/tasks",
-  ]);
-});
+folded(
+  `a folder: two commands, then the healthy tree ${NOT_HERE}`,
+  async () => {
+    const repo = repository();
+    rename(repo, ".quest/tasks", ".quest/Tasks");
+    const message = await repaired(repo, await healthyTree());
+    expect(message).toContain(".quest/tasks (on disk: .quest/Tasks)");
+    expect(commandsOf(message)).toEqual([
+      "git mv .quest/tasks .quest/tasks-tmp",
+      "git mv .quest/tasks-tmp .quest/tasks",
+    ]);
+  },
+);
 
-folded(`one file: two commands, then the healthy tree ${NOT_HERE}`, async () => {
-  const repo = repository();
-  rename(repo, ".quest/tasks/T-1.json", ".quest/tasks/t-1.json");
-  const message = await repaired(repo, await healthyTree());
-  expect(commandsOf(message)).toEqual([
-    "git mv .quest/tasks/T-1.json .quest/tasks/T-1.json.tmp",
-    "git mv .quest/tasks/T-1.json.tmp .quest/tasks/T-1.json",
-  ]);
-});
+folded(
+  `one file: two commands, then the healthy tree ${NOT_HERE}`,
+  async () => {
+    const repo = repository();
+    rename(repo, ".quest/tasks/T-1.json", ".quest/tasks/t-1.json");
+    const message = await repaired(repo, await healthyTree());
+    expect(commandsOf(message)).toEqual([
+      "git mv .quest/tasks/T-1.json .quest/tasks/T-1.json.tmp",
+      "git mv .quest/tasks/T-1.json.tmp .quest/tasks/T-1.json",
+    ]);
+  },
+);
 
 folded(`two folders are both named and repaired ${NOT_HERE}`, async () => {
   const files = { ...FILES, ".quest/docs/a.md": "a\n" };
@@ -294,21 +297,20 @@ folded(`a temporary name in use is not taken ${NOT_HERE}`, async () => {
   write(repo.root, ".quest/tasks-tmp/keep", "mine\n");
   rename(repo, ".quest/tasks", ".quest/Tasks");
   const message = await refused(repo);
-  expect(commandsOf(message)[0]).toBe(
-    "git mv .quest/tasks .quest/tasks-tmp2",
-  );
+  expect(commandsOf(message)[0]).toBe("git mv .quest/tasks .quest/tasks-tmp2");
   run(repo.root, commandsOf(message));
   expect(git(repo.top, ["status", "--porcelain"])).toBe("");
-  expect(
-    readFileSync(join(repo.root, ".quest/tasks-tmp/keep"), "utf8"),
-  ).toBe("mine\n");
+  expect(readFileSync(join(repo.root, ".quest/tasks-tmp/keep"), "utf8")).toBe(
+    "mine\n",
+  );
 });
 
 folded(
   `more than five places: five now, the rest after that ${NOT_HERE}`,
   async () => {
     const files = { ...FILES };
-    for (let at = 3; at <= 7; at += 1) files[`.quest/tasks/T-${at}.json`] = TASK;
+    for (let at = 3; at <= 7; at += 1)
+      files[`.quest/tasks/T-${at}.json`] = TASK;
     const repo = repository(files);
     for (let at = 1; at <= 7; at += 1)
       rename(repo, `.quest/tasks/T-${at}.json`, `.quest/tasks/t-${at}.json`);
@@ -334,7 +336,7 @@ test("two spellings in Git and one on disk: both named, no command", async () =>
   const message = await refused(repo);
   expect(message).toContain(".quest/Tasks/T-3.json");
   expect(message).toContain(".quest/tasks/T-1.json");
-  expect(message).toContain("make them one spelling".slice(1));
+  expect(message).toContain("Make them one spelling, commit");
   expect(commandsOf(message)).toEqual([]);
 });
 
@@ -482,6 +484,21 @@ test("without a difference the output is what it was, byte for byte", async () =
   expect(plain.stdout).toBe(
     "dirty:\n  (empty)\ndryRun: false\nfrom: .quest/\nleftovers:\n  (empty)\nmessage: Moved .quest/ to .opum/tasks/ and rewrote 3 file(s); staged with git, not committed.\nmoves:\n  -\n    from: .quest/\n    to: .opum/tasks/\noutcome: migrated\nrewrites:\n  -\n    kind: schema-path\n    path: .opum/tasks/tasks/T-1.json\n  -\n    kind: schema-path\n    path: .opum/tasks/tasks/T-2.json\n  -\n    kind: instruction-block\n    path: CLAUDE.md\nstaged: true\nto: .opum/tasks/\n",
   );
+});
+
+test("literal pathspecs in the environment do not empty the index read", async () => {
+  const repo = repository();
+  const disk = snapshot(repo.top);
+  process.env.GIT_LITERAL_PATHSPECS = "1";
+  try {
+    // The refusal 1.0.0 gives here; never a move that git was not told about.
+    const result = await migrate(repo, repo.root);
+    expect(result.exitCode, result.stdout).toBe(6);
+    expect(result.stderr).toContain("check-ignore failed");
+    expect(snapshot(repo.top)).toEqual(disk);
+  } finally {
+    delete process.env.GIT_LITERAL_PATHSPECS;
+  }
 });
 
 test("5,000 records: the spelling check takes less than two seconds", async () => {

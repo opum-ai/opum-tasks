@@ -514,7 +514,9 @@ export async function assertSameSpelling(
       wrong &&
       spelled !== undefined &&
       existsSync(join(root, git)) &&
-      !key.split("/").some((_, i, parts) => seen.has(parts.slice(0, i).join("/")))
+      !key
+        .split("/")
+        .some((_, i, parts) => seen.has(parts.slice(0, i).join("/")))
     ) {
       seen.add(key);
       differing.push({ git, disk: spelled, to });
@@ -523,8 +525,7 @@ export async function assertSameSpelling(
   if (differing.length === 0) return;
   const free = (path: string, mark: string) => {
     let name = `${path}${mark}tmp`;
-    for (let at = 2; taken(name); at += 1)
-      name = `${path}${mark}tmp${at}`;
+    for (let at = 2; taken(name); at += 1) name = `${path}${mark}tmp${at}`;
     return name;
   };
   const named = differing.slice(0, 5);
@@ -1094,13 +1095,18 @@ export async function migrateDataDirectory(
     gitEntry !== null &&
     ask(root, ["rev-parse", "--is-inside-work-tree"]).trim() === "true";
   // One read of the index, in any spelling of the names migrate touches.
+  // GIT_LITERAL_PATHSPECS would make the `:(icase)` paths match nothing.
   const listed = inWorktree
-    ? indexed(
-        root,
-        [LEGACY_DATA_DIRECTORY, ...INSTRUCTION_FILES].map(
+    ? askList(root, [
+        "--no-literal-pathspecs",
+        "ls-files",
+        "-s",
+        "-z",
+        "--",
+        ...[LEGACY_DATA_DIRECTORY, ...INSTRUCTION_FILES].map(
           (name) => `:(icase)${name}*`,
         ),
-      )
+      ]).map(indexEntry)
     : [];
   if (inWorktree) await assertSameSpelling(root, cwd, listed);
   // A run killed before the move left its rewrites in the old folder's place:

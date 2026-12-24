@@ -10,6 +10,17 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ## Unreleased
 
+### Fixed
+
+- **`migrate` no longer loses records when Git and the disk spell a name
+  differently in upper and lower case** (OTSK-723). On a disk that ignores case,
+  such as the default on macOS and Windows, Git can know
+  `.quest/tasks/T-1.json` while the disk has `.quest/Tasks/T-1.json`, with a
+  clean `git status`. In 1.0.0 the moved records could then be missing from the
+  commit. `migrate` now stops before it writes anything (exit 5) and prints the
+  `git mv` commands that correct the spelling; run them, then run `migrate`
+  again. It renames nothing itself.
+
 ## 1.0.0
 
 **The rebrand release: Quest becomes Opum Tasks.** The module publishes as
