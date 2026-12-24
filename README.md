@@ -100,7 +100,7 @@ The npm package is a dual artifact: a tiny Node `.cjs` launcher plus a
 per-platform compiled binary (built with `bun build --compile`), delivered as
 `optionalDependencies` — macOS, Linux, and Windows, each on `x64` and `arm64`.
 
-Opum Tasks does not read `.env` or `bunfig.toml` from the current folder; set variables in your shell.
+Opum Tasks does not read `.env` or `bunfig.toml` from the current folder when Node starts it, which is what npm sets up; set variables in your shell. If Bun starts it (`bunx --bun`, or `bunx` without Node), Bun itself reads those files first.
 
 ---
 

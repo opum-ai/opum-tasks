@@ -114,6 +114,13 @@ history before the rename follows in full under "Quest history" below
 
 - **Board edits carry your own name** (OTSK-708): from 1.0.0 a board edit carries the plugin's actor option, else git user.name, else the edit is refused. Earlier records may name someone else. Clear the plugin's Quest actor id option if it shows a name you did not enter, then restart the session.
 
+- **Opum Context and Opum Tasks do not read `.env` or `bunfig.toml` from the
+  current folder when Node starts them**, which is what npm sets up (OTSK-720).
+  If Bun starts them (`bunx --bun`, or `bunx` without Node), Bun itself reads
+  those files first.
+
+- **Programs are started by their full path** (OTSK-721).
+
 ### Fixed
 
 - **`migrate` records the move in one git step** (OTSK-713): it updates the index with one command after moving the folder, finishes a run that was killed before the move, and, when the index still lists `.quest/` afterwards, exits 6 naming a `git add` command that covers only what migrate changed (or, when git ignores `.opum/tasks/`, the rule to change). The outside files it rewrites in Tasks are the instruction files only, and where git cannot be read it names git's own reason instead of reporting no repository. It looks at the index after that command and never reports "migrated" when the move is not in it; it refuses, before writing anything, a sparse checkout without `.opum/tasks/`, assume-unchanged or skip-worktree entries under `.quest/` or on an instruction file it would rewrite, and a submodule inside `.quest/`, naming the git command that ends each; it says "staged" only when the move is staged; and it names folders git no longer ignores.

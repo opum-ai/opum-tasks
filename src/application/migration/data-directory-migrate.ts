@@ -22,6 +22,7 @@ import {
   legacyCodexQuestSkillPath,
   questSkillMarker,
 } from "../agents/agent-instructions.ts";
+import { planStart } from "../../ports/process/start-program.ts";
 
 /**
  * OTSK-602 / DEC-317 Q3 and ADR section 11: `opum tasks migrate` moves the
@@ -261,10 +262,25 @@ function git(
   input?: string,
   maxBuffer = GIT_MAX_BUFFER,
 ): GitResult {
-  const result = spawnSync("git", ["-C", root, ...args], {
+  let planned: ReturnType<typeof planStart>;
+  try {
+    planned = planStart("git", ["-C", root, ...args]);
+  } catch (error) {
+    return {
+      code: 1,
+      stdout: "",
+      stderr: "",
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+  const result = spawnSync(planned.argv[0] ?? "git", planned.argv.slice(1), {
     encoding: "utf8",
     maxBuffer,
     input,
+    env: planned.env,
+    ...(planned.windowsVerbatimArguments
+      ? { windowsVerbatimArguments: true }
+      : {}),
   });
   return {
     code: result.status ?? 1,
@@ -1055,7 +1071,7 @@ export async function migrateDataDirectory(
   const moves = [
     { from: `${LEGACY_DATA_DIRECTORY}/`, to: `${NEW_DATA_DIRECTORY}/` },
   ];
-  const planned = {
+  const plannedReport = {
     ...base,
     moves,
     rewrites,
@@ -1063,7 +1079,7 @@ export async function migrateDataDirectory(
   };
   if (options.dryRun)
     return {
-      ...planned,
+      ...plannedReport,
       outcome: "planned",
       message:
         dirty.length === 0
@@ -1155,7 +1171,7 @@ export async function migrateDataDirectory(
       ? `. git does not track the moved folder, so the move is not staged.${staging.size > 0 ? " The rewritten instruction files are staged, not committed." : ""}`
       : ".";
   return {
-    ...planned,
+    ...plannedReport,
     staged,
     outcome: "migrated",
     message: sentences([

@@ -4,6 +4,7 @@ import type {
   OriginRemote,
   RefDiscoveryPort,
 } from "../../ports/ref-discovery.ts";
+import { planStart } from "../../ports/process/start-program.ts";
 
 /**
  * QCLI-417 / DEC-40 D1: the production discovery seam for
@@ -72,15 +73,19 @@ async function runGh(
   repositoryPath: string,
   args: readonly string[],
 ): Promise<CommandOutcome> {
-  const argv = ["gh", ...args];
   let child: ReturnType<typeof Bun.spawn>;
   try {
-    child = Bun.spawn(argv, {
+    const planned = planStart("gh", args);
+    child = Bun.spawn(planned.argv, {
       cwd: repositoryPath,
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
       ...(process.platform === "win32" ? {} : { detached: true }),
+      env: planned.env,
+      ...(planned.windowsVerbatimArguments
+        ? { windowsVerbatimArguments: true }
+        : {}),
     });
   } catch (error) {
     const code = (error as { code?: unknown }).code;

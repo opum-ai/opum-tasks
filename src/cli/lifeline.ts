@@ -1,3 +1,4 @@
+import { findProgram } from "../application/process/start-program.ts";
 import { writeLockCounter } from "../application/write-lock-counter.ts";
 
 /**
@@ -58,6 +59,7 @@ import { spawnSync } from "node:child_process";
 const own = __OWN__;
 const drainMilliseconds = __DRAIN_MS__;
 const drainPollMilliseconds = __DRAIN_POLL_MS__;
+const psCommand = __PS_COMMAND__;
 function heldCount(value) {
   return value >= 0 ? value : -value - 1;
 }
@@ -104,8 +106,11 @@ function processTable() {
     }
     return { rows, self: 0 };
   }
-  // An absolute path on darwin, so a poisoned PATH cannot name the kill set.
-  const listing = spawnSync(process.platform === "darwin" ? "/bin/ps" : "ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
+  // Programs are started by their full path.
+  const listing = spawnSync(psCommand, ["-A", "-o", "pid=,ppid="], {
+    encoding: "utf8",
+    env: { ...process.env, NoDefaultCurrentDirectoryInExePath: "1" },
+  });
   const rows = [];
   for (const line of String(listing.stdout).split("\n")) {
     const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
@@ -225,6 +230,13 @@ function reportStartError(reason: unknown): void {
   );
 }
 
+/** The full path of `ps`; Linux reads /proc and never starts it. */
+function processListCommand(): string {
+  if (process.platform === "darwin" || process.platform === "linux")
+    return "/bin/ps";
+  return findProgram("ps") ?? "/bin/ps";
+}
+
 export function armLifeline(
   env: NodeJS.ProcessEnv = process.env,
   parentPid: number = LAUNCH_PARENT,
@@ -239,7 +251,8 @@ export function armLifeline(
   const source = watcherSource
     .replace("__OWN__", String(match[2] === "own"))
     .replace("__DRAIN_MS__", String(WRITE_LOCK_DRAIN_MILLISECONDS))
-    .replace("__DRAIN_POLL_MS__", String(WRITE_LOCK_DRAIN_POLL_MILLISECONDS));
+    .replace("__DRAIN_POLL_MS__", String(WRITE_LOCK_DRAIN_POLL_MILLISECONDS))
+    .replace("__PS_COMMAND__", () => JSON.stringify(processListCommand()));
   let worker: Worker;
   try {
     worker = new Worker(

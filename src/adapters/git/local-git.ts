@@ -9,6 +9,7 @@ import type {
   GitPush,
   GitSynchronization,
 } from "../../ports/git.ts";
+import { planStart } from "../../ports/process/start-program.ts";
 
 const preparationQueues = new Map<string, Promise<void>>();
 
@@ -40,14 +41,21 @@ async function git(
     readonly stdin?: string;
   } = {},
 ): Promise<CommandResult> {
-  const child = Bun.spawn(["git", "-C", repositoryPath, ...args], {
+  const planned = planStart("git", ["-C", repositoryPath, ...args], {
+    ...Bun.env,
+    ...options.env,
+  });
+  const child = Bun.spawn(planned.argv, {
     stdin:
       options.stdin === undefined
         ? "ignore"
         : new TextEncoder().encode(options.stdin),
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...Bun.env, ...options.env },
+    env: planned.env,
+    ...(planned.windowsVerbatimArguments
+      ? { windowsVerbatimArguments: true }
+      : {}),
   });
   return {
     code: await child.exited,
