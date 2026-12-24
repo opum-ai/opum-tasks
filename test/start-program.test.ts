@@ -410,6 +410,23 @@ describe("planStart: Windows command files", () => {
     expect(defaultPlan.env.PATH).toBe(process.env.PATH);
   });
 
+  test("the cmd.exe line keeps backslashes before the closing quote and an equals sign in the folder", () => {
+    const root = tempRoot("start-program-line-");
+    const folder = join(root, "a=b");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "plain.cmd"), "@echo off\r\n");
+    const line = (arg: string): string =>
+      planStart(
+        join(folder, "plain.cmd"),
+        [arg],
+        {},
+        { platform: "win32" },
+      ).argv.at(-1) ?? "";
+    expect(line("x\\")).toContain(' ^^^"x\\\\^^^""');
+    expect(line("x\\\\")).toContain(' ^^^"x\\\\\\\\^^^""');
+    expect(line("x")).toContain("a^=b");
+  });
+
   test.skipIf(process.platform !== "win32")(
     "a cmd-shim on PATH starts its Node program and every argument arrives whole",
     async () => {
@@ -460,7 +477,11 @@ describe("planStart: Windows command files", () => {
   test.skipIf(process.platform !== "win32")(
     "a command file without a Node program gets every plain argument whole",
     () => {
-      const root = tempRoot("start-program-win-plain-");
+      const root = join(
+        tempRoot("start-program-win-plain-"),
+        "a=b c,d;e %PATH% f^g(h)&i",
+      );
+      mkdirSync(root);
       writeFileSync(
         join(root, "print.js"),
         "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n",
@@ -476,6 +497,8 @@ describe("planStart: Windows command files", () => {
         "a=b",
         "C:\\one two\\",
         "a\\",
+        "b\\\\",
+        "c\\\\\\",
         "x@1.0:y/z_-",
         "end",
       ];
@@ -574,6 +597,10 @@ describe("start-program source scan", () => {
       'import { $ } from "bun";',
       'import { spawnSync } from "node:child_process";\nspawnSync("git", []);',
       'const planned = { argv: ["git"] }; Bun.spawn(planned.argv, {});',
+      'Bun["spawn"](["git"]);',
+      'globalThis.Bun.spawn(["git"]);',
+      'const planned = planStart("git", []); Bun.spawn(["git", ...planned.argv.slice(1)]);',
+      "const source = `import cp from 'node:child_process'`;",
     ])
       expect({ text, seen: scan(text).other.length > 0 }).toEqual({
         text,

@@ -5,6 +5,7 @@
 export {
   findProgram,
   planStart,
+  startRefusal,
   type StartEnvironment,
   type StartPlan,
 } from "../../ports/process/start-program.ts";

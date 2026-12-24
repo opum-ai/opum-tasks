@@ -6,7 +6,13 @@
  * cmd.exe only with arguments made of the plain character set below.
  */
 
-import { accessSync, constants, readFileSync, statSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  lstatSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
 import {
   basename,
   delimiter,
@@ -35,7 +41,7 @@ export interface StartOptions {
 }
 
 const DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD";
-const CMD_META = /([()\][%!^"`<>&|;, *?])/g;
+const CMD_META = /([()\][%!^"`<>&|;, *?=])/g;
 /** The only characters an argument may have when cmd.exe has to run a command file. */
 const CMD_SAFE_ARGUMENT = /^[A-Za-z0-9 ._\-/\\:=,@]*$/;
 /** Yarn's global command file names a second command file; more steps than this are not followed. */
@@ -126,13 +132,26 @@ function suffixesFor(name: string, env: StartEnvironment): readonly string[] {
     : ["", ...extensions];
 }
 
+function isLinkOrFile(path: string): boolean {
+  try {
+    return !lstatSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 function isExecutableFile(candidate: string, windows: boolean): boolean {
   try {
     if (!statSync(candidate).isFile()) return false;
     if (!windows) accessSync(candidate, constants.X_OK);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    // A program from the Windows store is a link that stat cannot follow, yet it starts.
+    return (
+      windows &&
+      (error as NodeJS.ErrnoException).code !== "ENOENT" &&
+      isLinkOrFile(candidate)
+    );
   }
 }
 
@@ -186,10 +205,20 @@ function executableNotFound(command: string): NodeJS.ErrnoException {
   return error;
 }
 
+const START_REFUSED = "START_REFUSED";
+
 function startRefused(message: string): NodeJS.ErrnoException {
   const error = new Error(message) as NodeJS.ErrnoException;
-  error.code = "START_REFUSED";
+  error.code = START_REFUSED;
   return error;
+}
+
+/** The sentence of a start that planStart refused, which says what to do; null for any other error. */
+export function startRefusal(error: unknown): string | null {
+  return error instanceof Error &&
+    (error as NodeJS.ErrnoException).code === START_REFUSED
+    ? error.message
+    : null;
 }
 
 function isFile(path: string): boolean {
@@ -284,7 +313,7 @@ function escapeCommandToken(token: string): string {
 function escapeArgumentToken(value: string, doubleEscape: boolean): string {
   let arg = `${value}`;
   arg = arg.replace(/(?=(\\+?)?)\1"/g, '$1$1\\"');
-  arg = arg.replace(/(?=(\\+?)?)\1$/, "$1$1");
+  arg = arg.replace(/(\\+)$/, "$1$1");
   arg = `"${arg}"`;
   arg = arg.replace(CMD_META, "^$1");
   if (doubleEscape) arg = arg.replace(CMD_META, "^$1");

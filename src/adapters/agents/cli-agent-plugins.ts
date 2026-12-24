@@ -12,7 +12,7 @@ import type {
   AgentRuntime,
   ListedAgentPlugin,
 } from "../../ports/agent-plugins.ts";
-import { planStart } from "../../ports/process/start-program.ts";
+import { planStart, startRefusal } from "../../ports/process/start-program.ts";
 
 /** Listing is a local read (measured 0.14s claude, 0.44s codex); a hung
  * runtime must not hang init or --check. */
@@ -92,9 +92,10 @@ async function run(
     const code = (error as { code?: unknown }).code;
     return {
       failure:
-        code === "ENOENT"
+        startRefusal(error) ??
+        (code === "ENOENT"
           ? `${argv[0]} was not found on PATH.`
-          : `${argv[0]} could not be started (${String(code ?? error)}).`,
+          : `${argv[0]} could not be started (${String(code ?? error)}).`),
     };
   }
   if (

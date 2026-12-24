@@ -3,7 +3,7 @@ import type {
   LoreProjection,
   LoreProjectionManifest,
 } from "../../ports/lore.ts";
-import { planStart } from "../../ports/process/start-program.ts";
+import { planStart, startRefusal } from "../../ports/process/start-program.ts";
 
 export class LoreUnavailableError extends Error {
   readonly kind = "unavailable" as const;
@@ -107,8 +107,10 @@ export class LoreCliProjectionReader {
           ? { windowsVerbatimArguments: true }
           : {}),
       });
-    } catch {
-      throw new LoreUnavailableError("Lore could not be started.");
+    } catch (error) {
+      throw new LoreUnavailableError(
+        startRefusal(error) ?? "Lore could not be started.",
+      );
     }
     if (
       !(child.stdout instanceof ReadableStream) ||

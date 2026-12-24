@@ -7,7 +7,7 @@ import type {
   LoreBacklogAdoption,
   LoreKnowledgeType,
 } from "../../ports/lore.ts";
-import { planStart } from "../../ports/process/start-program.ts";
+import { planStart, startRefusal } from "../../ports/process/start-program.ts";
 
 export type {
   LoreAdoptionLedger,
@@ -68,10 +68,10 @@ class BunLoreCliRunner implements LoreCliRunner {
           ? { windowsVerbatimArguments: true }
           : {}),
       });
-    } catch {
+    } catch (error) {
       throw new LoreBacklogCliError(
         "unavailable",
-        "Lore could not be started.",
+        startRefusal(error) ?? "Lore could not be started.",
       );
     }
     if (
