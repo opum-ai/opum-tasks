@@ -724,21 +724,32 @@ export function credentialJobProblems(text, options = {}) {
       `the job condition is ${JSON.stringify(job.if)}, not ${JSON.stringify(pins.if)}`,
     );
   // OTSK-727: even when the exact pin above is updated in the same change, the
-  // condition must carry the publish-input test as a required `&&` conjunct.
-  // The exact-pin check alone would accept a weakened condition that the pin
-  // was edited to match; this one fires unless the demanded clause is present
-  // as one whole conjunct, so an `||` escape hatch or a negated comparison is
-  // refused no matter what the pin says.
+  // condition must carry the publish-input test as a required `&&` conjunct,
+  // and nothing may reach around it. The exact-pin check alone would accept a
+  // weakened condition that the pin was edited to match; these fire no matter
+  // what the pin says:
+  // - the conjunct must be present as one whole `&&` part (a bare input is
+  //   truthy for the string "false", `!= false` is true for a missing input,
+  //   and a negation or a bracket breaks the whole part);
+  // - no `||` anywhere: `||` binds more loosely than `&&`, so
+  //   `... && inputs.publish == true && ... || github.ref_type == 'tag'` (or
+  //   the `||` before everything) runs the credential job on a tag dispatch
+  //   alone while every conjunct is present as a whole `&&` part;
+  // - no grouping brackets: a bracketed part is not one whole `&&` conjunct
+  //   and could wrap the publish test in an `||` or a negation.
   if (profile.publishConjunct !== undefined) {
     const conjunct = profile.publishConjunct;
-    const clauses = String(job.if ?? "")
-      .split("&&")
-      .map((clause) => clause.trim());
-    if (
-      !clauses.some(
-        (clause) => clause === conjunct || clause === `(${conjunct})`,
-      )
-    )
+    const condition = String(job.if ?? "");
+    if (condition.includes("||"))
+      problems.push(
+        "the job condition must not contain ||: || binds more loosely than &&, so the tag dispatch alone satisfies the condition and publish=false (a dry run) still enters the credential job and holds the npm token and the npm-release environment",
+      );
+    const parts = condition.split("&&").map((part) => part.trim());
+    if (parts.some((part) => part.startsWith("(") || part.startsWith("!(")))
+      problems.push(
+        "the job condition must be a flat && list of whole conjuncts with no grouping brackets: a bracketed part is not one && conjunct and could hide a weakened publish test",
+      );
+    if (!parts.some((part) => part === conjunct))
       problems.push(
         `the job condition must carry ${conjunct} as one && conjunct: publish=false (boolean or the string "false"), an empty input and a missing input must never run the credential job`,
       );

@@ -120,14 +120,19 @@ test("OTSK-630 green: the real release.yml credential job is exactly the pinned 
 
 // --- OTSK-727: a dry run must never enter the credential job ---------------
 
-test("OTSK-727 red: the job condition must carry inputs.publish == true as one && conjunct", () => {
+test("OTSK-727 red: the job condition must carry inputs.publish == true as one && conjunct, with no || and no grouping brackets", () => {
   // The pins are updated to match each mutation, so the dedicated conjunct
-  // check is the ONLY difference left -- the same isolation as the node-script
-  // pin test. Workflow inputs can arrive as booleans or strings: a bare
-  // `inputs.publish` is truthy for the STRING "false", and
+  // checks are the ONLY difference left -- the same isolation as the
+  // node-script pin test. Workflow inputs can arrive as booleans or strings:
+  // a bare `inputs.publish` is truthy for the STRING "false", and
   // `inputs.publish != false` stays true for a missing input, so both would
   // run the credential job on a dry run and must be refused. `== true` is the
   // one form that is false for false, "false", "" and a missing input alike.
+  // The conjunct being present as one whole `&&` part is not enough: `||`
+  // binds more loosely than `&&`, so an `||` before or after the conjunction
+  // (directly beside the clause, at the start, at the end, or inside
+  // brackets) still runs the credential job on a tag dispatch alone, and a
+  // grouping bracket can wrap the publish test in an `||` or a negation.
   const withPins = (text: string) => {
     const doc = load(text) as {
       jobs: { publish: { if?: string } };
@@ -136,52 +141,74 @@ test("OTSK-727 red: the job condition must carry inputs.publish == true as one &
       pins: { ...CREDENTIAL_JOB, if: doc.jobs.publish.if },
     });
   };
-  const cases: [string, string, string][] = [
-    ["the conjunct removed", "inputs.publish == true && ", ""],
+  const CONJUNCT =
+    'the job condition must carry inputs.publish == true as one && conjunct: publish=false (boolean or the string "false"), an empty input and a missing input must never run the credential job';
+  const NO_OR =
+    "the job condition must not contain ||: || binds more loosely than &&, so the tag dispatch alone satisfies the condition and publish=false (a dry run) still enters the credential job and holds the npm token and the npm-release environment";
+  const NO_BRACKETS =
+    "the job condition must be a flat && list of whole conjuncts with no grouping brackets: a bracketed part is not one && conjunct and could hide a weakened publish test";
+  const cases: [string, string, string, string[]][] = [
+    ["the conjunct removed", "inputs.publish == true && ", "", [CONJUNCT]],
     [
       "a bare input, truthy for the string false",
       "inputs.publish == true",
       "inputs.publish",
+      [CONJUNCT],
     ],
     [
       "a negated comparison, true for a missing input",
       "inputs.publish == true",
       "inputs.publish != false",
+      [CONJUNCT],
     ],
     [
-      "an || escape hatch, true for publish false",
+      "an || directly beside the clause",
       "inputs.publish == true",
       "inputs.publish == true || github.ref == 'refs/tags/v'",
+      [NO_OR, CONJUNCT],
     ],
     [
-      "a negated conjunct",
+      "an || at the start of the condition",
+      "!cancelled() && ",
+      "github.ref_type == 'tag' || !cancelled() && ",
+      [NO_OR],
+    ],
+    [
+      "an || at the end of the condition",
+      "needs.plan.result == 'success'\"",
+      "needs.plan.result == 'success' || github.ref_type == 'tag'\"",
+      [NO_OR],
+    ],
+    [
+      "an || inside brackets",
+      "inputs.publish == true",
+      "(inputs.publish == true || github.ref_type == 'tag')",
+      [NO_OR, NO_BRACKETS, CONJUNCT],
+    ],
+    [
+      "the clause inside a negated bracket",
       "inputs.publish == true",
       "!(inputs.publish == true)",
+      [NO_BRACKETS, CONJUNCT],
     ],
   ];
-  for (const [label, from, to] of cases) {
+  for (const [label, from, to, expected] of cases) {
     const edited = mutated((j) => j.replace(from, to));
     const problems = withPins(edited);
-    expect(problems.length, `${label}: nothing refused`).toBeGreaterThan(0);
-    expect(
-      problems.some((p: string) => p.includes("as one && conjunct")),
-      `${label}: ${JSON.stringify(problems)}`,
-    ).toBe(true);
-    // The condition stays otherwise untouched, so no other check fires.
-    expect(problems, label).toEqual([
-      'the job condition must carry inputs.publish == true as one && conjunct: publish=false (boolean or the string "false"), an empty input and a missing input must never run the credential job',
-    ]);
+    expect(problems, `${label}: nothing refused`).not.toEqual([]);
+    expect(problems, label).toEqual(expected);
   }
-  // The plain workflow-only edit (pins NOT updated) is refused twice: once by
-  // the exact pin and once by the conjunct check.
+  // The plain workflow-only edit (pins NOT updated) is refused by the exact
+  // pin too: the conjunct message is among the problems.
   refused(
     mutated((j) => j.replace("inputs.publish == true && ", "")),
     "as one && conjunct",
     "the conjunct removed, workflow only",
   );
-  // Positive control: the real workflow carries the conjunct.
+  // Positive control: the real workflow carries the conjunct and no ||.
   const doc = load(releaseText) as { jobs: { publish: { if?: string } } };
   expect(doc.jobs.publish.if).toContain("inputs.publish == true");
+  expect(doc.jobs.publish.if).not.toContain("||");
 });
 
 test("OTSK-630 red: runs-on must be exactly ubuntu-latest", () => {
@@ -1718,9 +1745,41 @@ test("OTSK-727 green: the plan job checks the planned tarballs with no credentia
     const fixture = await stageFixture(rt);
     const result = run(rt, planCheckStep(), {
       STAGE_PLAN: JSON.stringify(fixture.plan),
+      PUBLISH: "true",
     });
     expect(result.status, result.out).toBe(0);
+    expect(result.out).toContain("checked 1 planned tarballs");
     expect(npmLogOf(rt)).toBe("");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+});
+
+test("OTSK-727: the plan job refuses an empty plan in a dry run and prints 0 in a real run", async () => {
+  // A dry run must check at least one planned tarball: stage-plan.mjs cannot
+  // produce an empty plan in dry mode, so an empty one means the producer and
+  // the plan disagreed. A real run may legitimately stage nothing when
+  // everything is already live; there the empty plan stays valid and the step
+  // prints the 0 it checked.
+  let rt = runtime();
+  try {
+    const result = run(rt, planCheckStep(), {
+      STAGE_PLAN: "[]",
+      PUBLISH: "false",
+    });
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("the plan is empty");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+  rt = runtime();
+  try {
+    const result = run(rt, planCheckStep(), {
+      STAGE_PLAN: "[]",
+      PUBLISH: "true",
+    });
+    expect(result.status, result.out).toBe(0);
+    expect(result.out).toContain("checked 0 planned tarballs");
   } finally {
     rmSync(rt.dir, { recursive: true, force: true });
   }
@@ -1803,6 +1862,71 @@ test("OTSK-727 red: the plan job refuses the tarball problems a dry run must cat
     });
     expect(result.status).toBe(1);
     expect(result.out).toContain("expected member list");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+  // A plan whose sha256 disagrees with the bytes.
+  rt = runtime();
+  try {
+    const fixture = await stageFixture(rt);
+    const result = run(rt, planCheckStep(), {
+      STAGE_PLAN: JSON.stringify([
+        { ...fixture.plan[0], sha256: "0".repeat(64) },
+      ]),
+      PUBLISH: "true",
+    });
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("sha256");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+  // The bundle's own sha256.txt does not list the tarball's digest.
+  rt = runtime();
+  try {
+    const fixture = await stageFixture(rt);
+    writeFileSync(
+      join(rt.cwd, "candidate", "tarballs", "sha256.txt"),
+      `${"0".repeat(64)}  ${fixture.base}\n`,
+    );
+    const result = run(rt, planCheckStep(), {
+      STAGE_PLAN: JSON.stringify(fixture.plan),
+      PUBLISH: "true",
+    });
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("sha256.txt does not list");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+  // The planned tarball is missing from the bundle.
+  rt = runtime();
+  try {
+    const fixture = await stageFixture(rt);
+    rmSync(join(rt.cwd, "candidate", "tarballs", fixture.base));
+    const result = run(rt, planCheckStep(), {
+      STAGE_PLAN: JSON.stringify(fixture.plan),
+      PUBLISH: "true",
+    });
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("is not a regular file in the bundle");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+  // The planned tarball is a symlink, not a regular file.
+  rt = runtime();
+  try {
+    const fixture = await stageFixture(rt);
+    const tarballs = join(rt.cwd, "candidate", "tarballs");
+    writeFileSync(join(tarballs, "elsewhere.tgz"), "not a tarball", {
+      flag: "wx",
+    });
+    rmSync(join(tarballs, fixture.base));
+    symlinkSync("elsewhere.tgz", join(tarballs, fixture.base));
+    const result = run(rt, planCheckStep(), {
+      STAGE_PLAN: JSON.stringify(fixture.plan),
+      PUBLISH: "true",
+    });
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("is not a regular file in the bundle");
   } finally {
     rmSync(rt.dir, { recursive: true, force: true });
   }

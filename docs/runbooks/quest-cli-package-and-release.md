@@ -532,9 +532,15 @@ succeed.
    bundle's binding and every planned tarball (members, manifest, digests) with
    the runner's own tools, and then stops. A dry run therefore holds no npm
    token, no OIDC identity, and no `npm-release` environment -- it needs no
-   deployment approval -- while still failing on every tarball defect a real
-   stage would refuse before its own checks. The real run (`publish=true`) is
-   the one that stages, and `record` runs only after its `publish` succeeded.
+   deployment approval -- while still failing on the tarball defects those
+   token-free checks can see: a malformed tarball, a wrong manifest, a digest
+   mismatch and a plan that disagrees with the producer. What a dry run does
+   NOT check: the credential job's pinned node and npm, the reading of each
+   tarball with npm's own libraries (pacote/tar), the npm login against the
+   registry, and the `npm-release` environment itself -- a defect only npm's
+   reader sees first appears in the real run, after the tag. The real run
+   (`publish=true`) is the one that stages, and `record` runs only after its
+   `publish` succeeded.
 
    The workflow fetches the receipt from the qualification run for that exact
    commit rather than accepting one as input, and refuses to publish without

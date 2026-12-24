@@ -34,11 +34,14 @@ name: Release
 #
 # OTSK-727: `publish` runs only when the dispatch input publish is true, so a
 # dry run never holds the npm token, the OIDC identity or the npm-release
-# environment (and never waits for its approval). Everything a dry run must
-# still check -- the bundle binding and every tarball check that needs no
-# token -- runs in `plan`. The publish-input conjunct of `publish`'s `if:` is
-# pinned by the guard's publishConjunct, so removing or weakening it turns
-# the guard test red.
+# environment (and never waits for its approval). The bundle binding and every
+# tarball check that needs no token run in `plan`, and that is all a dry run
+# checks: it does NOT check the credential job's pinned node and npm, the
+# reading of each tarball with npm's own libraries (pacote/tar), the npm login
+# against the registry, or the npm-release environment -- a fault in those
+# first appears in the real run, after the tag. The publish-input conjunct of
+# `publish`'s `if:` is pinned by the guard's publishConjunct, so removing or
+# weakening it turns the guard test red.
 #
 # DEC-317 (a13): THE PACK-ONLY MODE. A dispatch from a named BRANCH ref (no
 # tag) runs only the `pack` job: it packs the commit's tarballs and uploads
@@ -1179,10 +1182,15 @@ jobs:
       # pinned tools (/usr/bin/tar, jq, shasum), never the credential job's
       # pinned npm tree: the pacote/tar read stays in the credential job
       # because it must ask the STAGING npm's own libraries, which only that
-      # job holds pinned.
+      # job holds pinned. It prints how many tarballs it checked, and refuses
+      # an empty plan in a dry run (stage-plan.mjs cannot produce one in dry
+      # mode, so an empty dry plan means the producer and the plan disagreed);
+      # in a real run an empty plan stays valid, since everything may already
+      # be live.
       - name: Check the planned tarballs
         env:
           STAGE_PLAN: ${{ steps.plan.outputs.stage_plan }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
           set -euo pipefail
           refuse() { echo "::error::$1; refusing"; exit 1; }
@@ -1196,6 +1204,13 @@ jobs:
               and (.sha512 | type == "string" and test("^[0-9a-f]{128}$")))
             and ([.[].spec] | unique | length) == length' >/dev/null || refuse "the stage plan is not a well-formed list of at most seven distinct specs"
           count=$(printf '%s' "${STAGE_PLAN}" | /usr/bin/jq 'length')
+          if [ "${count}" -eq 0 ]; then
+            if [ "${PUBLISH}" != "true" ]; then
+              refuse "a dry run must check at least one planned tarball, but the plan is empty"
+            fi
+            echo "checked 0 planned tarballs"
+            exit 0
+          fi
           i=0
           while [ "${i}" -lt "${count}" ]; do
             spec=$(printf '%s' "${STAGE_PLAN}" | /usr/bin/jq -r ".[${i}].spec")
@@ -1227,6 +1242,7 @@ jobs:
             [ "${got512}" = "${want512}" ] || refuse "${base}: sha512 ${got512} is not the plan's ${want512}"
             /usr/bin/grep -Fxq "${got256}  ${base}" candidate/tarballs/sha256.txt || refuse "${base}: the bundle's own sha256.txt does not list ${got256}"
           done
+          echo "checked ${count} planned tarballs"
 
   # DEC-331 (a7), OTSK-630: THE CREDENTIAL JOB. It has no checkout and runs no
   # repository code: only SHA-pinned actions, the version-pinned npm and the
