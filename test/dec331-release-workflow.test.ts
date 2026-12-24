@@ -393,6 +393,55 @@ test("any other packument failure refuses rather than assuming the name exists",
   expect(code).toBe(1);
 });
 
+const emptyNpmFailure = () =>
+  Object.assign(new Error("Command failed: npm view"), {
+    stdout: "",
+    stderr: "",
+  });
+
+test("OTSK-719: decideStage reads npm's E404 without --silent, so a missing version stages", async () => {
+  const calls: string[][] = [];
+  const errors: string[] = [];
+  const code = await decideStage({
+    spec,
+    listStages: listed([]),
+    view: async (args: readonly string[]) => {
+      calls.push([...args]);
+      if (args[1] === "@opum-ai/tasks") return "0.0.0\n";
+      if (args.includes("--silent")) throw emptyNpmFailure();
+      throw Object.assign(new Error("Command failed: npm view"), {
+        stdout: "",
+        stderr:
+          "npm error code E404\nnpm error 404 No match found for version 1.0.0\n",
+      });
+    },
+    log: () => {},
+    error: (line: string) => errors.push(line),
+  });
+  expect(code).toBe(0);
+  expect(errors).toEqual([]);
+  expect(calls).toEqual([
+    ["view", "@opum-ai/tasks", "version"],
+    ["view", "@opum-ai/tasks@1.0.0", "version"],
+  ]);
+});
+
+test("OTSK-719: a view failure with empty output is refused, never read as E404", async () => {
+  const errors: string[] = [];
+  const code = await decideStage({
+    spec,
+    listStages: listed([]),
+    view: async (args: readonly string[]) => {
+      if (args[1] === "@opum-ai/tasks") return "0.0.0\n";
+      throw emptyNpmFailure();
+    },
+    log: () => {},
+    error: (line: string) => errors.push(line),
+  });
+  expect(code).toBe(1);
+  expect(errors.join("\n")).toContain("could not read whether");
+});
+
 // --- require-attestations: presence, absence, and a control that must pass ---
 
 const SLSA = "https://slsa.dev/provenance/v1";

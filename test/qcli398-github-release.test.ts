@@ -72,6 +72,9 @@ test("title: a never-published heading says so", () => {
   expect(releaseTitle("0.10.0", "## 0.10.0 - 2026-09-24")).toBe(
     "Quest CLI 0.10.0",
   );
+  expect(releaseTitle("1.0.0", "## 1.0.0 - 2026-12-23")).toBe(
+    "Opum Tasks 1.0.0",
+  );
   expect(
     releaseTitle("0.0.9", "## 0.0.9 - 2026-08-01 (tagged, never published)"),
   ).toBe("Quest CLI 0.0.9 (tagged, never published)");
