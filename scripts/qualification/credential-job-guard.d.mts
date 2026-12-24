@@ -38,6 +38,12 @@ export interface CredentialProfile {
   preflightJobKey: string;
   preflightPins: JobPin;
   outputFeeds: readonly string[];
+  /**
+   * OTSK-727: the publish-input expression the credential job condition must
+   * carry as one `&&` conjunct, so a dry run never enters the job. Absent on
+   * profiles whose credential job has no dry-run mode.
+   */
+  publishConjunct?: string;
   /** DEC-317 (a39) RULING 7: the only other job key allowed id-token, or null. */
   attestJobKey: string | null;
   inputs: readonly {

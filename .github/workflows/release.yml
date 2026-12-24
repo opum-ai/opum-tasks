@@ -32,6 +32,14 @@ name: Release
 # pinned by scripts/qualification/credential-job-guard.mjs and executed by
 # test/otsk630-credential-job.test.ts.
 #
+# OTSK-727: `publish` runs only when the dispatch input publish is true, so a
+# dry run never holds the npm token, the OIDC identity or the npm-release
+# environment (and never waits for its approval). Everything a dry run must
+# still check -- the bundle binding and every tarball check that needs no
+# token -- runs in `plan`. The publish-input conjunct of `publish`'s `if:` is
+# pinned by the guard's publishConjunct, so removing or weakening it turns
+# the guard test red.
+#
 # DEC-317 (a13): THE PACK-ONLY MODE. A dispatch from a named BRANCH ref (no
 # tag) runs only the `pack` job: it packs the commit's tarballs and uploads
 # `candidate-tarballs` and `candidate-receipt` (scripts/candidate-receipt.mjs).
@@ -1080,10 +1088,13 @@ jobs:
 
   # DEC-331 (a7): planning and the repository-script work the credential job
   # may not do. Secret-free: no environment, no id-token, no npm token. It
-  # binds the gate's bundle, reads what the release stages, and hands the
-  # credential job one JSON plan of {spec, sha256, sha512}.
+  # binds the gate's bundle, reads what the release stages, hands the
+  # credential job one JSON plan of {spec, sha256, sha512}, and (OTSK-727)
+  # checks the planned tarballs with the runner's pinned tools -- the half of
+  # the stage step's verification a dry run must keep, since a dry run never
+  # enters the credential job.
   plan:
-    name: plan (stage list and tarball digests -- no credential)
+    name: plan (stage list, tarball digests and tarball checks -- no credential)
     needs: gate
     # B2 / DEC-317 (a18): !cancelled() plus an explicit needs.gate result check
     # so the ordinary tag route (stage-candidate skipped, gate success) still
@@ -1161,6 +1172,62 @@ jobs:
           printf '%s\n' "$plan"
           echo "stage_plan=${plan}" >> "$GITHUB_OUTPUT"
 
+      # OTSK-727: the tarball checks that need no token. The credential job
+      # repeats them (plus the npm-library read and the staged-list refusal)
+      # immediately before staging; because a dry run never enters that job,
+      # this step is what a dry run checks. It uses only the runner image's
+      # pinned tools (/usr/bin/tar, jq, shasum), never the credential job's
+      # pinned npm tree: the pacote/tar read stays in the credential job
+      # because it must ask the STAGING npm's own libraries, which only that
+      # job holds pinned.
+      - name: Check the planned tarballs
+        env:
+          STAGE_PLAN: ${{ steps.plan.outputs.stage_plan }}
+        run: |
+          set -euo pipefail
+          refuse() { echo "::error::$1; refusing"; exit 1; }
+          platforms='darwin-arm64|darwin-x64|linux-arm64|linux-x64|win32-arm64|win32-x64'
+          spec_re="^@opum-ai/tasks(-(${platforms}))?@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?\$"
+          printf '%s' "${STAGE_PLAN}" | /usr/bin/jq -e --arg re "${spec_re}" '
+            type == "array" and length >= 0 and length <= 7
+            and all(.[]; type == "object" and (keys == ["sha256","sha512","spec"])
+              and (.spec | type == "string" and test($re))
+              and (.sha256 | type == "string" and test("^[0-9a-f]{64}$"))
+              and (.sha512 | type == "string" and test("^[0-9a-f]{128}$")))
+            and ([.[].spec] | unique | length) == length' >/dev/null || refuse "the stage plan is not a well-formed list of at most seven distinct specs"
+          count=$(printf '%s' "${STAGE_PLAN}" | /usr/bin/jq 'length')
+          i=0
+          while [ "${i}" -lt "${count}" ]; do
+            spec=$(printf '%s' "${STAGE_PLAN}" | /usr/bin/jq -r ".[${i}].spec")
+            want256=$(printf '%s' "${STAGE_PLAN}" | /usr/bin/jq -r ".[${i}].sha256")
+            want512=$(printf '%s' "${STAGE_PLAN}" | /usr/bin/jq -r ".[${i}].sha512")
+            i=$((i + 1))
+            name="${spec%@*}"
+            version="${spec##*@}"
+            base="$(printf '%s' "${name#@}" | /usr/bin/tr / -)-${version}.tgz"
+            file="candidate/tarballs/${base}"
+            test -f "${file}" && test ! -L "${file}" || refuse "${base} is not a regular file in the bundle"
+            members=$(/usr/bin/tar -tzf "${file}") || refuse "${base} is not a readable tarball"
+            [ -n "${members}" ] || refuse "${base} lists no members"
+            if printf '%s\n' "${members}" | /usr/bin/grep -qvE '^package/[^/]'; then refuse "${base} has a member outside package/"; fi
+            if printf '%s\n' "${members}" | /usr/bin/grep -qE '(^|/)\.\.?(/|$)|//'; then refuse "${base} has a dot, dot-dot or empty path component"; fi
+            [ "$(printf '%s\n' "${members}" | /usr/bin/grep -cx 'package/package.json')" = 1 ] || refuse "${base} does not hold exactly one package/package.json"
+            # The producer's expected member list, read before the manifest, so
+            # the system tar's view is checked against the producer's first.
+            expected_members=$(/usr/bin/jq -r --arg b "${base}" '.[$b] // empty | .[]' candidate/evidence/tarball-members.json | LC_ALL=C /usr/bin/sort) || refuse "could not read the expected member list"
+            [ -n "${expected_members}" ] || refuse "${base} has no expected member list in the bundle"
+            [ "$(printf '%s\n' "${members}" | LC_ALL=C /usr/bin/sort)" = "${expected_members}" ] || refuse "${base}: the members the system tar lists are not the producer's expected member list"
+            # The manifest text, read directly from the one package/package.json
+            # the member checks just pinned: same name/version/publishConfig/tag
+            # demands the credential job enforces through pacote.
+            /usr/bin/tar -xzOf "${file}" package/package.json | /usr/bin/jq -e --arg n "${name}" --arg v "${version}" '.name == $n and .version == $v and ((has("publishConfig") | not) or .publishConfig == {"access": "public"}) and (has("tag") | not)' >/dev/null || refuse "${base}: package.json is not ${spec} with no publishConfig beyond access and no tag"
+            got256=$(/usr/bin/shasum -a 256 "${file}" | /usr/bin/cut -d' ' -f1)
+            got512=$(/usr/bin/shasum -a 512 "${file}" | /usr/bin/cut -d' ' -f1)
+            [ "${got256}" = "${want256}" ] || refuse "${base}: sha256 ${got256} is not the plan's ${want256}"
+            [ "${got512}" = "${want512}" ] || refuse "${base}: sha512 ${got512} is not the plan's ${want512}"
+            /usr/bin/grep -Fxq "${got256}  ${base}" candidate/tarballs/sha256.txt || refuse "${base}: the bundle's own sha256.txt does not list ${got256}"
+          done
+
   # DEC-331 (a7), OTSK-630: THE CREDENTIAL JOB. It has no checkout and runs no
   # repository code: only SHA-pinned actions, the version-pinned npm and the
   # inline bash below. A reviewed change on main therefore cannot reach the
@@ -1187,7 +1254,12 @@ jobs:
     # need, so the ordinary tag route (stage-candidate skipped) runs, a failed
     # upstream job stops the stage, and a cancelled run stops it too (always()
     # stays true on cancel and would let this credential job stage after Cancel).
-    if: "!cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'"
+    # OTSK-727: the job runs ONLY on a real stage (publish: true). A dry run
+    # never enters it, so a dry run holds no npm token, no OIDC identity and no
+    # npm-release environment; everything a dry run must still check lives in
+    # the secret-free `plan` job. The publish-input conjunct is pinned by
+    # scripts/qualification/credential-job-guard.mjs (profile publishConjunct).
+    if: "!cancelled() && startsWith(github.ref, 'refs/tags/v') && inputs.publish == true && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'"
     runs-on: ubuntu-latest
     environment: npm-release
     permissions:
@@ -1590,7 +1662,6 @@ jobs:
       - name: Stage the planned packages
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_STAGE_TOKEN }}
-          DRY: ${{ inputs.publish == true && ' ' || '--dry-run' }}
           STAGE_PLAN: ${{ needs.plan.outputs.stage_plan }}
         run: |
           set -euo pipefail
@@ -1782,17 +1853,17 @@ jobs:
             [ "${got256}" = "${want256}" ] || refuse "${base}: sha256 ${got256} is not the plan's ${want256}"
             [ "${got512}" = "${want512}" ] || refuse "${base}: sha512 ${got512} is not the plan's ${want512}"
             /usr/bin/grep -Fxq "${got256}  ${base}" candidate/tarballs/sha256.txt || refuse "${base}: the bundle's own sha256.txt does not list ${got256}"
-            if [ "${DRY}" != "--dry-run" ]; then
-              listed=$(npmc stage list "${name}" --json --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/) || refuse "could not read the staged list for ${spec}; not risking a re-stage of an already-staged version"
-              printf '%s' "${listed:-[]}" | /usr/bin/jq -e 'type == "array" and all(.[]; type == "object" and (.version | type == "string"))' >/dev/null || refuse "the staged list for ${spec} is not an array of entries with a string version"
-              if printf '%s' "${listed:-[]}" | /usr/bin/jq -e --arg v "${version}" 'any(.[]; .version == $v)' >/dev/null; then
-                refuse "${spec} is already staged. The operator approves or rejects it on npmjs.com (Staged Packages); a re-run must not stage it again"
-              fi
+            # OTSK-727: the job runs only on a real stage, so the staged-list
+            # refusal is unconditional; there is no dry mode left in this job.
+            listed=$(npmc stage list "${name}" --json --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/) || refuse "could not read the staged list for ${spec}; not risking a re-stage of an already-staged version"
+            printf '%s' "${listed:-[]}" | /usr/bin/jq -e 'type == "array" and all(.[]; type == "object" and (.version | type == "string"))' >/dev/null || refuse "the staged list for ${spec} is not an array of entries with a string version"
+            if printf '%s' "${listed:-[]}" | /usr/bin/jq -e --arg v "${version}" 'any(.[]; .version == $v)' >/dev/null; then
+              refuse "${spec} is already staged. The operator approves or rejects it on npmjs.com (Staged Packages); a re-run must not stage it again"
             fi
             # The same npm, the same file, the same bytes: re-checked immediately before.
             [ "$(/usr/bin/shasum -a 512 "${file}" | /usr/bin/cut -d' ' -f1)" = "${want512}" ] || refuse "${base} changed after it was verified"
             echo "::group::${spec}"
-            npmc stage publish "${file}" --provenance --access public --ignore-scripts --tag release-candidate --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/ ${DRY}
+            npmc stage publish "${file}" --provenance --access public --ignore-scripts --tag release-candidate --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/
             echo "::endgroup::"
           done
 

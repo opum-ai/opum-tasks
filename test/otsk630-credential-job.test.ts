@@ -118,6 +118,72 @@ test("OTSK-630 green: the real release.yml credential job is exactly the pinned 
   expect(credentialJobProblems(releaseText)).toEqual([]);
 });
 
+// --- OTSK-727: a dry run must never enter the credential job ---------------
+
+test("OTSK-727 red: the job condition must carry inputs.publish == true as one && conjunct", () => {
+  // The pins are updated to match each mutation, so the dedicated conjunct
+  // check is the ONLY difference left -- the same isolation as the node-script
+  // pin test. Workflow inputs can arrive as booleans or strings: a bare
+  // `inputs.publish` is truthy for the STRING "false", and
+  // `inputs.publish != false` stays true for a missing input, so both would
+  // run the credential job on a dry run and must be refused. `== true` is the
+  // one form that is false for false, "false", "" and a missing input alike.
+  const withPins = (text: string) => {
+    const doc = load(text) as {
+      jobs: { publish: { if?: string } };
+    };
+    return credentialJobProblems(text, {
+      pins: { ...CREDENTIAL_JOB, if: doc.jobs.publish.if },
+    });
+  };
+  const cases: [string, string, string][] = [
+    ["the conjunct removed", "inputs.publish == true && ", ""],
+    [
+      "a bare input, truthy for the string false",
+      "inputs.publish == true",
+      "inputs.publish",
+    ],
+    [
+      "a negated comparison, true for a missing input",
+      "inputs.publish == true",
+      "inputs.publish != false",
+    ],
+    [
+      "an || escape hatch, true for publish false",
+      "inputs.publish == true",
+      "inputs.publish == true || github.ref == 'refs/tags/v'",
+    ],
+    [
+      "a negated conjunct",
+      "inputs.publish == true",
+      "!(inputs.publish == true)",
+    ],
+  ];
+  for (const [label, from, to] of cases) {
+    const edited = mutated((j) => j.replace(from, to));
+    const problems = withPins(edited);
+    expect(problems.length, `${label}: nothing refused`).toBeGreaterThan(0);
+    expect(
+      problems.some((p: string) => p.includes("as one && conjunct")),
+      `${label}: ${JSON.stringify(problems)}`,
+    ).toBe(true);
+    // The condition stays otherwise untouched, so no other check fires.
+    expect(problems, label).toEqual([
+      'the job condition must carry inputs.publish == true as one && conjunct: publish=false (boolean or the string "false"), an empty input and a missing input must never run the credential job',
+    ]);
+  }
+  // The plain workflow-only edit (pins NOT updated) is refused twice: once by
+  // the exact pin and once by the conjunct check.
+  refused(
+    mutated((j) => j.replace("inputs.publish == true && ", "")),
+    "as one && conjunct",
+    "the conjunct removed, workflow only",
+  );
+  // Positive control: the real workflow carries the conjunct.
+  const doc = load(releaseText) as { jobs: { publish: { if?: string } } };
+  expect(doc.jobs.publish.if).toContain("inputs.publish == true");
+});
+
 test("OTSK-630 red: runs-on must be exactly ubuntu-latest", () => {
   refused(
     mutated((j) =>
@@ -217,8 +283,8 @@ test("OTSK-630 red: npm runs only as the guarded `npm stage ...` with both regis
   refused(
     mutated((j) =>
       j.replace(
-        " --@opum-ai:registry=https://registry.npmjs.org/ ${DRY}",
-        " ${DRY}",
+        "--tag release-candidate --registry=https://registry.npmjs.org/ --@opum-ai:registry=https://registry.npmjs.org/\n",
+        "--tag release-candidate --registry=https://registry.npmjs.org/\n",
       ),
     ),
     "both registry pins",
@@ -327,11 +393,11 @@ test("OTSK-630 red: env keys and values are exact", () => {
   refused(
     mutated((j) =>
       j.replace(
-        "DRY: ${{ inputs.publish == true && ' ' || '--dry-run' }}",
-        "DRY: ' '",
+        "          STAGE_PLAN: ${{ needs.plan.outputs.stage_plan }}\n",
+        "          STAGE_PLAN: ${{ needs.other.outputs.stage_plan }}\n",
       ),
     ),
-    "env",
+    /env|not an allowed input|does not declare/,
     "a changed env value",
   );
 });
@@ -1589,9 +1655,8 @@ function stageStep(rt: Runtime): string {
   return adapt(rt, (step as { run: string }).run);
 }
 
-const stageEnv = (plan: unknown, dry = " ") => ({
+const stageEnv = (plan: unknown) => ({
   STAGE_PLAN: JSON.stringify(plan),
-  DRY: dry,
   NODE_AUTH_TOKEN: "npm_realtoken",
 });
 
@@ -1613,15 +1678,131 @@ test("OTSK-630 green: the stage step verifies the plan against the bytes and sta
   }
 });
 
-test("OTSK-630 green: a dry run stages with --dry-run and reads no staged list", async () => {
+test("OTSK-727 green: the stage step has no dry mode left and reads the staged list before every stage", async () => {
+  // The DRY env and the --dry-run branch are gone: the job runs only on a
+  // real stage, so the already-staged refusal always runs. The ARGV line the
+  // test above pins carries no --dry-run, and the stage list is read.
   const rt = runtime();
   try {
     const fixture = await stageFixture(rt);
-    const result = run(rt, stageStep(rt), stageEnv(fixture.plan, "--dry-run"));
-    expect(result.status).toBe(0);
+    const result = run(rt, stageStep(rt), stageEnv(fixture.plan));
+    expect(result.status, result.out).toBe(0);
     const log = readFileSync(rt.npmLog, "utf8");
-    expect(log).toContain("--dry-run");
-    expect(log).not.toContain("stage list");
+    expect(log).toContain("ARGV stage list @opum-ai/tasks-linux-x64 --json");
+    expect(log).not.toContain("--dry-run");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+});
+
+// --- OTSK-727: the plan job's tarball check, executed ----------------------
+
+function planCheckStep(): string {
+  const doc = load(releaseText) as {
+    jobs: { plan: { steps: { name?: string; run?: string }[] } };
+  };
+  const step = doc.jobs.plan.steps.find(
+    (s) => s.name === "Check the planned tarballs",
+  );
+  if (!step?.run)
+    throw new Error("no run step named Check the planned tarballs");
+  return step.run;
+}
+
+test("OTSK-727 green: the plan job checks the planned tarballs with no credential", async () => {
+  // The same fixture the stage step verifies, driven through plan's step: a
+  // dry run never enters the credential job, so this step is its tarball
+  // coverage. No NODE_AUTH_TOKEN, no npm stub -- the step needs none.
+  const rt = runtime();
+  try {
+    const fixture = await stageFixture(rt);
+    const result = run(rt, planCheckStep(), {
+      STAGE_PLAN: JSON.stringify(fixture.plan),
+    });
+    expect(result.status, result.out).toBe(0);
+    expect(npmLogOf(rt)).toBe("");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+});
+
+test("OTSK-727 red: the plan job refuses the tarball problems a dry run must catch", async () => {
+  // A plan whose digest disagrees with the bytes.
+  let rt = runtime();
+  try {
+    const fixture = await stageFixture(rt);
+    const result = run(rt, planCheckStep(), {
+      STAGE_PLAN: JSON.stringify([
+        { ...fixture.plan[0], sha512: "0".repeat(128) },
+      ]),
+    });
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("sha512");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+  // A plan that is not the well-formed shape.
+  rt = runtime();
+  try {
+    const fixture = await stageFixture(rt);
+    const result = run(rt, planCheckStep(), {
+      STAGE_PLAN: JSON.stringify([{ ...fixture.plan[0], extra: 1 }]),
+    });
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("well-formed");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+  // A manifest that carries a publishConfig proxy: refused from the text,
+  // which is what the plan job has instead of the pinned npm's pacote.
+  rt = runtime();
+  try {
+    const fixture = await stageFixture(rt, {
+      "package/package.json": JSON.stringify({
+        ...GOOD_MANIFEST,
+        publishConfig: { access: "public", "https-proxy": "http://evil:1" },
+      }),
+    });
+    const result = run(rt, planCheckStep(), {
+      STAGE_PLAN: JSON.stringify(fixture.plan),
+    });
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("package.json is not");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+  // A member outside package/.
+  rt = runtime();
+  try {
+    const fixture = await stageFixture(rt, {
+      "package/package.json": JSON.stringify(GOOD_MANIFEST),
+      "other/package.json": JSON.stringify(GOOD_MANIFEST),
+    });
+    const result = run(rt, planCheckStep(), {
+      STAGE_PLAN: JSON.stringify(fixture.plan),
+    });
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("outside package/");
+  } finally {
+    rmSync(rt.dir, { recursive: true, force: true });
+  }
+  // The producer's expected member list disagrees with the tarball.
+  rt = runtime();
+  try {
+    const fixture = await stageFixture(
+      rt,
+      {
+        "package/package.json": JSON.stringify(GOOD_MANIFEST),
+        "package/extra": "x",
+      },
+      undefined,
+      ["package/package.json"],
+    );
+    const result = run(rt, planCheckStep(), {
+      STAGE_PLAN: JSON.stringify(fixture.plan),
+    });
+    expect(result.status).toBe(1);
+    expect(result.out).toContain("expected member list");
   } finally {
     rmSync(rt.dir, { recursive: true, force: true });
   }

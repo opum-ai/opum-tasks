@@ -527,6 +527,15 @@ succeed.
    gh workflow run release.yml --ref v<version> -f publish=true
    ```
 
+   Since OTSK-727 a dry run (`publish=false`) never enters the `publish` job:
+   it runs the gate, the preflight and the plan, which checks the qualified
+   bundle's binding and every planned tarball (members, manifest, digests) with
+   the runner's own tools, and then stops. A dry run therefore holds no npm
+   token, no OIDC identity, and no `npm-release` environment -- it needs no
+   deployment approval -- while still failing on every tarball defect a real
+   stage would refuse before its own checks. The real run (`publish=true`) is
+   the one that stages, and `record` runs only after its `publish` succeeded.
+
    The workflow fetches the receipt from the qualification run for that exact
    commit rather than accepting one as input, and refuses to publish without
    it. It also refuses a run that did not BUILD that commit (OTSK-620): the
