@@ -1,124 +1,129 @@
+/**
+ * adapters/start-program.ts — one lookup and one start plan for every program a command starts.
+ *
+ * Programs are started by their full path, and arguments arrive whole: a Windows command file that
+ * names a Node program is started through that Node program, and any other command file runs through
+ * cmd.exe only with arguments made of the plain character set below.
+ */
+
 import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import {
   basename,
+  delimiter,
   dirname,
   isAbsolute,
   join,
-  relative,
+  posix,
   resolve,
-  sep,
   win32,
 } from "node:path";
 
-/** The environment a lookup and a plan read; every field is injectable. */
-export interface StartEnvironment {
-  readonly [name: string]: unknown;
+/** The environment a lookup reads and a start receives. */
+export type StartEnvironment = Record<string, string | undefined>;
+
+/** How one program is started: the full argv, the environment, and the cmd.exe flag when used. */
+export interface StartPlan {
+  readonly argv: string[];
+  readonly env: StartEnvironment;
+  readonly windowsVerbatimArguments?: boolean;
+}
+
+/** Optional per-call settings; callers normally leave them unset. */
+export interface StartOptions {
   readonly platform?: NodeJS.Platform;
   readonly cwd?: string;
 }
 
-/** A planned start, ready for Bun.spawn, Bun.spawnSync or spawnSync. */
-export interface StartPlan {
-  readonly argv: string[];
-  readonly env: Record<string, string | undefined>;
-  readonly windowsVerbatimArguments?: boolean;
-}
-
 const DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD";
-const CACHE_LIMIT = 64;
-const foundPrograms = new Map<string, string>();
+const CMD_META = /([()\][%!^"`<>&|;, *?])/g;
+/** The only characters an argument may have when cmd.exe has to run a command file. */
+const CMD_SAFE_ARGUMENT = /^[A-Za-z0-9 ._\-/\\:=,@]*$/;
+/** Yarn's global command file names a second command file; more steps than this are not followed. */
+const MAX_COMMAND_FILE_STEPS = 3;
 
-function platformOf(env: StartEnvironment): NodeJS.Platform {
-  return env.platform ?? process.platform;
-}
+const PROGRAM_CACHE = new Map<string, string>();
+const MAX_CACHE_ENTRIES = 64;
 
-function cwdOf(env: StartEnvironment): string {
-  return typeof env.cwd === "string" && env.cwd.length > 0
-    ? env.cwd
-    : process.cwd();
-}
-
-/**
- * Reads a variable under any spelling. The exact spelling wins when several
- * are present.
- */
-function environmentValue(
-  env: StartEnvironment,
-  name: string,
-): string | undefined {
+function readEnv(env: StartEnvironment, name: string): string | undefined {
   const direct = env[name];
   if (typeof direct === "string") return direct;
   const lower = name.toLowerCase();
   for (const key of Object.keys(env)) {
-    if (key.toLowerCase() !== lower) continue;
-    const value = env[key];
-    if (typeof value === "string") return value;
+    if (key.toLowerCase() === lower && typeof env[key] === "string")
+      return env[key];
   }
   return undefined;
 }
 
-function isWindowsAbsolutePath(value: string): boolean {
-  if (/^[A-Za-z]:[\\/]/.test(value)) return true;
-  return /^\\\\[^\\/]+[\\/][^\\/]+/.test(value);
+/** PATH under any spelling; PATH itself decides when several spellings are present. */
+function pathValue(env: StartEnvironment): string | undefined {
+  for (const key of ["PATH", "Path", "path"]) {
+    const value = env[key];
+    if (typeof value === "string") return value;
+  }
+  return readEnv(env, "PATH");
 }
 
-/**
- * A Windows PATH entry needs a drive root or a UNC server-and-share start. On a
- * POSIX host simulating win32, a host-absolute folder still addresses a real
- * temporary directory.
- */
+/** True only for a drive-rooted path (`C:\...`) or a UNC path (`\\server\share...`). */
+function isStrictWindowsAbsolute(value: string): boolean {
+  return (
+    /^[A-Za-z]:[\\/]/.test(value) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(value)
+  );
+}
+
 function isAbsoluteFolder(entry: string, windows: boolean): boolean {
-  if (!windows) return isAbsolute(entry);
-  if (isWindowsAbsolutePath(entry)) return true;
-  return process.platform !== "win32" && isAbsolute(entry);
+  if (windows) {
+    if (isStrictWindowsAbsolute(entry)) return true;
+    return process.platform !== "win32" && posix.isAbsolute(entry);
+  }
+  return posix.isAbsolute(entry);
 }
 
-function unquoteEntry(entry: string, windows: boolean): string {
-  if (
-    windows &&
-    entry.length >= 2 &&
-    entry.startsWith('"') &&
-    entry.endsWith('"')
-  )
-    return entry.slice(1, -1);
-  return entry;
+function stripQuotes(entry: string): string {
+  return entry.length >= 2 && entry.startsWith('"') && entry.endsWith('"')
+    ? entry.slice(1, -1)
+    : entry;
 }
 
-function joinEntry(directory: string, file: string, windows: boolean): string {
-  if (!windows) return join(directory, file);
-  if (process.platform !== "win32" && isAbsolute(directory))
-    return join(directory, file);
-  return win32.join(directory, file);
-}
-
-function windowsExtensions(env: StartEnvironment): readonly string[] {
-  const raw = environmentValue(env, "PATHEXT") ?? DEFAULT_PATHEXT;
-  const extensions = raw.split(";").filter((extension) => extension.length > 0);
-  return extensions.length > 0
-    ? extensions
-    : DEFAULT_PATHEXT.split(";").filter((extension) => extension.length > 0);
-}
-
-function suffixesFor(
-  name: string,
+function pathDirectories(
   env: StartEnvironment,
   windows: boolean,
 ): readonly string[] {
-  if (!windows) return [""];
-  const extensions = windowsExtensions(env);
-  const upper = name.toUpperCase();
-  const hasExtension = extensions.some((extension) =>
-    upper.endsWith(extension.toUpperCase()),
-  );
-  return hasExtension ? ["", ...extensions] : extensions;
+  const raw = pathValue(env);
+  if (raw === undefined) return [];
+  const separator = windows ? ";" : delimiter;
+  const directories: string[] = [];
+  for (const part of raw.split(separator)) {
+    const entry = windows ? stripQuotes(part) : part;
+    if (entry === "" || entry === ".") continue;
+    if (!isAbsoluteFolder(entry, windows)) continue;
+    directories.push(entry);
+  }
+  return directories;
 }
 
-function isRegularFile(path: string): boolean {
-  try {
-    return statSync(path).isFile();
-  } catch {
-    return false;
-  }
+function windowsExtensions(env: StartEnvironment): readonly string[] {
+  const raw = readEnv(env, "PATHEXT");
+  return (raw ?? DEFAULT_PATHEXT)
+    .split(";")
+    .filter((extension) => extension.length > 0);
+}
+
+function matchingExtension(
+  name: string,
+  extensions: readonly string[],
+): string | undefined {
+  const upper = name.toUpperCase();
+  return extensions.find((extension) =>
+    upper.endsWith(extension.toUpperCase()),
+  );
+}
+
+function suffixesFor(name: string, env: StartEnvironment): readonly string[] {
+  const extensions = windowsExtensions(env);
+  return matchingExtension(name, extensions) === undefined
+    ? extensions
+    : ["", ...extensions];
 }
 
 function isExecutableFile(candidate: string, windows: boolean): boolean {
@@ -131,41 +136,41 @@ function isExecutableFile(candidate: string, windows: boolean): boolean {
   }
 }
 
-function rememberProgram(key: string, program: string): void {
-  if (foundPrograms.size >= CACHE_LIMIT) {
-    const oldest = foundPrograms.keys().next().value;
-    if (oldest !== undefined) foundPrograms.delete(oldest);
+function remember(key: string, path: string): void {
+  if (PROGRAM_CACHE.size >= MAX_CACHE_ENTRIES) {
+    const oldest = PROGRAM_CACHE.keys().next().value;
+    if (oldest !== undefined) PROGRAM_CACHE.delete(oldest);
   }
-  foundPrograms.set(key, program);
+  PROGRAM_CACHE.set(key, path);
 }
 
-/** Finds a program on PATH and returns its absolute path, or null. */
+/**
+ * Find a command on PATH and return its full path, or null. Only absolute PATH folders are read,
+ * so the current folder counts only when it stands on PATH as an absolute path. On Windows the
+ * PATHEXT extensions are tried in order and a name without an extension is never a hit.
+ */
 export function findProgram(
   name: string,
-  env?: StartEnvironment,
+  env: StartEnvironment = process.env,
+  platform: NodeJS.Platform = process.platform,
 ): string | null {
-  const environment = env ?? (process.env as StartEnvironment);
-  const windows = platformOf(environment) === "win32";
-  const rawPath = environmentValue(environment, "PATH") ?? "";
+  const windows = platform === "win32";
+  const rawPath = pathValue(env) ?? "";
   const rawPathExt = windows
-    ? (environmentValue(environment, "PATHEXT") ?? DEFAULT_PATHEXT)
+    ? (readEnv(env, "PATHEXT") ?? DEFAULT_PATHEXT)
     : "";
-  const key = `${windows ? "w" : "p"}\u0000${name}\u0000${rawPath}\u0000${rawPathExt}`;
-  const kept = foundPrograms.get(key);
-  if (kept !== undefined) {
-    if (isExecutableFile(kept, windows)) return kept;
-    foundPrograms.delete(key);
+  const key = `${platform}\0${name}\0${rawPath}\0${rawPathExt}`;
+  const cached = PROGRAM_CACHE.get(key);
+  if (cached !== undefined) {
+    if (isExecutableFile(cached, windows)) return cached;
+    PROGRAM_CACHE.delete(key);
   }
-  const suffixes = suffixesFor(name, environment, windows);
-  const separator = windows ? ";" : ":";
-  for (const rawEntry of rawPath.split(separator)) {
-    const directory = unquoteEntry(rawEntry, windows);
-    if (directory.length === 0 || !isAbsoluteFolder(directory, windows))
-      continue;
+  const suffixes = windows ? suffixesFor(name, env) : [""];
+  for (const directory of pathDirectories(env, windows)) {
     for (const suffix of suffixes) {
-      const candidate = joinEntry(directory, `${name}${suffix}`, windows);
+      const candidate = join(directory, name + suffix);
       if (isExecutableFile(candidate, windows)) {
-        rememberProgram(key, candidate);
+        remember(key, candidate);
         return candidate;
       }
     }
@@ -173,182 +178,194 @@ export function findProgram(
   return null;
 }
 
-function notFoundError(command: string): Error & { code: string } {
+function executableNotFound(command: string): NodeJS.ErrnoException {
   const error = new Error(
     `Executable not found in $PATH: ${JSON.stringify(command)}`,
-  ) as Error & { code: string };
+  ) as NodeJS.ErrnoException;
   error.code = "ENOENT";
   return error;
 }
 
-/** The entry a cmd-shim body names, relative to the shim's folder, or null. */
-function shimEntryReference(body: string): string | null {
-  if (!/\bnode(?:\.exe)?\b/i.test(body)) return null;
-  const match =
-    /"%(?:~dp0|dp0%)\\?((?:[^"\r\n%]*\\)?(?:[^"\r\n%\\]+\.(?:c?js|mjs)|[^"\r\n%\\.]+))"[ \t]+%\*/i.exec(
-      body,
-    );
+function startRefused(message: string): NodeJS.ErrnoException {
+  const error = new Error(message) as NodeJS.ErrnoException;
+  error.code = "START_REFUSED";
+  return error;
+}
+
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** The quoted file that `body` starts with all its arguments, relative to the command file's folder. */
+function namedFile(body: string, extension: string): string | null {
+  const match = new RegExp(
+    `"%(?:~dp0|dp0%)\\\\?([^"\\r\\n%]*${extension})"[ \\t]+%\\*`,
+    "i",
+  ).exec(body);
   return match?.[1] ?? null;
 }
 
-/** The Node program a `.cmd`/`.bat` shim names, or null when it names none. */
-function resolveShimEntry(shimPath: string): string | null {
-  const shimDir = dirname(shimPath);
-  const npmTool = /^(npm|npx)\.cmd$/i.exec(basename(shimPath))?.[1];
-  if (npmTool !== undefined) {
-    const cli = join(
-      shimDir,
-      "node_modules",
-      "npm",
-      "bin",
-      `${npmTool.toLowerCase()}-cli.js`,
-    );
-    if (isRegularFile(cli)) return cli;
-  }
-  let reference: string | null;
-  try {
-    reference = shimEntryReference(readFileSync(shimPath, "utf8"));
-  } catch {
-    return null;
-  }
-  if (reference === null) return null;
-  const entry = join(shimDir, ...reference.split("\\"));
-  const below = relative(dirname(shimDir), entry);
-  if (below === ".." || below.startsWith(`..${sep}`) || isAbsolute(below))
-    return null;
-  return isRegularFile(entry) ? entry : null;
+const NODE_ENTRY = '(?:\\.(?:c?js|mjs)|(?:^|\\\\)[^"\\r\\n%\\\\.]+)';
+
+/** The Node program that a command file starts, and the command file that names it. */
+interface NodeEntry {
+  readonly entry: string;
+  readonly commandFile: string;
 }
 
-const CMD_META = /([()\][%!^"`<>&|;, *?])/g;
-const CMD_SAFE_ARGUMENT = /^[A-Za-z0-9@._\/:=+-]+$/;
+/**
+ * Read which Node program a command file starts. npm, pnpm and yarn name it relative to the command
+ * file's own folder, and it is resolved from there, never from the current folder. Null when the
+ * file names none or the named file does not exist.
+ */
+function resolveNodeEntry(commandPath: string): NodeEntry | null {
+  let commandFile = commandPath;
+  for (let step = 0; step < MAX_COMMAND_FILE_STEPS; step += 1) {
+    const folder = dirname(commandFile);
+    const npmTool = /^(npm|npx)\.cmd$/i.exec(basename(commandFile))?.[1];
+    if (npmTool !== undefined) {
+      const cli = join(
+        folder,
+        "node_modules",
+        "npm",
+        "bin",
+        `${npmTool.toLowerCase()}-cli.js`,
+      );
+      if (isFile(cli)) return { entry: cli, commandFile };
+    }
+    let body: string;
+    try {
+      body = readFileSync(commandFile, "utf8");
+    } catch {
+      return null;
+    }
+    if (/\bnode(?:\.exe)?\b/i.test(body)) {
+      const named = namedFile(body, NODE_ENTRY);
+      if (named !== null) {
+        const entry = join(folder, ...named.split("\\"));
+        return isFile(entry) ? { entry, commandFile } : null;
+      }
+    }
+    const next = namedFile(body, "\\.(?:cmd|bat)");
+    if (next === null) return null;
+    commandFile = join(folder, ...next.split("\\"));
+  }
+  return null;
+}
+
+/** `node.exe` beside the command file, as npm's own file does it, else the one on PATH. */
+function nodeForEntry(
+  commandFile: string,
+  env: StartEnvironment,
+): string | null {
+  const beside = join(dirname(commandFile), "node.exe");
+  return isFile(beside) ? beside : findProgram("node.exe", env, "win32");
+}
+
+function resolveComspec(env: StartEnvironment): string {
+  const comspec = readEnv(env, "ComSpec");
+  if (comspec !== undefined && isAbsoluteFolder(comspec, true)) return comspec;
+  const rawRoot = readEnv(env, "SystemRoot") ?? readEnv(env, "windir");
+  const root =
+    rawRoot !== undefined && isStrictWindowsAbsolute(rawRoot)
+      ? rawRoot
+      : "C:\\Windows";
+  return win32.join(root, "System32", "cmd.exe");
+}
 
 function escapeCommandToken(token: string): string {
   return win32.normalize(token).replace(CMD_META, "^$1");
 }
 
 function escapeArgumentToken(value: string, doubleEscape: boolean): string {
-  let argument = `${value}`;
-  argument = argument.replace(/(?=(\\+?)?)\1"/g, '$1$1\\"');
-  argument = argument.replace(/(?=(\\+?)?)\1$/, "$1$1");
-  argument = `"${argument}"`;
-  argument = argument.replace(CMD_META, "^$1");
-  if (doubleEscape) argument = argument.replace(CMD_META, "^$1");
-  return argument;
+  let arg = `${value}`;
+  arg = arg.replace(/(?=(\\+?)?)\1"/g, '$1$1\\"');
+  arg = arg.replace(/(?=(\\+?)?)\1$/, "$1$1");
+  arg = `"${arg}"`;
+  arg = arg.replace(CMD_META, "^$1");
+  if (doubleEscape) arg = arg.replace(CMD_META, "^$1");
+  return arg;
 }
 
 function escapeForCmdShim(file: string, args: readonly string[]): string {
   const doubleEscape = /\.(?:bat|cmd)$/i.test(file);
-  return [
+  const tokens = [
     escapeCommandToken(file),
-    ...args.map((argument) => escapeArgumentToken(argument, doubleEscape)),
-  ].join(" ");
+    ...args.map((arg) => escapeArgumentToken(arg, doubleEscape)),
+  ];
+  return tokens.join(" ");
 }
 
-function commandIsAbsolute(value: string): boolean {
-  if (isWindowsAbsolutePath(value)) return true;
-  return process.platform !== "win32" && isAbsolute(value);
-}
-
-/** The cmd.exe to run by its absolute path. */
-function resolveComspec(env: StartEnvironment): string {
-  const explicit = environmentValue(env, "ComSpec");
-  if (
-    explicit !== undefined &&
-    explicit.length > 0 &&
-    commandIsAbsolute(explicit)
-  )
-    return explicit;
-  const root =
-    environmentValue(env, "SystemRoot") ||
-    environmentValue(env, "windir") ||
-    "C:\\Windows";
-  return win32.join(root, "System32", "cmd.exe");
-}
-
-function buildChildEnvironment(
-  env: StartEnvironment,
-): Record<string, string | undefined> {
-  const child: Record<string, string | undefined> = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (typeof value === "string" || value === undefined) child[key] = value;
-  }
-  for (const key of Object.keys(child))
-    if (key.toLowerCase() === "nodefaultcurrentdirectoryinexepath")
-      delete child[key];
-  child.NoDefaultCurrentDirectoryInExePath = "1";
-  return child;
-}
-
-function absoluteCommandPath(
-  command: string,
-  cwd: string,
-  windows: boolean,
-): string {
-  if (process.platform === "win32") return resolve(cwd, command);
-  if (windows && isWindowsAbsolutePath(command)) return command;
+function absoluteCommandPath(command: string, cwd: string): string {
+  if (isAbsolute(command)) return command;
+  if (process.platform !== "win32" && isStrictWindowsAbsolute(command))
+    return command;
   return resolve(cwd, command);
 }
 
-function isPathCommand(command: string): boolean {
-  return command.includes("/") || command.includes("\\");
-}
-
-function nodeForShim(commandPath: string, env: StartEnvironment): string {
-  const beside = join(dirname(commandPath), "node.exe");
-  if (isRegularFile(beside)) return beside;
-  const found = findProgram("node", env);
-  if (found === null) throw notFoundError("node");
-  return found;
-}
-
 /**
- * Plans one start, returning argv, the environment and the verbatim flag for
- * Bun.spawn, Bun.spawnSync or spawnSync. Programs are started by their full
- * path, and arguments arrive whole.
+ * Plan one start for Bun.spawn or a synchronous spawn.
+ *
+ * A command without a slash or backslash is looked up with {@link findProgram} and a missing one
+ * throws an Error with code `ENOENT` and Bun's own message. A command that is already a path is used
+ * as it is, made absolute against the given cwd. The returned env is the given environment (or the
+ * process's own) with `NoDefaultCurrentDirectoryInExePath=1` added.
  */
 export function planStart(
   command: string,
   args: readonly string[],
   env?: StartEnvironment,
+  options: StartOptions = {},
 ): StartPlan {
-  const environment = env ?? (process.env as StartEnvironment);
-  const windows = platformOf(environment) === "win32";
-  const cwd = cwdOf(environment);
-  const childEnv = buildChildEnvironment(environment);
-
+  const platform = options.platform ?? process.platform;
+  const windows = platform === "win32";
+  const baseEnv = env ?? process.env;
+  const startEnv: StartEnvironment = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (key.toLowerCase() !== "nodefaultcurrentdirectoryinexepath")
+      startEnv[key] = value;
+  }
+  startEnv.NoDefaultCurrentDirectoryInExePath = "1";
   let commandPath: string;
-  if (isPathCommand(command)) {
-    commandPath = absoluteCommandPath(command, cwd, windows);
+  if (command.includes("/") || command.includes("\\")) {
+    commandPath = absoluteCommandPath(command, options.cwd ?? process.cwd());
   } else {
-    const found = findProgram(command, environment);
-    if (found === null) throw notFoundError(command);
+    const found = findProgram(command, baseEnv, platform);
+    if (found === null) throw executableNotFound(command);
     commandPath = found;
   }
-
-  if (windows && /\.(?:cmd|bat)$/i.test(commandPath)) {
-    const entry = resolveShimEntry(commandPath);
-    if (entry !== null) {
-      return {
-        argv: [nodeForShim(commandPath, environment), entry, ...args],
-        env: childEnv,
-      };
-    }
-    if (!args.every((argument) => CMD_SAFE_ARGUMENT.test(argument)))
-      throw new Error(
-        `cannot start ${commandPath} with these arguments: the command file names no Node program, and the arguments are not all made of plain characters. Nothing was started.`,
-      );
-    return {
-      argv: [
-        resolveComspec(environment),
-        "/d",
-        "/s",
-        "/c",
-        `"${escapeForCmdShim(commandPath, args)}"`,
-      ],
-      env: childEnv,
-      windowsVerbatimArguments: true,
-    };
+  if (!windows || !/\.(?:cmd|bat)$/i.test(commandPath)) {
+    return { argv: [commandPath, ...args], env: startEnv };
   }
-
-  return { argv: [commandPath, ...args], env: childEnv };
+  const named = resolveNodeEntry(commandPath);
+  if (named !== null) {
+    const node = nodeForEntry(named.commandFile, baseEnv);
+    if (node === null) {
+      throw startRefused(
+        `cannot start ${commandPath}: it needs Node, and node.exe is neither beside it nor on PATH. Nothing was started. Install Node or put its folder on PATH.`,
+      );
+    }
+    return { argv: [node, named.entry, ...args], env: startEnv };
+  }
+  if (!args.every((arg) => CMD_SAFE_ARGUMENT.test(arg))) {
+    throw startRefused(
+      `cannot start ${commandPath}: it names no Node program, and an argument has a character that would not arrive whole. Nothing was started. Install ${basename(commandPath).replace(/\.(?:cmd|bat)$/i, "")} with npm, pnpm, yarn or bun, or put its .exe on PATH.`,
+    );
+  }
+  const comspec = resolveComspec(baseEnv);
+  return {
+    argv: [
+      comspec,
+      "/d",
+      "/s",
+      "/c",
+      `"${escapeForCmdShim(commandPath, args)}"`,
+    ],
+    env: startEnv,
+    windowsVerbatimArguments: true,
+  };
 }

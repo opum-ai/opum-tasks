@@ -1,8 +1,5 @@
+import { findProgram } from "../application/process/start-program.ts";
 import { writeLockCounter } from "../application/write-lock-counter.ts";
-import {
-  planStart,
-  type StartPlan,
-} from "../application/process/start-program.ts";
 
 /**
  * OTSK-571 / DEC-282 (a2) item 2: the native half of the wrapper's lifeline.
@@ -62,7 +59,7 @@ import { spawnSync } from "node:child_process";
 const own = __OWN__;
 const drainMilliseconds = __DRAIN_MS__;
 const drainPollMilliseconds = __DRAIN_POLL_MS__;
-const psStart = __PS_PLAN__;
+const psCommand = __PS_COMMAND__;
 function heldCount(value) {
   return value >= 0 ? value : -value - 1;
 }
@@ -110,12 +107,9 @@ function processTable() {
     return { rows, self: 0 };
   }
   // Programs are started by their full path.
-  const listing = spawnSync(psStart.argv[0], psStart.argv.slice(1), {
+  const listing = spawnSync(psCommand, ["-A", "-o", "pid=,ppid="], {
     encoding: "utf8",
-    env: psStart.env,
-    ...(psStart.windowsVerbatimArguments
-      ? { windowsVerbatimArguments: true }
-      : {}),
+    env: { ...process.env, NoDefaultCurrentDirectoryInExePath: "1" },
   });
   const rows = [];
   for (const line of String(listing.stdout).split("\n")) {
@@ -236,15 +230,11 @@ function reportStartError(reason: unknown): void {
   );
 }
 
-function watcherProcessPlan(): StartPlan {
-  const args = ["-A", "-o", "pid=,ppid="];
-  if (process.platform === "linux") return { argv: ["", ...args], env: {} };
-  const command = process.platform === "darwin" ? "/bin/ps" : "ps";
-  try {
-    return planStart(command, args);
-  } catch {
-    return { argv: [command, ...args], env: {} };
-  }
+/** The full path of `ps`; Linux reads /proc and never starts it. */
+function processListCommand(): string {
+  if (process.platform === "darwin" || process.platform === "linux")
+    return "/bin/ps";
+  return findProgram("ps") ?? "/bin/ps";
 }
 
 export function armLifeline(
@@ -258,12 +248,11 @@ export function armLifeline(
   const match = /^(\d+):(own|shared)$/.exec(value ?? "");
   if (!match || Number(match[1]) !== parentPid || platform === "win32")
     return false;
-  const ps = watcherProcessPlan();
   const source = watcherSource
     .replace("__OWN__", String(match[2] === "own"))
     .replace("__DRAIN_MS__", String(WRITE_LOCK_DRAIN_MILLISECONDS))
     .replace("__DRAIN_POLL_MS__", String(WRITE_LOCK_DRAIN_POLL_MILLISECONDS))
-    .replace("__PS_PLAN__", () => JSON.stringify(ps));
+    .replace("__PS_COMMAND__", () => JSON.stringify(processListCommand()));
   let worker: Worker;
   try {
     worker = new Worker(

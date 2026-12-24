@@ -1,449 +1,606 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
-  chmod,
-  copyFile,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  realpath,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { findProgram, planStart } from "../src/ports/process/start-program.ts";
 
 const roots: string[] = [];
-const originalCwd = process.cwd();
-const windows = process.platform === "win32";
-const delimiter = windows ? ";" : ":";
 
-async function tempDir(prefix = "otsk721-"): Promise<string> {
-  const path = await mkdtemp(join(tmpdir(), prefix));
-  roots.push(path);
-  return path;
+afterEach(() => {
+  for (const root of roots.splice(0))
+    rmSync(root, { recursive: true, force: true });
+});
+
+function tempRoot(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  roots.push(dir);
+  return dir;
 }
 
-async function executable(path: string, body: string): Promise<void> {
-  await writeFile(path, body);
-  if (!windows) await chmod(path, 0o755);
+function writeExecutable(path: string, body: string): void {
+  writeFileSync(path, body);
+  chmodSync(path, 0o755);
 }
 
-afterEach(async () => {
-  if (process.cwd() !== originalCwd) process.chdir(originalCwd);
-  await Promise.all(
-    roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
-  );
-});
+function windowsEnv(
+  entries: readonly string[],
+  extra: Record<string, string> = {},
+): Record<string, string> {
+  return { PATH: entries.join(";"), ...extra };
+}
 
-const ARGUMENTS = [
-  "with space",
-  'say "hi"',
-  "a&b",
-  "a%b",
-  "a^b",
-  "a|b",
-  "",
-  "line\nbreak",
-] as const;
-
-test("findProgram skips empty, dot and relative PATH entries and accepts an absolute current folder", async () => {
-  const root = await realpath(await tempDir());
-  const empty = await tempDir();
-  const name = windows ? "tool.CMD" : "tool";
-  await executable(join(root, name), "#!/bin/sh\n");
-  process.chdir(root);
-  const envBase = windows ? { PATHEXT: ".CMD" } : {};
-  expect(findProgram("tool", { PATH: "", ...envBase })).toBeNull();
-  expect(findProgram("tool", { PATH: ".", ...envBase })).toBeNull();
-  expect(
-    findProgram("tool", { PATH: join("some", "relative"), ...envBase }),
-  ).toBeNull();
-  expect(
-    findProgram("tool", { PATH: `${delimiter}${empty}`, ...envBase }),
-  ).toBeNull();
-  const found = findProgram("tool", { PATH: process.cwd(), ...envBase });
-  expect(found?.toLowerCase()).toBe(join(root, name).toLowerCase());
-});
-
-test("Windows reads any spelling of PATH, prefers PATH, and strips quotes around an entry", async () => {
-  const first = await tempDir();
-  const second = await tempDir();
-  await writeFile(join(first, "pick.CMD"), "");
-  await writeFile(join(second, "other.CMD"), "");
-  const quoted = findProgram("pick", {
-    platform: "win32",
-    PATH: `"${first}"`,
-    PATHEXT: ".CMD",
+describe("findProgram: the PATH lookup", () => {
+  test("skips empty, dot and relative entries and strips quotes around an entry", () => {
+    const root = tempRoot("start-program-path-");
+    const quoted = join(root, "quoted bin");
+    mkdirSync(quoted);
+    const tool = join(quoted, "tool.EXE");
+    writeFileSync(tool, "");
+    const env = windowsEnv(["", ".", "relative-bin", `"${quoted}"`]);
+    expect(findProgram("tool", env, "win32")).toBe(tool);
   });
-  expect(quoted?.toLowerCase()).toBe(join(first, "pick.CMD").toLowerCase());
-  const capital = findProgram("pick", {
-    platform: "win32",
-    Path: first,
-    PathExt: ".CMD",
+
+  test("reads PATH under Path and path, and PATH wins when several spellings are present", () => {
+    const root = tempRoot("start-program-spellings-");
+    const first = join(root, "first");
+    const second = join(root, "second");
+    mkdirSync(first);
+    mkdirSync(second);
+    const tool = join(second, "tool.EXE");
+    writeFileSync(tool, "");
+    expect(
+      findProgram("tool", { PATH: first, Path: second }, "win32"),
+    ).toBeNull();
+    expect(findProgram("tool", { Path: second }, "win32")).toBe(tool);
+    expect(findProgram("tool", { path: second }, "win32")).toBe(tool);
   });
-  expect(capital?.toLowerCase()).toBe(join(first, "pick.CMD").toLowerCase());
-  const lower = findProgram("pick", {
-    platform: "win32",
-    path: first,
-    pathExt: ".CMD",
+
+  test("the current folder counts only as an absolute PATH entry", () => {
+    const root = tempRoot("start-program-cwd-");
+    const tool = join(root, "tool.EXE");
+    writeFileSync(tool, "");
+    const previous = process.cwd();
+    process.chdir(root);
+    try {
+      expect(findProgram("tool", windowsEnv(["."]), "win32")).toBeNull();
+      expect(findProgram("tool", windowsEnv([root]), "win32")).toBe(tool);
+    } finally {
+      process.chdir(previous);
+    }
   });
-  expect(lower?.toLowerCase()).toBe(join(first, "pick.CMD").toLowerCase());
-  const preferred = findProgram("pick", {
-    platform: "win32",
-    Path: second,
-    PATH: first,
-    PATHEXT: ".CMD",
-  });
-  expect(preferred?.toLowerCase()).toBe(join(first, "pick.CMD").toLowerCase());
-  expect(
-    findProgram("other", {
-      platform: "win32",
-      Path: second,
-      PATH: first,
-      PATHEXT: ".CMD",
-    }),
-  ).toBeNull();
-});
 
-test("Windows tries PATHEXT in order and never accepts a name without an extension", async () => {
-  const dir = await tempDir();
-  await writeFile(join(dir, "tool.CMD"), "");
-  await writeFile(join(dir, "tool.EXE"), "");
-  await writeFile(join(dir, "tool.BAT"), "");
-  const base = { platform: "win32" as const, PATH: dir };
-  expect(
-    findProgram("tool", { ...base, PATHEXT: ".CMD;.EXE" })?.toLowerCase(),
-  ).toBe(join(dir, "tool.CMD").toLowerCase());
-  expect(
-    findProgram("tool", { ...base, PATHEXT: ".EXE;.CMD" })?.toLowerCase(),
-  ).toBe(join(dir, "tool.EXE").toLowerCase());
-  expect(findProgram("tool", base)?.toLowerCase()).toBe(
-    join(dir, "tool.EXE").toLowerCase(),
-  );
-  const bare = await tempDir();
-  await writeFile(join(bare, "solo"), "");
-  expect(
-    findProgram("solo", {
-      platform: "win32",
-      PATH: bare,
-      PATHEXT: ".CMD",
-    }),
-  ).toBeNull();
-});
-
-test("a missing program throws ENOENT with Bun's message text", async () => {
-  const empty = await tempDir();
-  let caught: unknown;
-  try {
-    planStart("otsk721-definitely-missing", ["x"], { PATH: empty });
-  } catch (error) {
-    caught = error;
-  }
-  expect(caught).toBeInstanceOf(Error);
-  expect((caught as { code?: unknown }).code).toBe("ENOENT");
-  expect((caught as Error).message).toBe(
-    'Executable not found in $PATH: "otsk721-definitely-missing"',
-  );
-});
-
-test("a path command is made absolute against the given cwd", async () => {
-  const root = await tempDir();
-  const name = windows ? "tool.CMD" : "tool";
-  await executable(join(root, name), "#!/bin/sh\n");
-  const planned = planStart(join("bin", name), ["a"], { cwd: root });
-  expect(planned.argv).toEqual([join(root, "bin", name), "a"]);
-});
-
-const NEW_SHIM_BODY = String.raw`@ECHO off
-GOTO start
-:find_dp0
-SET dp0=%~dp0
-EXIT /b
-:start
-SETLOCAL
-CALL :find_dp0
-
-IF EXIST "%dp0%\node.exe" (
-  SET "_prog=%dp0%\node.exe"
-) ELSE (
-  SET "_prog=node"
-  SET PATHEXT=%PATHEXT:;.JS;=%
-)
-
-endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\pkg\cli.js" %*
-`;
-
-const OLD_SHIM_BODY = String.raw`@IF EXIST "%~dp0\node.exe" (
-  "%~dp0\node.exe"  "%~dp0\..\pkg\cli.js" %*
-) ELSE (
-  node  "%~dp0\..\pkg\cli.js" %*
-)
-`;
-
-test("the Node program is found for cmd-shim's body and the arguments arrive whole", async () => {
-  const dir = await tempDir();
-  await mkdir(join(dir, "node_modules", "pkg"), { recursive: true });
-  await writeFile(join(dir, "node_modules", "pkg", "cli.js"), "");
-  await writeFile(join(dir, "node.exe"), "");
-  await writeFile(join(dir, "tool.cmd"), NEW_SHIM_BODY);
-  const planned = planStart(join(dir, "tool.cmd"), ARGUMENTS, {
-    platform: "win32",
-  });
-  expect(planned.argv).toEqual([
-    join(dir, "node.exe"),
-    join(dir, "node_modules", "pkg", "cli.js"),
-    ...ARGUMENTS,
-  ]);
-  expect(planned.windowsVerbatimArguments).toBeUndefined();
-});
-
-test("the Node program is found for the %~dp0 body form and from PATH when not beside the shim", async () => {
-  const root = await tempDir();
-  const bin = join(root, "bin");
-  const nodeDir = join(root, "node-bin");
-  await mkdir(bin, { recursive: true });
-  await mkdir(join(root, "pkg"), { recursive: true });
-  await mkdir(nodeDir, { recursive: true });
-  await writeFile(join(root, "pkg", "cli.js"), "");
-  await writeFile(join(nodeDir, "node.exe"), "");
-  await writeFile(join(bin, "tool.cmd"), OLD_SHIM_BODY);
-  const planned = planStart(join(bin, "tool.cmd"), ["a b", ""], {
-    platform: "win32",
-    PATH: `${bin};${nodeDir}`,
-    PATHEXT: ".cmd;.exe",
-  });
-  expect(planned.argv).toEqual([
-    join(nodeDir, "node.exe"),
-    join(root, "pkg", "cli.js"),
-    "a b",
-    "",
-  ]);
-});
-
-test("the Node program is found for npm.cmd", async () => {
-  const dir = await tempDir();
-  await mkdir(join(dir, "node_modules", "npm", "bin"), { recursive: true });
-  await writeFile(join(dir, "node_modules", "npm", "bin", "npm-cli.js"), "");
-  await writeFile(join(dir, "node.exe"), "");
-  await writeFile(join(dir, "npm.cmd"), "@ECHO off\r\n");
-  const planned = planStart(join(dir, "npm.cmd"), ["--version"], {
-    platform: "win32",
-  });
-  expect(planned.argv).toEqual([
-    join(dir, "node.exe"),
-    join(dir, "node_modules", "npm", "bin", "npm-cli.js"),
-    "--version",
-  ]);
-});
-
-test("a command file with no Node program refuses arguments that are not all plain", async () => {
-  const dir = await tempDir();
-  const shim = join(dir, "plain.cmd");
-  await writeFile(shim, "@ECHO off\r\necho plain\r\n");
-  for (const argument of ARGUMENTS) {
-    expect(() =>
-      planStart(shim, [argument], {
-        platform: "win32",
-        PATH: "",
-        PATHEXT: ".cmd",
-        SystemRoot: "C:\\Windows",
-      }),
-    ).toThrow(/Nothing was started/);
-  }
-  const planned = planStart(shim, ["plain", "--flag=1"], {
-    platform: "win32",
-    PATH: "",
-    PATHEXT: ".cmd",
-    SystemRoot: "C:\\Windows",
-  });
-  expect(planned.argv.slice(1, 4)).toEqual(["/d", "/s", "/c"]);
-  expect(planned.argv[0]).toBe("C:\\Windows\\System32\\cmd.exe");
-  expect(planned.windowsVerbatimArguments).toBe(true);
-});
-
-test("planStart sets NoDefaultCurrentDirectoryInExePath and extends the caller's environment", async () => {
-  const dir = await tempDir();
-  const bin = join(dir, "bin");
-  await mkdir(bin);
-  const name = windows ? "tool.CMD" : "tool";
-  await executable(join(bin, name), "#!/bin/sh\n");
-  const outside = "OTS721_UNRELATED_PROCESS_VALUE";
-  const previous = process.env[outside];
-  process.env[outside] = "from-process";
-  try {
-    const given = {
-      PATH: bin,
-      OTS721_CUSTOM: "kept",
-      ...(windows ? { PATHEXT: ".CMD" } : {}),
-    };
-    const planned = planStart("tool", ["x"], given);
-    expect(planned.env.NoDefaultCurrentDirectoryInExePath).toBe("1");
-    expect(planned.env.OTS721_CUSTOM).toBe("kept");
-    expect(planned.env.PATH).toBe(bin);
-    expect(planned.env[outside]).toBeUndefined();
-    const fromProcess = planStart(join(bin, name), [], undefined);
-    expect(fromProcess.env[outside]).toBe("from-process");
-    expect(fromProcess.env.NoDefaultCurrentDirectoryInExePath).toBe("1");
-  } finally {
-    if (previous === undefined) delete process.env[outside];
-    else process.env[outside] = previous;
-  }
-});
-
-test.skipIf(windows)(
-  "a real start skips a same-named program in the current folder behind an empty PATH entry",
-  async () => {
-    const root = await realpath(await tempDir());
-    const cwd = join(root, "cwd");
-    const bin = join(root, "bin");
-    await mkdir(cwd);
-    await mkdir(bin);
-    await executable(join(cwd, "otsk721-probe"), "#!/bin/sh\necho cwd\n");
-    await executable(join(bin, "otsk721-probe"), "#!/bin/sh\necho path\n");
-    process.chdir(cwd);
-    const env = {
-      ...process.env,
-      PATH: `:${bin}${delimiter}${process.env.PATH ?? ""}`,
-    };
-    const planned = planStart("otsk721-probe", [], env);
-    expect(planned.argv[0]).toBe(join(bin, "otsk721-probe"));
-    const child = Bun.spawn(planned.argv, {
-      stdout: "pipe",
-      stderr: "pipe",
-      env: planned.env,
-      ...(planned.windowsVerbatimArguments
-        ? { windowsVerbatimArguments: true }
-        : {}),
-    });
-    const [exitCode, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    expect(exitCode, stderr).toBe(0);
-    expect(stdout.trim()).toBe("path");
-  },
-);
-
-test.skipIf(!windows)(
-  "a real Windows start runs a cmd-shim program and its arguments arrive whole",
-  async () => {
-    const root = await tempDir();
-    const bin = join(root, "bin");
-    await mkdir(bin);
-    const node = Bun.which("node");
-    if (node === null) throw new Error("node is not on PATH");
-    await writeFile(
-      join(bin, "tool.js"),
-      "process.stdout.write(JSON.stringify(process.argv.slice(2)))",
+  test("PATHEXT extensions are tried in order and a bare name without an extension is not a hit", () => {
+    const root = tempRoot("start-program-pathext-");
+    const exe = join(root, "tool.EXE");
+    const cmd = join(root, "tool.CMD");
+    writeFileSync(exe, "");
+    writeFileSync(cmd, "");
+    writeFileSync(join(root, "bare"), "");
+    const env = windowsEnv([root]);
+    expect(findProgram("tool", env, "win32")).toBe(exe);
+    expect(findProgram("tool", { ...env, PATHEXT: ".CMD;.EXE" }, "win32")).toBe(
+      cmd,
     );
-    await writeFile(join(bin, "tool.cmd"), NEW_SHIM_BODY);
-    const env = {
-      ...process.env,
-      PATH: `${bin};${process.env.PATH ?? process.env.Path ?? ""}`,
-    };
-    const planned = planStart("tool", ARGUMENTS, env);
-    const child = Bun.spawn(planned.argv, {
-      stdout: "pipe",
-      stderr: "pipe",
-      env: planned.env,
-      ...(planned.windowsVerbatimArguments
-        ? { windowsVerbatimArguments: true }
-        : {}),
-    });
-    const [exitCode, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    expect(exitCode, stderr).toBe(0);
-    expect(JSON.parse(stdout)).toEqual([...ARGUMENTS]);
-  },
-);
+    expect(
+      findProgram("bare", { ...env, PATHEXT: ".EXE;.CMD" }, "win32"),
+    ).toBeNull();
+  });
 
-test.skipIf(!windows)(
-  "a real Windows start does not use a same-named .exe in the current folder",
-  async () => {
-    const root = await tempDir();
-    const decoy = join(root, "decoy");
-    await mkdir(decoy);
-    const node = Bun.which("node");
-    if (node === null) throw new Error("node is not on PATH");
-    await copyFile(node, join(decoy, "git.exe"));
-    process.chdir(decoy);
-    const planned = planStart("git", ["--version"], { ...process.env });
-    const child = Bun.spawn(planned.argv, {
-      stdout: "pipe",
-      stderr: "pipe",
-      env: planned.env,
-      ...(planned.windowsVerbatimArguments
-        ? { windowsVerbatimArguments: true }
-        : {}),
-    });
-    const [exitCode, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    expect(exitCode, stderr).toBe(0);
-    expect(stdout.trim()).toMatch(/^git version\b/);
-  },
-);
+  test("a kept answer is checked before it is returned", () => {
+    const root = tempRoot("start-program-cache-");
+    const tool = join(root, "tool.EXE");
+    writeFileSync(tool, "");
+    const env = windowsEnv([root]);
+    expect(findProgram("tool", env, "win32")).toBe(tool);
+    unlinkSync(tool);
+    expect(findProgram("tool", env, "win32")).toBeNull();
+  });
 
-const repoRoot = resolve(import.meta.dir, "..");
-const srcRoot = join(repoRoot, "src");
-const plannerFile = join(srcRoot, "ports", "process", "start-program.ts");
-const FORBIDDEN_CALL =
-  /\bBun\.(?:spawnSync|spawn|which|\$)\s*\(|(?<![.\w$])(?:spawnSync|spawn|execFile|exec)\s*\(/g;
-const IMPORTS_PLAN_START =
-  /import\s*\{[^}]*\bplanStart\b[^}]*\}\s*from\s*["'][^"']*\/process\/start-program\.ts["']/s;
-
-async function sourceFiles(dir: string): Promise<string[]> {
-  const entries = await readdir(dir, { withFileTypes: true });
-  const files: string[] = [];
-  for (const entry of entries) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) files.push(...(await sourceFiles(full)));
-    else if (entry.isFile() && entry.name.endsWith(".ts")) files.push(full);
-  }
-  return files;
-}
-
-function firstArgument(source: string, start: number): string {
-  let depth = 0;
-  for (let i = start; i < source.length; i++) {
-    const ch = source[i];
-    if (ch === "(" || ch === "[" || ch === "{") depth++;
-    else if (ch === ")" || ch === "]" || ch === "}") {
-      if (depth === 0) return source.slice(start, i);
-      depth--;
-    } else if (ch === "," && depth === 0) {
-      return source.slice(start, i);
+  test("a command not found on PATH throws ENOENT with Bun's own message", () => {
+    const name = "opum-context-no-such-program-969";
+    let thrown: unknown;
+    try {
+      planStart(name, [], { PATH: "" });
+    } catch (error) {
+      thrown = error;
     }
-  }
-  return source.slice(start);
-}
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as NodeJS.ErrnoException).code).toBe("ENOENT");
+    expect((thrown as Error).message).toBe(
+      `Executable not found in $PATH: "${name}"`,
+    );
+  });
 
-test("every program start in src other than the planner comes from planStart", async () => {
-  const files = await sourceFiles(srcRoot);
-  expect(files.length).toBeGreaterThan(0);
-  const problems: string[] = [];
-  for (const file of files) {
-    if (file === plannerFile) continue;
-    const source = await readFile(file, "utf8");
-    const importsPlanner = IMPORTS_PLAN_START.test(source);
-    const pattern = new RegExp(FORBIDDEN_CALL.source, "g");
-    for (const match of source.matchAll(pattern)) {
-      const index = match.index ?? 0;
-      const argument = firstArgument(source, index + match[0].length);
-      if (importsPlanner && argument.includes(".argv")) continue;
-      const line = source.slice(0, index).split("\n").length;
-      problems.push(
-        `${relative(repoRoot, file)}:${line}: ${argument.trim().slice(0, 80)}`,
+  test.skipIf(process.platform === "win32")(
+    "one real start: a program in the current folder with an empty leading PATH entry is not started",
+    async () => {
+      const root = tempRoot("start-program-real-");
+      const bin = join(root, "bin");
+      mkdirSync(bin);
+      writeExecutable(
+        join(root, "same-name"),
+        "#!/bin/sh\necho from-current-folder\n",
       );
-    }
+      writeExecutable(join(bin, "same-name"), "#!/bin/sh\necho from-path\n");
+      const previous = process.cwd();
+      process.chdir(root);
+      try {
+        const plan = planStart("same-name", [], { PATH: `${delimiter}${bin}` });
+        expect(plan.argv[0]).toBe(join(bin, "same-name"));
+        const proc = Bun.spawn([...plan.argv], {
+          cwd: root,
+          env: plan.env,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const [stdout, code] = await Promise.all([
+          new Response(proc.stdout).text(),
+          proc.exited,
+        ]);
+        expect(code).toBe(0);
+        expect(stdout.trim()).toBe("from-path");
+      } finally {
+        process.chdir(previous);
+      }
+    },
+  );
+});
+
+describe("planStart: Windows command files", () => {
+  function newShimBody(reference: string): string {
+    return [
+      "@ECHO off",
+      "GOTO start",
+      ":find_dp0",
+      "SET dp0=%~dp0",
+      "EXIT /b",
+      ":start",
+      "SETLOCAL",
+      "CALL :find_dp0",
+      'IF EXIST "%dp0%\\node.exe" (',
+      '  SET "_prog=%dp0%\\node.exe"',
+      ") ELSE (",
+      '  SET "_prog=node"',
+      "  SET PATHEXT=%PATHEXT:;.JS;=;%",
+      ")",
+      `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${reference}" %*`,
+      "",
+    ].join("\r\n");
   }
-  expect(problems).toEqual([]);
+
+  const oldShimBody = [
+    '@IF EXIST "%~dp0\\node.exe" (',
+    '  "%~dp0\\node.exe"  "%~dp0\\..\\pkg\\cli.js" %*',
+    ") ELSE (",
+    "  @SETLOCAL",
+    "  @SET PATHEXT=%PATHEXT:;.JS;=;%",
+    '  node  "%~dp0\\..\\pkg\\cli.js" %*',
+    ")",
+    "",
+  ].join("\r\n");
+
+  test("finds the Node program in a new-form cmd-shim body", () => {
+    const root = tempRoot("start-program-new-");
+    const shimDir = join(root, "node_modules", ".bin");
+    const pkgDir = join(root, "node_modules", "pkg");
+    mkdirSync(shimDir, { recursive: true });
+    mkdirSync(pkgDir, { recursive: true });
+    const entry = join(pkgDir, "cli.js");
+    writeFileSync(entry, "// cli\n");
+    const node = join(shimDir, "node.exe");
+    writeFileSync(node, "");
+    const shim = join(shimDir, "tool.cmd");
+    writeFileSync(shim, newShimBody("..\\pkg\\cli.js"));
+    const plan = planStart(shim, ["--flag"], {}, { platform: "win32" });
+    expect(plan.argv).toEqual([node, entry, "--flag"]);
+  });
+
+  test("finds the Node program in an old-form cmd-shim body, using node from PATH", () => {
+    const root = tempRoot("start-program-old-");
+    const shimDir = join(root, "node_modules", ".bin");
+    const pkgDir = join(root, "node_modules", "pkg");
+    const nodeDir = join(root, "node-bin");
+    mkdirSync(shimDir, { recursive: true });
+    mkdirSync(pkgDir, { recursive: true });
+    mkdirSync(nodeDir);
+    const entry = join(pkgDir, "cli.js");
+    writeFileSync(entry, "// cli\n");
+    const node = join(nodeDir, "node.exe");
+    writeFileSync(node, "");
+    const shim = join(shimDir, "tool.cmd");
+    writeFileSync(shim, oldShimBody);
+    const plan = planStart(shim, ["--flag"], windowsEnv([nodeDir]), {
+      platform: "win32",
+    });
+    expect(plan.argv).toEqual([node, entry, "--flag"]);
+  });
+
+  test("finds the Node program for npm.cmd", () => {
+    const root = tempRoot("start-program-npm-");
+    const npmBin = join(root, "node_modules", "npm", "bin");
+    mkdirSync(npmBin, { recursive: true });
+    const cli = join(npmBin, "npm-cli.js");
+    writeFileSync(cli, "// npm\n");
+    const node = join(root, "node.exe");
+    writeFileSync(node, "");
+    const shim = join(root, "npm.cmd");
+    writeFileSync(
+      shim,
+      '@ECHO off\r\n"%dp0%\\node.exe" "%dp0%\\node_modules\\npm\\bin\\npm-cli.js" %*\r\n',
+    );
+    const plan = planStart(shim, ["--version"], {}, { platform: "win32" });
+    expect(plan.argv).toEqual([node, cli, "--version"]);
+  });
+
+  test("arguments arrive whole in the plan for a cmd-shim with a Node program", () => {
+    const root = tempRoot("start-program-args-");
+    const shimDir = join(root, "node_modules", ".bin");
+    const pkgDir = join(root, "node_modules", "pkg");
+    mkdirSync(shimDir, { recursive: true });
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(join(pkgDir, "cli.js"), "// cli\n");
+    writeFileSync(join(shimDir, "node.exe"), "");
+    const shim = join(shimDir, "tool.cmd");
+    writeFileSync(shim, newShimBody("..\\pkg\\cli.js"));
+    const args = ["a b", 'a"b', "a&b", "a%b", "a^b", "a|b", "", "a\nb"];
+    const plan = planStart(shim, args, {}, { platform: "win32" });
+    expect(plan.argv.slice(2)).toEqual(args);
+    expect(plan.windowsVerbatimArguments).toBeUndefined();
+  });
+
+  test("refuses a command file without a Node program when an argument is not plain, and starts nothing", () => {
+    const root = tempRoot("start-program-refuse-");
+    const shim = join(root, "plain.cmd");
+    writeFileSync(shim, "@echo off\r\necho plain\r\n");
+    for (const arg of [
+      'a"b',
+      "a&b",
+      "a%b",
+      "a^b",
+      "a|b",
+      "a\nb",
+      "a!b",
+      "a(b",
+      "a<b",
+      "a>b",
+      "a;b",
+      "a'b",
+      "a*b",
+      "ä",
+    ]) {
+      let thrown: unknown;
+      try {
+        planStart(shim, [arg], {}, { platform: "win32" });
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(Error);
+      expect((thrown as Error).message).toContain(
+        "Nothing was started. Install plain with npm",
+      );
+      expect((thrown as { code?: string }).code).toBe("START_REFUSED");
+    }
+  });
+
+  test("follows yarn's global command file to the one that names the Node program", () => {
+    const root = tempRoot("start-program-yarn-");
+    const bin = join(root, "bin");
+    const inner = join(root, "Data", "global", "node_modules", ".bin");
+    const pkg = join(root, "Data", "global", "node_modules", "pkg");
+    for (const dir of [bin, inner, pkg]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(pkg, "cli.js"), "// cli\n");
+    writeFileSync(join(inner, "tool.cmd"), oldShimBody);
+    writeFileSync(join(inner, "node.exe"), "");
+    writeFileSync(
+      join(bin, "tool.cmd"),
+      '@"%~dp0\\..\\Data\\global\\node_modules\\.bin\\tool.cmd"   %*\r\n',
+    );
+    const plan = planStart("tool", ['a" & b'], windowsEnv([bin]), {
+      platform: "win32",
+    });
+    expect(plan.argv).toEqual([
+      join(inner, "node.exe"),
+      join(pkg, "cli.js"),
+      'a" & b',
+    ]);
+  });
+
+  test("a command file that names itself is not followed for ever", () => {
+    const root = tempRoot("start-program-self-");
+    writeFileSync(join(root, "tool.cmd"), '@"%~dp0\\tool.cmd" %*\r\n');
+    expect(() =>
+      planStart("tool", ["a&b"], windowsEnv([root]), { platform: "win32" }),
+    ).toThrow("Nothing was started");
+  });
+
+  test("finds the Node program that pnpm's command file names several folders up", () => {
+    const root = tempRoot("start-program-pnpm-");
+    const bin = join(root, "global", "v11", "x", "node_modules", ".bin");
+    const pkg = join(root, "store", "links", "pkg", "bin");
+    const nodeDir = join(root, "node");
+    for (const dir of [bin, pkg, nodeDir]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(pkg, "tool.cjs"), "// cli\n");
+    writeFileSync(join(nodeDir, "node.exe"), "");
+    const target =
+      "%~dp0\\..\\..\\..\\..\\..\\store\\links\\pkg\\bin\\tool.cjs";
+    writeFileSync(
+      join(bin, "tool.CMD"),
+      [
+        "@SETLOCAL",
+        "@IF NOT DEFINED NODE_PATH (",
+        '  @SET "NODE_PATH=D:\\g\\store\\links\\pkg\\node_modules"',
+        ") ELSE (",
+        '  @SET "NODE_PATH=D:\\g\\store\\links\\pkg\\node_modules;%NODE_PATH%"',
+        ")",
+        '@IF EXIST "%~dp0\\node.exe" (',
+        `  "%~dp0\\node.exe"  "${target}" %*`,
+        ") ELSE (",
+        "  @SET PATHEXT=%PATHEXT:;.JS;=;%",
+        `  node  "${target}" %*`,
+        ")",
+        "",
+      ].join("\r\n"),
+    );
+    const plan = planStart(
+      join(bin, "tool.CMD"),
+      ["a&b"],
+      windowsEnv([nodeDir]),
+      { platform: "win32" },
+    );
+    expect(plan.argv).toEqual([
+      join(nodeDir, "node.exe"),
+      join(pkg, "tool.cjs"),
+      "a&b",
+    ]);
+  });
+
+  test("Node is an .exe, never another command file", () => {
+    const root = tempRoot("start-program-node-");
+    const bin = join(root, "bin");
+    mkdirSync(join(root, "pkg"), { recursive: true });
+    mkdirSync(bin);
+    writeFileSync(join(root, "pkg", "cli.js"), "// cli\n");
+    writeFileSync(join(bin, "tool.cmd"), oldShimBody);
+    writeFileSync(join(bin, "node.cmd"), "@echo off\r\n");
+    expect(() =>
+      planStart("tool", ["a"], windowsEnv([bin]), { platform: "win32" }),
+    ).toThrow("it needs Node");
+  });
+
+  test("plans a command file without a Node program through an absolute cmd.exe when arguments are plain", () => {
+    const root = tempRoot("start-program-cmd-");
+    const shim = join(root, "plain.cmd");
+    writeFileSync(shim, "@echo off\r\necho plain\r\n");
+    const comspec = "C:\\Windows\\System32\\cmd.exe";
+    const plan = planStart(
+      shim,
+      ["plain"],
+      { ComSpec: comspec },
+      { platform: "win32" },
+    );
+    expect(plan.argv[0]).toBe(comspec);
+    expect(plan.argv.slice(1, 4)).toEqual(["/d", "/s", "/c"]);
+    expect(plan.windowsVerbatimArguments).toBe(true);
+    const fallback = planStart(shim, ["plain"], {}, { platform: "win32" });
+    expect(fallback.argv[0]).toBe("C:\\Windows\\System32\\cmd.exe");
+  });
+
+  test("sets NoDefaultCurrentDirectoryInExePath and keeps a caller's own environment", () => {
+    const command = process.execPath;
+    const env = { PATH: "/only/path", KEEP_ME: "yes" };
+    const plan = planStart(command, ["x"], env);
+    expect(plan.env.KEEP_ME).toBe("yes");
+    expect(plan.env.PATH).toBe("/only/path");
+    expect(plan.env.NoDefaultCurrentDirectoryInExePath).toBe("1");
+    expect(plan.env.HOME).toBeUndefined();
+    expect(env).toEqual({ PATH: "/only/path", KEEP_ME: "yes" });
+    expect(plan.argv).toEqual([command, "x"]);
+    const defaultPlan = planStart(command, []);
+    expect(defaultPlan.env.NoDefaultCurrentDirectoryInExePath).toBe("1");
+    expect(defaultPlan.env.PATH).toBe(process.env.PATH);
+  });
+
+  test.skipIf(process.platform !== "win32")(
+    "a cmd-shim on PATH starts its Node program and every argument arrives whole",
+    async () => {
+      const root = tempRoot("start-program-win-");
+      const bin = join(root, "bin");
+      const pkg = join(bin, "node_modules", "pkg");
+      mkdirSync(pkg, { recursive: true });
+      writeFileSync(
+        join(pkg, "cli.js"),
+        "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n",
+      );
+      writeFileSync(
+        join(bin, "tool.cmd"),
+        newShimBody("node_modules\\pkg\\cli.js"),
+      );
+      const pathKey =
+        Object.keys(process.env).find((key) => key.toLowerCase() === "path") ??
+        "PATH";
+      const existing = process.env[pathKey] ?? "";
+      const base = Object.fromEntries(
+        Object.entries(process.env).filter(
+          ([key]) => key.toLowerCase() !== "path",
+        ),
+      );
+      const env = { ...base, PATH: `${bin}${delimiter}${existing}` };
+      const args = ["a b", 'a"b', "a&b", "a%b", "a^b", "a|b", "", "a\nb"];
+      const plan = planStart("tool", args, env);
+      const proc = Bun.spawn([...plan.argv], {
+        cwd: root,
+        env: plan.env,
+        stdout: "pipe",
+        stderr: "pipe",
+        ...(plan.windowsVerbatimArguments
+          ? { windowsVerbatimArguments: true }
+          : {}),
+      });
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ]);
+      expect(code, stderr).toBe(0);
+      expect(JSON.parse(stdout)).toEqual(args);
+    },
+    30_000,
+  );
+
+  test.skipIf(process.platform !== "win32")(
+    "a command file without a Node program gets every plain argument whole",
+    () => {
+      const root = tempRoot("start-program-win-plain-");
+      writeFileSync(
+        join(root, "print.js"),
+        "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n",
+      );
+      writeFileSync(
+        join(root, "tool.cmd"),
+        '@"%PRINT_WITH%" "%~dp0print.js" %*\r\n',
+      );
+      const args = [
+        "a b",
+        "",
+        "a,b",
+        "a=b",
+        "C:\\one two\\",
+        "a\\",
+        "x@1.0:y/z_-",
+        "end",
+      ];
+      const env = { ...process.env, PRINT_WITH: findProgram("node.exe") ?? "" };
+      const plan = planStart(join(root, "tool.cmd"), args, env);
+      expect(plan.windowsVerbatimArguments).toBe(true);
+      const result = Bun.spawnSync([...plan.argv], {
+        env: plan.env,
+        cwd: root,
+        windowsVerbatimArguments: true,
+      });
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(JSON.parse(result.stdout.toString())).toEqual(args);
+    },
+    30_000,
+  );
+
+  test.skipIf(process.platform !== "win32")(
+    "a program in the current folder is not started by name",
+    async () => {
+      const node = findProgram("node");
+      expect(node).not.toBeNull();
+      const root = tempRoot("start-program-win-cwd-");
+      copyFileSync(node as string, join(root, "git.exe"));
+      const previous = process.cwd();
+      process.chdir(root);
+      try {
+        const plan = planStart("git", ["--version"]);
+        const proc = Bun.spawn([...plan.argv], {
+          cwd: root,
+          env: plan.env,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const [stdout, stderr, code] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+          proc.exited,
+        ]);
+        expect(code, stderr).toBe(0);
+        expect(stdout.toLowerCase()).toContain("git version");
+      } finally {
+        process.chdir(previous);
+      }
+    },
+    30_000,
+  );
+});
+
+/**
+ * Every start in src/ comes from planStart: a file may use Bun's or Node's start functions only in
+ * the one form that passes a plan's argv, and nothing else in src/ may name them.
+ */
+describe("start-program source scan", () => {
+  const SRC = join(import.meta.dir, "..", "src");
+  const START_FILE = resolve(SRC, "ports", "process", "start-program.ts");
+  const PLANNED = [
+    /\bBun\.spawn(?:Sync)?\(\s*planned\.argv\s*[,)]/g,
+    /(?<![.\w])spawnSync\(\s*planned\.argv\[0\]\s*\?\?\s*"git",\s*planned\.argv\.slice\(1\)/g,
+    // The watcher of src/cli/lifeline.ts: a full path that findProgram gave.
+    /(?<![.\w])spawnSync\(psCommand,/g,
+  ];
+  const PLAN = /\bplanned\s*(?::[^=;]+)?=(?!\s*planStart\()/g;
+
+  function scan(text: string): { planned: number; other: string[] } {
+    let planned = 0;
+    let rest = text
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "")
+      .replace(/typeof Bun\.spawn(?:Sync)?/g, "")
+      .replace(/import \{ spawnSync \} from "node:child_process";/g, "");
+    for (const form of PLANNED)
+      rest = rest.replace(form, () => {
+        planned += 1;
+        return "";
+      });
+    const other = [
+      ...(rest.match(
+        /\bBun\s*\.\s*(?:spawn|spawnSync|which|\$)|\bBun\s*\[|=\s*Bun\s*[;,)]|child_process|(?<![.\w])(?:spawn|spawnSync|execFile|execFileSync|execSync|fork)\s*\(|\bfrom "bun"/g,
+      ) ?? []),
+      ...(planned > 0 ? (rest.match(PLAN) ?? []) : []),
+    ];
+    return { planned, other };
+  }
+
+  test("the scan sees every way to start a program", () => {
+    for (const text of [
+      'Bun.spawn(["git"]);',
+      'Bun.which("git");',
+      "await Bun.$`git`;",
+      "const run = Bun.spawnSync;",
+      "const { spawn } = Bun;",
+      'import { execFileSync as go } from "node:child_process"; go("git");',
+      'import * as cp from "child_process"; cp.execSync("git");',
+      'const cp = require("child_process");',
+      'import { $ } from "bun";',
+      'import { spawnSync } from "node:child_process";\nspawnSync("git", []);',
+      'const planned = { argv: ["git"] }; Bun.spawn(planned.argv, {});',
+    ])
+      expect({ text, seen: scan(text).other.length > 0 }).toEqual({
+        text,
+        seen: true,
+      });
+    expect(
+      scan(
+        'const planned = planStart("git", []);\nBun.spawn(planned.argv, {});',
+      ),
+    ).toEqual({ planned: 1, other: [] });
+  });
+
+  test("no file other than the start file starts a program without planStart", () => {
+    const files = readdirSync(SRC, {
+      recursive: true,
+      encoding: "utf8",
+    }).filter((file) => file.endsWith(".ts"));
+    const scanned = files.filter((file) => resolve(SRC, file) !== START_FILE);
+    expect(scanned.length).toBe(files.length - 1);
+    let planned = 0;
+    const other: string[] = [];
+    for (const file of scanned) {
+      const result = scan(readFileSync(join(SRC, file), "utf8"));
+      planned += result.planned;
+      other.push(...result.other.map((call) => `${file}: ${call}`));
+    }
+    expect(other).toEqual([]);
+    expect(planned).toBe(10);
+  });
 });

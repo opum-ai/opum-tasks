@@ -95,9 +95,8 @@ export class LoreCliProjectionReader {
       const planned = planStart(
         this.options.executable ?? "lore",
         ["export", "--json"],
-        this.options.cwd === undefined
-          ? undefined
-          : { ...process.env, cwd: this.options.cwd },
+        undefined,
+        this.options.cwd === undefined ? {} : { cwd: this.options.cwd },
       );
       child = Bun.spawn(planned.argv, {
         cwd: this.options.cwd,

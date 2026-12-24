@@ -1071,7 +1071,7 @@ export async function migrateDataDirectory(
   const moves = [
     { from: `${LEGACY_DATA_DIRECTORY}/`, to: `${NEW_DATA_DIRECTORY}/` },
   ];
-  const planned = {
+  const plannedReport = {
     ...base,
     moves,
     rewrites,
@@ -1079,7 +1079,7 @@ export async function migrateDataDirectory(
   };
   if (options.dryRun)
     return {
-      ...planned,
+      ...plannedReport,
       outcome: "planned",
       message:
         dirty.length === 0
@@ -1171,7 +1171,7 @@ export async function migrateDataDirectory(
       ? `. git does not track the moved folder, so the move is not staged.${staging.size > 0 ? " The rewritten instruction files are staged, not committed." : ""}`
       : ".";
   return {
-    ...planned,
+    ...plannedReport,
     staged,
     outcome: "migrated",
     message: sentences([
