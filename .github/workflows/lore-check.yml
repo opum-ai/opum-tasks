@@ -265,7 +265,9 @@ jobs:
           set -euo pipefail
           declared="$(node -p "require('./package.json').version")"
           reported="$(lore --version)"
-          if [ "$reported" != "$declared" ]; then
+          # Up to 0.15.1 the line is the number alone. From 1.0.0 on the package
+          # name follows it: "1.0.0 (@opum-ai/context)".
+          if [ "$reported" != "$declared" ] && [ "$reported" != "$declared (@opum-ai/context)" ]; then
             echo "::error::the lore on PATH reports $reported but this checkout's package.json is $declared. The pair rule requires them equal; a mismatch means the source ref and the declaration have drifted apart, named HERE as a ref problem rather than later as a pair-lock refusal that reads like a lore defect."
             exit 1
           fi
