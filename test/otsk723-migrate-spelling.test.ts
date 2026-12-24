@@ -1,0 +1,513 @@
+import { afterEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+import * as migration from "../src/application/migration/data-directory-migrate.ts";
+import { runQuest } from "../src/cli/main.ts";
+
+/**
+ * OTSK-723: Git spells a path one way, the disk another. `migrate` refuses
+ * before it writes anything and prints the `git mv` pairs that put it right.
+ * The tests run the commands the program printed, never their own.
+ *
+ * A test the disk cannot run is skipped and says "not run" in its name. CI
+ * sets OTSK723_REQUIRE_CASE_TESTS on the macOS and Windows legs, so there a
+ * skipped case test is a failure. Every fixture is a temporary folder.
+ */
+
+const roots: string[] = [];
+const previousStore = process.env.OPUM_TASKS_TASK_STORE;
+const previousPath = process.env.PATH;
+const previousDirectory = process.cwd();
+afterEach(() => {
+  process.chdir(previousDirectory);
+  if (previousStore === undefined) delete process.env.OPUM_TASKS_TASK_STORE;
+  else process.env.OPUM_TASKS_TASK_STORE = previousStore;
+  if (previousPath === undefined) delete process.env.PATH;
+  else process.env.PATH = previousPath;
+  for (const root of roots.splice(0))
+    rmSync(root, { recursive: true, force: true });
+});
+
+function temporary(): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "otsk723-")));
+  roots.push(root);
+  return root;
+}
+
+/** What this disk does with two spellings of one name; undefined if the probe
+ * could not tell. */
+function probe(first: string, second: string): boolean | undefined {
+  const folder = mkdtempSync(join(tmpdir(), "otsk723-probe-"));
+  try {
+    writeFileSync(join(folder, first), "a");
+    writeFileSync(join(folder, second), "b");
+    const count = readdirSync(folder).length;
+    return count === 1 ? true : count === 2 ? false : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+const IGNORES_CASE = probe("A", "a");
+const IGNORES_FORM = probe("caf\u00e9", "cafe\u0301");
+const folded = test.skipIf(IGNORES_CASE !== true);
+const exact = test.skipIf(IGNORES_CASE !== false);
+const NOT_HERE = "[not run unless this disk ignores case]";
+
+test("the disk probe decided, and this run has the disk CI asked for", () => {
+  expect(typeof IGNORES_CASE).toBe("boolean");
+  if (process.env.OTSK723_REQUIRE_CASE_TESTS) expect(IGNORES_CASE).toBe(true);
+});
+
+const TASK =
+  '{"$schema":"../../.quest/schemas/task.json","id":"T-1","title":"t"}\n';
+const BLOCK =
+  "<!-- quest:agent-instructions:begin -->\nNever edit `.quest/` by hand.\n<!-- quest:agent-instructions:end -->\n";
+const FILES: Record<string, string> = {
+  ".quest/workspace.toml": "schemaVersion = 1\n",
+  ".quest/tasks/T-1.json": TASK,
+  ".quest/tasks/T-2.json": TASK,
+  "CLAUDE.md": BLOCK,
+};
+
+function git(root: string, args: readonly string[]): string {
+  const result = spawnSync(
+    "git",
+    [
+      "-C",
+      root,
+      "-c",
+      "user.email=t@example.com",
+      "-c",
+      "user.name=t",
+      ...args,
+    ],
+    { encoding: "utf8" },
+  );
+  if (result.status !== 0)
+    throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+  return result.stdout;
+}
+
+const commit = (root: string) => git(root, ["commit", "-q", "-m", "c"]);
+
+function write(folder: string, path: string, text: string): void {
+  mkdirSync(dirname(join(folder, path)), { recursive: true });
+  writeFileSync(join(folder, path), text);
+}
+
+interface Repo {
+  readonly top: string;
+  /** The workspace: the top, or a folder below it. */
+  readonly root: string;
+}
+
+function repository(
+  files: Record<string, string> = FILES,
+  below = "",
+): Repo {
+  const top = temporary();
+  const root = join(top, below);
+  git(top, ["init", "-q", "-b", "work"]);
+  git(top, ["config", "core.autocrlf", "false"]);
+  for (const [path, text] of Object.entries(files)) write(root, path, text);
+  git(top, ["add", "-A"]);
+  commit(top);
+  return { top, root };
+}
+
+/** Every entry but `.git`, with its exact name and its bytes. */
+function snapshot(folder: string, path = ""): string[] {
+  return readdirSync(join(folder, path), { withFileTypes: true })
+    .filter((entry) => entry.name !== ".git")
+    .flatMap((entry) => {
+      const name = path === "" ? entry.name : `${path}/${entry.name}`;
+      return entry.isDirectory()
+        ? [name, ...snapshot(folder, name)]
+        : [`${name}=${readFileSync(join(folder, name), "base64")}`];
+    })
+    .sort();
+}
+
+async function migrate(repo: Repo, start: string, ...extra: string[]) {
+  process.env.OPUM_TASKS_TASK_STORE = repo.root;
+  process.chdir(start);
+  try {
+    return await runQuest(["migrate", "--json", ...extra], false, false);
+  } finally {
+    process.chdir(previousDirectory);
+  }
+}
+
+/** Refused with exit 5, by a dry run and a real run alike, nothing changed. */
+async function refused(repo: Repo, start = repo.root): Promise<string> {
+  const disk = snapshot(repo.top);
+  const index = git(repo.top, ["ls-files", "-s"]);
+  const messages: string[] = [];
+  for (const extra of [["--dry-run"], []]) {
+    const result = await migrate(repo, start, ...extra);
+    expect(result.exitCode, result.stderr || result.stdout).toBe(5);
+    expect(snapshot(repo.top)).toEqual(disk);
+    expect(git(repo.top, ["ls-files", "-s"])).toBe(index);
+    messages.push(JSON.parse(result.stderr).message);
+  }
+  expect(messages[0]).toBe(messages[1] ?? "");
+  expect(messages[0]).toContain("Nothing was written");
+  return messages[0] ?? "";
+}
+
+const commandsOf = (message: string): string[] =>
+  message.includes("Run: ")
+    ? message.slice(message.lastIndexOf("Run: ") + 5).split("\n")
+    : [];
+
+/** The program's own commands, each through the system's shell. */
+function run(start: string, commands: readonly string[]): void {
+  for (const command of commands) {
+    const result = spawnSync(command, {
+      cwd: start,
+      shell: true,
+      encoding: "utf8",
+    });
+    expect(result.status, `${command}\n${result.stderr}`).toBe(0);
+  }
+}
+
+/** The tree the same repository gives without any fault. */
+async function healthyTree(
+  files: Record<string, string> = FILES,
+  below = "",
+): Promise<string> {
+  const repo = repository(files, below);
+  const result = await migrate(repo, repo.root);
+  expect(result.exitCode, result.stderr).toBe(0);
+  return git(repo.top, ["write-tree"]).trim();
+}
+
+/** After the fix: migrate ends with 0, the tree is the healthy one, and a
+ * fresh clone holds every file of it. */
+async function migratesAs(
+  repo: Repo,
+  tree: string,
+  start = repo.root,
+): Promise<void> {
+  const result = await migrate(repo, start);
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(git(repo.top, ["write-tree"]).trim()).toBe(tree);
+  commit(repo.top);
+  const clone = temporary();
+  git(repo.top, ["clone", "-q", repo.top, clone]);
+  for (const path of git(repo.top, ["ls-tree", "-r", "--name-only", tree])
+    .split("\n")
+    .filter(Boolean))
+    expect(existsSync(join(clone, path)), path).toBe(true);
+}
+
+const rename = (repo: Repo, from: string, to: string) =>
+  renameSync(join(repo.root, from), join(repo.root, to));
+
+/** The whole way for a difference that needs no commit. */
+async function repaired(
+  repo: Repo,
+  tree: string,
+  start = repo.root,
+): Promise<string> {
+  const message = await refused(repo, start);
+  run(start, commandsOf(message));
+  expect(git(repo.top, ["status", "--porcelain"])).toBe("");
+  await migratesAs(repo, tree, start);
+  return message;
+}
+
+folded(`a folder: two commands, then the healthy tree ${NOT_HERE}`, async () => {
+  const repo = repository();
+  rename(repo, ".quest/tasks", ".quest/Tasks");
+  const message = await repaired(repo, await healthyTree());
+  expect(message).toContain(".quest/tasks (on disk: .quest/Tasks)");
+  expect(commandsOf(message)).toEqual([
+    "git mv .quest/tasks .quest/tasks-tmp",
+    "git mv .quest/tasks-tmp .quest/tasks",
+  ]);
+});
+
+folded(`one file: two commands, then the healthy tree ${NOT_HERE}`, async () => {
+  const repo = repository();
+  rename(repo, ".quest/tasks/T-1.json", ".quest/tasks/t-1.json");
+  const message = await repaired(repo, await healthyTree());
+  expect(commandsOf(message)).toEqual([
+    "git mv .quest/tasks/T-1.json .quest/tasks/T-1.json.tmp",
+    "git mv .quest/tasks/T-1.json.tmp .quest/tasks/T-1.json",
+  ]);
+});
+
+folded(`two folders are both named and repaired ${NOT_HERE}`, async () => {
+  const files = { ...FILES, ".quest/docs/a.md": "a\n" };
+  const repo = repository(files);
+  rename(repo, ".quest/tasks", ".quest/Tasks");
+  rename(repo, ".quest/docs", ".quest/DOCS");
+  const message = await repaired(repo, await healthyTree(files));
+  expect(message).toContain("spell 2 names differently");
+  expect(commandsOf(message)).toHaveLength(4);
+});
+
+folded(`a name with a space is quoted and repaired ${NOT_HERE}`, async () => {
+  const files = { ...FILES, ".quest/docs/My Note.md": "a\n" };
+  const repo = repository(files);
+  rename(repo, ".quest/docs/My Note.md", ".quest/docs/my note.md");
+  const message = await repaired(repo, await healthyTree(files));
+  expect(commandsOf(message)[0]).toBe(
+    'git mv ".quest/docs/My Note.md" ".quest/docs/My Note.md.tmp"',
+  );
+});
+
+for (const from of ["the workspace", "the top"])
+  folded(
+    `a workspace below the top, started from ${from} ${NOT_HERE}`,
+    async () => {
+      const repo = repository(FILES, "app");
+      rename(repo, ".quest/tasks", ".quest/Tasks");
+      await repaired(
+        repo,
+        await healthyTree(FILES, "app"),
+        from === "the top" ? repo.top : repo.root,
+      );
+    },
+  );
+
+folded(`a temporary name in use is not taken ${NOT_HERE}`, async () => {
+  const files = { ...FILES, ".gitignore": "tasks-tmp/\n" };
+  const repo = repository(files);
+  write(repo.root, ".quest/tasks-tmp/keep", "mine\n");
+  rename(repo, ".quest/tasks", ".quest/Tasks");
+  const message = await refused(repo);
+  expect(commandsOf(message)[0]).toBe(
+    "git mv .quest/tasks .quest/tasks-tmp2",
+  );
+  run(repo.root, commandsOf(message));
+  expect(git(repo.top, ["status", "--porcelain"])).toBe("");
+  expect(
+    readFileSync(join(repo.root, ".quest/tasks-tmp/keep"), "utf8"),
+  ).toBe("mine\n");
+});
+
+folded(
+  `more than five places: five now, the rest after that ${NOT_HERE}`,
+  async () => {
+    const files = { ...FILES };
+    for (let at = 3; at <= 7; at += 1) files[`.quest/tasks/T-${at}.json`] = TASK;
+    const repo = repository(files);
+    for (let at = 1; at <= 7; at += 1)
+      rename(repo, `.quest/tasks/T-${at}.json`, `.quest/tasks/t-${at}.json`);
+    const first = await refused(repo);
+    expect(first).toContain("spell 7 names differently");
+    expect(first).toContain("migrate names the next ones after that");
+    expect(commandsOf(first)).toHaveLength(10);
+    run(repo.root, commandsOf(first));
+    const second = await repaired(repo, await healthyTree(files));
+    expect(commandsOf(second)).toHaveLength(4);
+  },
+);
+
+test("two spellings in Git and one on disk: both named, no command", async () => {
+  const repo = repository();
+  const blob = git(repo.top, ["rev-parse", ":.quest/tasks/T-2.json"]).trim();
+  git(repo.top, [
+    "update-index",
+    "--add",
+    "--cacheinfo",
+    `100644,${blob},.quest/Tasks/T-3.json`,
+  ]);
+  const message = await refused(repo);
+  expect(message).toContain(".quest/Tasks/T-3.json");
+  expect(message).toContain(".quest/tasks/T-1.json");
+  expect(message).toContain("make them one spelling".slice(1));
+  expect(commandsOf(message)).toEqual([]);
+});
+
+exact(
+  "core.ignorecase hides a second file: both named, neither touched [not run unless this disk distinguishes case]",
+  async () => {
+    const repo = repository();
+    git(repo.top, ["config", "core.ignorecase", "true"]);
+    write(repo.root, ".quest/tasks/t-1.json", "hidden\n");
+    expect(git(repo.top, ["status", "--porcelain"])).toBe("");
+    const message = await refused(repo);
+    expect(message).toContain(".quest/tasks/t-1.json");
+    expect(message).toContain(".quest/tasks/T-1.json");
+    expect(message).toContain("core.ignorecase");
+  },
+);
+
+/** A repository whose Git index spells the data folder `.Quest`. */
+function capitalIndex(): Repo {
+  return repository(
+    Object.fromEntries(
+      Object.entries(FILES).map(([path, text]) => [
+        path.replace(/^\.quest/u, ".Quest"),
+        text,
+      ]),
+    ),
+  );
+}
+
+for (const onDisk of [".quest", ".Quest"])
+  folded(
+    `Git tracks .Quest, the disk says ${onDisk}: renamed to .quest, one commit ${NOT_HERE}`,
+    async () => {
+      const repo = capitalIndex();
+      if (onDisk === ".quest") rename(repo, ".Quest", ".quest");
+      const message = await refused(repo);
+      expect(commandsOf(message)).toEqual([
+        "git mv .Quest .Quest-tmp",
+        "git mv .Quest-tmp .quest",
+      ]);
+      expect(message).toContain(", commit, then run migrate again");
+      run(repo.root, commandsOf(message));
+      commit(repo.top);
+      await migratesAs(repo, await healthyTree());
+    },
+  );
+
+folded(
+  `only the disk says .Quest: migrate works as before ${NOT_HERE}`,
+  async () => {
+    const repo = repository();
+    rename(repo, ".quest", ".Quest");
+    await migratesAs(repo, await healthyTree());
+  },
+);
+
+folded(`an instruction file spelled differently ${NOT_HERE}`, async () => {
+  const repo = repository();
+  rename(repo, "CLAUDE.md", "claude.md");
+  const message = await repaired(repo, await healthyTree());
+  expect(commandsOf(message)).toEqual([
+    "git mv CLAUDE.md CLAUDE.md.tmp",
+    "git mv CLAUDE.md.tmp CLAUDE.md",
+  ]);
+});
+
+folded(
+  `an untracked or ignored instruction file is left as before ${NOT_HERE}`,
+  async () => {
+    for (const gitignore of ["", "claude.md\n"]) {
+      const repo = repository({
+        ".quest/workspace.toml": "schemaVersion = 1\n",
+        ".gitignore": gitignore,
+      });
+      write(repo.root, "claude.md", BLOCK);
+      const result = await migrate(repo, repo.root);
+      expect(result.exitCode, result.stderr).toBe(0);
+      expect(readFileSync(join(repo.root, "claude.md"), "utf8")).toContain(
+        ".opum/tasks/",
+      );
+    }
+  },
+);
+
+test.skipIf(IGNORES_FORM !== true || IGNORES_CASE !== true)(
+  "a name that differs only in Unicode form is no difference [not run unless this disk ignores form and case]",
+  async () => {
+    const files = { ...FILES, ".quest/docs/caf\u00e9.md": "a\n" };
+    const repo = repository(files);
+    rmSync(join(repo.root, ".quest/docs/caf\u00e9.md"));
+    write(repo.root, ".quest/docs/cafe\u0301.md", "a\n");
+    expect(git(repo.top, ["status", "--porcelain"])).toBe("");
+    const result = await migrate(repo, repo.root);
+    expect(result.exitCode, result.stderr).toBe(0);
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "after the move, a record the index lacks is named [not run on Windows: a shell script stands in for git]",
+  async () => {
+    const repo = repository();
+    const stub = temporary();
+    const real = spawnSync("sh", ["-c", "command -v git"], {
+      encoding: "utf8",
+    }).stdout.trim();
+    writeFileSync(
+      join(stub, "git"),
+      `#!/bin/sh\ncase " $* " in\n  *"--pathspec-from-file"*) cat >/dev/null; exit 0 ;;\nesac\nexec ${JSON.stringify(real)} "$@"\n`,
+      { mode: 0o755 },
+    );
+    process.env.PATH = `${stub}:${previousPath ?? ""}`;
+    const result = await migrate(repo, repo.root);
+    expect(result.exitCode).toBe(6);
+    expect(JSON.parse(result.stderr).message).toContain(
+      "lacks 3 of the new ones: .opum/tasks/tasks/T-1.json, .opum/tasks/tasks/T-2.json, .opum/tasks/workspace.toml",
+    );
+  },
+);
+
+test("without a difference the output is what it was, byte for byte", async () => {
+  const repo = repository();
+  const outputs: string[] = [];
+  for (const extra of [["--dry-run"], [], []]) {
+    const result = await migrate(repo, repo.root, ...extra);
+    expect(result.exitCode, result.stderr).toBe(0);
+    outputs.push(result.stdout);
+  }
+  const envelope = (data: string) =>
+    `{"schemaVersion":1,"contractVersion":1,"kind":"data-directory.migrated","data":{${data}},"principal":null}\n`;
+  const places = '"from":".quest/","to":".opum/tasks/"';
+  const plan = `"moves":[{${places}}],"rewrites":[{"path":".opum/tasks/tasks/T-1.json","kind":"schema-path"},{"path":".opum/tasks/tasks/T-2.json","kind":"schema-path"},{"path":"CLAUDE.md","kind":"instruction-block"}]`;
+  expect(outputs).toEqual([
+    envelope(
+      `"dryRun":true,${places},${plan},"dirty":[],"staged":false,"leftovers":[],"outcome":"planned","message":"Dry run: would move .quest/ to .opum/tasks/ and rewrite 3 file(s), staging with git and never committing. Nothing was written."`,
+    ),
+    envelope(
+      `"dryRun":false,${places},${plan},"dirty":[],"staged":true,"leftovers":[],"outcome":"migrated","message":"Moved .quest/ to .opum/tasks/ and rewrote 3 file(s); staged with git, not committed."`,
+    ),
+    envelope(
+      `"dryRun":false,${places},"moves":[],"rewrites":[],"dirty":[],"staged":false,"leftovers":[],"outcome":"already-migrated","message":"Already migrated: .opum/tasks/ is the data directory and .quest/ is absent. Nothing was written."`,
+    ),
+  ]);
+  process.env.OPUM_TASKS_TASK_STORE = repository().root;
+  const plain = await runQuest(["migrate", "--plain"], false, false);
+  expect(plain.stdout).toBe(
+    "dirty:\n  (empty)\ndryRun: false\nfrom: .quest/\nleftovers:\n  (empty)\nmessage: Moved .quest/ to .opum/tasks/ and rewrote 3 file(s); staged with git, not committed.\nmoves:\n  -\n    from: .quest/\n    to: .opum/tasks/\noutcome: migrated\nrewrites:\n  -\n    kind: schema-path\n    path: .opum/tasks/tasks/T-1.json\n  -\n    kind: schema-path\n    path: .opum/tasks/tasks/T-2.json\n  -\n    kind: instruction-block\n    path: CLAUDE.md\nstaged: true\nto: .opum/tasks/\n",
+  );
+});
+
+test("5,000 records: the spelling check takes less than two seconds", async () => {
+  const files = { ...FILES };
+  for (let at = 1; at <= 5000; at += 1)
+    files[`.quest/tasks/T-${at}.json`] = TASK;
+  const repo = repository(files);
+  const entries = git(repo.top, ["ls-files", "-z"])
+    .split("\0")
+    .filter(Boolean)
+    .map((path) => ({ mode: "100644", blob: "", path }));
+  const timed = async (): Promise<string> => {
+    const from = performance.now();
+    const said = await migration
+      .assertSameSpelling(repo.root, repo.root, entries)
+      .then(
+        () => "",
+        (error: Error) => error.message,
+      );
+    expect(performance.now() - from).toBeLessThan(2000);
+    return said;
+  };
+  expect(await timed()).toBe("");
+  if (IGNORES_CASE !== true) return;
+  // Every file differs: the worst case for the search.
+  for (let at = 1; at <= 5000; at += 1)
+    rename(repo, `.quest/tasks/T-${at}.json`, `.quest/tasks/t-${at}.json`);
+  expect(await timed()).toContain("spell 5000 names differently");
+}, 180_000);

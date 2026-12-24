@@ -408,6 +408,148 @@ function unstagedRewrites(
     : `the index does not hold what migrate wrote in ${nameList(wrong)}`;
 }
 
+/** The key under which a disk that ignores case holds one name; Unicode form
+ * is no difference either. */
+const fold = (path: string): string => path.normalize("NFC").toLowerCase();
+
+/** Every entry below `folder`, spelled exactly as the directory lists it. */
+async function listNames(root: string, folder: string): Promise<string[]> {
+  const out: string[] = [];
+  const entries = await readdir(join(root, folder), { withFileTypes: true });
+  for (const entry of entries) {
+    const path = posix.join(folder, entry.name);
+    out.push(path);
+    if (!entry.isDirectory()) continue;
+    // Below the data folder its own spelling is not repeated in every name.
+    if (folder !== "") out.push(...(await listNames(root, path)));
+    else if (fold(path) === LEGACY_DATA_DIRECTORY)
+      for (const below of await listNames(root, path))
+        out.push(`${LEGACY_DATA_DIRECTORY}${below.slice(path.length)}`);
+  }
+  return out;
+}
+
+/** OTSK-723: refuses, before anything is written, where Git and the disk spell
+ * a path differently in upper/lower case. The move would leave such a record out
+ * of the index. Migrate renames nothing itself: it prints the `git mv` pairs.
+ * `entries` is the index under `.quest` and the instruction files, any case. */
+export async function assertSameSpelling(
+  root: string,
+  cwd: string,
+  entries: readonly IndexEntry[],
+): Promise<void> {
+  const tracked: string[] = [];
+  for (const { path } of entries) {
+    const file = INSTRUCTION_FILES.find((name) => fold(name) === fold(path));
+    if (fold(path.split("/")[0] ?? "") === LEGACY_DATA_DIRECTORY)
+      tracked.push(path);
+    else if (file !== undefined && existsSync(join(root, file))) {
+      const text = await readUtf8(join(root, file));
+      if (text !== null && migratedText(root, file, text) !== null)
+        tracked.push(path);
+    }
+  }
+  if (tracked.length === 0) return;
+  const disk = new Set<string>();
+  const onDisk = new Map<string, string[]>();
+  for (const path of await listNames(root, "")) {
+    disk.add(path.normalize("NFC"));
+    const same = onDisk.get(fold(path));
+    if (same) same.push(path);
+    else onDisk.set(fold(path), [path]);
+  }
+  // Every folder and file Git tracks, with one tracked path that is in it.
+  const inGit = new Map<string, Map<string, string>>();
+  for (const path of tracked) {
+    const parts = path.split("/");
+    for (let depth = 1; depth <= parts.length; depth += 1) {
+      const prefix = parts.slice(0, depth).join("/");
+      const spellings = inGit.get(fold(prefix)) ?? new Map<string, string>();
+      inGit.set(fold(prefix), spellings);
+      if (!spellings.has(prefix.normalize("NFC")))
+        spellings.set(prefix.normalize("NFC"), path);
+    }
+  }
+  const refuse = (text: string) =>
+    new MigrationConflict(`${text} Nothing was written.`);
+  const taken = (name: string) =>
+    onDisk.has(fold(name)) ||
+    entries.some(({ path }) => `${fold(path)}/`.startsWith(`${fold(name)}/`));
+  let foldsCase: boolean | undefined;
+  const differing: { git: string; disk: string; to: string }[] = [];
+  const seen = new Set<string>();
+  for (const [key, spellings] of inGit) {
+    const found = onDisk.get(key) ?? [];
+    const exact = [...spellings.keys()].filter((name) => disk.has(name));
+    if (spellings.size > 1 && exact.length === 1)
+      throw refuse(
+        `Git holds one folder or file in two spellings and the disk has only one of them: ${[...spellings.values()].map(shellQuote).join(" and ")}. Make them one spelling, commit, then run migrate again.`,
+      );
+    const [git = "", second] = spellings.keys();
+    if (second !== undefined) continue;
+    const other = found.find((name) => name.normalize("NFC") !== git);
+    if (exact.length > 0 && other !== undefined) {
+      foldsCase ??=
+        ask(root, [
+          "config",
+          "--bool",
+          "--default",
+          "false",
+          "core.ignorecase",
+        ]).trim() === "true";
+      if (foldsCase)
+        throw refuse(
+          `core.ignorecase is true but this disk distinguishes case, so \`git status\` hides ${shellQuote(other)}, which lies beside the tracked ${shellQuote(git)}. Move one of the two away, or set core.ignorecase to false and commit what you keep, then run migrate again.`,
+        );
+    }
+    // Git's spelling is the one to restore, except for the data folder's own
+    // name. A data folder that only the disk spells differently is fine.
+    const top = key === LEGACY_DATA_DIRECTORY;
+    const to = top ? LEGACY_DATA_DIRECTORY : git;
+    const wrong = top ? git !== to && found.length === 1 : exact.length === 0;
+    // Only where the disk reaches the entry by Git's name can `git mv` fix it;
+    // a path below a differing folder is fixed with that folder.
+    const [spelled] = found;
+    if (
+      wrong &&
+      spelled !== undefined &&
+      existsSync(join(root, git)) &&
+      !key.split("/").some((_, i, parts) => seen.has(parts.slice(0, i).join("/")))
+    ) {
+      seen.add(key);
+      differing.push({ git, disk: spelled, to });
+    }
+  }
+  if (differing.length === 0) return;
+  const free = (path: string, mark: string) => {
+    let name = `${path}${mark}tmp`;
+    for (let at = 2; taken(name); at += 1)
+      name = `${path}${mark}tmp${at}`;
+    return name;
+  };
+  const named = differing.slice(0, 5);
+  const commands: string[] = [];
+  for (const { git, disk: spelled, to } of named) {
+    const folder = (await lstat(join(root, spelled))).isDirectory();
+    const parked = free(git, folder ? "-" : ".");
+    for (const [from, into] of [
+      [git, parked],
+      [parked, to],
+    ] as const)
+      commands.push(
+        gitCommand(cwd, root, ["mv", shellQuote(from), shellQuote(into)]),
+      );
+  }
+  const commit = named.some(({ git, to }) => git !== to);
+  const list = named
+    .map((p) => `${shellQuote(p.git)} (on disk: ${shellQuote(p.disk)})`)
+    .join(", ");
+  // Commands last and one a line: sh, PowerShell and cmd all read that.
+  throw new MigrationConflict(
+    `Git and the disk spell ${differing.length} ${differing.length === 1 ? "name" : "names"} differently (upper/lower case), so the move would leave records out of Git: ${list}. Nothing was written.${differing.length > 5 ? " The commands are for the first five; migrate names the next ones after that." : ""} Run these commands one by one${commit ? ", commit" : ""}, then run migrate again. Run: ${commands.join("\n")}`,
+  );
+}
+
 /** What the index still gets wrong after the move was recorded, or null when it
  * lists nothing under the old folder and every new path that had an old one.
  * The exit code of `git add` alone proves neither: it skips entries flagged
@@ -423,10 +565,12 @@ function unrecorded(root: string, old: readonly IndexEntry[]): string | null {
   if (listed.code !== 0) return gitFailureReason(listed);
   const paths = new Set(listed.stdout.split("\0"));
   const stale = old.filter((entry) => paths.has(entry.path)).length;
-  const missing = old.filter((entry) => !paths.has(twin(entry.path))).length;
-  return stale === 0 && missing === 0
+  const missing = old
+    .map((entry) => twin(entry.path))
+    .filter((path) => !paths.has(path));
+  return stale === 0 && missing.length === 0
     ? null
-    : `the index still lists ${stale} of the old paths and lacks ${missing} of the new ones`;
+    : `the index still lists ${stale} of the old paths and lacks ${missing.length} of the new ones${missing.length > 0 ? `: ${nameList(missing)}` : ""}`;
 }
 
 /** Refuses, before anything is written, what a plain rename and one `git add`
@@ -949,6 +1093,16 @@ export async function migrateDataDirectory(
   const inWorktree =
     gitEntry !== null &&
     ask(root, ["rev-parse", "--is-inside-work-tree"]).trim() === "true";
+  // One read of the index, in any spelling of the names migrate touches.
+  const listed = inWorktree
+    ? indexed(
+        root,
+        [LEGACY_DATA_DIRECTORY, ...INSTRUCTION_FILES].map(
+          (name) => `:(icase)${name}*`,
+        ),
+      )
+    : [];
+  if (inWorktree) await assertSameSpelling(root, cwd, listed);
   // A run killed before the move left its rewrites in the old folder's place:
   // they are not the user's changes, and are not rewritten a second time.
   const done = new Set(
@@ -1030,12 +1184,16 @@ export async function migrateDataDirectory(
       );
   }
   // What the one index step will name, read BEFORE anything is written.
-  const old = inWorktree ? indexed(root, [LEGACY_DATA_DIRECTORY]) : [];
+  const old = listed.filter(({ path }) =>
+    path.startsWith(`${LEGACY_DATA_DIRECTORY}/`),
+  );
   if (old.length > 0) {
     assertNewNotIgnored(root);
     assertNoSubmodule(root, cwd, old);
   }
-  const entries = inWorktree ? indexed(root, INSTRUCTION_FILES) : [];
+  const entries = listed.filter(({ path }) =>
+    (INSTRUCTION_FILES as readonly string[]).includes(path),
+  );
   const tracked = new Set(entries.map((entry) => entry.path));
   assertNothingHidden(
     root,
