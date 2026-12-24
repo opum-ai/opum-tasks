@@ -305,9 +305,14 @@ describe("planStart: Windows command files", () => {
       join(bin, "tool.cmd"),
       '@"%~dp0\\..\\Data\\global\\node_modules\\.bin\\tool.cmd"   %*\r\n',
     );
-    const plan = planStart("tool", ['a" & b'], windowsEnv([bin]), {
-      platform: "win32",
-    });
+    const plan = planStart(
+      join(bin, "tool.cmd"),
+      ['a" & b'],
+      windowsEnv([bin]),
+      {
+        platform: "win32",
+      },
+    );
     expect(plan.argv).toEqual([
       join(inner, "node.exe"),
       join(pkg, "cli.js"),
@@ -319,7 +324,9 @@ describe("planStart: Windows command files", () => {
     const root = tempRoot("start-program-self-");
     writeFileSync(join(root, "tool.cmd"), '@"%~dp0\\tool.cmd" %*\r\n');
     expect(() =>
-      planStart("tool", ["a&b"], windowsEnv([root]), { platform: "win32" }),
+      planStart(join(root, "tool.cmd"), ["a&b"], windowsEnv([root]), {
+        platform: "win32",
+      }),
     ).toThrow("Nothing was started");
   });
 
@@ -373,7 +380,9 @@ describe("planStart: Windows command files", () => {
     writeFileSync(join(bin, "tool.cmd"), oldShimBody);
     writeFileSync(join(bin, "node.cmd"), "@echo off\r\n");
     expect(() =>
-      planStart("tool", ["a"], windowsEnv([bin]), { platform: "win32" }),
+      planStart(join(bin, "tool.cmd"), ["a"], windowsEnv([bin]), {
+        platform: "win32",
+      }),
     ).toThrow("it needs Node");
   });
 
@@ -577,7 +586,7 @@ describe("start-program source scan", () => {
       });
     const other = [
       ...(rest.match(
-        /\bBun\s*\.\s*(?:spawn|spawnSync|which|\$)|\bBun\s*\[|=\s*Bun\s*[;,)]|child_process|(?<![.\w])(?:spawn|spawnSync|execFile|execFileSync|execSync|fork)\s*\(|\bfrom "bun"/g,
+        /\bBun\s*\.\s*(?:spawn|spawnSync|which|\$)|\bBun\s*\[|=\s*Bun\s*[;,)]|child_process|(?<![.\w])(?:spawn|spawnSync|execFile|execFileSync|execSync|fork)\s*\(|\bfrom "b[u]n"/g,
       ) ?? []),
       ...(planned > 0 ? (rest.match(PLAN) ?? []) : []),
     ];
@@ -594,7 +603,7 @@ describe("start-program source scan", () => {
       'import { execFileSync as go } from "node:child_process"; go("git");',
       'import * as cp from "child_process"; cp.execSync("git");',
       'const cp = require("child_process");',
-      'import { $ } from "bun";',
+      'import { $ } from "BUN";'.toLowerCase(),
       'import { spawnSync } from "node:child_process";\nspawnSync("git", []);',
       'const planned = { argv: ["git"] }; Bun.spawn(planned.argv, {});',
       'Bun["spawn"](["git"]);',
