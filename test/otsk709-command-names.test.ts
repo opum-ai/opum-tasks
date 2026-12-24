@@ -31,6 +31,8 @@ const ROOT = new URL("..", import.meta.url).pathname;
 const MAIN = join(ROOT, "src/cli/main.ts");
 const FALLBACK =
   "If `opum-tasks` is not found, use `quest` in its place: that is the command name of the older package, `@opum-ai/quest`.";
+const README_FALLBACK =
+  "If you have the older package `@opum-ai/quest`, its command name is `quest`.";
 const OLD_COMMAND =
   /(?<![\w@/.-])quest (?=(?:--?version\b|manifest\b|help\b|init\b|instructions\b|agents\b|completion\b|migrate\b|migration\b|task\b|search\b|draft\b|milestone\b|decision\b|question\b|overview\b|board\b|doctor\b|check\b|cleanup\b|browser\b))/g;
 const COMMAND_VERBS =
@@ -149,7 +151,8 @@ function namedCommandsIn(text: string): readonly NamedCommand[] {
   const found: NamedCommand[] = [];
   const withoutFallback = text
     .replaceAll("\r\n", "\n")
-    .replaceAll(FALLBACK, "");
+    .replaceAll(FALLBACK, "")
+    .replaceAll(README_FALLBACK, "");
   const withoutFences = withoutFallback.replace(
     /^ *```[a-zA-Z]*\n[\s\S]*?^ *```[ \t]*$/gmu,
     "",
@@ -223,11 +226,15 @@ test("fixed texts name opum-tasks, carry the fallback line, and never start a co
   const unknownCommands: string[] = [];
   let foundCommands = 0;
   for (const [source, text] of texts) {
-    expect({ source, fallback: text.includes(FALLBACK) }).toEqual({
+    const fallback =
+      source === join(ROOT, "README.md") ? README_FALLBACK : FALLBACK;
+    expect({ source, fallback: text.includes(fallback) }).toEqual({
       source,
       fallback: true,
     });
-    const withoutFallback = text.replaceAll(FALLBACK, "");
+    const withoutFallback = text
+      .replaceAll(FALLBACK, "")
+      .replaceAll(README_FALLBACK, "");
     // Whitespace is collapsed so a command split over two lines still reads.
     const flat = withoutFallback.replace(/\s+/gu, " ");
     for (const match of flat.matchAll(OLD_COMMAND))

@@ -82,7 +82,7 @@ bunx @opum-ai/tasks --help
 npm install -g @opum-ai/tasks
 ```
 
-If `opum-tasks` is not found, use `quest` in its place: that is the command name of the older package, `@opum-ai/quest`.
+If you have the older package `@opum-ai/quest`, its command name is `quest`.
 
 `npx @opum-ai/tasks` and `bunx @opum-ai/tasks` run the CLI without putting `opum-tasks` on your PATH, and a project install puts only `node_modules/.bin/opum-tasks` in the project. For `npx @opum-ai/tasks` or `bunx @opum-ai/tasks`, replace `opum-tasks` with `npx @opum-ai/tasks` or `bunx @opum-ai/tasks` in every command below; from a project install, run `npx opum-tasks` or `bunx opum-tasks` in its place; or install it globally with `npm install -g @opum-ai/tasks` so `opum-tasks` is on your PATH.
 
@@ -100,6 +100,8 @@ The npm package is a dual artifact: a tiny Node `.cjs` launcher plus a
 per-platform compiled binary (built with `bun build --compile`), delivered as
 `optionalDependencies` — macOS, Linux, and Windows, each on `x64` and `arm64`.
 
+Opum Tasks does not read `.env` or `bunfig.toml` from the current folder; set variables in your shell.
+
 ---
 
 ## Quickstart
@@ -114,7 +116,7 @@ instruction file(s) to write) — any flag or a non-TTY stdin runs it fully
 non-interactively instead.
 
 ```bash
-# 1. Initialize a Quest workspace in the current Git worktree.
+# 1. Initialize an Opum Tasks workspace in the current Git worktree.
 opum-tasks init --name "My Project" --task-id-prefix ABC
 
 # 2. Create a task. Every write needs an actor.

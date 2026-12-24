@@ -182,6 +182,10 @@ jobs:
         env:
           QUEST_QUALIFICATION_TARGET: ${{ matrix.target }}
           QUEST_QUALIFICATION_STRICT: "1"
+      - name: The program does not load configuration from the current folder
+        run: bun scripts/qualification/current-folder-configuration.mjs
+        env:
+          QUEST_QUALIFICATION_TARGET: ${{ matrix.target }}
       # QCLI-543 / ODOC-556: the Codex skill path and the non-interactive init
       # notice run on the real Windows runners. A step, not a job: it rides the
       # job's own dispatch/tag `if` above, so it adds no per-PR platform matrix
