@@ -29,6 +29,7 @@ import {
   type WorkspaceIdentity,
   type WorkspacePort,
 } from "../../ports/workspaces.ts";
+import { planStart } from "../../ports/process/start-program.ts";
 
 /** Reads one `key = "value"` line from the small, self-authored TOML subset
  * Quest writes; undefined when the key is absent, quoteless, or malformed. */
@@ -137,9 +138,14 @@ function tomlTaskVocabulary(
 }
 
 async function git(path: string, args: readonly string[]): Promise<string> {
-  const process = Bun.spawn(["git", "-C", path, ...args], {
+  const planned = planStart("git", ["-C", path, ...args]);
+  const process = Bun.spawn(planned.argv, {
     stdout: "pipe",
     stderr: "pipe",
+    env: planned.env,
+    ...(planned.windowsVerbatimArguments
+      ? { windowsVerbatimArguments: true }
+      : {}),
   });
   const exitCode = await process.exited;
   if (exitCode !== 0)

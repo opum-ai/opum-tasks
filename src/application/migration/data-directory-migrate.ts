@@ -22,6 +22,7 @@ import {
   legacyCodexQuestSkillPath,
   questSkillMarker,
 } from "../agents/agent-instructions.ts";
+import { planStart } from "../../ports/process/start-program.ts";
 
 /**
  * OTSK-602 / DEC-317 Q3 and ADR section 11: `opum tasks migrate` moves the
@@ -261,10 +262,25 @@ function git(
   input?: string,
   maxBuffer = GIT_MAX_BUFFER,
 ): GitResult {
-  const result = spawnSync("git", ["-C", root, ...args], {
+  let planned: ReturnType<typeof planStart>;
+  try {
+    planned = planStart("git", ["-C", root, ...args]);
+  } catch (error) {
+    return {
+      code: 1,
+      stdout: "",
+      stderr: "",
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+  const result = spawnSync(planned.argv[0] ?? "git", planned.argv.slice(1), {
     encoding: "utf8",
     maxBuffer,
     input,
+    env: planned.env,
+    ...(planned.windowsVerbatimArguments
+      ? { windowsVerbatimArguments: true }
+      : {}),
   });
   return {
     code: result.status ?? 1,

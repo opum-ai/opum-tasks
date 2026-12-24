@@ -3,6 +3,7 @@ import type {
   LoreProjection,
   LoreProjectionManifest,
 } from "../../ports/lore.ts";
+import { planStart } from "../../ports/process/start-program.ts";
 
 export class LoreUnavailableError extends Error {
   readonly kind = "unavailable" as const;
@@ -91,10 +92,22 @@ export class LoreCliProjectionReader {
   async exportProjection(): Promise<LoreProjection> {
     let child: ReturnType<typeof Bun.spawn>;
     try {
-      child = Bun.spawn(
-        [this.options.executable ?? "lore", "export", "--json"],
-        { cwd: this.options.cwd, stdout: "pipe", stderr: "pipe" },
+      const planned = planStart(
+        this.options.executable ?? "lore",
+        ["export", "--json"],
+        this.options.cwd === undefined
+          ? undefined
+          : { ...process.env, cwd: this.options.cwd },
       );
+      child = Bun.spawn(planned.argv, {
+        cwd: this.options.cwd,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: planned.env,
+        ...(planned.windowsVerbatimArguments
+          ? { windowsVerbatimArguments: true }
+          : {}),
+      });
     } catch {
       throw new LoreUnavailableError("Lore could not be started.");
     }

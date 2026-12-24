@@ -1,4 +1,8 @@
 import { writeLockCounter } from "../application/write-lock-counter.ts";
+import {
+  planStart,
+  type StartPlan,
+} from "../application/process/start-program.ts";
 
 /**
  * OTSK-571 / DEC-282 (a2) item 2: the native half of the wrapper's lifeline.
@@ -58,6 +62,7 @@ import { spawnSync } from "node:child_process";
 const own = __OWN__;
 const drainMilliseconds = __DRAIN_MS__;
 const drainPollMilliseconds = __DRAIN_POLL_MS__;
+const psStart = __PS_PLAN__;
 function heldCount(value) {
   return value >= 0 ? value : -value - 1;
 }
@@ -104,8 +109,14 @@ function processTable() {
     }
     return { rows, self: 0 };
   }
-  // An absolute path on darwin, so a poisoned PATH cannot name the kill set.
-  const listing = spawnSync(process.platform === "darwin" ? "/bin/ps" : "ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
+  // Programs are started by their full path.
+  const listing = spawnSync(psStart.argv[0], psStart.argv.slice(1), {
+    encoding: "utf8",
+    env: psStart.env,
+    ...(psStart.windowsVerbatimArguments
+      ? { windowsVerbatimArguments: true }
+      : {}),
+  });
   const rows = [];
   for (const line of String(listing.stdout).split("\n")) {
     const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
@@ -225,6 +236,17 @@ function reportStartError(reason: unknown): void {
   );
 }
 
+function watcherProcessPlan(): StartPlan {
+  const args = ["-A", "-o", "pid=,ppid="];
+  if (process.platform === "linux") return { argv: ["", ...args], env: {} };
+  const command = process.platform === "darwin" ? "/bin/ps" : "ps";
+  try {
+    return planStart(command, args);
+  } catch {
+    return { argv: [command, ...args], env: {} };
+  }
+}
+
 export function armLifeline(
   env: NodeJS.ProcessEnv = process.env,
   parentPid: number = LAUNCH_PARENT,
@@ -236,10 +258,12 @@ export function armLifeline(
   const match = /^(\d+):(own|shared)$/.exec(value ?? "");
   if (!match || Number(match[1]) !== parentPid || platform === "win32")
     return false;
+  const ps = watcherProcessPlan();
   const source = watcherSource
     .replace("__OWN__", String(match[2] === "own"))
     .replace("__DRAIN_MS__", String(WRITE_LOCK_DRAIN_MILLISECONDS))
-    .replace("__DRAIN_POLL_MS__", String(WRITE_LOCK_DRAIN_POLL_MILLISECONDS));
+    .replace("__DRAIN_POLL_MS__", String(WRITE_LOCK_DRAIN_POLL_MILLISECONDS))
+    .replace("__PS_PLAN__", () => JSON.stringify(ps));
   let worker: Worker;
   try {
     worker = new Worker(

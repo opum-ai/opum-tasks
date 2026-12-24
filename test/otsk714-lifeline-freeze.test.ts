@@ -30,6 +30,14 @@ const COUNTER = join(
   "application",
   "write-lock-counter.ts",
 );
+const START_PROGRAM = join(
+  import.meta.dir,
+  "..",
+  "src",
+  "application",
+  "process",
+  "start-program.ts",
+);
 const posix = process.platform !== "win32";
 const WALK_MS = 20;
 
@@ -41,7 +49,11 @@ function lifelineCopy(dir: string, changes: readonly Change[]): string {
     '"../application/write-lock-counter.ts"',
     JSON.stringify(COUNTER),
   ];
-  for (const [from, to] of [importChange, ...changes]) {
+  const startProgramChange: Change = [
+    '"../application/process/start-program.ts"',
+    JSON.stringify(START_PROGRAM),
+  ];
+  for (const [from, to] of [importChange, startProgramChange, ...changes]) {
     if (text.split(from).length !== 2)
       throw new Error(`not found exactly once in lifeline.ts: ${from}`);
     text = text.replace(from, () => to);

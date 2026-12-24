@@ -7,6 +7,7 @@ import type {
   LoreBacklogAdoption,
   LoreKnowledgeType,
 } from "../../ports/lore.ts";
+import { planStart } from "../../ports/process/start-program.ts";
 
 export type {
   LoreAdoptionLedger,
@@ -58,7 +59,15 @@ class BunLoreCliRunner implements LoreCliRunner {
   async run(argv: readonly string[]) {
     let child: ReturnType<typeof Bun.spawn>;
     try {
-      child = Bun.spawn([...argv], { stdout: "pipe", stderr: "pipe" });
+      const planned = planStart(argv[0] ?? "", argv.slice(1));
+      child = Bun.spawn(planned.argv, {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: planned.env,
+        ...(planned.windowsVerbatimArguments
+          ? { windowsVerbatimArguments: true }
+          : {}),
+      });
     } catch {
       throw new LoreBacklogCliError(
         "unavailable",
