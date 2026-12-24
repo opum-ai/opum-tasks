@@ -208,8 +208,8 @@ async function migratesAs(
   commit(repo.top);
   const clone = temporary();
   git(repo.top, ["clone", "-q", repo.top, clone]);
-  for (const path of git(repo.top, ["ls-tree", "-r", "--name-only", tree])
-    .split("\n")
+  for (const path of git(repo.top, ["ls-tree", "-r", "-z", "--name-only", tree])
+    .split("\0")
     .filter(Boolean))
     expect(existsSync(join(clone, path)), path).toBe(true);
 }
@@ -276,6 +276,74 @@ folded(`a name with a space is quoted and repaired ${NOT_HERE}`, async () => {
     'git mv ".quest/docs/My Note.md" ".quest/docs/My Note.md.tmp"',
   );
 });
+
+folded(
+  `a name with a single quote is quoted and repaired ${NOT_HERE}`,
+  async () => {
+    const files = { ...FILES, ".quest/docs/Jeremy's Note.md": "a\n" };
+    const repo = repository(files);
+    rename(
+      repo,
+      ".quest/docs/Jeremy's Note.md",
+      ".quest/docs/jeremy's note.md",
+    );
+    const message = await repaired(repo, await healthyTree(files));
+    expect(commandsOf(message)[0]).toBe(
+      `git mv ".quest/docs/Jeremy's Note.md" ".quest/docs/Jeremy's Note.md.tmp"`,
+    );
+  },
+);
+
+test.skipIf(IGNORES_CASE !== true || process.platform === "win32")(
+  "a name with a double quote is quoted and repaired [not run on Windows, which allows no such name, or unless this disk ignores case]",
+  async () => {
+    const files = { ...FILES, '.quest/docs/Say "hi".md': "a\n" };
+    const repo = repository(files);
+    rename(repo, '.quest/docs/Say "hi".md', '.quest/docs/say "hi".md');
+    const message = await repaired(repo, await healthyTree(files));
+    expect(commandsOf(message)[0]).toBe(
+      'git mv ".quest/docs/Say \\"hi\\".md" ".quest/docs/Say \\"hi\\".md.tmp"',
+    );
+  },
+);
+
+folded(
+  `an uncommitted change in the differently spelled file is kept ${NOT_HERE}`,
+  async () => {
+    const path = ".quest/tasks/T-1.json";
+    const changed = TASK.replace('"title":"t"', '"title":"changed"');
+    const repo = repository();
+    write(repo.root, path, changed);
+    rename(repo, path, ".quest/tasks/t-1.json");
+    const status = git(repo.top, ["status", "--porcelain"]);
+    expect(status).toBe(` M ${path}\n`);
+
+    run(repo.root, commandsOf(await refused(repo)));
+    expect(readdirSync(join(repo.root, ".quest/tasks"))).toContain("T-1.json");
+    expect(readFileSync(join(repo.root, path), "utf8")).toBe(changed);
+    expect(git(repo.top, ["status", "--porcelain"])).toBe(status);
+
+    // From here on migrate does what it does without the spelling fault: it
+    // refuses the uncommitted change, by a dry run and a real run alike.
+    const healthy = repository();
+    write(healthy.root, path, changed);
+    const disk = snapshot(repo.top);
+    const index = git(repo.top, ["ls-files", "-s"]);
+    for (const extra of [["--dry-run"], []]) {
+      const expected = await migrate(healthy, healthy.root, ...extra);
+      const result = await migrate(repo, repo.root, ...extra);
+      expect(expected.exitCode, expected.stderr).toBe(5);
+      expect(result.exitCode, result.stderr).toBe(expected.exitCode);
+      expect(result.stdout).toBe(expected.stdout);
+      expect(result.stderr).toBe(expected.stderr);
+      expect(result.stderr || result.stdout).toContain(
+        "uncommitted changes under the paths migrate would touch",
+      );
+      expect(snapshot(repo.top)).toEqual(disk);
+      expect(git(repo.top, ["ls-files", "-s"])).toBe(index);
+    }
+  },
+);
 
 for (const from of ["the workspace", "the top"])
   folded(
