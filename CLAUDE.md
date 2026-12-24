@@ -52,14 +52,16 @@ reference.
 <!-- QUEST GUIDELINES END -->
 
 <!-- lore:agents:begin -->
-This repo uses **lore** — an OKF-native documentation CLI — for the docs bundle under `docs/`.
-Drive docs work through `lore` (not a plain editor or `grep`) so Story <-> Task coupling, managed
+This repo uses **Opum Context** (`opum-context`), an OKF-native documentation CLI, for the docs bundle under `docs/`.
+Drive docs work through `opum-context` (not a plain editor or `grep`) so Story <-> Task coupling, managed
 blocks, and cross-links stay coherent.
 
-- **Find and read docs:** `lore query "<words>" --limit 5`, then `lore read <id>` for the best hit.
-- **Skill:** `.claude/skills/lore/SKILL.md` — how to drive lore.
-- **Just-in-time detail:** run `lore instructions` for the canonical agent loop, then
-  `lore instructions <topic>` (`retrieval`, `linking`, `sync`, `check`, `validation`, `types`, `workspace`, `agents`).
+If `opum-context` is not found, use `lore`, the name of the older package, with the same arguments.
+
+- **Find and read docs:** `opum-context query "<words>" --limit 5`, then `opum-context read <id>` for the best hit.
+- **Skill:** `.claude/skills/lore/SKILL.md` — how to drive Opum Context.
+- **Just-in-time detail:** run `opum-context instructions` for the canonical agent loop, then
+  `opum-context instructions <topic>` (`retrieval`, `linking`, `sync`, `check`, `validation`, `types`, `workspace`, `agents`).
 <!-- lore:agents:end -->
 
 ## Repository role
