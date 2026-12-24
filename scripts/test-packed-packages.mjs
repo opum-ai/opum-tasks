@@ -153,11 +153,14 @@ try {
     await cp(join(work, "package"), join(scope, "tasks"), { recursive: true });
     const executable =
       process.platform === "win32" ? "opum-tasks.exe" : "opum-tasks";
+    // The program does not load configuration from the current folder.
     const compiled = Bun.spawnSync(
       [
         process.execPath,
         "build",
         "--compile",
+        "--no-compile-autoload-bunfig",
+        "--no-compile-autoload-dotenv",
         `--define=__OPUM_TASKS_BUILD_VERSION__=${JSON.stringify(rootPackage.version)}`,
         "src/cli/main.ts",
         `--outfile=${join(scope, "tasks", "node_modules", "@opum-ai", `tasks-${process.platform}-${process.arch}`, "bin", executable)}`,
