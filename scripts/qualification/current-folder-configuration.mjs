@@ -292,6 +292,27 @@ function described(result) {
   return `exit ${result.status}, stdout ${JSON.stringify((result.stdout ?? "").slice(0, 200))}, stderr ${JSON.stringify((result.stderr ?? "").slice(0, 200))}`;
 }
 
+/** Equal answers prove nothing about a program that did not run: name what is missing. */
+export function ranProblem(command, result, version) {
+  const stdout = (result.stdout ?? "").trim();
+  if (command.variableCommand) {
+    let kind;
+    try {
+      kind = JSON.parse(stdout || (result.stderr ?? "")).error_type;
+    } catch {
+      kind = undefined;
+    }
+    return typeof kind === "string" && Number.isInteger(result.status)
+      ? null
+      : `did not give the program's own answer (${described(result)})`;
+  }
+  if (result.status !== 0 || stdout === "")
+    return `did not run (${described(result)})`;
+  if (command.label === "--version" && !stdout.startsWith(version))
+    return `is not version ${version} (${described(result)})`;
+  return null;
+}
+
 export async function runCurrentFolderConfiguration({
   target,
   program,
@@ -374,6 +395,9 @@ export async function runCurrentFolderConfiguration({
         compareEmpty: true,
       },
     ];
+    const { version } = JSON.parse(
+      await readFile(join(rootDirectory, "package.json"), "utf8"),
+    );
     const failures = [];
     let cases = 0;
     for (const entry of programs) {
@@ -423,6 +447,12 @@ export async function runCurrentFolderConfiguration({
           continue;
         }
         if (entry.compareEmpty) {
+          const problem = ranProblem(command, configResult, version);
+          if (problem !== null) {
+            failures.push(`${entry.label} ${command.label}: ${problem}`);
+            log(`${entry.label} ${command.label}: FAIL (${problem})`);
+            continue;
+          }
           const emptyResult = runProgram(
             entry.executable,
             [...entry.args, ...command.args],
