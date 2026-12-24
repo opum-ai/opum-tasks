@@ -51,6 +51,8 @@ const rootPackage = JSON.parse(
 const hostTarget = `${process.platform}-${process.arch}`;
 const FALLBACK =
   "If `opum-tasks` is not found, use `quest` in its place: that is the command name of the older package, `@opum-ai/quest`.";
+const README_FALLBACK =
+  "If you have the older package `@opum-ai/quest`, its command name is `quest`.";
 // DEC-317 Ruling 8: the sentence naming all three spellings of migrate or init
 // is allowed exactly as ruled, by exact text -- never by a pattern. The wrapped
 // form is the workspace guide's own line break.
@@ -516,7 +518,9 @@ function installedGuides(arm) {
 function extractCommands(source, text, contract, programName = "opum-tasks") {
   const commands = [];
   const violations = [];
-  let withoutFallback = text.replaceAll(FALLBACK, "");
+  let withoutFallback = text
+    .replaceAll(FALLBACK, "")
+    .replaceAll(README_FALLBACK, "");
   for (const phrase of RULED_THREE_COMMAND_PHRASES) {
     withoutFallback = withoutFallback.replaceAll(phrase, "");
   }
@@ -623,14 +627,19 @@ function validate(arm, label, sources, contract) {
 function applyFallback(sources, arm) {
   const aliases = new Set();
   for (const { source, text } of sources) {
-    if (!text.includes(FALLBACK)) {
+    const readme = source === "README.md";
+    const expected = readme ? README_FALLBACK : FALLBACK;
+    if (!text.includes(expected)) {
       throw new Error(`${source} is missing the fallback line`);
     }
-    const match =
-      /If `opum-tasks` is not found, use `([a-z0-9-]+)` in its place: that is the command name of the older package, `@opum-ai\/quest`\./u.exec(
-        text,
-      );
-    if (!match || match[0] !== FALLBACK) {
+    const match = readme
+      ? /If you have the older package `@opum-ai\/quest`, its command name is `([a-z0-9-]+)`\./u.exec(
+          text,
+        )
+      : /If `opum-tasks` is not found, use `([a-z0-9-]+)` in its place: that is the command name of the older package, `@opum-ai\/quest`\./u.exec(
+          text,
+        );
+    if (!match || match[0] !== expected) {
       throw new Error(`${source} carries an unexpected fallback line`);
     }
     const alias = match[1];
@@ -725,11 +734,14 @@ try {
       );
     }
     const binary = join(packedPlatformDirectory, "bin", executableName);
+    // The program does not load configuration from the current folder.
     const built = spawnSync(
       BUN,
       [
         "build",
         "--compile",
+        "--no-compile-autoload-bunfig",
+        "--no-compile-autoload-dotenv",
         `--target=bun-${hostTarget}`,
         `--define=__OPUM_TASKS_BUILD_VERSION__=${JSON.stringify(rootPackage.version)}`,
         "src/cli/main.ts",

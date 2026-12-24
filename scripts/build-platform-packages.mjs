@@ -115,11 +115,14 @@ for (const [os, cpu] of selectedPlatforms) {
           os === "win32" ? "bun.exe" : "bun",
         )
       : undefined;
+  // The program does not load configuration from the current folder.
   const result = Bun.spawnSync(
     [
       BUN,
       "build",
       "--compile",
+      "--no-compile-autoload-bunfig",
+      "--no-compile-autoload-dotenv",
       `--target=bun-${os}-${cpu}`,
       ...(targetExecutable
         ? [`--compile-executable-path=${targetExecutable}`]

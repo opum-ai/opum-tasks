@@ -1458,7 +1458,8 @@ jobs:
           /usr/bin/unzip -q "${zip}" -d candidate
 
       # DEC-331 item 2: authentication is the npm-release environment's one
-      # stage-only granular token, with Bypass 2FA OFF.
+      # stage-only granular token, with Bypass 2FA ON; a direct publish with
+      # it is refused (E_STAGE_REQUIRED).
       - name: Require the npm-release stage token
         if: ${{ inputs.publish == true }}
         env:
