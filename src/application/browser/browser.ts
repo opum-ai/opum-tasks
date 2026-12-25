@@ -57,6 +57,50 @@ function isLoopbackHost(host: string): boolean {
   return host === "127.0.0.1" || host === "::1";
 }
 
+const localHostNames = ["127.0.0.1", "localhost", "[::1]"] as const;
+
+/**
+ * Whether a request names the address this server is bound to: exactly one
+ * Host header, holding one of the local host names with the port the server
+ * is bound to (the port may be left out when it is 80). Host names are
+ * compared without case.
+ */
+export function hasLocalHost(request: IncomingMessage): boolean {
+  const hostHeaders = request.rawHeaders.filter(
+    (name, index) => index % 2 === 0 && name.toLowerCase() === "host",
+  );
+  if (hostHeaders.length !== 1) return false;
+  const host = request.headers.host;
+  if (typeof host !== "string") return false;
+  return isLocalHost(host, request.socket.localPort);
+}
+
+function isLocalHost(host: string, port: number | undefined): boolean {
+  const lower = host.toLowerCase();
+  return localHostNames.some(
+    (name) => lower === `${name}:${port}` || (port === 80 && lower === name),
+  );
+}
+
+/**
+ * The path a request target names: a path, or a whole address with an accepted
+ * host. Undefined when the target is neither, or cannot be read.
+ */
+function targetPath(request: IncomingMessage): string | undefined {
+  const target = request.url ?? "/";
+  try {
+    if (target.startsWith("/")) {
+      return new URL(target, "http://localhost").pathname;
+    }
+    const url = new URL(target);
+    return isLocalHost(url.host, request.socket.localPort)
+      ? url.pathname
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function sendJson(
   response: ServerResponse,
   status: number,
@@ -75,6 +119,15 @@ function sendMethodNotAllowed(response: ServerResponse): void {
   response.end();
 }
 
+function sendBadRequest(response: ServerResponse): void {
+  response.writeHead(400, {
+    "cache-control": "no-store",
+    "content-type": "text/plain; charset=utf-8",
+    "x-content-type-options": "nosniff",
+  });
+  response.end("400 Bad Request\n");
+}
+
 /**
  * Creates the read-only HTTP request boundary used by the optional local browser
  * surface. It deliberately has no browser-launch or persistence capability.
@@ -84,9 +137,11 @@ export function createBrowserHandler(dependencies: BrowserDependencies) {
     request: IncomingMessage,
     response: ServerResponse,
   ): Promise<void> => {
+    if (!hasLocalHost(request)) return sendBadRequest(response);
     if (request.method !== "GET") return sendMethodNotAllowed(response);
 
-    const path = new URL(request.url ?? "/", "http://localhost").pathname;
+    const path = targetPath(request);
+    if (path === undefined) return sendBadRequest(response);
     try {
       const payload: BrowserPayload | undefined =
         path === "/" || path === "/overview"
@@ -115,7 +170,10 @@ export function createBrowserHandler(dependencies: BrowserDependencies) {
 export function createBrowserServer(dependencies: BrowserDependencies): Server {
   const handler = createBrowserHandler(dependencies);
   return createServer((request, response) => {
-    void handler(request, response);
+    handler(request, response).catch(() => {
+      if (!response.headersSent) response.writeHead(500);
+      response.end();
+    });
   });
 }
 
