@@ -550,7 +550,11 @@ test.skipIf(IGNORES_CASE)(
     damage(repo, "folder", "committed-wrong");
     // Not in Git: only the disk holds the second folder.
     mkdirSync(at(repo, FOLDER));
-    writeFileSync(at(repo, `${FOLDER}/T-3.json`), "{}\n");
+    const other = readFileSync(at(repo, ".opum/tasks/Tasks/T-1.json"), "utf8");
+    writeFileSync(
+      at(repo, `${FOLDER}/T-3.json`),
+      other.replaceAll("T-1", "T-3"),
+    );
     await namedOnly(repo, [".opum/tasks/Tasks", FOLDER]);
   },
 );
