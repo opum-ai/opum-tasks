@@ -16,15 +16,16 @@ timestamp: 2026-08-16T18:27:08.169Z
 
 Operate the released Quest tracker surface without treating a local SQLite
 projection, a generated artifact, or an agent session as the source of truth.
-Authored records and their Git history are authoritative. The 0.1 executable
-is intentionally narrow: use its manifest and tracker commands only for the
+Authored records and their Git history are authoritative. The 1.0
+`opum-tasks` executable (the `quest` name is the `@opum-ai/quest` alias) is
+intentionally narrow: use its manifest and tracker commands only for the
 operations they advertise.
 
 ## Prerequisites
 
 - Work from a clone whose intended branch and remote have been checked with
   `git status --short --branch` and `git remote -v`.
-- Install an immutable `@opum-ai/quest` artifact only after a release record
+- Install an immutable `@opum-ai/tasks` artifact only after a release record
   says that artifact was published and verified. Before then, use the reviewed
   candidate tarballs; do not infer that the package name is available.
 - Declare the actor on every mutating tracker request. A delegated actor must
@@ -97,11 +98,6 @@ operations they advertise.
 6. Synchronize through the operation-owned Git path after a bounded change.
    If the branch has moved, re-read the affected authored records and resolve
    the named conflict. Preserve unrelated working-tree changes throughout.
-
-7. Treat projection status as a health observation. Rebuild only from the
-   complete authored Git source, then compare the rebuilt state with the
-   recorded head before using it for queries. A projection never authorizes a
-   task transition or repairs Git.
 
 ## Rollback
 

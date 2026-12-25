@@ -18,18 +18,23 @@ which use their own sign-in:
 
 - `git`, for work in the current repository. `task list --across-refs` also
   contacts `origin` (`git ls-remote`, `git fetch`).
-- `gh`: `task list --across-refs` without `--ref` or `--pr` lists open pull
-  requests.
+- `gh`, only when `origin` is on GitHub: `task list --across-refs` without
+  `--ref` or `--pr` lists open pull requests.
 - `claude` or `codex`: `init` and `agents`, for a Claude or Codex target, can
   ask for the plugin list. `agents --update-instructions --target claude|codex`
   also updates an installed `opum-tasks` plugin (for Codex, it refreshes the
   `opum` marketplace). `OPUM_TASKS_AGENT_PLUGINS=off` skips both.
 - `ps`, on macOS, to find child processes when the launcher has gone.
 
+Tasks does not repeat what Git or `gh` say about a remote: it names what
+failed in its own words, and removes names, passwords and tokens from
+addresses in other messages.
+
 On Windows, a command file among these runs through Node or `cmd.exe`.
-`browser` opens a loopback port and serves a read-only overview and board of
-the workspace with no password, so any program on this computer can read them
-while it runs.
+`quest browser` (only with the `@opum-ai/quest` alias) opens a loopback port
+and serves a read-only overview and board of the workspace with no password.
+It answers only requests for `127.0.0.1`, `localhost` and `[::1]` with its
+own port. Any program on this computer can read them while it runs.
 
 `.opum/tasks/` (`.quest/` in an older workspace) — task, question, draft,
 decision, and milestone records — is committed to Git and must contain **no
