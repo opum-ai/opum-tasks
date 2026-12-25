@@ -288,6 +288,85 @@ test("on port 80 the host may be given without the port", () => {
   expect(hasLocalHost(requestFor(["Host", "localhost:80"], 4173))).toBe(false);
 });
 
+test("a request target that is not accepted is answered 400 and the server goes on", async () => {
+  const browser = await startBrowserServer(workingDependencies(), { port: 0 });
+  try {
+    const host = `Host: 127.0.0.1:${browser.port}`;
+    for (const target of [
+      "//",
+      "http://name.example/overview",
+      `http://name.example:${browser.port}/overview`,
+      "*",
+    ]) {
+      const response = await rawRequest(browser.port, [
+        `GET ${target} HTTP/1.1`,
+        host,
+        "Connection: close",
+      ]);
+      expect({ target, ...response }).toEqual({
+        target,
+        status: 400,
+        // Node answers "*" itself, with no body, before the handler runs.
+        body: target === "*" ? "" : "400 Bad Request\n",
+      });
+      const next = await rawRequest(browser.port, [
+        "GET /overview HTTP/1.1",
+        host,
+        "Connection: close",
+      ]);
+      expect(next.status).toBe(200);
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a whole address with an accepted host as the request target is answered", async () => {
+  const browser = await startBrowserServer(workingDependencies(), { port: 0 });
+  try {
+    for (const name of ["127.0.0.1", "localhost", "[::1]"]) {
+      const response = await rawRequest(browser.port, [
+        `GET http://${name}:${browser.port}/overview HTTP/1.1`,
+        `Host: 127.0.0.1:${browser.port}`,
+        "Connection: close",
+      ]);
+      expect(response.status).toBe(200);
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test("the response is ended when the answer cannot be written", async () => {
+  let reads = 0;
+  const planning = new PlanningService(planningRepository);
+  const browser = await startBrowserServer(
+    {
+      ...workingDependencies(),
+      planning: {
+        board: planning.board.bind(planning),
+        // The first answer holds a value that JSON cannot carry.
+        overview: async (tasks) =>
+          reads++ === 0 ? ({ count: 1n } as never) : planning.overview(tasks),
+      },
+    },
+    { port: 0 },
+  );
+  try {
+    const lines = [
+      "GET /overview HTTP/1.1",
+      `Host: 127.0.0.1:${browser.port}`,
+      "Connection: close",
+    ];
+    const first = await rawRequest(browser.port, lines);
+    expect(first.body).toBe("");
+    const next = await rawRequest(browser.port, lines);
+    expect(next.status).toBe(200);
+  } finally {
+    await browser.close();
+  }
+});
+
 const MAIN = new URL("../src/cli/main.ts", import.meta.url).pathname;
 
 test("a real browser process answers only the accepted host forms (OTSK-734)", async () => {

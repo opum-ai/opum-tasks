@@ -72,11 +72,33 @@ export function hasLocalHost(request: IncomingMessage): boolean {
   if (hostHeaders.length !== 1) return false;
   const host = request.headers.host;
   if (typeof host !== "string") return false;
+  return isLocalHost(host, request.socket.localPort);
+}
+
+function isLocalHost(host: string, port: number | undefined): boolean {
   const lower = host.toLowerCase();
-  const port = request.socket.localPort;
   return localHostNames.some(
     (name) => lower === `${name}:${port}` || (port === 80 && lower === name),
   );
+}
+
+/**
+ * The path a request target names: a path, or a whole address with an accepted
+ * host. Undefined when the target is neither, or cannot be read.
+ */
+function targetPath(request: IncomingMessage): string | undefined {
+  const target = request.url ?? "/";
+  try {
+    if (target.startsWith("/")) {
+      return new URL(target, "http://localhost").pathname;
+    }
+    const url = new URL(target);
+    return isLocalHost(url.host, request.socket.localPort)
+      ? url.pathname
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function sendJson(
@@ -118,7 +140,8 @@ export function createBrowserHandler(dependencies: BrowserDependencies) {
     if (!hasLocalHost(request)) return sendBadRequest(response);
     if (request.method !== "GET") return sendMethodNotAllowed(response);
 
-    const path = new URL(request.url ?? "/", "http://localhost").pathname;
+    const path = targetPath(request);
+    if (path === undefined) return sendBadRequest(response);
     try {
       const payload: BrowserPayload | undefined =
         path === "/" || path === "/overview"
@@ -147,7 +170,10 @@ export function createBrowserHandler(dependencies: BrowserDependencies) {
 export function createBrowserServer(dependencies: BrowserDependencies): Server {
   const handler = createBrowserHandler(dependencies);
   return createServer((request, response) => {
-    void handler(request, response);
+    handler(request, response).catch(() => {
+      if (!response.headersSent) response.writeHead(500);
+      response.end();
+    });
   });
 }
 

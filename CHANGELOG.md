@@ -40,9 +40,10 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
   already-migrated workspace, carry a new field `recordsInGit`: `checked` is
   `true`, or `false` with a `reason` and a `hint`.
 - **`browser` answers only requests for 127.0.0.1, localhost and [::1] with
-  its own port** (OTSK-734). Anything else, also a request without a Host
-  header or with more than one, is answered `400 Bad Request` with a short
-  plain text, for every path and method, before any workspace data is read.
+  its own port** (OTSK-734); the port may be left out on port 80. A request it
+  doesn't accept, also one without a Host header, with more than one, or with a
+  request target that cannot be read, is refused with `400 Bad Request` before
+  any workspace data is read.
 
 ## 1.0.0
 
