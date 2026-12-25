@@ -12,14 +12,20 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ### Fixed
 
-- **`migrate` no longer loses records when Git and the disk spell a name
-  differently in upper and lower case** (OTSK-723). On a disk that ignores case,
-  such as the default on macOS and Windows, Git can know
-  `.quest/tasks/T-1.json` while the disk has `.quest/Tasks/T-1.json`, with a
-  clean `git status`. In 1.0.0 the moved records could then be missing from the
-  commit. `migrate` now stops before it writes anything (exit 5) and prints the
-  `git mv` commands that correct the spelling; run them, then run `migrate`
-  again. It renames nothing itself.
+- **`migrate` refuses where Git and the disk spell a name differently in upper
+  and lower case** (OTSK-723). On a disk that ignores case, such as the default
+  on macOS and Windows, Git can know `.quest/tasks/T-1.json` while the disk has
+  `.quest/Tasks/T-1.json`, with a clean `git status`. In 1.0.0 the moved records
+  could then be missing from the commit. `migrate` now stops before it writes
+  anything (exit 5). Where `git mv` can correct the spelling it prints the
+  commands; run them, then run `migrate` again. It names the paths and prints no
+  command where Git itself holds two spellings (unless the disk has both and
+  `core.ignorecase` is false), where `core.ignorecase` hides a second file,
+  where a folder above `.quest/` differs, and where `.quest/` and `.Quest/`
+  exist side by side. It renames nothing itself.
+- **`migrate` is no longer affected by the `GIT_*_PATHSPECS` variables**
+  (OTSK-723). With one of them set, it could fail or move the folder without
+  staging it.
 
 ## 1.0.0
 

@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -26,6 +26,9 @@ import { runQuest } from "../src/cli/main.ts";
  * sets OTSK723_REQUIRE_CASE_TESTS on the macOS and Windows legs, so there a
  * skipped case test is a failure. Every fixture is a temporary folder.
  */
+
+// Git on a slow Windows runner needs more than the 5 seconds Bun gives.
+setDefaultTimeout(60_000);
 
 const roots: string[] = [];
 const previousStore = process.env.OPUM_TASKS_TASK_STORE;
@@ -70,7 +73,10 @@ const NOT_HERE = "[not run unless this disk ignores case]";
 
 test("the disk probe decided, and this run has the disk CI asked for", () => {
   expect(typeof IGNORES_CASE).toBe("boolean");
-  if (process.env.OTSK723_REQUIRE_CASE_TESTS) expect(IGNORES_CASE).toBe(true);
+  if (!process.env.OTSK723_REQUIRE_CASE_TESTS) return;
+  expect(IGNORES_CASE).toBe(true);
+  // The macOS disk also ignores Unicode form, so that test cannot skip there.
+  if (process.platform === "darwin") expect(IGNORES_FORM).toBe(true);
 });
 
 const TASK =
@@ -422,6 +428,120 @@ exact(
   },
 );
 
+/** Adds `path` to the index only, with the content of T-2, and commits. */
+function alsoTracked(repo: Repo, path: string): void {
+  const blob = git(repo.top, ["rev-parse", ":.quest/tasks/T-2.json"]).trim();
+  git(repo.top, ["update-index", "--add", "--cacheinfo", "100644", blob, path]);
+  commit(repo.top);
+}
+
+async function bothNamed(
+  repo: Repo,
+  first: string,
+  second: string,
+): Promise<void> {
+  const message = await refused(repo);
+  expect(message).toContain(first);
+  expect(message).toContain(second);
+  expect(message).toContain("Make them one spelling, commit");
+  expect(commandsOf(message)).toEqual([]);
+}
+
+folded(
+  `two file spellings in Git, neither on disk: both named ${NOT_HERE}`,
+  async () => {
+    const repo = repository();
+    alsoTracked(repo, ".quest/tasks/ab.json");
+    alsoTracked(repo, ".quest/tasks/AB.json");
+    write(repo.root, ".quest/tasks/Ab.json", TASK);
+    expect(git(repo.top, ["status", "--porcelain"])).toBe("");
+    await bothNamed(repo, ".quest/tasks/ab.json", ".quest/tasks/AB.json");
+  },
+);
+
+folded(
+  `two folder spellings in Git, neither on disk: both named ${NOT_HERE}`,
+  async () => {
+    const repo = repository();
+    alsoTracked(repo, ".quest/Tasks/T-3.json");
+    write(repo.root, ".quest/tasks/T-3.json", TASK);
+    rename(repo, ".quest/tasks", ".quest/TASKS");
+    expect(git(repo.top, ["status", "--porcelain"])).toBe("");
+    await bothNamed(repo, ".quest/Tasks/T-3.json", ".quest/tasks/T-1.json");
+  },
+);
+
+for (const [kind, path] of [
+  ["file", ".quest/tasks/t-1.json"],
+  ["folder", ".quest/Tasks/T-3.json"],
+] as const)
+  for (const ignoreCase of ["true", "false"])
+    exact(
+      `two ${kind} spellings, both on disk, core.ignorecase ${ignoreCase} [not run unless this disk distinguishes case]`,
+      async () => {
+        const files = { ...FILES, [path]: TASK };
+        const repo = repository(files);
+        git(repo.top, ["config", "core.ignorecase", ignoreCase]);
+        if (ignoreCase === "true")
+          await bothNamed(repo, path, ".quest/tasks/T-1.json");
+        else await migratesAs(repo, await healthyTree(files));
+      },
+    );
+
+/** Git spells the folder above the workspace `App`, the disk `app`. */
+function folderAbove(): Repo {
+  const { top } = repository(FILES, "App");
+  renameSync(join(top, "App"), join(top, "app"));
+  expect(git(top, ["status", "--porcelain"])).toBe("");
+  return { top, root: join(top, "app") };
+}
+
+for (const from of ["the top", "the folder"])
+  folded(
+    `a folder above .quest spelled differently, started from ${from}: no command ${NOT_HERE}`,
+    async () => {
+      const repo = folderAbove();
+      const message = await refused(
+        repo,
+        from === "the top" ? repo.top : repo.root,
+      );
+      expect(message).toContain("App/");
+      expect(message).toContain("app/");
+      expect(commandsOf(message)).toEqual([]);
+      // The user gives the folder Git's spelling; then all is as usual.
+      renameSync(repo.root, join(repo.top, "app-tmp"));
+      renameSync(join(repo.top, "app-tmp"), join(repo.top, "App"));
+      await migratesAs(
+        { top: repo.top, root: join(repo.top, "App") },
+        await healthyTree(FILES, "App"),
+      );
+    },
+  );
+
+exact(
+  "another folder that differs only in case is left alone [not run unless this disk distinguishes case]",
+  async () => {
+    const files = { ...FILES, "../App/.quest/tasks/T-9.json": TASK };
+    const repo = repository(files, "app");
+    git(repo.top, ["config", "core.ignorecase", "false"]);
+    const result = await migrate(repo, repo.root);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(existsSync(join(repo.top, "App/.quest/tasks/T-9.json"))).toBe(true);
+  },
+);
+
+exact(
+  ".quest and .Quest on disk, .Quest tracked: refused, no command [not run unless this disk distinguishes case]",
+  async () => {
+    const repo = capitalIndex();
+    write(repo.root, ".quest/workspace.toml", "schemaVersion = 1\n");
+    const message = await refused(repo);
+    expect(message).toContain(".quest/");
+    expect(message).toContain(".Quest/");
+    expect(commandsOf(message)).toEqual([]);
+  },
+);
+
 /** A repository whose Git index spells the data folder `.Quest`. */
 function capitalIndex(): Repo {
   return repository(
@@ -554,20 +674,30 @@ test("without a difference the output is what it was, byte for byte", async () =
   );
 });
 
-test("literal pathspecs in the environment do not empty the index read", async () => {
-  const repo = repository();
-  const disk = snapshot(repo.top);
-  process.env.GIT_LITERAL_PATHSPECS = "1";
-  try {
-    // The refusal 1.0.0 gives here; never a move that git was not told about.
-    const result = await migrate(repo, repo.root);
-    expect(result.exitCode, result.stdout).toBe(6);
-    expect(result.stderr).toContain("check-ignore failed");
-    expect(snapshot(repo.top)).toEqual(disk);
-  } finally {
-    delete process.env.GIT_LITERAL_PATHSPECS;
-  }
-});
+for (const name of [
+  "GIT_LITERAL_PATHSPECS",
+  "GIT_GLOB_PATHSPECS",
+  "GIT_NOGLOB_PATHSPECS",
+  "GIT_ICASE_PATHSPECS",
+])
+  test(`${name} in the environment changes nothing`, async () => {
+    const tree = await healthyTree();
+    const plain = repository();
+    const expected = await migrate(plain, plain.root);
+    const repo = repository();
+    const before = process.env[name];
+    process.env[name] = "1";
+    let result: typeof expected;
+    try {
+      result = await migrate(repo, repo.root);
+    } finally {
+      if (before === undefined) delete process.env[name];
+      else process.env[name] = before;
+    }
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toBe(expected.stdout);
+    expect(git(repo.top, ["write-tree"]).trim()).toBe(tree);
+  });
 
 test("5,000 records: the spelling check takes less than two seconds", async () => {
   const files = { ...FILES };
