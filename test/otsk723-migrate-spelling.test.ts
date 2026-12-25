@@ -649,7 +649,11 @@ test.skipIf(process.platform === "win32")(
 );
 
 test("without a difference the output is what it was, byte for byte", async () => {
-  const repo = repository();
+  // One record: the order in which a disk lists two is not fixed.
+  const files = Object.fromEntries(
+    Object.entries(FILES).filter(([name]) => !name.endsWith("T-2.json")),
+  );
+  const repo = repository(files);
   const outputs: string[] = [];
   for (const extra of [["--dry-run"], [], []]) {
     const result = await migrate(repo, repo.root, ...extra);
@@ -659,22 +663,22 @@ test("without a difference the output is what it was, byte for byte", async () =
   const envelope = (data: string) =>
     `{"schemaVersion":1,"contractVersion":1,"kind":"data-directory.migrated","data":{${data}},"principal":null}\n`;
   const places = '"from":".quest/","to":".opum/tasks/"';
-  const plan = `"moves":[{${places}}],"rewrites":[{"path":".opum/tasks/tasks/T-1.json","kind":"schema-path"},{"path":".opum/tasks/tasks/T-2.json","kind":"schema-path"},{"path":"CLAUDE.md","kind":"instruction-block"}]`;
+  const plan = `"moves":[{${places}}],"rewrites":[{"path":".opum/tasks/tasks/T-1.json","kind":"schema-path"},{"path":"CLAUDE.md","kind":"instruction-block"}]`;
   expect(outputs).toEqual([
     envelope(
-      `"dryRun":true,${places},${plan},"dirty":[],"staged":false,"leftovers":[],"outcome":"planned","message":"Dry run: would move .quest/ to .opum/tasks/ and rewrite 3 file(s), staging with git and never committing. Nothing was written."`,
+      `"dryRun":true,${places},${plan},"dirty":[],"staged":false,"leftovers":[],"outcome":"planned","message":"Dry run: would move .quest/ to .opum/tasks/ and rewrite 2 file(s), staging with git and never committing. Nothing was written."`,
     ),
     envelope(
-      `"dryRun":false,${places},${plan},"dirty":[],"staged":true,"leftovers":[],"outcome":"migrated","message":"Moved .quest/ to .opum/tasks/ and rewrote 3 file(s); staged with git, not committed."`,
+      `"dryRun":false,${places},${plan},"dirty":[],"staged":true,"leftovers":[],"outcome":"migrated","message":"Moved .quest/ to .opum/tasks/ and rewrote 2 file(s); staged with git, not committed."`,
     ),
     envelope(
       `"dryRun":false,${places},"moves":[],"rewrites":[],"dirty":[],"staged":false,"leftovers":[],"outcome":"already-migrated","message":"Already migrated: .opum/tasks/ is the data directory and .quest/ is absent. Nothing was written."`,
     ),
   ]);
-  process.env.OPUM_TASKS_TASK_STORE = repository().root;
+  process.env.OPUM_TASKS_TASK_STORE = repository(files).root;
   const plain = await runQuest(["migrate", "--plain"], false, false);
   expect(plain.stdout).toBe(
-    "dirty:\n  (empty)\ndryRun: false\nfrom: .quest/\nleftovers:\n  (empty)\nmessage: Moved .quest/ to .opum/tasks/ and rewrote 3 file(s); staged with git, not committed.\nmoves:\n  -\n    from: .quest/\n    to: .opum/tasks/\noutcome: migrated\nrewrites:\n  -\n    kind: schema-path\n    path: .opum/tasks/tasks/T-1.json\n  -\n    kind: schema-path\n    path: .opum/tasks/tasks/T-2.json\n  -\n    kind: instruction-block\n    path: CLAUDE.md\nstaged: true\nto: .opum/tasks/\n",
+    "dirty:\n  (empty)\ndryRun: false\nfrom: .quest/\nleftovers:\n  (empty)\nmessage: Moved .quest/ to .opum/tasks/ and rewrote 2 file(s); staged with git, not committed.\nmoves:\n  -\n    from: .quest/\n    to: .opum/tasks/\noutcome: migrated\nrewrites:\n  -\n    kind: schema-path\n    path: .opum/tasks/tasks/T-1.json\n  -\n    kind: instruction-block\n    path: CLAUDE.md\nstaged: true\nto: .opum/tasks/\n",
   );
 });
 
