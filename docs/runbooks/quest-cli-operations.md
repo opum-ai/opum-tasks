@@ -16,15 +16,16 @@ timestamp: 2026-08-16T18:27:08.169Z
 
 Operate the released Quest tracker surface without treating a local SQLite
 projection, a generated artifact, or an agent session as the source of truth.
-Authored records and their Git history are authoritative. The 0.1 executable
-is intentionally narrow: use its manifest and tracker commands only for the
+Authored records and their Git history are authoritative. The 1.0
+`opum-tasks` executable (the `quest` name is the `@opum-ai/quest` alias) is
+intentionally narrow: use its manifest and tracker commands only for the
 operations they advertise.
 
 ## Prerequisites
 
 - Work from a clone whose intended branch and remote have been checked with
   `git status --short --branch` and `git remote -v`.
-- Install an immutable `@opum-ai/quest` artifact only after a release record
+- Install an immutable `@opum-ai/tasks` artifact only after a release record
   says that artifact was published and verified. Before then, use the reviewed
   candidate tarballs; do not infer that the package name is available.
 - Declare the actor on every mutating tracker request. A delegated actor must
@@ -45,15 +46,12 @@ operations they advertise.
    The manifest is the compatibility boundary. Do not invoke a command merely
    because an internal module or a future runbook names it.
 
-2. Initialize and enroll a workspace only through an approved integration
-   using Quest's workspace boundary. Version 0.1 does not advertise `init`,
-   `enroll`, or projection commands in its executable manifest, so an operator
-   must not fabricate command syntax for them. The integration must inspect a
-   non-bare Git worktree, write only `.quest/workspace.toml`, reject an
-   already-initialized workspace, and record each enrolled worktree separately
-   even when worktrees share one Git common directory. Preserve a rejected path
-   and its diagnostic; never create configuration outside the inspected
-   worktree.
+2. Initialize a workspace with `quest init`, run in a non-bare Git worktree.
+   It writes `.opum/tasks/workspace.toml` and refuses a workspace that is
+   already initialized; preserve a rejected path and its diagnostic.
+   `quest help init` lists its options, and `quest init --reconfigure` changes
+   an existing workspace. The manifest advertises no `enroll` or projection
+   command, so do not fabricate command syntax for them.
 
 3. Inspect work before changing it:
 
@@ -64,7 +62,7 @@ operations they advertise.
    ```
 
    Use the canonical task identifier returned by Quest. An alias that is
-   ambiguous must be resolved before a claim or a write is attempted.
+   ambiguous must be resolved before a write is attempted.
 
 4. Create or update tracker tasks only with an explicit actor declaration:
 
@@ -87,19 +85,19 @@ operations they advertise.
    loop. `task edit-batch` itself removes a lock that a dead `edit-batch` on
    this computer left.
 
-5. For claims and delegation, keep the accountable human stable for the whole
-   lease. Renew only a live generation and treat an expired lease as
-   reclaimable, not silently owned. A gate is satisfied only by eligible
-   evidence; a worker must not self-approve a human-judgement gate.
+5. No command does claims, gates or leases. The record types exist in the
+   store's model, but no tracker command writes or manages them (`task
+   binding` only reads), so do not fabricate command syntax for them. What
+   holds for every write is the declaration: Tasks refuses a write until the
+   caller says who acts and, for an agent, which person answers for it, and
+   in 1.0 that is a check at the moment of writing — most changes to a task
+   record do not keep these names. Blocking or unblocking a task records who
+   acted, as does answering or withdrawing a question; no command of 1.0
+   records the person who answers for an agent.
 
 6. Synchronize through the operation-owned Git path after a bounded change.
    If the branch has moved, re-read the affected authored records and resolve
    the named conflict. Preserve unrelated working-tree changes throughout.
-
-7. Treat projection status as a health observation. Rebuild only from the
-   complete authored Git source, then compare the rebuilt state with the
-   recorded head before using it for queries. A projection never authorizes a
-   task transition or repairs Git.
 
 ## Rollback
 

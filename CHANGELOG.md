@@ -48,6 +48,31 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
   request target that cannot be read, is refused with `400 Bad Request` before
   any workspace data is read.
 
+### Corrected
+
+- **The 1.0.0 entry names `opum tasks migrate` without saying it needs Opum
+  Core** (OTSK-730). `opum tasks` is the Opum Core dispatcher; a plain
+  `@opum-ai/tasks` install carries only the `opum-tasks` binary, and the
+  alias package installs `quest`. With Opum Tasks alone the command is
+  `opum-tasks migrate` or `quest migrate`; `opum tasks migrate` works only
+  where Opum Core is installed. The published 1.0.0 entry is corrected here
+  rather than edited: it stays byte for byte as published.
+
+- **The 1.0.0 entry omits `task edit --remove-alias`** (OTSK-730).
+  `task edit <id> --remove-alias <alias>` removes one stored alias, the
+  repair for a duplicate alias a merge left on two tasks. Task edit never
+  adds or replaces aliases, and the task's canonical id is not an alias, so
+  it stays resolvable after any alias is removed. The option is advertised
+  in `task edit`'s help and in the manifest.
+
+- **README.md, SECURITY.md and the guides said that records keep who acted**
+  (OTSK-730). That was not true. Tasks refuses a write until the caller says
+  who acts and, for an agent, which person answers for it. In 1.0 this is a
+  check at the moment of writing: most changes to a task record do not keep
+  these names. Two things record who acted: blocking or unblocking a task, and
+  answering or withdrawing a question. No command of 1.0 records the person who
+  answers for an agent.
+
 ## 1.0.0
 
 **The rebrand release: Quest becomes Opum Tasks.** The module publishes as

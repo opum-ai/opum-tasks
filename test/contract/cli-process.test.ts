@@ -180,7 +180,7 @@ test("human output renders payload fields while JSON remains byte-identical", as
 test("quest help prints human-readable summary and usage prose, and manifest stays unchanged", async () => {
   const helpPlain = await runQuest(["help", "--plain"], false);
   expect(helpPlain.stdout).toContain(
-    "summary: Initialize a Quest workspace in the current Git worktree.",
+    "summary: Initialize an Opum Tasks workspace in the current Git worktree.",
   );
   expect(helpPlain.stdout).toContain(
     'usage: opum-tasks init [--name "My Project"] [--task-id-prefix ABC] [--agent-instructions [--target claude|codex|antigravity]] [--skill-source repo|plugin|none] | opum-tasks init --reconfigure [--name ...] [--task-id-prefix ...] [--skill-source repo|plugin|none]',

@@ -27,12 +27,13 @@ const browserCommandLine =
     ? "- `browser`                     Start a local read-only web server showing the overview and board\n"
     : "";
 
-const overview = `# Quest overview
+const overview = `# Opum Tasks overview
 
-Quest is a deterministic, envelope-based tracker CLI: task, draft, milestone and
+Opum Tasks is a deterministic, envelope-based tracker CLI: task, draft, milestone and
 decision records, an explicit actor on every write, and machine-stable exit
 codes. Reach for it rather than a raw editor on \`.opum/tasks/\` whenever you create,
-read, edit or complete tracker state, so writes stay attributed and consistent.
+read, edit or complete tracker state, so writes stay consistent, and every
+write is checked against the declared actor at the moment of writing.
 
 ## Before you act
 
@@ -47,7 +48,7 @@ read, edit or complete tracker state, so writes stay attributed and consistent.
 
 ## Commands
 
-- \`init\`                       Initialize a Quest workspace in the current Git worktree
+- \`init\`                       Initialize an Opum Tasks workspace in the current Git worktree
 - \`instructions\`                Print the managed agent-instructions block, a workflow guide, or \`--list\`
 - \`agents\`                      Check or update the managed agent-instructions block
 - \`help\` / \`manifest\`           Human-readable help, or the machine command registry
@@ -64,7 +65,7 @@ read, edit or complete tracker state, so writes stay attributed and consistent.
 - \`draft create/list/view/promote/archive\`   Draft lifecycle (an idea not yet promoted to a task)
 - \`milestone list/view/create/edit/archive/delete\`   Milestone lifecycle
 - \`decision list/view/create/edit/delete\`    Decision-record lifecycle
-- \`question ask/answer/withdraw/list/view\`   Operator-question lifecycle; asked by a session and answered by the operator in the Quest pane (opum-doc seq 179(a), DEC-190)
+- \`question ask/answer/withdraw/list/view\`   Operator-question lifecycle; asked by a session and answered by the operator in the Opum Tasks pane (opum-doc seq 179(a), DEC-190)
 - \`search [--all]\`              Search tasks, or tasks + milestones + decisions together
 - \`overview\` / \`board\` / \`doctor\`   Project overview, kanban-style board, or consistency check
 - \`check\`                      Run a named check; \`--continuity --base <ref>\` fails when a task record id or alias present at the merge base resolves nowhere now
@@ -122,7 +123,7 @@ the ref as you spelled it and the commit it resolved to -- and it never
 fetches, so an id absent at the ref exits \`3\` (\`task_not_found\`) while a ref
 that does not resolve to a commit exits \`3\` (\`ref_not_resolvable\`).
 
-Quest never retries a write conflict for you. On exit \`5\`, re-read the latest
+Opum Tasks never retries a write conflict for you. On exit \`5\`, re-read the latest
 record and perform your own bounded retry rather than resubmitting a stale write.
 
 An exit \`5\` whose JSON carries \`input.reason: "write_lock_held"\` is not a
@@ -300,13 +301,13 @@ exactly and fails loud on a miss (exit 6, nothing removed). A clash the
 committed store does not hold twice -- a transient write race -- keeps exit 5
 conflict and is retried like any other write conflict. Removing an alias never
 removes a task's canonical id -- it stays resolvable even with zero aliases
-left -- and the other task keeps its alias. Known 1.0.0 limit: when the store
+left -- and the other task keeps its alias. Known limit: when the store
 holds two duplicate-alias pairs on different owners, removing one alias still
 leaves the other pair, so the whole-graph validation refuses every repair edit
 and the diagnostic keeps naming the first committed pair -- following the
 hints loops on the same command, and \`task edit-batch\` cannot unlock the store
-either (it validates the graph before applying). Multi-record repair is
-deferred to 1.0.1.
+either (it validates the graph before applying). Multi-record repair comes
+in a later release.
 
 ## Checklist positions renumber after a removal
 
@@ -431,7 +432,8 @@ None of the three destroys a task: an archived task stays readable, and there
 is no task delete command at all — not an omission but a decision (DEC-8,
 QCLI-164). Milestone and decision each carry delete alongside archive; task
 deliberately does not, because a task record is audit-significant in a way
-those two are not. A throwaway probe task is archived like any other. (\`${COMMAND_NAME}
+those two are not: it holds the work's acceptance criteria, notes, comments
+and final summary. A throwaway probe task is archived like any other. (\`${COMMAND_NAME}
 cleanup\` is unrelated to tasks — it removes closed, unreferenced milestones
 and superseded decisions.)
 
@@ -526,23 +528,23 @@ or \`quest init\`) rather than creating the files by hand.
 ## Managed agent instructions
 
 \`${COMMAND_NAME} agents --update-instructions\` writes a small versioned block into
-AGENTS.md and installs the Quest skill: at \`.agents/skills/tasks/SKILL.md\` for
+AGENTS.md and installs the Opum Tasks skill: at \`.agents/skills/tasks/SKILL.md\` for
 the codex and antigravity targets (where Codex reads repository skills; the
 same one file) and at
 \`.claude/skills/tasks/SKILL.md\` for claude. The
 block is delimited and merged into surrounding content; the skill file is
-Quest-owned in full, so any edit to it reads as drift.
+Opum Tasks-owned in full, so any edit to it reads as drift.
 
 \`--target\` picks the file: codex (AGENTS.md, the default), claude (CLAUDE.md) or
 antigravity (GEMINI.md), exactly one per call. Pass the same \`--target\` to
 \`--check\` that the block was written with. A \`--check\` with no \`--target\`
 reads AGENTS.md only, and exits 6 naming the \`--target\` to use when AGENTS.md
-has no Quest block but CLAUDE.md or GEMINI.md carries one.
+has no Opum Tasks block but CLAUDE.md or GEMINI.md carries one.
 
 \`${COMMAND_NAME} agents --check\` exits 0 when the block is current and 6 when it is
 drifted or malformed; a missing block exits 0 unless \`--require-installed\` is
 given, which makes it exit 6. Run it with \`--require-installed\` in CI to catch
-a Quest upgrade that moved the contract out from under a consumer. A
+an Opum Tasks upgrade that moved the contract out from under a consumer. A
 block that differs from the installed CLI only in its one embedded version
 number reports \`"version-only"\` and exits 0 -- a routine patch/minor bump
 alone is not drift; any other difference still exits 6.
@@ -606,7 +608,7 @@ original failure: if a release fails too, it is attached as the error's
 export const questGuides: readonly QuestGuide[] = [
   {
     name: "overview",
-    summary: "What Quest is, the command set, and the machine contract",
+    summary: "What Opum Tasks is, the command set, and the machine contract",
     content: overview,
   },
   {
