@@ -57,9 +57,9 @@ A missing `--actor-kind` is rejected outright ("Tracker writes require an
 explicit actor declaration"); an invalid value names itself and lists the
 valid kinds. Tasks refuses a write until the caller says who acts and, for
 an agent, which person answers for it. In 1.0 this is a check at the moment
-of writing: the task record itself does not keep these names. Only an
-answered or withdrawn question records who did it (never the accountable
-person).
+of writing: most changes to a task record do not keep these names. Two things
+record who acted: blocking or unblocking a task, and answering or withdrawing
+a question. No command of 1.0 records the person who answers for an agent.
 
 Tools couple to `opum-tasks` the same way `opum-tasks` couples to Git: by reading its
 deterministic JSON, never by parsing prose or editing `.opum/tasks/` files

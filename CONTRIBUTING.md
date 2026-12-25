@@ -13,9 +13,10 @@ agents and humans write to directly.
   human|delegated-agent` (plus `--accountable-human <id>` for a
   `delegated-agent`) is not optional plumbing. Tasks refuses a write until
   the caller says who acts and, for an agent, which person answers for it;
-  in 1.0 this is a check at the moment of writing, and the task record
-  itself does not keep these names (only an answered or withdrawn question
-  records who did it, never the accountable person). Do not add a write path
+  in 1.0 this is a check at the moment of writing, and most changes to a
+  task record do not keep these names. Blocking or unblocking a task records
+  who acted, and so does answering or withdrawing a question; no command of
+  1.0 records the person who answers for an agent. Do not add a write path
   that bypasses it.
 - **The CLI is the primary interface** for both humans and agents. Every
   command must be non-interactive by default (the guided `quest init` wizard

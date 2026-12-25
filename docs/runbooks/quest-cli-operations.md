@@ -92,8 +92,10 @@ operations they advertise.
    binding` only reads), so do not fabricate command syntax for them. What
    holds for every write is the declaration: Tasks refuses a write until the
    caller says who acts and, for an agent, which person answers for it, and
-   in 1.0 that is a check at the moment of writing — the task record itself
-   does not keep these names.
+   in 1.0 that is a check at the moment of writing — most changes to a task
+   record do not keep these names. Blocking or unblocking a task records who
+   acted, as does answering or withdrawing a question; no command of 1.0
+   records the person who answers for an agent.
 
 6. Synchronize through the operation-owned Git path after a bounded change.
    If the branch has moved, re-read the affected authored records and resolve

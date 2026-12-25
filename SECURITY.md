@@ -18,13 +18,16 @@ its only external interaction is the local `git` binary on `PATH`, invoked
 for ordinary read/write operations against the current worktree.
 
 `.quest/` — task, draft, decision, and milestone records — is committed to
-Git and must contain **no secrets**. A task record does not keep actor or
-accountable-human identifiers (session ids, usernames): Tasks refuses a
-write until the caller says who acts and, for an agent, which person answers
-for it, and in 1.0 that is a check at the moment of writing. Only an
-answered or withdrawn question records who did it (never the accountable
-person). Do not put a token, password, or private key in a task field,
-comment, or implementation note.
+Git and must contain **no secrets**. What stands in a task record is a name
+of who acted, never a credential: blocking or unblocking a task stores the
+acting name, answering or withdrawing a question records who did it, and a
+comment's author stands in the file too — written by the caller, not
+checked. Tasks refuses a write until the caller says who acts and, for an
+agent, which person answers for it, but in 1.0 that is a check at the
+moment of writing: most changes to a task record do not keep these names,
+and no command of 1.0 records the person who answers for an agent. Do not
+put a token, password, or private key in a task field, comment, or
+implementation note.
 
 ## Scope & supported versions
 

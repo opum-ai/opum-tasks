@@ -301,13 +301,13 @@ exactly and fails loud on a miss (exit 6, nothing removed). A clash the
 committed store does not hold twice -- a transient write race -- keeps exit 5
 conflict and is retried like any other write conflict. Removing an alias never
 removes a task's canonical id -- it stays resolvable even with zero aliases
-left -- and the other task keeps its alias. Known 1.0.0 limit: when the store
+left -- and the other task keeps its alias. Known limit: when the store
 holds two duplicate-alias pairs on different owners, removing one alias still
 leaves the other pair, so the whole-graph validation refuses every repair edit
 and the diagnostic keeps naming the first committed pair -- following the
 hints loops on the same command, and \`task edit-batch\` cannot unlock the store
-either (it validates the graph before applying). Multi-record repair is
-deferred to 1.0.1.
+either (it validates the graph before applying). Multi-record repair comes
+in a later release.
 
 ## Checklist positions renumber after a removal
 
