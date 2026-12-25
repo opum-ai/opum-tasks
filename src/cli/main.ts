@@ -165,6 +165,7 @@ import {
   migrateDataDirectory,
   assertGitReadable,
 } from "../application/migration/data-directory-migrate.ts";
+import { recordsInGit } from "../application/migration/records-in-git.ts";
 import { migrationSmokeResult } from "./migration-smoke.ts";
 import { renderHumanPayload, renderTabSeparatedRows } from "./render.ts";
 
@@ -2470,9 +2471,20 @@ async function runQuestInvocation(
             throw error;
           }
         };
-        const report = await migrateDataDirectory(await migrateRoot(), {
+        const root = await migrateRoot();
+        const report = await migrateDataDirectory(root, {
           dryRun: parsed.values.has("--dry-run"),
         });
+        // OTSK-723: "already migrated" is not all well if records are not in
+        // Git. The last hint ends with the commands, so they stay last.
+        if (report.outcome === "already-migrated") {
+          const issues = await recordsInGit(root, process.cwd());
+          if (issues.length > 0)
+            return failure(
+              "drift",
+              `Already migrated, and nothing was written. ${[...new Set(issues.map((issue) => issue.hint))].join(" ")}`,
+            );
+        }
         const result = output(
           { schemaVersion: 1, kind: "data-directory.migrated", data: report },
           modeFor(parsed),
@@ -3221,17 +3233,24 @@ async function runQuestInvocation(
           `${arguments_[0]} accepts only --json and --plain.`,
         );
       const planning = await planningService();
+      const doctor = async () => {
+        const report = await planning.doctor(
+          await taskReader(),
+          (await taskService()).lifecycle,
+          (await taskService()).vocabulary,
+          (await taskService()).vocabularyProblem,
+        );
+        const issues = await recordsInGit(await resolvedRoot(), process.cwd());
+        return issues.length === 0
+          ? report
+          : { healthy: false, issues: [...report.issues, ...issues] };
+      };
       const data =
         arguments_[0] === "overview"
           ? await planning.overview(await taskReader())
           : arguments_[0] === "board"
             ? await planning.board(await taskReader())
-            : await planning.doctor(
-                await taskReader(),
-                (await taskService()).lifecycle,
-                (await taskService()).vocabulary,
-                (await taskService()).vocabularyProblem,
-              );
+            : await doctor();
       const kind =
         arguments_[0] === "overview"
           ? "project.overview"

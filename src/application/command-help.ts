@@ -644,7 +644,7 @@ export const commandHelp: Record<
   },
   doctor: {
     summary:
-      'Check the workspace for consistency problems: milestone references to unknown tasks, and active tasks parked at a status on neither the configured ladder nor the paused slot (for example the retired pre-0.7.0 paused literal "Blocked"), each with the command that repairs it.',
+      'Check the workspace for consistency problems: milestone references to unknown tasks, and active tasks parked at a status on neither the configured ladder nor the paused slot (for example the retired pre-0.7.0 paused literal "Blocked"), and task records that the move from .quest/ left out of Git, each with the command that repairs it where one is known.',
     usage: `${COMMAND_NAME} doctor`,
     flags: [],
   },

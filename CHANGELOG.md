@@ -27,6 +27,9 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 - **`migrate` is no longer affected by the `GIT_*_PATHSPECS` variables**
   (OTSK-723). With one of them set, it could fail or move the folder without
   staging it.
+- **A repository that 1.0.0 damaged is now recognised** (OTSK-723). `doctor`,
+  and `migrate` run again (exit 6), name the task records that are on your disk
+  but not in Git, and print the commands that put them back.
 
 ## 1.0.0
 
