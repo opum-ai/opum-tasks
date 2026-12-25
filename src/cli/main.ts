@@ -83,6 +83,7 @@ import type {
   AcrossRefsFilter,
   AcrossRefsUnreadable,
 } from "../application/refs/across-refs.ts";
+import { cleanAddresses } from "../application/refs/across-refs.ts";
 import {
   allocateId,
   allocationLockTimeoutHint,
@@ -193,12 +194,30 @@ function failure(
   message: string,
   options: Parameters<typeof diagnostic>[2] = {},
 ): InvocationResult {
-  const error = diagnostic(errorType, message, options);
+  // Every string of an error envelope is cleaned before it is written.
+  const error = JSON.parse(
+    JSON.stringify(diagnostic(errorType, message, options)),
+    (_key, value: unknown) =>
+      typeof value === "string" ? cleanAddresses(value) : value,
+  ) as ReturnType<typeof diagnostic>;
   return {
     stdout: "",
     stderr: `${JSON.stringify(error)}\n`,
     exitCode: exitCodeFor(error.error_type),
   };
+}
+
+const REF_IS_AN_ADDRESS = "--ref takes the name of a ref, not an address.";
+
+/** `scheme://`, or an `@` with `:` before it or `host:` after it: no ref name can
+ *  hold a `:`. A name such as `pkg@2.0.0-rc.next` or `jeremy@corp.com/fix`, and
+ *  `user@{upstream}`, is none of these. */
+function isAddress(value: string): boolean {
+  return (
+    value.includes("://") ||
+    /:.*@(?!\{)/u.test(value) ||
+    /@(\[|[\p{L}\p{N}.-]+:)/u.test(value)
+  );
 }
 
 /**
@@ -491,6 +510,8 @@ async function acrossRefsListing(
       "usage",
       "task list --assignee and --unassigned cannot be combined.",
     );
+  if (parsed.values.get("--ref")?.some(isAddress))
+    return failure("usage", REF_IS_AN_ADDRESS);
   // `--ready` is deliberately absent from the list above rather than
   // implemented approximately: readiness is evaluated over one coherent
   // dependency graph, and a PR head may carry a task whose dependency is not
@@ -532,7 +553,9 @@ async function acrossRefsListing(
   // path contributes nothing.
   const notes: string[] = [];
   const outcome = await (async () => {
-    const view = createAcrossRefsService((line) => notes.push(line));
+    const view = createAcrossRefsService((line) =>
+      notes.push(cleanAddresses(line)),
+    );
     try {
       return await view.view({
         repositoryPath: root,
@@ -4589,6 +4612,8 @@ async function runQuestInvocation(
       );
       const maxNotes = maxNotesValue(one(parsed, "--max-notes"));
       const ref = one(parsed, "--ref");
+      if (ref !== undefined && isAddress(ref))
+        return failure("usage", REF_IS_AN_ADDRESS);
       let extras: EnvelopeExtras = {};
       let response: Awaited<ReturnType<typeof dispatchTrackerTaskCommand>>;
       if (ref === undefined) {

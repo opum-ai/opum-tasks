@@ -7,6 +7,7 @@ import type {
   LoreBacklogAdoption,
   LoreKnowledgeType,
 } from "../../ports/lore.ts";
+import { cleanAddresses } from "../../domain/clean-addresses.ts";
 import { planStart, startRefusal } from "../../ports/process/start-program.ts";
 
 export type {
@@ -334,7 +335,7 @@ export class LoreBacklogCli implements LoreBacklogAdoption {
     if (result.exitCode !== 0)
       throw new LoreBacklogCliError(
         "failed",
-        result.stderr.trim() || "Lore adoption failed.",
+        cleanAddresses(result.stderr.trim()) || "Lore adoption failed.",
       );
     return envelope(result.stdout, expectedKind);
   }

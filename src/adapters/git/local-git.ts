@@ -9,7 +9,10 @@ import type {
   GitPush,
   GitSynchronization,
 } from "../../ports/git.ts";
+import { cleanAddresses } from "../../domain/clean-addresses.ts";
+import { remoteFailure } from "../../domain/remote-failure.ts";
 import { planStart } from "../../ports/process/start-program.ts";
+import type { OriginRemote } from "../../ports/ref-discovery.ts";
 
 const preparationQueues = new Map<string, Promise<void>>();
 
@@ -31,6 +34,37 @@ interface CommandResult {
   readonly code: number;
   readonly stdout: string;
   readonly stderr: string;
+  readonly signal: string | null;
+}
+
+/**
+ * `owner/repo` from a GitHub remote address, or null for any other host. Handles
+ * the three shapes Git writes: `git@github.com:owner/repo.git` (scp-like),
+ * `https://github.com/owner/repo.git`, and `ssh://git@github.com/owner/repo.git`.
+ * A name outside GitHub's own characters is not a repository name.
+ */
+function githubSlug(url: string): string | null {
+  const trimmed = url.trim();
+  const scp = /^(?:[^@/]+@)?github\.com:(?<path>.+)$/u.exec(trimmed);
+  if (scp?.groups?.path) return normalizeRepoPath(scp.groups.path);
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.hostname.toLowerCase() !== "github.com") return null;
+  return normalizeRepoPath(parsed.pathname);
+}
+
+function normalizeRepoPath(path: string): string | null {
+  const slug = path
+    .replace(/\/{2,}/gu, "/")
+    .replace(/^\//u, "")
+    .replace(/\/$/u, "")
+    .replace(/\.git$/u, "")
+    .replace(/\/$/u, "");
+  return /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/u.test(slug) ? slug : null;
 }
 
 async function git(
@@ -60,8 +94,32 @@ async function git(
   return {
     code: await child.exited,
     stdout: (await new Response(child.stdout).text()).trim(),
-    stderr: (await new Response(child.stderr).text()).trim(),
+    stderr: cleanAddresses((await new Response(child.stderr).text()).trim()),
+    signal: child.signalCode,
   };
+}
+
+/** A git command that contacts a remote: Git's text about it is dropped here. */
+async function remoteGit(
+  repositoryPath: string,
+  args: readonly string[],
+): Promise<string> {
+  const result = await git(repositoryPath, args);
+  if (result.code !== 0)
+    throw new GitPreparationError(remoteGitFailure(args, result));
+  return result.stdout;
+}
+
+function remoteGitFailure(
+  args: readonly string[],
+  result: CommandResult,
+): string {
+  return remoteFailure(
+    `git ${args[0]} failed`,
+    { exitCode: result.code, signal: result.signal },
+    result.stderr,
+    { command: "git ls-remote origin", whose: "Git's" },
+  );
 }
 
 async function requiredGit(
@@ -70,9 +128,22 @@ async function requiredGit(
   options?: { readonly env?: Record<string, string>; readonly stdin?: string },
 ): Promise<string> {
   const result = await git(repositoryPath, args, options);
-  if (result.code !== 0)
-    throw new GitPreparationError(result.stderr || "Git failed.");
-  return result.stdout;
+  if (result.code === 0) return result.stdout;
+  // A `rev-parse` of a plain name reads no tree, so it asks no remote.
+  const mayFetch = args[0] !== "rev-parse" || args.at(-1)?.includes(":");
+  if (mayFetch && (await isPartialClone(repositoryPath)))
+    throw new GitPreparationError(remoteGitFailure(args, result));
+  throw new GitPreparationError(result.stderr || "Git failed.");
+}
+
+/** In such a clone Git fetches a missing object by itself. */
+async function isPartialClone(repositoryPath: string): Promise<boolean> {
+  const result = await git(repositoryPath, [
+    "config",
+    "--get-regexp",
+    "^(extensions\\.partialclone|remote\\..*\\.promisor)$",
+  ]);
+  return result.code === 0;
 }
 
 function digest(value: unknown): string {
@@ -365,11 +436,7 @@ export class LocalGitPort implements GitPort {
     remote: string,
     ref: string,
   ): Promise<string | null> {
-    const output = await requiredGit(repositoryPath, [
-      "ls-remote",
-      remote,
-      ref,
-    ]);
+    const output = await remoteGit(repositoryPath, ["ls-remote", remote, ref]);
     for (const line of output.split("\n")) {
       const [sha, name] = line.split("\t");
       if (name === ref && sha && /^[0-9a-f]{40}$/.test(sha)) return sha;
@@ -391,7 +458,7 @@ export class LocalGitPort implements GitPort {
     remote: string,
     ref: string,
   ): Promise<void> {
-    await requiredGit(repositoryPath, [
+    await remoteGit(repositoryPath, [
       "fetch",
       "--no-tags",
       "--refmap=",
@@ -416,14 +483,18 @@ export class LocalGitPort implements GitPort {
     return result.code === 0;
   }
 
-  /** QCLI-417. A missing remote is a null answer, not a throw: "there is no
-   * origin here" is one of the view's own reportable outcomes. */
-  async remoteUrl(
+  /** QCLI-417. A missing remote is an `absent` answer, not a throw: "there is
+   * no origin here" is one of the view's own reportable outcomes. The address
+   * itself stays in this file. */
+  async remoteForge(
     repositoryPath: string,
     remote: string,
-  ): Promise<string | null> {
+  ): Promise<OriginRemote> {
     const result = await git(repositoryPath, ["remote", "get-url", remote]);
-    return result.code === 0 && result.stdout.length > 0 ? result.stdout : null;
+    if (result.code !== 0 || result.stdout.length === 0)
+      return { kind: "absent" };
+    const slug = githubSlug(result.stdout);
+    return slug === null ? { kind: "unsupported" } : { kind: "github", slug };
   }
 
   async commit(operation: GitOperation): Promise<GitOperationResult> {

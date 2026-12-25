@@ -22,6 +22,7 @@ import {
   legacyCodexQuestSkillPath,
   questSkillMarker,
 } from "../agents/agent-instructions.ts";
+import { cleanAddresses } from "../../domain/clean-addresses.ts";
 import { planStart } from "../../ports/process/start-program.ts";
 
 /**
@@ -291,7 +292,7 @@ export function git(
     // A killed git has no status; 1 would read as an answer to `check-ignore`.
     code: result.status ?? -1,
     stdout: result.stdout ?? "",
-    stderr: result.stderr ?? "",
+    stderr: cleanAddresses(result.stderr ?? ""),
     error: result.error
       ? result.error.message
       : result.signal

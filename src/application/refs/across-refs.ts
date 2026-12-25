@@ -6,6 +6,7 @@ import {
   LEGACY_DATA_DIRECTORY,
   NEW_DATA_DIRECTORY,
 } from "../../domain/data-directory.ts";
+import { cleanAddresses } from "../../domain/clean-addresses.ts";
 import { aliasKey, RecordValidationError } from "../../domain/records.ts";
 import {
   compareTaskIds,
@@ -234,7 +235,7 @@ export type AcrossRefsPlan =
  * Bumped when the canonical request form or the plan identity changes shape:
  * a record written by an older form must not be compared with a newer one.
  */
-const RESULT_KEY_VERSION = 1;
+const RESULT_KEY_VERSION = 2;
 
 /** A JSON value with object keys in a fixed, sorted order, so two requests
  *  that mean the same thing hash the same. Arrays are ALWAYS order-preserving
@@ -363,8 +364,9 @@ export function acrossRefsPlanIdentity(plan: AcrossRefsPlan): string {
  * and is left alone.
  */
 export function sanitizeReason(text: string): string {
+  // Addresses first: the path rule below would cut one in half.
   const line =
-    text
+    cleanAddresses(text)
       .split("\n")
       .map((value) => value.trim())
       .find((value) => value.length > 0) ?? "unreadable";
@@ -381,6 +383,9 @@ export function sanitizeReason(text: string): string {
     .split(/\s+/u)
     .join(" ");
 }
+
+/** For the command layer, which reads the domain through this module. */
+export { cleanAddresses };
 
 function describe(error: unknown): string {
   return sanitizeReason(error instanceof Error ? error.message : String(error));
@@ -992,7 +997,7 @@ export class AcrossRefsViewService {
     });
     if (origin.kind !== "github")
       return noDiscovery(
-        `the origin remote is not a GitHub remote, so open pull requests into dev cannot be listed (${origin.url})`,
+        `the origin remote is not a GitHub remote, so open pull requests into dev cannot be listed`,
       );
 
     let pullRequests: readonly {
