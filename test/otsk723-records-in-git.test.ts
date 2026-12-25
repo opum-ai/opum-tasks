@@ -461,6 +461,34 @@ test("a record removed and staged, not yet committed: no issue", async () => {
   await quiet(repo);
 });
 
+for (const place of [`${FOLDER}/T-1.json`, ".opum/tasks/completed/t-1.json"])
+  test(`a staged removal with the record still at ${place}: not in Git, with git add`, async () => {
+    const repo = await migrated();
+    commit(repo.top);
+    git(repo.top, ["rm", "-q", "--cached", `${FOLDER}/T-1.json`]);
+    mkdirSync(dirname(at(repo, place)), { recursive: true });
+    renameSync(at(repo, `${FOLDER}/T-1.json`), at(repo, place));
+    const report = await doctor(repo);
+    expect(report.issues.map((i) => [i.code, i.taskId])).toEqual([
+      ["task_record_not_in_git", "T-1"],
+    ]);
+    expect(report.issues[0]?.commands?.[0]).toStartWith("git add -A");
+  });
+
+test("an old branch brings a deleted task back and .quest goes again: no issue", async () => {
+  const repo = await migrated();
+  commit(repo.top);
+  git(repo.top, ["rm", "-q", `${FOLDER}/T-1.json`]);
+  commit(repo.top);
+  mkdirSync(at(repo, ".quest/tasks"), { recursive: true });
+  writeFileSync(at(repo, ".quest/tasks/T-1.json"), "{}\n");
+  git(repo.top, ["add", ".quest"]);
+  commit(repo.top);
+  git(repo.top, ["rm", "-r", "-q", ".quest"]);
+  commit(repo.top);
+  await quiet(repo);
+});
+
 /** No command, and both paths named, by `doctor` and by `migrate`. */
 async function namedOnly(repo: Repo, paths: readonly string[]) {
   const report = await doctor(repo);
@@ -473,7 +501,10 @@ async function namedOnly(repo: Repo, paths: readonly string[]) {
     for (const path of paths) expect(text).toContain(path);
     expect(text).toContain("DIFFERENT tasks with the same id");
     expect(text).not.toContain("git mv");
-    expect(text).not.toContain("git add");
+    // Adding comes after the wrong name is out of Git.
+    expect(text.indexOf(" add -A ")).toBeGreaterThan(
+      text.indexOf(" rm -r --cached "),
+    );
     expect(commandsOf(text)).toEqual([]);
   }
   for (const issue of report.issues) expect(issue.commands ?? []).toEqual([]);
@@ -486,11 +517,11 @@ async function spelledTwice(
   keep: readonly string[],
   below = "",
 ): Promise<Repo> {
+  // The move itself holds `Tasks/`; the lower-case name comes a commit later.
   const repo = await migrated(below);
-  commit(repo.top);
   const ids = ["T-1", "T-2"];
   const blobs = ids.map((id) =>
-    git(repo.root, ["rev-parse", `HEAD:./${FOLDER}/${id}.json`]).trim(),
+    git(repo.root, ["rev-parse", `:./${FOLDER}/${id}.json`]).trim(),
   );
   const put = (blob: string | undefined, path: string) =>
     git(repo.top, [
@@ -502,6 +533,7 @@ async function spelledTwice(
   git(repo.root, ["rm", "-r", "-q", "--cached", FOLDER]);
   for (const [n, id] of ids.entries())
     put(blobs[n], `.opum/tasks/Tasks/${id}.json`);
+  commit(repo.top);
   for (const id of keep) put(blobs[1], `${FOLDER}/${id}.json`);
   commit(repo.top);
   return repo;
@@ -610,31 +642,67 @@ function output(start: string, command: string): string {
   return result.stdout;
 }
 
-for (const from of ["the workspace", "the top"])
-  test(`two names: the hint's commands show both, started from ${from}`, async () => {
-    const repo = await spelledTwice(["T-1"], "app");
-    const start = from === "the top" ? repo.top : repo.root;
-    const hint = (await doctor(repo, start)).issues[0]?.hint ?? "";
-    expect(hint).toContain("Tasks reads");
-    expect(hint).toContain("without `--cached`");
-    const shown = [".opum/tasks/Tasks", FOLDER].map((name) => {
-      const listed = output(start, named(hint, "ls-files", name));
-      const file = `${name}/T-1.json`;
-      expect(listed.split("\n")).toContain(file);
-      return output(start, named(hint, "show", file));
-    });
-    expect(shown[0]).toContain("T-1");
-    expect(shown[1]).toContain("T-2");
-    output(start, named(hint, "rm", ".opum/tasks/Tasks"));
-    expect(git(repo.root, ["ls-files", "--", ".opum"])).toContain(
-      `${FOLDER}/T-1.json\n`,
-    );
-    expect(git(repo.root, ["ls-files", "--", ".opum"])).not.toContain("Tasks");
-    expect(existsSync(at(repo, `${FOLDER}/T-1.json`))).toBe(true);
-    expect((await doctor(repo, start)).issues.map((i) => i.code)).not.toContain(
-      "task_record_spelled_twice",
-    );
-  });
+/** Every record is in the index, healthy, and in a clone of the commit. */
+async function bothKept(
+  repo: Repo,
+  ids: readonly string[],
+  below = "",
+  start = repo.root,
+): Promise<void> {
+  const paths = ids.map((id) => `${FOLDER}/${id}.json`);
+  expect(git(repo.root, ["ls-files", "--", FOLDER]).trim().split("\n")).toEqual(
+    paths,
+  );
+  await quiet(repo, start);
+  commit(repo.top);
+  await quiet(repo, start);
+  const clone = temporary();
+  git(repo.top, ["clone", "-q", repo.top, clone]);
+  for (const path of paths)
+    expect(existsSync(join(clone, below, path)), path).toBe(true);
+}
+
+/** `doctor`'s codes and task ids. */
+const found = async (repo: Repo, start = repo.root) =>
+  (await doctor(repo, start)).issues.map((i) => [i.code, i.taskId]);
+
+// Where this disk ignores case, both names are one shared folder, under either.
+for (const [from, disk] of [
+  ["the workspace", "tasks"],
+  ["the top", "tasks"],
+  ["the workspace", "Tasks"],
+  ["the top", "Tasks"],
+] as const)
+  test.skipIf(disk === "Tasks" && !IGNORES_CASE)(
+    `two names: the hint's commands show both and keep both, started from ${from}, folder spelled ${disk}`,
+    async () => {
+      const repo = await spelledTwice(["T-1"], "app");
+      if (disk === "Tasks")
+        renameSync(at(repo, FOLDER), at(repo, ".opum/tasks/Tasks"));
+      const start = from === "the top" ? repo.top : repo.root;
+      const hint = (await doctor(repo, start)).issues[0]?.hint ?? "";
+      expect(hint).toContain("Tasks reads");
+      expect(hint).toContain("without `--cached`");
+      const shown = [".opum/tasks/Tasks", FOLDER].map((name) => {
+        const listed = output(start, named(hint, "ls-files", name));
+        const file = `${name}/T-1.json`;
+        expect(listed.split("\n")).toContain(file);
+        return output(start, named(hint, "show", file));
+      });
+      expect(shown[0]).toContain("T-1");
+      expect(shown[1]).toContain("T-2");
+      output(start, named(hint, "rm", ".opum/tasks/Tasks"));
+      expect(git(repo.root, ["ls-files", "--", ".opum"])).not.toContain(
+        "Tasks",
+      );
+      expect(existsSync(at(repo, `${FOLDER}/T-1.json`))).toBe(true);
+      expect(await found(repo, start)).toEqual([
+        ["task_record_not_in_git", "T-2"],
+      ]);
+      output(start, named(hint, "add", ""));
+      await bothKept(repo, ["T-1", "T-2"], "app", start);
+    },
+  );
 
 test.skipIf(!IGNORES_CASE)(
   "git rm without --cached deletes the file both names share [not run unless this disk ignores case]",
@@ -703,7 +771,20 @@ test.skipIf(IGNORES_CASE)(
       at(repo, `${FOLDER}/T-3.json`),
       other.replaceAll("T-1", "T-3"),
     );
-    await namedOnly(repo, [".opum/tasks/Tasks", FOLDER]);
+    const report = await namedOnly(repo, [".opum/tasks/Tasks", FOLDER]);
+    const hint = report.issues[0]?.hint ?? "";
+    for (const id of ["T-1", "T-2"])
+      renameSync(
+        at(repo, `.opum/tasks/Tasks/${id}.json`),
+        at(repo, `${FOLDER}/${id}.json`),
+      );
+    output(repo.root, named(hint, "rm", ".opum/tasks/Tasks"));
+    expect(await found(repo)).toEqual(
+      ["T-1", "T-2"].map((id) => ["task_record_not_in_git", id]),
+    );
+    output(repo.root, named(hint, "add", ""));
+    await ok(repo, ["task", "view", "T-3"]);
+    await bothKept(repo, ["T-1", "T-2", "T-3"]);
   },
 );
 

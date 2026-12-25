@@ -1,5 +1,6 @@
 import { posix } from "node:path";
 
+import { COMMAND_NAME } from "../../domain/command-name.ts";
 import { NEW_DATA_DIRECTORY } from "../../domain/data-directory.ts";
 import { fold, gitCommand, shellQuote } from "./data-directory-migrate.ts";
 
@@ -75,5 +76,6 @@ export const noCommand = (
   const list = command(["ls-files", "--", '"<name>"']);
   const show = command(["show", '":./<file>"']);
   const drop = command(["rm", "-r", "--cached", "--", '"<name>"']);
-  return `Both names of each pair exist, in Git or on this disk, so no command is given: ${shown}${more}. Two files under such names can be DIFFERENT tasks with the same id: look at both (a disk that ignores case shows only one). \`${list}\` lists what Git holds under a name, and \`${show}\` prints one file of it. Tasks reads ${NEW_DATA_DIRECTORY}/ with folders and planning.json in lower case, and a record as <ID>.json, the id spelled as in the record. Keep both contents, and where they differ give one a new id (Tasks has no command for that). Leave one spelling of each name (\`${drop}\` takes one out of Git; without \`--cached\`, a disk that ignores case also deletes the one file both names share), then run doctor again.`;
+  const add = command(["add", "-A", "--", NEW_DATA_DIRECTORY]);
+  return `Both names of each pair exist, in Git or on this disk, so no command is given: ${shown}${more}. Two files under such names can be DIFFERENT tasks with the same id: look at both (a disk that ignores case shows only one). \`${list}\` lists what Git holds under a name, and \`${show}\` prints one file of it. Tasks reads ${NEW_DATA_DIRECTORY}/ with folders and planning.json in lower case, and a record as <ID>.json, the id spelled as in the record. Keep both contents, and where they differ give one a new id (Tasks has no command for that). Leave one spelling of each name (\`${drop}\` takes one out of Git; without \`--cached\`, a disk that ignores case also deletes the one file both names share). Then put every record under the kept name, run \`${add}\` (it adds everything there), then \`${COMMAND_NAME} doctor\`, and commit.`;
 };

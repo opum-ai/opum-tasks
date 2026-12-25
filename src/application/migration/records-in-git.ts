@@ -269,8 +269,12 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
   let gone = [
     ...new Map([...records(inMove, NEW_DATA_DIRECTORY), ...before]),
   ].filter(([id]) => !indexed.has(id) && !inOld.has(id));
+  const onDisk = records(
+    gone.length === 0 ? [] : await listNames(root, NEW_DATA_DIRECTORY),
+    NEW_DATA_DIRECTORY,
+  );
   if (gone.length > 0 && moved !== null) {
-    // Deleted by a later commit, or staged so, was on purpose.
+    // Deleted by a later commit was on purpose; staged so, only with no file.
     const deleted = [
       "--name-only",
       "--relative",
@@ -286,11 +290,15 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
             ...["log", "--format=", ...deleted, `${from}..HEAD`],
             ...paths,
           ]).split(/[\0\n]/u),
-          ...list(["diff", "--cached", ...deleted, ...paths]),
+          ...list(["diff", "--cached", ...deleted, ...paths]).filter(
+            (path) => !onDisk.has(fold(recordAt(path)?.id ?? "")),
+          ),
         ],
         NEW_DATA_DIRECTORY,
       );
-    const removed = removedSince(moved);
+    // Where `moved^` had the new folder already, `first` was the move.
+    const later = sizes([`${moved}^:./${NEW_DATA_DIRECTORY}`])[0] !== null;
+    const removed = removedSince(later ? (first ?? moved) : moved);
     // Only for a record of the first move alone does an earlier one count.
     const earlier = first === null ? removed : removedSince(first);
     const late = new Map([
@@ -318,10 +326,6 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
       : [];
   });
 
-  const onDisk = records(
-    gone.length === 0 ? [] : await listNames(root, NEW_DATA_DIRECTORY),
-    NEW_DATA_DIRECTORY,
-  );
   const issues: RecordIssue[] = [];
   const missing = gone
     .filter(([id]) => !onDisk.has(id))
