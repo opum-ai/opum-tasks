@@ -26,10 +26,6 @@ which use their own sign-in:
   `opum` marketplace). `OPUM_TASKS_AGENT_PLUGINS=off` skips both.
 - `ps`, on macOS, to find child processes when the launcher has gone.
 
-Tasks does not repeat what Git or `gh` say about a remote: it names what
-failed in its own words, and removes names, passwords and tokens from
-addresses in other messages.
-
 On Windows, a command file among these runs through Node or `cmd.exe`.
 `quest browser` (only with the `@opum-ai/quest` alias) opens a loopback port
 and serves a read-only overview and board of the workspace with no password.
