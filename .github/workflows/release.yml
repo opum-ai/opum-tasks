@@ -34,14 +34,18 @@ name: Release
 #
 # OTSK-727: `publish` runs only when the dispatch input publish is true, so a
 # dry run never holds the npm token, the OIDC identity or the npm-release
-# environment (and never waits for its approval). The bundle binding and every
-# tarball check that needs no token run in `plan`, and that is all a dry run
-# checks: it does NOT check the credential job's pinned node and npm, the
-# reading of each tarball with npm's own libraries (pacote/tar), the npm login
-# against the registry, or the npm-release environment -- a fault in those
-# first appears in the real run, after the tag. The publish-input conjunct of
-# `publish`'s `if:` is pinned by the guard's publishConjunct, so removing or
-# weakening it turns the guard test red.
+# environment (and never waits for its approval). A dry run checks the bundle
+# binding and, in `plan`, each planned tarball with the runner's own tools. It
+# does NOT check the credential job's pinned node and npm, or read the tarballs
+# with npm's own libraries (pacote/tar, which needs no token but runs only in
+# `publish`), and it no longer runs `npm stage publish --dry-run`. `preflight`
+# does check the policy of the `npm-release` environment, but not its approval
+# and its secret. A fault in what is not checked first appears in the real run,
+# after the tag. The login and the right to upload are proved only in the real
+# run. A refused login stops before the first upload. If a later package is
+# refused, earlier ones are staged but not public: stop, change nothing, and
+# ask. The publish-input conjunct of `publish`'s `if:` is pinned by the guard's
+# publishConjunct, so removing or weakening it turns the guard test red.
 #
 # DEC-317 (a13): THE PACK-ONLY MODE. A dispatch from a named BRANCH ref (no
 # tag) runs only the `pack` job: it packs the commit's tarballs and uploads

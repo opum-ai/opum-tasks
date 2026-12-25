@@ -120,19 +120,11 @@ test("OTSK-630 green: the real release.yml credential job is exactly the pinned 
 
 // --- OTSK-727: a dry run must never enter the credential job ---------------
 
-test("OTSK-727 red: the job condition must carry inputs.publish == true as one && conjunct, with no || and no grouping brackets", () => {
-  // The pins are updated to match each mutation, so the dedicated conjunct
-  // checks are the ONLY difference left -- the same isolation as the
-  // node-script pin test. Workflow inputs can arrive as booleans or strings:
-  // a bare `inputs.publish` is truthy for the STRING "false", and
-  // `inputs.publish != false` stays true for a missing input, so both would
-  // run the credential job on a dry run and must be refused. `== true` is the
-  // one form that is false for false, "false", "" and a missing input alike.
-  // The conjunct being present as one whole `&&` part is not enough: `||`
-  // binds more loosely than `&&`, so an `||` before or after the conjunction
-  // (directly beside the clause, at the start, at the end, or inside
-  // brackets) still runs the credential job on a tag dispatch alone, and a
-  // grouping bracket can wrap the publish test in an `||` or a negation.
+test("OTSK-727 red: the job condition is a && list of allowed parts, with inputs.publish == true among them", () => {
+  // The pins are updated to match each mutation, so the allowed-part check is
+  // the ONLY difference left -- the same isolation as the node-script pin
+  // test. Every case runs before the one assertion, so a failure shows every
+  // case that is not refused as expected.
   const withPins = (text: string) => {
     const doc = load(text) as {
       jobs: { publish: { if?: string } };
@@ -143,61 +135,100 @@ test("OTSK-727 red: the job condition must carry inputs.publish == true as one &
   };
   const CONJUNCT =
     'the job condition must carry inputs.publish == true as one && conjunct: publish=false (boolean or the string "false"), an empty input and a missing input must never run the credential job';
-  const NO_OR =
-    "the job condition must not contain ||: || binds more loosely than &&, so the tag dispatch alone satisfies the condition and publish=false (a dry run) still enters the credential job and holds the npm token and the npm-release environment";
-  const NO_BRACKETS =
-    "the job condition must be a flat && list of whole conjuncts with no grouping brackets: a bracketed part is not one && conjunct and could hide a weakened publish test";
+  const notAllowed = (part: string) =>
+    `the job condition part ${JSON.stringify(part)} is not allowed: every && part is exactly !cancelled(), startsWith(github.ref, 'refs/tags/v'), inputs.publish == true or needs.<job>.result == 'success'`;
   const cases: [string, string, string, string[]][] = [
     ["the conjunct removed", "inputs.publish == true && ", "", [CONJUNCT]],
     [
       "a bare input, truthy for the string false",
       "inputs.publish == true",
       "inputs.publish",
-      [CONJUNCT],
+      [notAllowed("inputs.publish"), CONJUNCT],
     ],
     [
       "a negated comparison, true for a missing input",
       "inputs.publish == true",
       "inputs.publish != false",
-      [CONJUNCT],
+      [notAllowed("inputs.publish != false"), CONJUNCT],
     ],
     [
       "an || directly beside the clause",
       "inputs.publish == true",
       "inputs.publish == true || github.ref == 'refs/tags/v'",
-      [NO_OR, CONJUNCT],
+      [
+        notAllowed("inputs.publish == true || github.ref == 'refs/tags/v'"),
+        CONJUNCT,
+      ],
     ],
     [
       "an || at the start of the condition",
       "!cancelled() && ",
       "github.ref_type == 'tag' || !cancelled() && ",
-      [NO_OR],
+      [notAllowed("github.ref_type == 'tag' || !cancelled()")],
     ],
     [
       "an || at the end of the condition",
       "needs.plan.result == 'success'\"",
       "needs.plan.result == 'success' || github.ref_type == 'tag'\"",
-      [NO_OR],
+      [
+        notAllowed(
+          "needs.plan.result == 'success' || github.ref_type == 'tag'",
+        ),
+      ],
     ],
     [
       "an || inside brackets",
       "inputs.publish == true",
       "(inputs.publish == true || github.ref_type == 'tag')",
-      [NO_OR, NO_BRACKETS, CONJUNCT],
+      [
+        notAllowed("(inputs.publish == true || github.ref_type == 'tag')"),
+        CONJUNCT,
+      ],
     ],
     [
       "the clause inside a negated bracket",
       "inputs.publish == true",
       "!(inputs.publish == true)",
-      [NO_BRACKETS, CONJUNCT],
+      [notAllowed("!(inputs.publish == true)"), CONJUNCT],
+    ],
+    [
+      "the clause inside a string literal",
+      "inputs.publish == true",
+      "'a && inputs.publish == true && b' != ''",
+      [notAllowed("'a"), notAllowed("b' != ''")],
+    ],
+    [
+      "a negated bracket with a space",
+      "inputs.publish == true",
+      "! (github.ref && inputs.publish == true && github.sha)",
+      [notAllowed("! (github.ref"), notAllowed("github.sha)")],
+    ],
+    [
+      "a bracket not at the start of its part",
+      "inputs.publish == true",
+      "false == (github.ref && inputs.publish == true && github.sha)",
+      [notAllowed("false == (github.ref"), notAllowed("github.sha)")],
+    ],
+    [
+      "an appended ${{ }}, which makes the whole if a non-empty string",
+      "needs.plan.result == 'success'\"",
+      "needs.plan.result == 'success' && ${{ github.repository }}\"",
+      [notAllowed("${{ github.repository }}")],
+    ],
+    [
+      "a part twice",
+      "inputs.publish == true",
+      "inputs.publish == true && inputs.publish == true",
+      ['the job condition repeats the part "inputs.publish == true"'],
     ],
   ];
-  for (const [label, from, to, expected] of cases) {
-    const edited = mutated((j) => j.replace(from, to));
-    const problems = withPins(edited);
-    expect(problems, `${label}: nothing refused`).not.toEqual([]);
-    expect(problems, label).toEqual(expected);
-  }
+  const actual = cases.map(([label, from, to]) => [
+    label,
+    withPins(mutated((j) => j.replace(from, to))),
+  ]);
+  expect(actual).toEqual(
+    cases.map(([label, , , expected]) => [label, expected]),
+  );
   // The plain workflow-only edit (pins NOT updated) is refused by the exact
   // pin too: the conjunct message is among the problems.
   refused(
@@ -1735,6 +1766,25 @@ function planCheckStep(): string {
     throw new Error("no run step named Check the planned tarballs");
   return step.run;
 }
+
+test("OTSK-727: the plan job's tarball check has no condition, an exact env and follows the plan step", () => {
+  // A dry run's tarball coverage is this step: an `if` or a
+  // `continue-on-error` on it could skip it or ignore its refusal.
+  const doc = load(releaseText) as {
+    jobs: { plan: { steps: { id?: string; name?: string; env?: unknown }[] } };
+  };
+  const steps = doc.jobs.plan.steps;
+  const at = steps.findIndex((s) => s.name === "Check the planned tarballs");
+  const planAt = steps.findIndex((s) => s.id === "plan");
+  expect(planAt).toBeGreaterThanOrEqual(0);
+  expect(at).toBeGreaterThan(planAt);
+  const step = steps[at]!;
+  expect(Object.keys(step).sort()).toEqual(["env", "name", "run"]);
+  expect(step.env).toEqual({
+    STAGE_PLAN: "${{ steps.plan.outputs.stage_plan }}",
+    PUBLISH: "${{ inputs.publish }}",
+  });
+});
 
 test("OTSK-727 green: the plan job checks the planned tarballs with no credential", async () => {
   // The same fixture the stage step verifies, driven through plan's step: a

@@ -535,12 +535,16 @@ succeed.
    deployment approval -- while still failing on the tarball defects those
    token-free checks can see: a malformed tarball, a wrong manifest, a digest
    mismatch and a plan that disagrees with the producer. What a dry run does
-   NOT check: the credential job's pinned node and npm, the reading of each
-   tarball with npm's own libraries (pacote/tar), the npm login against the
-   registry, and the `npm-release` environment itself -- a defect only npm's
-   reader sees first appears in the real run, after the tag. The real run
-   (`publish=true`) is the one that stages, and `record` runs only after its
-   `publish` succeeded.
+   NOT check: the credential job's pinned node and npm, and the reading of each
+   tarball with npm's own libraries (pacote/tar, which needs no token but runs
+   only in `publish`). It also no longer runs `npm stage publish --dry-run`.
+   `preflight` does check the policy of the `npm-release` environment, but not
+   its approval and its secret. A fault in what is not checked first appears in
+   the real run, after the tag. The login and the right to upload are proved
+   only in the real run. A refused login stops before the first upload. If a
+   later package is refused, earlier ones are staged but not public: stop,
+   change nothing, and ask. The real run (`publish=true`) is the one that
+   stages, and `record` runs only after its `publish` succeeded.
 
    The workflow fetches the receipt from the qualification run for that exact
    commit rather than accepting one as input, and refuses to publish without
