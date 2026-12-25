@@ -6,9 +6,11 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -139,6 +141,8 @@ function snapshot(folder: string, path = ""): string[] {
     .filter((entry) => entry.name !== ".git")
     .flatMap((entry) => {
       const name = path === "" ? entry.name : `${path}/${entry.name}`;
+      if (entry.isSymbolicLink())
+        return [`${name}->${readlinkSync(join(folder, name))}`];
       return entry.isDirectory()
         ? [name, ...snapshot(folder, name)]
         : [`${name}=${readFileSync(join(folder, name), "base64")}`];
@@ -410,7 +414,7 @@ test("two spellings in Git and one on disk: both named, no command", async () =>
   const message = await refused(repo);
   expect(message).toContain(".quest/Tasks/T-3.json");
   expect(message).toContain(".quest/tasks/T-1.json");
-  expect(message).toContain("Make them one spelling, commit");
+  expect(message).toContain("git rm --cached");
   expect(commandsOf(message)).toEqual([]);
 });
 
@@ -443,7 +447,7 @@ async function bothNamed(
   const message = await refused(repo);
   expect(message).toContain(first);
   expect(message).toContain(second);
-  expect(message).toContain("Make them one spelling, commit");
+  expect(message).toContain("git rm --cached");
   expect(commandsOf(message)).toEqual([]);
 }
 
@@ -698,6 +702,162 @@ for (const name of [
     expect(result.stdout).toBe(expected.stdout);
     expect(git(repo.top, ["write-tree"]).trim()).toBe(tree);
   });
+
+/** Refused over the target folder: both spellings named, no command. */
+async function namesBoth(
+  repo: Repo,
+  found: string,
+  wanted: string,
+): Promise<void> {
+  const message = await refused(repo);
+  expect(message).toContain(found);
+  expect(message).toContain(`migrate writes ${wanted}`);
+  expect(message).toContain("Rename it");
+  expect(commandsOf(message)).toEqual([]);
+}
+
+/** Adds `path` to the index only. */
+function onlyInGit(repo: Repo, path: string): void {
+  const blob = git(repo.top, ["rev-parse", ":.quest/tasks/T-2.json"]).trim();
+  git(repo.top, ["update-index", "--add", "--cacheinfo", "100644", blob, path]);
+}
+
+for (const [found, wanted] of [
+  [".Opum", ".opum"],
+  [".opum/Tasks", ".opum/tasks"],
+] as const) {
+  folded(`${found}/ on disk: refused before the move ${NOT_HERE}`, async () => {
+    const repo = repository();
+    write(repo.root, `${found}/keep`, "mine\n");
+    await namesBoth(repo, `${found}/`, `${wanted}/`);
+  });
+
+  folded(
+    `${found}/ in Git only: refused before the move ${NOT_HERE}`,
+    async () => {
+      const repo = repository();
+      onlyInGit(repo, `${found}/x`);
+      commit(repo.top);
+      await namesBoth(repo, `${found}/`, `${wanted}/`);
+    },
+  );
+}
+
+folded(
+  `.Opum/x in Git, .opum/ on disk: refused before the move ${NOT_HERE}`,
+  async () => {
+    const repo = repository();
+    write(repo.root, ".opum/x", "x\n");
+    onlyInGit(repo, ".Opum/x");
+    commit(repo.top);
+    await namesBoth(repo, ".Opum/", ".opum/");
+  },
+);
+
+folded(
+  `a record Git holds below .opum/tasks/ in another spelling: refused ${NOT_HERE}`,
+  async () => {
+    const repo = repository();
+    onlyInGit(repo, ".opum/tasks/Tasks/T-9.json");
+    commit(repo.top);
+    await namesBoth(repo, ".opum/tasks/Tasks/", ".opum/tasks/tasks/");
+  },
+);
+
+folded(
+  `the target of a file Git ignores is compared as well ${NOT_HERE}`,
+  async () => {
+    const files = { ...FILES, ".gitignore": ".quest/drafts/\n" };
+    const repo = repository(files);
+    write(repo.root, ".quest/drafts/a.md", "a\n");
+    onlyInGit(repo, ".opum/tasks/Drafts/x");
+    commit(repo.top);
+    await namesBoth(repo, ".opum/tasks/Drafts/", ".opum/tasks/drafts/");
+  },
+);
+
+for (const ignoreCase of ["true", "false"])
+  exact(
+    `.Opum/ beside the target, core.ignorecase ${ignoreCase} [not run unless this disk distinguishes case]`,
+    async () => {
+      const files = { ...FILES, ".Opum/x": "x\n" };
+      const repo = repository(files);
+      git(repo.top, ["config", "core.ignorecase", ignoreCase]);
+      if (ignoreCase === "true") await namesBoth(repo, ".Opum/", ".opum/");
+      else await migratesAs(repo, await healthyTree(files));
+    },
+  );
+
+for (const [other, below] of [
+  ["App", "app"],
+  ["Mono", "mono/app"],
+] as const)
+  folded(
+    `Git also holds ${other}/readme.md above the workspace ${below}: refused ${NOT_HERE}`,
+    async () => {
+      const repo = repository(FILES, below);
+      write(repo.top, `${below.split("/")[0]}/readme.md`, TASK);
+      const record = `:${below}/.quest/tasks/T-2.json`;
+      const blob = git(repo.top, ["rev-parse", record]).trim();
+      git(repo.top, [
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        "100644",
+        blob,
+        `${other}/readme.md`,
+      ]);
+      commit(repo.top);
+      expect(git(repo.top, ["status", "--porcelain"])).toBe("");
+      const message = await refused(repo);
+      expect(message).toContain(`${other}/`);
+      expect(message).toContain("git rm --cached");
+      expect(commandsOf(message)).toEqual([]);
+    },
+  );
+
+folded(
+  `core.ignorecase false: a deleted App/AGENTS.md is no reason to refuse ${NOT_HERE}`,
+  async () => {
+    const repo = repository(FILES, "app");
+    git(repo.top, ["config", "core.ignorecase", "false"]);
+    const blob = git(repo.top, ["rev-parse", ":app/CLAUDE.md"]).trim();
+    git(repo.top, [
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      "100644",
+      blob,
+      "App/AGENTS.md",
+    ]);
+    commit(repo.top);
+    const result = await migrate(repo, repo.root);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(git(repo.top, ["ls-files"])).toContain("app/.opum/tasks/");
+  },
+);
+
+test.skipIf(IGNORES_CASE !== true || process.platform === "win32")(
+  "a dangling link with a differing name: repaired by its commands [not run on Windows, where a link needs a privilege, or unless this disk ignores case]",
+  async () => {
+    const repo = repository();
+    symlinkSync("missing", join(repo.root, ".quest/Link"));
+    git(repo.top, ["add", "-A"]);
+    commit(repo.top);
+    const healthy = await migrate(repo, repo.root, "--dry-run");
+    expect(healthy.exitCode, healthy.stderr).toBe(0);
+    rename(repo, ".quest/Link", ".quest/link");
+    const message = await refused(repo);
+    expect(commandsOf(message)).toEqual([
+      "git mv .quest/Link .quest/Link.tmp",
+      "git mv .quest/Link.tmp .quest/Link",
+    ]);
+    run(repo.root, commandsOf(message));
+    const result = await migrate(repo, repo.root);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(git(repo.top, ["ls-files"])).toContain(".opum/tasks/Link\n");
+  },
+);
 
 test("5,000 records: the spelling check takes less than two seconds", async () => {
   const files = { ...FILES };
