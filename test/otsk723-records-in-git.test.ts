@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 
 import { runQuest } from "../src/cli/main.ts";
 
@@ -482,21 +482,24 @@ async function namedOnly(repo: Repo, paths: readonly string[]) {
 
 /** Puts `Tasks/<id>.json` beside `tasks/<id>.json` in the index alone, which
  * every disk allows. A record kept in `tasks/` gets another task's content. */
-async function spelledTwice(keep: readonly string[]): Promise<Repo> {
-  const repo = await migrated();
+async function spelledTwice(
+  keep: readonly string[],
+  below = "",
+): Promise<Repo> {
+  const repo = await migrated(below);
   commit(repo.top);
   const ids = ["T-1", "T-2"];
   const blobs = ids.map((id) =>
-    git(repo.top, ["rev-parse", `HEAD:${FOLDER}/${id}.json`]).trim(),
+    git(repo.root, ["rev-parse", `HEAD:./${FOLDER}/${id}.json`]).trim(),
   );
   const put = (blob: string | undefined, path: string) =>
     git(repo.top, [
       "update-index",
       "--add",
       "--cacheinfo",
-      `100644,${blob},${path}`,
+      `100644,${blob},${posix.join(below, path)}`,
     ]);
-  git(repo.top, ["rm", "-r", "-q", "--cached", FOLDER]);
+  git(repo.root, ["rm", "-r", "-q", "--cached", FOLDER]);
   for (const [n, id] of ids.entries())
     put(blobs[n], `.opum/tasks/Tasks/${id}.json`);
   for (const id of keep) put(blobs[1], `${FOLDER}/${id}.json`);
@@ -508,19 +511,164 @@ for (const [name, keep] of [
   ["one name overlapping with others", ["T-1"]],
   ["all names overlapping", ["T-1", "T-2"]],
 ] as const)
-  test(`two spellings in Git, ${name}: both named, no command`, async () => {
-    const report = await namedOnly(
-      await spelledTwice(keep),
-      keep.flatMap((id) => [
-        `.opum/tasks/Tasks/${id}.json`,
-        `${FOLDER}/${id}.json`,
-      ]),
-    );
-    expect(report.issues.map((i) => [i.code, i.taskId])).toEqual([
-      ...keep.map((id) => ["task_record_spelled_twice", id]),
-      // The two folders themselves.
-      ["task_record_spelled_twice", undefined],
+  test(`two spellings in Git, ${name}: the two folders, no command`, async () => {
+    const report = await namedOnly(await spelledTwice(keep), [
+      ".opum/tasks/Tasks and .opum/tasks/tasks",
     ]);
+    // The top-most difference alone: nothing below the two folders.
+    expect(report.issues.map((i) => [i.code, i.taskId, i.path])).toEqual([
+      ["task_record_spelled_twice", undefined, ".opum/tasks/Tasks"],
+    ]);
+    expect(report.issues[0]?.hint).not.toContain("T-1.json");
+  });
+
+/** Adds `path` to the index alone, with the content of an entry it holds. */
+function stage(repo: Repo, path: string, from = `${FOLDER}/T-1.json`): void {
+  const blob = git(repo.top, ["rev-parse", `:${from}`]).trim();
+  git(repo.top, [
+    "update-index",
+    "--add",
+    "--cacheinfo",
+    `100644,${blob},${path}`,
+  ]);
+}
+
+for (const [name, path, pair, shown] of [
+  [
+    ".Opum beside .opum, different ids",
+    ".Opum/tasks/tasks/N-1.json",
+    ".Opum and .opum",
+    ".Opum",
+  ],
+  [
+    ".Opum holds planning.json alone",
+    ".Opum/tasks/planning.json",
+    ".Opum and .opum",
+    ".Opum",
+  ],
+  [
+    "planning.json spelled twice",
+    ".opum/tasks/Planning.json",
+    ".opum/tasks/Planning.json and .opum/tasks/planning.json",
+    ".opum/tasks/Planning.json",
+  ],
+] as const)
+  test(`${name}: named, no task id, no command`, async () => {
+    const repo = await migrated();
+    stage(repo, path);
+    stage(repo, ".opum/tasks/planning.json");
+    commit(repo.top);
+    const report = await namedOnly(repo, [pair]);
+    expect(report.issues.map((i) => [i.code, i.taskId, i.path])).toEqual([
+      ["task_record_spelled_twice", undefined, shown],
+    ]);
+  });
+
+test("a completed T-1 under .Opum, an active T-1 under .opum: named", async () => {
+  const repo = await migrated();
+  stage(repo, ".Opum/tasks/completed/T-1.json");
+  git(repo.top, ["rm", "-q", "--cached", `${FOLDER}/T-2.json`]);
+  commit(repo.top);
+  const report = await namedOnly(repo, [".Opum and .opum"]);
+  expect(report.issues.map((i) => i.path)).toEqual([".Opum"]);
+});
+
+test("the same id in two folders: the good one does not hide the other", async () => {
+  const repo = await migrated();
+  stage(repo, ".opum/tasks/completed/T-1.json");
+  for (const id of ["T-1", "T-2"])
+    stage(repo, `.opum/tasks/Tasks/${id}.json`, `${FOLDER}/${id}.json`);
+  git(repo.top, ["rm", "-r", "-q", "--cached", FOLDER]);
+  commit(repo.top);
+  const report = await doctor(repo);
+  expect(report.issues.map((i) => [i.code, i.taskId, i.path])).toEqual(
+    ["T-1", "T-2"].map((id) => [
+      "task_record_misspelled",
+      id,
+      `.opum/tasks/Tasks/${id}.json`,
+    ]),
+  );
+  expect((await cli(repo, ["migrate"])).exitCode).toBe(6);
+});
+
+/** The command the hint names between backticks, with `value` filled in. */
+function named(hint: string, verb: string, value: string): string {
+  const found = [...hint.matchAll(/`(git [^`]*)`/gu)]
+    .map((match) => match[1] ?? "")
+    .find((command) => command.includes(` ${verb} `));
+  expect(found, `${verb} in ${hint}`).toBeDefined();
+  return (found ?? "").replace(/<(name|file)>/u, value);
+}
+
+function output(start: string, command: string): string {
+  const result = spawnSync(command, {
+    cwd: start,
+    shell: true,
+    encoding: "utf8",
+  });
+  expect(result.status, `${command}\n${result.stderr}`).toBe(0);
+  return result.stdout;
+}
+
+for (const from of ["the workspace", "the top"])
+  test(`two names: the hint's commands show both, started from ${from}`, async () => {
+    const repo = await spelledTwice(["T-1"], "app");
+    const start = from === "the top" ? repo.top : repo.root;
+    const hint = (await doctor(repo, start)).issues[0]?.hint ?? "";
+    expect(hint).toContain("Tasks reads");
+    expect(hint).toContain("without `--cached`");
+    const shown = [".opum/tasks/Tasks", FOLDER].map((name) => {
+      const listed = output(start, named(hint, "ls-files", name));
+      const file = `${name}/T-1.json`;
+      expect(listed.split("\n")).toContain(file);
+      return output(start, named(hint, "show", file));
+    });
+    expect(shown[0]).toContain("T-1");
+    expect(shown[1]).toContain("T-2");
+    output(start, named(hint, "rm", ".opum/tasks/Tasks"));
+    expect(git(repo.root, ["ls-files", "--", ".opum"])).toContain(
+      `${FOLDER}/T-1.json\n`,
+    );
+    expect(git(repo.root, ["ls-files", "--", ".opum"])).not.toContain("Tasks");
+    expect(existsSync(at(repo, `${FOLDER}/T-1.json`))).toBe(true);
+    expect((await doctor(repo, start)).issues.map((i) => i.code)).not.toContain(
+      "task_record_spelled_twice",
+    );
+  });
+
+test.skipIf(!IGNORES_CASE)(
+  "git rm without --cached deletes the file both names share [not run unless this disk ignores case]",
+  async () => {
+    const repo = await spelledTwice(["T-1"]);
+    git(repo.top, ["rm", "-r", "-q", "--", ".opum/tasks/Tasks"]);
+    expect(git(repo.top, ["ls-files", "--", ".opum"])).toContain(
+      `${FOLDER}/T-1.json\n`,
+    );
+    expect(existsSync(at(repo, `${FOLDER}/T-1.json`))).toBe(false);
+  },
+);
+
+for (const leftOut of [true, false])
+  test(`moved, reverted, moved again ${leftOut ? "without" : "with"} T-1`, async () => {
+    const repo = await migrated();
+    commit(repo.top);
+    git(repo.top, ["revert", "--no-edit", "HEAD"]);
+    const path = at(repo, ".quest/tasks/T-1.json");
+    writeFileSync(path, readFileSync(path, "utf8").replace('"one"', '"later"'));
+    git(repo.top, ["add", ".quest"]);
+    commit(repo.top);
+    await ok(repo, ["migrate"]);
+    if (leftOut) git(repo.top, ["rm", "-q", "-f", `${FOLDER}/T-1.json`]);
+    commit(repo.top);
+    if (!leftOut) return quiet(repo);
+    const report = await doctor(repo);
+    expect(report.issues.map((i) => [i.code, i.taskId])).toEqual([
+      ["task_record_lost_in_migration", "T-1"],
+    ]);
+    // The latest version Git held, not the one before the first move.
+    const hint = report.issues[0]?.hint ?? "";
+    const show = hint.slice(hint.indexOf("first one: ") + 11);
+    expect(output(repo.root, show)).toContain('"later"');
   });
 
 test("more than five pairs in Git: five named, then the number", async () => {

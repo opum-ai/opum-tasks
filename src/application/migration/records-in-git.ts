@@ -20,6 +20,7 @@ import {
 } from "./data-directory-migrate.ts";
 import {
   noCommand,
+  recordAt,
   records,
   type TaskRecord,
   twoSpellings,
@@ -189,13 +190,12 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
   const pairs = twoSpellings(inNew);
   if (pairs.length > 0) {
     const rest = pairs.length - 5;
-    const hint = noCommand(pairs, rest > 0 ? `, and ${rest} more` : "");
+    const more = rest > 0 ? `, and ${rest} more` : "";
+    const hint = noCommand(pairs, more, cwd, root);
     return checked(
       pairs.map(([path = ""]) => ({
         code: "task_record_spelled_twice",
-        ...(path.endsWith(".json")
-          ? { taskId: posix.basename(path).slice(0, -5) }
-          : {}),
+        ...(recordAt(path) ? { taskId: recordAt(path)?.id } : {}),
         path,
         commands: [],
         hint,
@@ -261,7 +261,8 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
   // Only a commit that itself holds the new folder moved anything.
   if (moved !== null && inMove.length + early.length === 0) return checked();
 
-  const before = records([...old, ...early], LEGACY_DATA_DIRECTORY);
+  // The later spelling and folder of a record wins.
+  const before = records([...early, ...old], LEGACY_DATA_DIRECTORY);
   const indexed = records(inNew, NEW_DATA_DIRECTORY);
   const inOld = records(index, LEGACY_DATA_DIRECTORY);
   /** Held before the move or in it, and now in no record folder of Git. */
@@ -278,20 +279,25 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
       "-z",
     ];
     const paths = ["--", NEW_DATA_DIRECTORY];
-    const removed = records(
-      [
-        ...run([
-          "log",
-          "--format=",
-          ...deleted,
-          `${first ?? moved}..HEAD`,
-          ...paths,
-        ]).split(/[\0\n]/u),
-        ...list(["diff", "--cached", ...deleted, ...paths]),
-      ],
-      NEW_DATA_DIRECTORY,
-    );
-    gone = gone.filter(([id]) => !removed.has(id));
+    const removedSince = (from: string) =>
+      records(
+        [
+          ...run([
+            ...["log", "--format=", ...deleted, `${from}..HEAD`],
+            ...paths,
+          ]).split(/[\0\n]/u),
+          ...list(["diff", "--cached", ...deleted, ...paths]),
+        ],
+        NEW_DATA_DIRECTORY,
+      );
+    const removed = removedSince(moved);
+    // Only for a record of the first move alone does an earlier one count.
+    const earlier = first === null ? removed : removedSince(first);
+    const late = new Map([
+      ...records(old, LEGACY_DATA_DIRECTORY),
+      ...records(inMove, NEW_DATA_DIRECTORY),
+    ]);
+    gone = gone.filter(([id]) => !(late.has(id) ? removed : earlier).has(id));
   }
 
   /** Git's spelling before the move, where the record still is in that folder. */
@@ -301,10 +307,14 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
       fold(was.folder) === fold(is.folder) ? was.folder : fold(is.folder),
       posix.basename(was.path),
     );
-  const misspelled = [...before].flatMap(([id, was]) => {
-    const is = indexed.get(id);
-    return is && wanted(was, is).normalize("NFC") !== is.path.normalize("NFC")
-      ? [{ record: was, path: is.path, want: wanted(was, is) }]
+  // Path by path: one id in two record folders must not hide the other.
+  const misspelled = inNew.flatMap((path) => {
+    const is = recordAt(path);
+    const was = is && before.get(fold(is.id));
+    return is &&
+      was &&
+      wanted(was, is).normalize("NFC") !== path.normalize("NFC")
+      ? [{ record: was, path, want: wanted(was, is) }]
       : [];
   });
 
@@ -320,7 +330,7 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
     .filter((was) => !fold(was.folder).endsWith("drafts"));
   const [example] = missing;
   if (example !== undefined) {
-    const mover = early.includes(example.path) ? first : moved;
+    const mover = old.includes(example.path) ? moved : first;
     const rev = mover === null ? "HEAD" : `${mover.slice(0, 12)}^`;
     const from = before.has(fold(example.id)) ? rev : moved?.slice(0, 12);
     const hint = `${count(missing)} that Git held before ${mover === null ? "the move" : `commit ${mover.slice(0, 7)} moved ${LEGACY_DATA_DIRECTORY}/`} ${are(missing)} neither in Git nor on this disk: ${nameList(missing.map((was) => was.id))}. This version can't tell where they are. First run doctor on the computer that ran migrate; its copies may be newer. The last version in Git of the first one: ${gitCommand(cwd, root, ["show", shellQuote(`${from}:./${example.path}`)])}`;
@@ -452,7 +462,7 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
       : `${count(misspelled)} ${are(misspelled)} in Git under a name that differs in upper/lower case from the one before the move: ${nameList(misspelled.map((m) => m.record.id))}. A disk that distinguishes case reads other files there.`,
     clashes.length === 0
       ? ""
-      : noCommand(clashes, more ? ", and there may be more" : ""),
+      : noCommand(clashes, more ? ", and there may be more" : "", cwd, root),
     lost.length === 0 || commands.length === 0
       ? ""
       : `The first command adds everything in ${NEW_DATA_DIRECTORY}: new, changed and deleted. To see that before, run \`${gitCommand(cwd, root, ["status", "--porcelain", "--untracked-files=all", ...inTasks])}\`.`,

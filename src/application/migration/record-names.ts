@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 
 import { NEW_DATA_DIRECTORY } from "../../domain/data-directory.ts";
-import { fold, shellQuote } from "./data-directory-migrate.ts";
+import { fold, gitCommand, shellQuote } from "./data-directory-migrate.ts";
 
 /** OTSK-723: which paths are task records, by their names alone. */
 
@@ -32,12 +32,16 @@ export function records(
   return found;
 }
 
-/** The names of records, and of the folders on their way, that the index holds
- * in two spellings of upper and lower case: files first, then folders. */
+/** The record that `path` is, if it is one. */
+export const recordAt = (path: string): TaskRecord | undefined =>
+  [...records([path], NEW_DATA_DIRECTORY).values()][0];
+
+/** The names of files and folders that the index holds in two spellings of
+ * upper and lower case, each at the top-most place where they differ: files
+ * first, then folders. */
 export function twoSpellings(index: readonly string[]): string[][] {
   const spellings = new Map<string, Set<string>>();
   for (const path of index) {
-    if (records([path], NEW_DATA_DIRECTORY).size === 0) continue;
     const parts = path.normalize("NFC").split("/");
     for (let depth = parts.length; depth > 0; depth -= 1) {
       const name = parts.slice(0, depth).join("/");
@@ -46,24 +50,30 @@ export function twoSpellings(index: readonly string[]): string[][] {
     }
   }
   const file = (name: string) => name.endsWith(".json");
-  return (
-    [...spellings]
-      .filter(([, held]) => held.size > 1)
-      // Below a folder spelled twice, its own folders say nothing new.
-      .filter(
-        ([name]) =>
-          file(name) || spellings.get(posix.dirname(name))?.size === 1,
-      )
-      .sort(([a], [b]) => Number(file(b)) - Number(file(a)))
-      .map(([, held]) => [...held])
-  );
+  return [...spellings]
+    .filter(
+      ([name, held]) =>
+        held.size > 1 && (spellings.get(posix.dirname(name))?.size ?? 1) === 1,
+    )
+    .sort(([a], [b]) => Number(file(b)) - Number(file(a)))
+    .map(([, held]) => [...held]);
 }
 
-/** Both names of a pair exist: whatever this disk says, no command is safe. */
-export const noCommand = (pairs: readonly string[][], more: string): string => {
+/** Both names of a pair exist: whatever this disk says, no command is safe.
+ * The git commands it names work from the user's folder `cwd`. */
+export const noCommand = (
+  pairs: readonly string[][],
+  more: string,
+  cwd: string,
+  root: string,
+): string => {
+  const command = (args: readonly string[]) => gitCommand(cwd, root, args);
   const shown = pairs
     .slice(0, 5)
     .map((names) => names.map((name) => shellQuote(name)).join(" and "))
     .join("; ");
-  return `Both names of each pair exist, in Git or on this disk, so no command is given: ${shown}${more}. Two files under such names can be DIFFERENT tasks with the same id: look at both (a disk that ignores case shows only one), keep both contents, and where they differ give one a new id (Tasks has no command for that). Leave one spelling of each name, then run doctor again.`;
+  const list = command(["ls-files", "--", '"<name>"']);
+  const show = command(["show", '":./<file>"']);
+  const drop = command(["rm", "-r", "--cached", "--", '"<name>"']);
+  return `Both names of each pair exist, in Git or on this disk, so no command is given: ${shown}${more}. Two files under such names can be DIFFERENT tasks with the same id: look at both (a disk that ignores case shows only one). \`${list}\` lists what Git holds under a name, and \`${show}\` prints one file of it. Tasks reads ${NEW_DATA_DIRECTORY}/ with folders and planning.json in lower case, and a record as <ID>.json, the id spelled as in the record. Keep both contents, and where they differ give one a new id (Tasks has no command for that). Leave one spelling of each name (\`${drop}\` takes one out of Git; without \`--cached\`, a disk that ignores case also deletes the one file both names share), then run doctor again.`;
 };
