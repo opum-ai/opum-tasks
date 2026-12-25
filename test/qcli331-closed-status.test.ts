@@ -474,7 +474,7 @@ test("a clean workspace with a closed task reports no resolution issue", async (
   edit(root, "T-3", "In Progress");
   expect(quest(root, ["task", "pause", "T-3", ...ACTOR]).exitCode).toBe(0);
   const doctor = JSON.parse(quest(root, ["doctor", "--json"]).stdout).data;
-  expect(doctor).toEqual({ healthy: true, issues: [] });
+  expect(doctor).toMatchObject({ healthy: true, issues: [] });
 });
 
 // ---- prospective only (AC3) -----------------------------------------------

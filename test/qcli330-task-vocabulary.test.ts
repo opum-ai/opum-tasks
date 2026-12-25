@@ -311,7 +311,9 @@ test("AC6 (option A): doctor on a workspace with no [tasks] table reports no voc
   const root = await workspace();
   await writeToml(root, "schemaVersion = 1\n");
   expect(create(root, "a", "--type", "anything").exitCode).toBe(0);
-  expect(JSON.parse(quest(root, ["doctor", "--json"]).stdout).data).toEqual({
+  expect(
+    JSON.parse(quest(root, ["doctor", "--json"]).stdout).data,
+  ).toMatchObject({
     healthy: true,
     issues: [],
   });
@@ -440,7 +442,9 @@ test("reviewer finding 2: a bad agents.skill_source never fails task reads or wr
   expect(manifestVocabulary(root)).toEqual({ types: null, priorities: null });
   const created = create(root, "a", "--type", "anything");
   expect(created.exitCode).toBe(0);
-  expect(JSON.parse(quest(root, ["doctor", "--json"]).stdout).data).toEqual({
+  expect(
+    JSON.parse(quest(root, ["doctor", "--json"]).stdout).data,
+  ).toMatchObject({
     healthy: true,
     issues: [],
   });

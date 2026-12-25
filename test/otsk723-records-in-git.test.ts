@@ -151,17 +151,62 @@ interface Issue {
 async function doctor(
   repo: Repo,
   start = repo.root,
-): Promise<{ healthy: boolean; issues: Issue[] }> {
+): Promise<{
+  healthy: boolean;
+  issues: Issue[];
+  recordsInGit: { checked: boolean; reason?: string; hint?: string };
+}> {
   const result = await cli(repo, ["doctor"], start);
   expect(result.exitCode, result.stderr).toBe(0);
   return JSON.parse(result.stdout).data;
 }
 
-async function quiet(repo: Repo, start = repo.root): Promise<void> {
-  expect(await doctor(repo, start)).toEqual({ healthy: true, issues: [] });
+/** Healthy, and both commands say whether the records were checked. */
+async function quiet(
+  repo: Repo,
+  start = repo.root,
+  unchecked?: "not-a-git-repository" | "no-commit" | "shallow-clone",
+): Promise<void> {
+  const recordsInGit = unchecked
+    ? { checked: false, reason: unchecked, hint: expect.any(String) }
+    : { checked: true };
+  expect(await doctor(repo, start)).toEqual({
+    healthy: true,
+    issues: [],
+    recordsInGit,
+  });
   const again = await cli(repo, ["migrate"], start);
   expect(again.exitCode, again.stderr).toBe(0);
-  expect(JSON.parse(again.stdout).data.outcome).toBe("already-migrated");
+  const { data } = JSON.parse(again.stdout);
+  expect(data.outcome).toBe("already-migrated");
+  expect(data.recordsInGit).toEqual(recordsInGit);
+}
+
+/** A repository that began with 1.0: Git never held `.quest/`. */
+async function born(): Promise<Repo> {
+  const top = temporary();
+  git(top, ["init", "-q", "-b", "work"]);
+  git(top, ["config", "core.autocrlf", "false"]);
+  for (const [path, bytes] of await legacyFiles()) {
+    mkdirSync(dirname(join(top, ".opum/tasks", path)), { recursive: true });
+    writeFileSync(join(top, ".opum/tasks", path), bytes);
+  }
+  git(top, ["add", "-A"]);
+  commit(top);
+  return { top, root: top };
+}
+
+function cloned(repo: Repo, depth: number): Repo {
+  const top = temporary();
+  git(repo.top, [
+    "clone",
+    "-q",
+    "--depth",
+    String(depth),
+    `file://${repo.top}`,
+    top,
+  ]);
+  return { top, root: top };
 }
 
 const commandsOf = (message: string): string[] =>
@@ -313,12 +358,26 @@ test("a new task in the damaged folder is named as added too, and an edit is no 
 }, 30_000);
 
 test("records gone from this disk too: it can't tell where they are", async () => {
-  const repo = await migrated();
-  git(repo.top, ["rm", "-q", "-f", `${FOLDER}/T-1.json`]);
+  // A completed and an archived record count like an active one.
+  const repo = await legacy();
+  const places = { "T-1": "completed", "T-2": "archive/tasks" };
+  for (const [id, folder] of Object.entries(places)) {
+    mkdirSync(at(repo, `.quest/${folder}`), { recursive: true });
+    git(repo.top, [
+      "mv",
+      `.quest/tasks/${id}.json`,
+      `.quest/${folder}/${id}.json`,
+    ]);
+  }
+  commit(repo.top);
+  await ok(repo, ["migrate"]);
+  for (const [id, folder] of Object.entries(places))
+    git(repo.top, ["rm", "-q", "-f", `.opum/tasks/${folder}/${id}.json`]);
   commit(repo.top);
   const report = await doctor(repo);
   expect(report.healthy).toBe(false);
   expect(report.issues.map((i) => [i.code, i.taskId])).toEqual([
+    ["task_record_lost_in_migration", "T-2"],
     ["task_record_lost_in_migration", "T-1"],
   ]);
   expect(report.issues[0]?.hint).toContain("can't tell where they are");
@@ -385,12 +444,12 @@ test("a tracker that is private on purpose: no issue", async () => {
   await quiet(later);
 }, 30_000);
 
-test("no Git, and a repository without a commit: no issue", async () => {
+test("no Git, and a repository without a commit: no issue, not checked", async () => {
   const plain = await migrated();
   rmSync(join(plain.top, ".git"), { recursive: true });
-  await quiet(plain);
+  await quiet(plain, plain.root, "not-a-git-repository");
   git(plain.top, ["init", "-q", "-b", "work"]);
-  await quiet(plain);
+  await quiet(plain, plain.root, "no-commit");
 }, 30_000);
 
 /** The migration on a branch of its own, brought to `work` afterwards. */
@@ -423,26 +482,100 @@ for (const how of ["merge", "squash"] as const)
     expect(report.issues.map((i) => i.taskId)).toEqual(["T-1"]);
   }, 30_000);
 
-test("a shallow clone: it can't tell, never all good and never lost", async () => {
+/** `doctor` as text. */
+async function said(repo: Repo): Promise<string> {
+  process.env.OPUM_TASKS_TASK_STORE = repo.root;
+  process.chdir(repo.root);
+  const result = await runQuest(["doctor", "--plain"], false, false);
+  process.chdir(previousDirectory);
+  return result.stdout;
+}
+
+test("a shallow clone of a healthy repository: not checked, not damaged", async () => {
+  const repo = await born();
+  commit(repo.top);
+  await quiet(repo);
+  const shallow = cloned(repo, 1);
+  await quiet(shallow, shallow.root, "shallow-clone");
+  const text = await said(shallow);
+  expect(text).toStartWith("healthy: true\nissues:\n  (empty)\n");
+  expect(text.split("\n").filter((line) => line.includes("shallow"))).toEqual([
+    expect.stringMatching(
+      /^Records in Git: not checked\. This clone is shallow.*`git fetch --unshallow`.*doctor` again\.$/u,
+    ),
+  ]);
+  expect(await said(repo)).toBe("healthy: true\nissues:\n  (empty)\n");
+}, 30_000);
+
+test("a shallow clone of a damaged repository: --unshallow gives the answer", async () => {
   const repo = await migrated();
+  damage(repo, "folder", "committed");
   commit(repo.top);
-  commit(repo.top);
-  const clone = temporary();
-  git(repo.top, ["clone", "-q", "--depth", "1", `file://${repo.top}`, clone]);
-  const shallow = { top: clone, root: clone };
+  const shallow = cloned(repo, 1);
+  await quiet(shallow, shallow.root, "shallow-clone");
+  git(shallow.top, ["fetch", "-q", "--unshallow"]);
   const report = await doctor(shallow);
   expect(report.healthy).toBe(false);
-  expect(report.issues.map((i) => i.code)).toEqual(["git_records_unreadable"]);
-  expect(report.issues[0]?.hint).toContain("shallow");
-  expect(report.issues[0]?.hint).toContain("not an all-clear");
+  expect(report.issues.map((i) => [i.code, i.taskId])).toEqual([
+    ["task_record_lost_in_migration", "T-1"],
+    ["task_record_lost_in_migration", "T-2"],
+  ]);
   expect((await cli(shallow, ["migrate"])).exitCode).toBe(6);
 }, 30_000);
+
+test("a shallow clone deep enough to show the loss reports it", async () => {
+  const repo = await legacy();
+  commit(repo.top);
+  await ok(repo, ["migrate"]);
+  damage(repo, "folder", "committed");
+  commit(repo.top);
+  // The move is the oldest commit here, so what came before it is missing.
+  const short = cloned(repo, 2);
+  await quiet(short, short.root, "shallow-clone");
+  const deep = cloned(repo, 3);
+  expect(git(deep.top, ["rev-parse", "--is-shallow-repository"])).toBe(
+    "true\n",
+  );
+  const report = await doctor(deep);
+  expect(report).toMatchObject({
+    healthy: false,
+    recordsInGit: { checked: true },
+  });
+  expect(report.issues.map((i) => i.taskId)).toEqual(["T-1", "T-2"]);
+  expect((await cli(deep, ["migrate"])).exitCode).toBe(6);
+}, 30_000);
+
+test("the four pathspec variables of Git change no answer", async () => {
+  const unrecorded = await migrated();
+  damage(unrecorded, "folder", "committed");
+  const gone = await migrated();
+  git(gone.top, ["rm", "-q", "-f", `${FOLDER}/T-1.json`]);
+  commit(gone.top);
+  const healthy = await migrated();
+  commit(healthy.top);
+  const expected = [await doctor(unrecorded), await doctor(gone)];
+  expect(expected.map((report) => report.healthy)).toEqual([false, false]);
+  for (const name of ["LITERAL", "GLOB", "NOGLOB", "ICASE"]) {
+    const variable = `GIT_${name}_PATHSPECS`;
+    process.env[variable] = "1";
+    try {
+      // Only the program runs with the variable set, not the test's own Git.
+      const reports = [await doctor(unrecorded), await doctor(gone)];
+      expect(reports, variable).toEqual(expected);
+      await quiet(healthy);
+    } finally {
+      delete process.env[variable];
+    }
+  }
+}, 60_000);
 
 const CALLS = [
   ["ls-files", "committed"],
   ["rev-parse -q", "committed"],
   ["cat-file", "committed"],
   ["rev-list", "committed"],
+  // Asked only where the history names no move.
+  ["rev-parse --is-shallow-repository", "born"],
   ["ls-tree", "committed"],
   ["check-ignore", "damaged"],
   ["config --bool --default", "damaged"],
@@ -458,9 +591,9 @@ for (const [call, state] of CALLS)
     test.skipIf(process.platform === "win32")(
       `git ${call} ${how}: could not check, never all good [not run on Windows: a shell script stands in for git]`,
       async () => {
-        const repo = await migrated();
+        const repo = state === "born" ? await born() : await migrated();
         if (state === "damaged") damage(repo, "folder", "committed");
-        else commit(repo.top);
+        else if (state === "committed") commit(repo.top);
         const stub = temporary();
         const real = spawnSync("sh", ["-c", "command -v git"], {
           encoding: "utf8",
@@ -476,6 +609,8 @@ for (const [call, state] of CALLS)
         expect(report.issues.map((i) => i.code)).toEqual([
           "git_records_unreadable",
         ]);
+        // The hint names the call that gave no answer, not a later one.
+        expect(report.issues[0]?.hint).toContain(`git ${call.split(" ")[0]}`);
         if (how === "killed")
           expect(report.issues[0]?.hint).toContain("SIGKILL");
         const again = await cli(repo, ["migrate"]);

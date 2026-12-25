@@ -30,6 +30,10 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 - **A repository that 1.0.0 damaged is now recognised** (OTSK-723). `doctor`,
   and `migrate` run again (exit 6), name the task records that are on your disk
   but not in Git, and print the commands that put them back.
+- **A shallow clone is reported as not checked, not as damaged** (OTSK-723).
+  `doctor --json`, and `migrate --json` on an already-migrated workspace, carry
+  a new field `recordsInGit`: `checked` is `true`, or `false` with a `reason` and
+  a `hint`.
 
 ## 1.0.0
 

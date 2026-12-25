@@ -165,7 +165,10 @@ import {
   migrateDataDirectory,
   assertGitReadable,
 } from "../application/migration/data-directory-migrate.ts";
-import { recordsInGit } from "../application/migration/records-in-git.ts";
+import {
+  recordsInGit,
+  type RecordsCheck,
+} from "../application/migration/records-in-git.ts";
 import { migrationSmokeResult } from "./migration-smoke.ts";
 import { renderHumanPayload, renderTabSeparatedRows } from "./render.ts";
 
@@ -297,6 +300,28 @@ function output(
     stderr: "",
     exitCode: 0,
   };
+}
+
+/** OTSK-723: `recordsInGit` is for programs. Text stays as it was, plus one
+ * line where a shallow clone left the records unchecked. */
+function outputWithRecordsCheck(
+  kind: string,
+  data: object,
+  check: RecordsCheck,
+  mode: OutputMode,
+): InvocationResult {
+  return output(
+    { schemaVersion: 1, kind, data: { ...data, recordsInGit: check } },
+    mode,
+    [],
+    {},
+    () =>
+      `${renderHumanPayload(data)}${
+        !check.checked && check.reason === "shallow-clone"
+          ? `Records in Git: not checked. ${check.hint}\n`
+          : ""
+      }`,
+  );
 }
 
 /** What a `--across-refs` listing was able to read, in prose (QCLI-417 AC5).
@@ -2477,18 +2502,19 @@ async function runQuestInvocation(
         });
         // OTSK-723: "already migrated" is not all well if records are not in
         // Git. The last hint ends with the commands, so they stay last.
-        if (report.outcome === "already-migrated") {
-          const issues = await recordsInGit(root, process.cwd());
-          if (issues.length > 0)
-            return failure(
-              "drift",
-              `Already migrated, and nothing was written. ${[...new Set(issues.map((issue) => issue.hint))].join(" ")}`,
-            );
-        }
-        const result = output(
-          { schemaVersion: 1, kind: "data-directory.migrated", data: report },
-          modeFor(parsed),
-        );
+        const records =
+          report.outcome === "already-migrated"
+            ? await recordsInGit(root, process.cwd())
+            : undefined;
+        if (records && records.issues.length > 0)
+          return failure(
+            "drift",
+            `Already migrated, and nothing was written. ${[...new Set(records.issues.map((issue) => issue.hint))].join(" ")}`,
+          );
+        const kind = "data-directory.migrated";
+        const result = records
+          ? outputWithRecordsCheck(kind, report, records.check, modeFor(parsed))
+          : output({ schemaVersion: 1, kind, data: report }, modeFor(parsed));
         const lines = leftoverSkillLines(report);
         const withLeftovers =
           lines.length === 0 || modeFor(parsed) === "json"
@@ -3233,30 +3259,28 @@ async function runQuestInvocation(
           `${arguments_[0]} accepts only --json and --plain.`,
         );
       const planning = await planningService();
-      const doctor = async () => {
+      if (arguments_[0] === "doctor") {
         const report = await planning.doctor(
           await taskReader(),
           (await taskService()).lifecycle,
           (await taskService()).vocabulary,
           (await taskService()).vocabularyProblem,
         );
-        const issues = await recordsInGit(await resolvedRoot(), process.cwd());
-        return issues.length === 0
-          ? report
-          : { healthy: false, issues: [...report.issues, ...issues] };
-      };
+        const records = await recordsInGit(await resolvedRoot(), process.cwd());
+        const issues = [...report.issues, ...records.issues];
+        return outputWithRecordsCheck(
+          "project.doctor",
+          { healthy: issues.length === 0, issues },
+          records.check,
+          modeFor(parsed),
+        );
+      }
       const data =
         arguments_[0] === "overview"
           ? await planning.overview(await taskReader())
-          : arguments_[0] === "board"
-            ? await planning.board(await taskReader())
-            : await doctor();
+          : await planning.board(await taskReader());
       const kind =
-        arguments_[0] === "overview"
-          ? "project.overview"
-          : arguments_[0] === "board"
-            ? "project.board"
-            : "project.doctor";
+        arguments_[0] === "overview" ? "project.overview" : "project.board";
       return output({ schemaVersion: 1, kind, data }, modeFor(parsed));
     }
     if (arguments_[0] === "check") {

@@ -22,7 +22,10 @@ import {
   legacyCodexQuestSkillPath,
   questSkillMarker,
 } from "../agents/agent-instructions.ts";
-import { planStart } from "../../ports/process/start-program.ts";
+import {
+  planStart,
+  type StartEnvironment,
+} from "../../ports/process/start-program.ts";
 
 /**
  * OTSK-602 / DEC-317 Q3 and ADR section 11: `opum tasks migrate` moves the
@@ -261,10 +264,11 @@ export function git(
   args: readonly string[],
   input?: string,
   maxBuffer = GIT_MAX_BUFFER,
+  env?: StartEnvironment,
 ): GitResult {
   let planned: ReturnType<typeof planStart>;
   try {
-    planned = planStart("git", ["-C", root, ...args]);
+    planned = planStart("git", ["-C", root, ...args], env);
   } catch (error) {
     return {
       code: -1,
@@ -438,7 +442,7 @@ export const fold = (path: string): string =>
   path.normalize("NFC").toLowerCase();
 
 /** A temporary name beside `path` that is not in use. */
-export function freeName(
+function freeName(
   path: string,
   mark: string,
   taken: (name: string) => boolean,
@@ -446,6 +450,25 @@ export function freeName(
   let name = `${path}${mark}tmp`;
   for (let at = 2; taken(name); at += 1) name = `${path}${mark}tmp${at}`;
   return name;
+}
+
+/** The two `git mv` commands that change the spelling of one name; in one step
+ * a disk that ignores case would see no change. */
+export function renameCommands(
+  cwd: string,
+  root: string,
+  from: string,
+  to: string,
+  folder: boolean,
+  taken: (name: string) => boolean,
+): string[] {
+  const parked = freeName(from, folder ? "-" : ".", taken);
+  return [
+    [from, parked],
+    [parked, to],
+  ].map((pair) =>
+    gitCommand(cwd, root, ["mv", ...pair.map((name) => shellQuote(name))]),
+  );
 }
 
 /** Every entry below `folder`, spelled exactly as the directory lists it. */
@@ -718,14 +741,7 @@ export async function assertSameSpelling(
   const commands: string[] = [];
   for (const { git, disk: spelled, to } of named) {
     const folder = (await lstat(join(root, spelled))).isDirectory();
-    const parked = freeName(git, folder ? "-" : ".", taken);
-    for (const [from, into] of [
-      [git, parked],
-      [parked, to],
-    ] as const)
-      commands.push(
-        gitCommand(cwd, root, ["mv", shellQuote(from), shellQuote(into)]),
-      );
+    commands.push(...renameCommands(cwd, root, git, to, folder, taken));
   }
   const commit = named.some(({ git, to }) => git !== to);
   const list = named

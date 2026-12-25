@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join, posix } from "node:path";
 
+import { COMMAND_NAME } from "../../domain/command-name.ts";
 import {
   LEGACY_DATA_DIRECTORY,
   NEW_DATA_DIRECTORY,
@@ -8,12 +9,12 @@ import {
 import {
   findGitEntry,
   fold,
-  freeName,
   git,
   gitCommand,
   gitFailureReason,
   listNames,
   nameList,
+  renameCommands,
   shellQuote,
 } from "./data-directory-migrate.ts";
 
@@ -42,6 +43,37 @@ export interface RecordIssue {
   readonly commands?: readonly string[];
   readonly hint: string;
 }
+
+/** Whether the comparison ran and was complete; `--json` carries it. */
+export type RecordsCheck =
+  | { readonly checked: true }
+  | {
+      readonly checked: false;
+      readonly reason:
+        | "shallow-clone"
+        | "not-a-git-repository"
+        | "no-commit"
+        | "no-data-directory"
+        | "git-gave-no-answer";
+      readonly hint: string;
+    };
+
+export interface RecordsResult {
+  readonly issues: readonly RecordIssue[];
+  readonly check: RecordsCheck;
+}
+
+type Reason = Extract<RecordsCheck, { checked: false }>["reason"];
+
+const notChecked = (reason: Reason, hint: string): RecordsResult => ({
+  issues: [],
+  check: { checked: false, reason, hint },
+});
+
+const checked = (issues: readonly RecordIssue[] = []): RecordsResult => ({
+  issues,
+  check: { checked: true },
+});
 
 /** Git gave no answer, or one that cannot be true. */
 class Unreadable extends Error {}
@@ -80,25 +112,37 @@ const count = (items: readonly unknown[]): string =>
 export async function recordsInGit(
   root: string,
   cwd: string,
-): Promise<RecordIssue[]> {
-  if (findGitEntry(root) === null) return [];
-  if (!existsSync(join(root, NEW_DATA_DIRECTORY))) return [];
+): Promise<RecordsResult> {
+  if (findGitEntry(root) === null)
+    return notChecked("not-a-git-repository", "This is not a Git repository.");
+  if (!existsSync(join(root, NEW_DATA_DIRECTORY)))
+    return notChecked(
+      "no-data-directory",
+      `There is no ${NEW_DATA_DIRECTORY}/ to compare.`,
+    );
   try {
     return await compare(root, cwd);
   } catch (error) {
     if (!(error instanceof Unreadable)) throw error;
-    return [
-      {
-        code: "git_records_unreadable",
-        hint: `Could not check whether all records are in Git: ${error.message}. This is not an all-clear.`,
-      },
-    ];
+    const hint = `Could not check whether all records are in Git: ${error.message}. This is not an all-clear.`;
+    return {
+      issues: [{ code: "git_records_unreadable", hint }],
+      check: { checked: false, reason: "git-gave-no-answer", hint },
+    };
   }
 }
 
-async function compare(root: string, cwd: string): Promise<RecordIssue[]> {
+async function compare(root: string, cwd: string): Promise<RecordsResult> {
+  // These change what a pathspec matches, also the ones given here.
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([key]) => !/^GIT_(LITERAL|GLOB|NOGLOB|ICASE)_PATHSPECS$/iu.test(key),
+    ),
+  );
+  const ask = (args: readonly string[], input?: string) =>
+    git(root, args, input, undefined, env);
   const run = (args: readonly string[], input?: string): string => {
-    const result = git(root, args, input);
+    const result = ask(args, input);
     if (result.code !== 0 || result.error !== null)
       throw new Unreadable(
         `git ${args.join(" ")} failed: ${gitFailureReason(result)}`,
@@ -137,20 +181,33 @@ async function compare(root: string, cwd: string): Promise<RecordIssue[]> {
       throw new Unreadable(`git cat-file gave no answer for ${name}`);
     });
   };
+  /** A clone without the whole history. */
+  const isShallow = (): boolean => {
+    const said = run(["rev-parse", "--is-shallow-repository"]).trim();
+    if (said !== "true" && said !== "false")
+      throw new Unreadable("git rev-parse did not say if the clone is shallow");
+    return said === "true";
+  };
+  const shallow = () =>
+    notChecked(
+      "shallow-clone",
+      `This clone is shallow, so the commit that moved ${LEGACY_DATA_DIRECTORY}/ may be missing from it. For the answer run \`${gitCommand(cwd, root, ["fetch", "--unshallow"])}\`, then \`${COMMAND_NAME} doctor\` again.`,
+    );
 
   const index = list([
-    "--no-literal-pathspecs",
     "ls-files",
     "-z",
     "--",
     `:(icase)${LEGACY_DATA_DIRECTORY}`,
     `:(icase)${NEW_DATA_DIRECTORY}`,
   ]);
-  const head = git(root, ["rev-parse", "-q", "--verify", "HEAD^{commit}"]);
+  const head = ask(["rev-parse", "-q", "--verify", "HEAD^{commit}"]);
   if (head.code === 1 && head.error === null) {
-    // No commit yet: there is nothing from before to compare with.
     run(["symbolic-ref", "-q", "HEAD"]);
-    return [];
+    return notChecked(
+      "no-commit",
+      "There is no commit yet, so there is nothing from before to compare with.",
+    );
   }
   if (head.code !== 0 || head.stdout.trim() === "")
     throw new Unreadable(
@@ -174,7 +231,7 @@ async function compare(root: string, cwd: string): Promise<RecordIssue[]> {
   let inMove: string[] = [];
   if (oldAtHead) {
     // Nothing of a move is staged.
-    if (index.length === 0) return [];
+    if (index.length === 0) return checked();
   } else {
     const since = ["HEAD", "--", LEGACY_DATA_DIRECTORY];
     moved = run(["rev-list", "-1", ...since]).trim();
@@ -183,11 +240,7 @@ async function compare(root: string, cwd: string): Promise<RecordIssue[]> {
         throw new Unreadable(
           `git rev-list did not name the commit that moved ${LEGACY_DATA_DIRECTORY}/`,
         );
-      const shallow = run(["rev-parse", "--is-shallow-repository"]).trim();
-      if (shallow === "false") return [];
-      throw new Unreadable(
-        `this clone is shallow, so the commit that moved ${LEGACY_DATA_DIRECTORY}/ may be missing from it`,
-      );
+      return isShallow() ? shallow() : checked();
     }
     base = `${moved}^`;
     const [before, after] = exist([
@@ -199,7 +252,7 @@ async function compare(root: string, cwd: string): Promise<RecordIssue[]> {
         `the history before commit ${moved.slice(0, 7)} does not hold ${LEGACY_DATA_DIRECTORY}/`,
       );
     // A commit that only took the old folder away moved nothing.
-    if (!after && inNew.length === 0) return [];
+    if (!after && inNew.length === 0) return checked();
     if (after) inMove = tree(moved, NEW_DATA_DIRECTORY);
   }
 
@@ -277,7 +330,7 @@ async function compare(root: string, cwd: string): Promise<RecordIssue[]> {
     const is = onDisk.get(id);
     return is ? [{ record: was, path: is.path, want: wanted(was, is) }] : [];
   });
-  if (lost.length === 0 && misspelled.length === 0) return issues;
+  if (lost.length === 0 && misspelled.length === 0) return checked(issues);
 
   // The spelling Git's index will have after `git add`: its own where it
   // already holds a folder or file and ignores case, else the disk's.
@@ -300,13 +353,13 @@ async function compare(root: string, cwd: string): Promise<RecordIssue[]> {
         parts[depth - 1] ?? "",
       );
   }
-  const predicted = (path: string): string[] => {
+  const predicted = (path: string): string => {
     const parts: string[] = [];
     for (const part of path.split("/")) {
       const known = spelled.get(fold([...parts, part].join("/")));
       parts.push(foldsCase && known !== undefined ? known : part);
     }
-    return parts;
+    return parts.join("/");
   };
   const renames = new Map<
     string,
@@ -314,7 +367,7 @@ async function compare(root: string, cwd: string): Promise<RecordIssue[]> {
   >();
   for (const { path, want } of [
     ...misspelled,
-    ...lost.map((l) => ({ ...l, path: predicted(l.path).join("/") })),
+    ...lost.map((l) => ({ ...l, path: predicted(l.path) })),
   ]) {
     const is = path.split("/");
     const to = want.split("/");
@@ -338,21 +391,15 @@ async function compare(root: string, cwd: string): Promise<RecordIssue[]> {
   const commands = [
     gitCommand(cwd, root, ["add", "-A", "--", NEW_DATA_DIRECTORY]),
   ];
-  for (const { from, to, folder } of [...renames.values()].slice(0, 5)) {
-    const parked = freeName(from, folder ? "-" : ".", taken);
-    for (const [a, b] of [
-      [from, parked],
-      [parked, to],
-    ] as const)
-      commands.push(
-        gitCommand(cwd, root, ["mv", shellQuote(a), shellQuote(b)]),
-      );
-  }
+  for (const { from, to, folder } of [...renames.values()].slice(0, 5))
+    commands.push(...renameCommands(cwd, root, from, to, folder, taken));
 
   const ignored = new Map<string, IgnoreRule>();
   if (lost.length > 0) {
-    const args = ["check-ignore", "-v", "-z", "--stdin"];
-    const probe = git(root, args, `${lost.map((l) => l.path).join("\0")}\0`);
+    const probe = ask(
+      ["check-ignore", "-v", "-z", "--stdin"],
+      `${lost.map((l) => l.path).join("\0")}\0`,
+    );
     // 1 means that none of them is ignored; anything else is no answer.
     if ((probe.code !== 0 && probe.code !== 1) || probe.error !== null)
       throw new Unreadable(
@@ -419,5 +466,5 @@ async function compare(root: string, cwd: string): Promise<RecordIssue[]> {
         hint,
       });
     }
-  return issues;
+  return checked(issues);
 }
