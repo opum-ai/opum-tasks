@@ -179,7 +179,7 @@ const VERSION = QUEST_VERSION;
 export function createQuestProgram(): Command {
   return new Command()
     .name("quest")
-    .description("Quest tracker CLI")
+    .description("Opum Tasks tracker CLI")
     .version(VERSION);
 }
 

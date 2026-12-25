@@ -18,16 +18,20 @@ its only external interaction is the local `git` binary on `PATH`, invoked
 for ordinary read/write operations against the current worktree.
 
 `.quest/` — task, draft, decision, and milestone records — is committed to
-Git and must contain **no secrets**, only task content and actor/accountable-
-human identifiers (session ids, usernames). Those identifiers are provenance,
-not credentials; do not put a token, password, or private key in a task
-field, comment, or implementation note.
+Git and must contain **no secrets**. A task record does not keep actor or
+accountable-human identifiers (session ids, usernames): Tasks refuses a
+write until the caller says who acts and, for an agent, which person answers
+for it, and in 1.0 that is a check at the moment of writing. Only an
+answered or withdrawn question records who did it (never the accountable
+person). Do not put a token, password, or private key in a task field,
+comment, or implementation note.
 
 ## Scope & supported versions
 
-`quest` is pre-1.0; security fixes target the latest release on `main`. As
-`quest` operates directly on the Git worktree it is run in (reading and
-writing `.quest/`), keep it updated to a current release, and review the
+`opum-tasks` is at 1.x; security fixes target the latest release on `main`. As
+it operates directly on the Git worktree it is run in (reading and
+writing `.opum/tasks/`, or `.quest/` in an older workspace), keep it updated
+to a current release, and review the
 [Git/filesystem and concurrency threat model](docs/reference/quest-cli-git-filesystem-and-concurrency-threat-model.md)
-if you are integrating `quest` into automation that writes to a shared
+if you are integrating it into automation that writes to a shared
 repository.

@@ -87,10 +87,13 @@ operations they advertise.
    loop. `task edit-batch` itself removes a lock that a dead `edit-batch` on
    this computer left.
 
-5. For claims and delegation, keep the accountable human stable for the whole
-   lease. Renew only a live generation and treat an expired lease as
-   reclaimable, not silently owned. A gate is satisfied only by eligible
-   evidence; a worker must not self-approve a human-judgement gate.
+5. No command does claims, gates or leases. The record types exist in the
+   store's model, but no tracker command writes or manages them (`task
+   binding` only reads), so do not fabricate command syntax for them. What
+   holds for every write is the declaration: Tasks refuses a write until the
+   caller says who acts and, for an agent, which person answers for it, and
+   in 1.0 that is a check at the moment of writing — the task record itself
+   does not keep these names.
 
 6. Synchronize through the operation-owned Git path after a bounded change.
    If the branch has moved, re-read the affected authored records and resolve

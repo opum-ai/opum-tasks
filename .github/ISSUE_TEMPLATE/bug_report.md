@@ -29,4 +29,4 @@ What you expected to happen.
 ## Additional context
 
 Logs (stderr), the relevant `.opum/tasks/` record (or `.quest/` in an older workspace) (secrets should never be present, but redact
-actor/accountable-human ids if you'd rather not share them), or anything else relevant.
+actor/accountable-human ids from logs if you'd rather not share them), or anything else relevant.

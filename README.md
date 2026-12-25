@@ -55,10 +55,11 @@ opum-tasks task edit QCLI-1 --status "In Progress" \
 
 A missing `--actor-kind` is rejected outright ("Tracker writes require an
 explicit actor declaration"); an invalid value names itself and lists the
-valid kinds. This is deliberate, load-bearing provenance, not an
-afterthought — it is what lets a record say not just *what* changed but *who*
-is accountable for it, which matters most exactly when the actor is an
-autonomous agent.
+valid kinds. Tasks refuses a write until the caller says who acts and, for
+an agent, which person answers for it. In 1.0 this is a check at the moment
+of writing: the task record itself does not keep these names. Only an
+answered or withdrawn question records who did it (never the accountable
+person).
 
 Tools couple to `opum-tasks` the same way `opum-tasks` couples to Git: by reading its
 deterministic JSON, never by parsing prose or editing `.opum/tasks/` files
