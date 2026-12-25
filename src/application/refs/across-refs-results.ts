@@ -25,7 +25,7 @@ import { cacheFailureCause, type CacheIo } from "./across-refs-cache.ts";
  * population's coverage, so it can return it without re-reading anything at
  * all. That is a whole-result record, and it lives in its own directory
  *
- *     <git-common-dir>/quest/across-refs-results/<request-fingerprint>.json
+ *     <git-common-dir>/quest/across-refs-results/<request-fingerprint>.v3.json
  *
  * -- NOT under `across-refs-cache/`, whose prune bounds a different budget and
  * whose read rejects every key that is not a tree hash (`KEY_PATTERN`).
@@ -97,10 +97,13 @@ export interface AcrossRefsResultsPort {
   /** Bound the directory: keep every key in `protectedKeys` and the newest
    *  `maxRecords` others, and unlink stale temp files. Never rejects. */
   prune(protectedKeys: ReadonlySet<string>): Promise<void>;
+  /** Remove the records of earlier versions. Returns null, or the one note
+   *  when some could not be removed. Never rejects. */
+  removeEarlier?(): Promise<string | null>;
 }
 
 /** Bumped when the on-disk record shape changes. */
-export const RESULTS_VERSION = 2;
+export const RESULTS_VERSION = 3;
 
 /** How many records a prune keeps (plus any key the current run used). */
 export const DEFAULT_MAX_RESULTS = 16;
@@ -108,7 +111,11 @@ export const DEFAULT_MAX_RESULTS = 16;
 /** A `.tmp` file older than this is residue from a crashed write. */
 export const STALE_RESULT_TMP_MILLISECONDS = 60 * 60 * 1_000;
 
-const RECORD_SUFFIX = ".json";
+const RECORD_SUFFIX = ".v3.json";
+
+/** A record, or an unfinished one, that an earlier version wrote. Recognised by
+ *  its name only: it is removed without being opened. */
+const EARLIER_PATTERN = /^[0-9a-f]{64}\.json(\..*\.tmp)?$/u;
 
 /** A fingerprint is a sha256 hex digest: the only shape that is safe as a
  *  filename. */
@@ -272,6 +279,32 @@ export class AcrossRefsResults implements AcrossRefsResultsPort {
     await this.io
       .utimes(this.recordPath(fingerprint), now, now)
       .catch(() => undefined);
+  }
+
+  async removeEarlier(): Promise<string | null> {
+    let names: string[];
+    try {
+      names = await this.io.readdir(this.directory);
+    } catch {
+      return null;
+    }
+    let failed = 0;
+    let code = "";
+    for (const name of names) {
+      if (!EARLIER_PATTERN.test(name)) continue;
+      try {
+        await this.io.unlink(join(this.directory, name));
+      } catch (error) {
+        const cause = (error as { code?: unknown }).code;
+        // Another run removed it first.
+        if (cause === "ENOENT") continue;
+        failed += 1;
+        code = typeof cause === "string" ? cause : "unknown error";
+      }
+    }
+    return failed === 0
+      ? null
+      : `note: ${failed} earlier across-refs result file(s) in ${this.directory} could not be removed (${code}).`;
   }
 
   async prune(protectedKeys: ReadonlySet<string>): Promise<void> {

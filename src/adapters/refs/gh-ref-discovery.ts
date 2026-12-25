@@ -1,3 +1,4 @@
+import { cleanAddresses } from "../../domain/clean-addresses.ts";
 import type { GitPort } from "../../ports/git.ts";
 import type {
   DiscoveredPullRequest,
@@ -151,7 +152,8 @@ async function runGh(
       `gh did not finish within ${GH_TIMEOUT_MS / 1000}s.`,
     );
   }
-  const [exitCode, stdout, stderr] = outcome;
+  const [exitCode, stdout] = outcome;
+  const stderr = cleanAddresses(outcome[2]);
   if (exitCode !== 0)
     throw new DiscoveryError(
       `gh pr list failed (exit ${exitCode})${firstLine(stderr) === "" ? "" : `: ${firstLine(stderr)}`}`,
@@ -165,36 +167,6 @@ function firstLine(text: string): string {
     .map((value) => value.trim())
     .find((value) => value.length > 0);
   return line ?? "";
-}
-
-/**
- * `owner/repo` from a GitHub remote URL, or null for any other host. Handles
- * the three shapes Git writes: `git@github.com:owner/repo.git` (scp-like),
- * `https://github.com/owner/repo.git`, and `ssh://git@github.com/owner/repo.git`.
- * A non-GitHub remote is NOT null here -- the caller distinguishes "no origin"
- * from "an origin we cannot ask" by which shape this returns.
- */
-export function githubSlug(url: string): string | null {
-  const trimmed = url.trim();
-  const scp = /^(?:[^@/@]+@)?github\.com:(?<path>.+)$/u.exec(trimmed);
-  if (scp?.groups?.path) return normalizeRepoPath(scp.groups.path);
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return null;
-  }
-  if (parsed.hostname.toLowerCase() !== "github.com") return null;
-  return normalizeRepoPath(parsed.pathname);
-}
-
-function normalizeRepoPath(path: string): string | null {
-  const parts = path
-    .replace(/^\/+/u, "")
-    .replace(/\.git$/u, "")
-    .split("/")
-    .filter((part) => part.length > 0);
-  return parts.length === 2 ? `${parts[0]}/${parts[1]}` : null;
 }
 
 /** `owner/repo#N` from a pull request's html url, or null when it is not one. */
@@ -312,12 +284,7 @@ export class GhRefDiscovery implements RefDiscoveryPort {
   constructor(private readonly git: GitPort) {}
 
   async origin(repositoryPath: string): Promise<OriginRemote> {
-    const url = await this.git.remoteUrl(repositoryPath, "origin");
-    if (url === null) return { kind: "absent" };
-    const slug = githubSlug(url);
-    return slug === null
-      ? { kind: "unsupported", url }
-      : { kind: "github", slug };
+    return this.git.remoteForge(repositoryPath, "origin");
   }
 
   async listOpenPullRequests(

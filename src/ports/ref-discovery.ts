@@ -40,7 +40,7 @@ export interface DiscoveredPullRequest {
 export type OriginRemote =
   | { readonly kind: "github"; readonly slug: string }
   | { readonly kind: "absent" }
-  | { readonly kind: "unsupported"; readonly url: string };
+  | { readonly kind: "unsupported" };
 
 export interface RefDiscoveryPort {
   /** `owner/repo` for the origin remote, or why it cannot be used. */

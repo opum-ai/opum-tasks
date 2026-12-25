@@ -9,7 +9,9 @@ import type {
   GitPush,
   GitSynchronization,
 } from "../../ports/git.ts";
+import { cleanAddresses } from "../../domain/clean-addresses.ts";
 import { planStart } from "../../ports/process/start-program.ts";
+import type { OriginRemote } from "../../ports/ref-discovery.ts";
 
 const preparationQueues = new Map<string, Promise<void>>();
 
@@ -31,6 +33,34 @@ interface CommandResult {
   readonly code: number;
   readonly stdout: string;
   readonly stderr: string;
+}
+
+/**
+ * `owner/repo` from a GitHub remote address, or null for any other host. Handles
+ * the three shapes Git writes: `git@github.com:owner/repo.git` (scp-like),
+ * `https://github.com/owner/repo.git`, and `ssh://git@github.com/owner/repo.git`.
+ * A name outside GitHub's own characters is not a repository name.
+ */
+function githubSlug(url: string): string | null {
+  const trimmed = url.trim();
+  const scp = /^(?:[^@/]+@)?github\.com:(?<path>.+)$/u.exec(trimmed);
+  if (scp?.groups?.path) return normalizeRepoPath(scp.groups.path);
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.hostname.toLowerCase() !== "github.com") return null;
+  return normalizeRepoPath(parsed.pathname);
+}
+
+function normalizeRepoPath(path: string): string | null {
+  const slug = path
+    .replace(/^\/+/u, "")
+    .replace(/\/+$/u, "")
+    .replace(/\.git$/u, "");
+  return /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/u.test(slug) ? slug : null;
 }
 
 async function git(
@@ -60,7 +90,7 @@ async function git(
   return {
     code: await child.exited,
     stdout: (await new Response(child.stdout).text()).trim(),
-    stderr: (await new Response(child.stderr).text()).trim(),
+    stderr: cleanAddresses((await new Response(child.stderr).text()).trim()),
   };
 }
 
@@ -416,14 +446,18 @@ export class LocalGitPort implements GitPort {
     return result.code === 0;
   }
 
-  /** QCLI-417. A missing remote is a null answer, not a throw: "there is no
-   * origin here" is one of the view's own reportable outcomes. */
-  async remoteUrl(
+  /** QCLI-417. A missing remote is an `absent` answer, not a throw: "there is
+   * no origin here" is one of the view's own reportable outcomes. The address
+   * itself stays in this file. */
+  async remoteForge(
     repositoryPath: string,
     remote: string,
-  ): Promise<string | null> {
+  ): Promise<OriginRemote> {
     const result = await git(repositoryPath, ["remote", "get-url", remote]);
-    return result.code === 0 && result.stdout.length > 0 ? result.stdout : null;
+    if (result.code !== 0 || result.stdout.length === 0)
+      return { kind: "absent" };
+    const slug = githubSlug(result.stdout);
+    return slug === null ? { kind: "unsupported" } : { kind: "github", slug };
   }
 
   async commit(operation: GitOperation): Promise<GitOperationResult> {

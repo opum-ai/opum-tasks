@@ -285,6 +285,9 @@ ${error.holder === null ? "Its holder could not be read; if no `opum-tasks` or `
     let commonDir: string;
     try {
       commonDir = await this.resolveCommonDir(request.repositoryPath);
+      // Before the wait, so that every run removes them.
+      const note = await this.resultsFor(commonDir)?.removeEarlier?.();
+      if (note) this.note(note);
     } catch (error) {
       // CANNOT RESOLVE THE COMMON DIRECTORY: there is no lock to wait on.
       this.swallowedLockError = error;
