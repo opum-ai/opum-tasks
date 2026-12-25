@@ -284,11 +284,11 @@ test("Lore's messages are cleaned", async () => {
     printing("failed at https://user:kettle@h.example/o"),
   );
   const executable = join(bin, "lore");
-  for (const work of [
-    new LoreCliProjectionReader({ executable }).exportProjection(),
-    new LoreBacklogCli(undefined, executable).status("m"),
+  for (const make of [
+    () => new LoreCliProjectionReader({ executable }).exportProjection(),
+    () => new LoreBacklogCli(undefined, executable).status("m"),
   ])
-    expect(await messageOf(work)).toBe("failed at https://h.example/o");
+    expect(await messageOf(make())).toBe("failed at https://h.example/o");
 });
 
 test("an agent runtime's messages are cleaned before they are cut", async () => {
