@@ -15,7 +15,6 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import * as records from "../src/application/migration/records-in-git.ts";
 import { runQuest } from "../src/cli/main.ts";
 
 setDefaultTimeout(60_000);
@@ -455,20 +454,6 @@ test("a draft on this disk that the move left out of Git is reported", async () 
   ]);
 });
 
-test("a record the move held that Git now holds in no record folder is reported", async () => {
-  const repo = await migrated();
-  commit(repo.top);
-  mkdirSync(at(repo, `${FOLDER}/Tasks-tmp`));
-  git(repo.top, ["mv", `${FOLDER}/T-1.json`, `${FOLDER}/Tasks-tmp/T-1.json`]);
-  commit(repo.top);
-  const report = await doctor(repo);
-  expect(report.issues.map((i) => [i.code, i.taskId])).toEqual([
-    ["task_record_lost_in_migration", "T-1"],
-  ]);
-  expect(report.issues[0]?.hint).toContain(`${FOLDER}/Tasks-tmp/T-1.json`);
-  expect(report.issues[0]?.hint).not.toContain("neither in Git");
-});
-
 test("a record removed and staged, not yet committed: no issue", async () => {
   const repo = await migrated();
   commit(repo.top);
@@ -476,56 +461,118 @@ test("a record removed and staged, not yet committed: no issue", async () => {
   await quiet(repo);
 });
 
-test("moving into a folder that exists: file by file, and a name in both stops it", () => {
-  const from = ".opum/tasks/Tasks";
-  const to = ".opum/tasks/tasks";
-  const files = [`${from}/T-1.json`, `${from}/T-2.json`];
-  expect(records.movesInto(files, from, to, [`${to}/T-3.json`])).toEqual({
-    moves: [
-      [`${from}/T-1.json`, `${to}/T-1.json`],
-      [`${from}/T-2.json`, `${to}/T-2.json`],
-    ],
-    clashes: [],
+/** No command, and both paths named, by `doctor` and by `migrate`. */
+async function namedOnly(repo: Repo, paths: readonly string[]) {
+  const report = await doctor(repo);
+  expect(report.healthy).toBe(false);
+  expect(report.recordsInGit).toEqual({ checked: true });
+  const again = await cli(repo, ["migrate"]);
+  expect(again.exitCode, again.stdout).toBe(6);
+  const { message } = JSON.parse(again.stderr);
+  for (const text of [message, ...report.issues.map((i) => i.hint)]) {
+    for (const path of paths) expect(text).toContain(path);
+    expect(text).toContain("DIFFERENT tasks with the same id");
+    expect(text).not.toContain("git mv");
+    expect(text).not.toContain("git add");
+    expect(commandsOf(text)).toEqual([]);
+  }
+  for (const issue of report.issues) expect(issue.commands ?? []).toEqual([]);
+  return report;
+}
+
+/** Puts `Tasks/<id>.json` beside `tasks/<id>.json` in the index alone, which
+ * every disk allows. A record kept in `tasks/` gets another task's content. */
+async function spelledTwice(keep: readonly string[]): Promise<Repo> {
+  const repo = await migrated();
+  commit(repo.top);
+  const ids = ["T-1", "T-2"];
+  const blobs = ids.map((id) =>
+    git(repo.top, ["rev-parse", `HEAD:${FOLDER}/${id}.json`]).trim(),
+  );
+  const put = (blob: string | undefined, path: string) =>
+    git(repo.top, [
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      `100644,${blob},${path}`,
+    ]);
+  git(repo.top, ["rm", "-r", "-q", "--cached", FOLDER]);
+  for (const [n, id] of ids.entries())
+    put(blobs[n], `.opum/tasks/Tasks/${id}.json`);
+  for (const id of keep) put(blobs[1], `${FOLDER}/${id}.json`);
+  commit(repo.top);
+  return repo;
+}
+
+for (const [name, keep] of [
+  ["one name overlapping with others", ["T-1"]],
+  ["all names overlapping", ["T-1", "T-2"]],
+] as const)
+  test(`two spellings in Git, ${name}: both named, no command`, async () => {
+    const report = await namedOnly(
+      await spelledTwice(keep),
+      keep.flatMap((id) => [
+        `.opum/tasks/Tasks/${id}.json`,
+        `${FOLDER}/${id}.json`,
+      ]),
+    );
+    expect(report.issues.map((i) => [i.code, i.taskId])).toEqual([
+      ...keep.map((id) => ["task_record_spelled_twice", id]),
+      // The two folders themselves.
+      ["task_record_spelled_twice", undefined],
+    ]);
   });
-  expect(records.movesInto(files, from, to, [`${to}/t-2.json`])).toMatchObject({
-    clashes: [[`${from}/T-2.json`, `${to}/t-2.json`]],
-  });
-  // A folder the target lacks moves whole: nothing is in its way.
-  expect(
-    records.movesInto(
-      [".opum/tasks/Archive/tasks/T-1.json"],
-      ".opum/tasks/Archive",
-      ".opum/tasks/archive",
-      [],
-    ).moves,
-  ).toEqual([[".opum/tasks/Archive/tasks", ".opum/tasks/archive/tasks"]]);
+
+test("more than five pairs in Git: five named, then the number", async () => {
+  const repo = await migrated();
+  const blob = git(repo.top, ["rev-parse", `:${FOLDER}/T-1.json`]).trim();
+  for (let n = 3; n <= 8; n += 1)
+    for (const name of [`T-${n}`, `t-${n}`])
+      git(repo.top, [
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        `100644,${blob},${FOLDER}/${name}.json`,
+      ]);
+  const report = await namedOnly(repo, [
+    `${FOLDER}/T-7.json`,
+    `${FOLDER}/t-7.json`,
+  ]);
+  expect(report.issues).toHaveLength(6);
+  expect(report.issues[0]?.hint).toContain("and 1 more");
+  expect(report.issues[0]?.hint).not.toContain("T-8.json");
 });
 
 test.skipIf(IGNORES_CASE)(
-  "both folders on the disk: the printed moves do not nest one in the other [not run unless this disk distinguishes case]",
+  "a target folder of its own on the disk: both named, no command [not run unless this disk distinguishes case]",
   async () => {
     const repo = await migrated();
     damage(repo, "folder", "committed-wrong");
-    // The program reads only `tasks/`: a record there makes the target exist.
-    const one = readFileSync(at(repo, ".opum/tasks/Tasks/T-1.json"), "utf8");
+    // Not in Git: only the disk holds the second folder.
     mkdirSync(at(repo, FOLDER));
-    writeFileSync(
-      at(repo, `${FOLDER}/T-3.json`),
-      one.replace('"T-1"', '"T-3"'),
-    );
-    git(repo.top, ["add", "-A"]);
-    commit(repo.top);
-    const [first] = (await doctor(repo)).issues;
-    run(repo.root, first?.commands ?? []);
-    commit(repo.top);
-    await quiet(repo);
-    expect(readdirSync(at(repo, FOLDER)).sort()).toEqual([
-      "T-1.json",
-      "T-2.json",
-      "T-3.json",
-    ]);
+    writeFileSync(at(repo, `${FOLDER}/T-3.json`), "{}\n");
+    await namedOnly(repo, [".opum/tasks/Tasks", FOLDER]);
   },
 );
+
+test("`.quest/` brought back and cleaned up later: the move still counts", async () => {
+  const repo = await migrated();
+  git(repo.top, ["rm", "-q", "-f", `${FOLDER}/T-1.json`]);
+  commit(repo.top);
+  mkdirSync(at(repo, ".quest/tasks"), { recursive: true });
+  writeFileSync(at(repo, ".quest/tasks/T-2.json"), "{}\n");
+  git(repo.top, ["add", ".quest"]);
+  commit(repo.top);
+  git(repo.top, ["rm", "-r", "-q", ".quest"]);
+  commit(repo.top);
+  const report = await doctor(repo);
+  expect(report.issues.map((i) => [i.code, i.taskId])).toEqual([
+    ["task_record_lost_in_migration", "T-1"],
+  ]);
+  // The version the hint offers is one that Git can show.
+  const hint = report.issues[0]?.hint ?? "";
+  run(repo.root, [hint.slice(hint.indexOf("first one: ") + 11)]);
+});
 
 test("Git spells the old folder .Quest: compared all the same", async () => {
   const repo = await legacy();

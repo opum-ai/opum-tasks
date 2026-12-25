@@ -18,6 +18,12 @@ import {
   renameCommands,
   shellQuote,
 } from "./data-directory-migrate.ts";
+import {
+  noCommand,
+  records,
+  type TaskRecord,
+  twoSpellings,
+} from "./record-names.ts";
 
 /**
  * OTSK-723: task records that the move from `.quest/` left out of Git. Records
@@ -37,6 +43,7 @@ export interface RecordIssue {
     | "task_record_not_in_git"
     | "task_record_misspelled"
     | "task_record_lost_in_migration"
+    | "task_record_spelled_twice"
     | "git_records_unreadable";
   readonly taskId?: string;
   readonly path?: string;
@@ -78,59 +85,6 @@ const checked = (issues: readonly RecordIssue[] = []): RecordsResult => ({
 
 /** Git gave no answer, or one that cannot be true. */
 class Unreadable extends Error {}
-
-const RECORD = /^(tasks|completed|drafts|archive\/tasks|archive\/drafts)$/u;
-
-interface TaskRecord {
-  readonly path: string;
-  /** Below the data directory, as spelled. */
-  readonly folder: string;
-  readonly id: string;
-}
-
-/** The records among `paths` below the data directory `data`, by id. */
-function records(
-  paths: readonly string[],
-  data: string,
-): Map<string, TaskRecord> {
-  const found = new Map<string, TaskRecord>();
-  for (const path of paths) {
-    if (!fold(path).startsWith(`${data}/`)) continue;
-    const rest = path.slice(data.length + 1);
-    const folder = posix.dirname(rest);
-    const name = posix.basename(rest);
-    const id = name.slice(0, -5);
-    if (RECORD.test(fold(folder)) && fold(name).endsWith(".json"))
-      found.set(fold(id), { path, folder, id });
-  }
-  return found;
-}
-
-/** The moves of `files` from the folder or file `from` into `to`, which exists
- * on its own: `git mv` of a folder onto it would nest one in the other. */
-export function movesInto(
-  files: readonly string[],
-  from: string,
-  to: string,
-  there: readonly string[],
-): { moves: [string, string][]; clashes: [string, string][] } {
-  const held = new Map([to, ...there].map((path) => [fold(path), path]));
-  const moves = new Map<string, [string, string]>();
-  const clashes: [string, string][] = [];
-  for (const file of files) {
-    const rest = file.slice(from.length).split("/");
-    const below = (depth: number) => rest.slice(0, depth).join("/");
-    // Down to the first part that the target does not hold yet.
-    let depth = 1;
-    while (depth < rest.length && held.has(fold(to + below(depth)))) depth += 1;
-    const source = from + below(depth);
-    const target = to + below(depth);
-    const other = held.get(fold(target));
-    if (other === undefined) moves.set(source, [source, target]);
-    else clashes.push([source, other]);
-  }
-  return { moves: [...moves.values()], clashes };
-}
 
 const count = (items: readonly unknown[]): string =>
   `${items.length} task ${items.length === 1 ? "record" : "records"}`;
@@ -229,6 +183,25 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
     `:(icase)${LEGACY_DATA_DIRECTORY}`,
     `:(icase)${NEW_DATA_DIRECTORY}`,
   ]);
+  const inNew = index.filter((path) =>
+    fold(path).startsWith(`${NEW_DATA_DIRECTORY}/`),
+  );
+  const pairs = twoSpellings(inNew);
+  if (pairs.length > 0) {
+    const rest = pairs.length - 5;
+    const hint = noCommand(pairs, rest > 0 ? `, and ${rest} more` : "");
+    return checked(
+      pairs.map(([path = ""]) => ({
+        code: "task_record_spelled_twice",
+        ...(path.endsWith(".json")
+          ? { taskId: posix.basename(path).slice(0, -5) }
+          : {}),
+        path,
+        commands: [],
+        hint,
+      })),
+    );
+  }
   const head = ask(["rev-parse", "-q", "--verify", "HEAD^{commit}"]);
   if (head.code === 1 && head.error === null) {
     run(["symbolic-ref", "-q", "HEAD"]);
@@ -242,9 +215,6 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
       `git rev-parse gave no HEAD: ${gitFailureReason(head)}`,
     );
 
-  const inNew = index.filter((path) =>
-    fold(path).startsWith(`${NEW_DATA_DIRECTORY}/`),
-  );
   if (sizes([`HEAD:./${NEW_DATA_DIRECTORY}`])[0] !== null && inNew.length === 0)
     throw new Unreadable(
       `git ls-files listed nothing under ${NEW_DATA_DIRECTORY}/, which HEAD holds`,
@@ -253,6 +223,9 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
   let base = "HEAD";
   let moved: string | null = null;
   let inMove: string[] = [];
+  /** The first commit that moved, and what Git held in `.quest/` before it. */
+  let first: string | null = null;
+  let early: string[] = [];
   if (tree("HEAD", LEGACY_DATA_DIRECTORY).length > 0) {
     // Nothing of a move is staged.
     if (index.length === 0) return checked();
@@ -268,6 +241,17 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
     inMove = tree(moved, posix.dirname(NEW_DATA_DIRECTORY)).filter((path) =>
       fold(path).startsWith(`${NEW_DATA_DIRECTORY}/`),
     );
+    // `.quest/` brought back and removed again must not hide the first move.
+    const revs = run([
+      ...["log", "--format=%H", "--reverse", "--no-renames"],
+      ...["--diff-filter=D", ...since],
+    ])
+      .split("\n")
+      .filter(Boolean);
+    const held = sizes(revs.map((rev) => `${rev}:./${NEW_DATA_DIRECTORY}`));
+    first = revs[held.findIndex((size) => size !== null)] ?? null;
+    if (first !== null && first !== moved)
+      early = tree(`${first}^`, LEGACY_DATA_DIRECTORY);
   }
   const old = tree(base, LEGACY_DATA_DIRECTORY);
   if (old.length === 0)
@@ -275,20 +259,15 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
       `the history before commit ${moved?.slice(0, 7)} does not hold ${LEGACY_DATA_DIRECTORY}/`,
     );
   // Only a commit that itself holds the new folder moved anything.
-  if (moved !== null && inMove.length === 0) return checked();
+  if (moved !== null && inMove.length + early.length === 0) return checked();
 
-  const before = records(old, LEGACY_DATA_DIRECTORY);
+  const before = records([...old, ...early], LEGACY_DATA_DIRECTORY);
   const indexed = records(inNew, NEW_DATA_DIRECTORY);
   const inOld = records(index, LEGACY_DATA_DIRECTORY);
   /** Held before the move or in it, and now in no record folder of Git. */
   let gone = [
     ...new Map([...records(inMove, NEW_DATA_DIRECTORY), ...before]),
   ].filter(([id]) => !indexed.has(id) && !inOld.has(id));
-  /** Files Git holds where the program reads no record. */
-  const elsewhere = new Map(
-    inNew.map((path) => [fold(posix.basename(path)), path]),
-  );
-  const strayed = (id: string) => elsewhere.get(`${id}.json`);
   if (gone.length > 0 && moved !== null) {
     // Deleted by a later commit, or staged so, was on purpose.
     const deleted = [
@@ -305,14 +284,14 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
           "log",
           "--format=",
           ...deleted,
-          `${moved}..HEAD`,
+          `${first ?? moved}..HEAD`,
           ...paths,
         ]).split(/[\0\n]/u),
         ...list(["diff", "--cached", ...deleted, ...paths]),
       ],
       NEW_DATA_DIRECTORY,
     );
-    gone = gone.filter(([id]) => strayed(id) !== undefined || !removed.has(id));
+    gone = gone.filter(([id]) => !removed.has(id));
   }
 
   /** Git's spelling before the move, where the record still is in that folder. */
@@ -334,39 +313,19 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
     NEW_DATA_DIRECTORY,
   );
   const issues: RecordIssue[] = [];
-  const nowhere = gone
+  const missing = gone
     .filter(([id]) => !onDisk.has(id))
     .map(([, was]) => was)
     // A draft may have been promoted or deleted, so a really lost one is missed.
-    .filter(
-      (was) => strayed(fold(was.id)) || !fold(was.folder).endsWith("drafts"),
-    );
-  const stray = nowhere.flatMap((was) => strayed(fold(was.id)) ?? []);
-  const missing = nowhere.filter((was) => !strayed(fold(was.id)));
+    .filter((was) => !fold(was.folder).endsWith("drafts"));
   const [example] = missing;
-  if (nowhere.length > 0) {
-    const rev = moved === null ? "HEAD" : `${moved.slice(0, 12)}^`;
-    const from =
-      example && before.has(fold(example.id)) ? rev : moved?.slice(0, 12);
-    const hint = [
-      stray.length === 0
-        ? ""
-        : `Git holds ${count(stray)} outside the folders the program reads: ${nameList(stray)}. Move each back with git mv, then commit.`,
-      example === undefined
-        ? ""
-        : `${count(missing)} that Git held before ${moved === null ? "the move" : `commit ${moved.slice(0, 7)} moved ${LEGACY_DATA_DIRECTORY}/`} ${are(missing)} neither in Git nor on this disk: ${nameList(missing.map((was) => was.id))}. This version can't tell where they are. First run doctor on the computer that ran migrate; its copies may be newer. The last version in Git of the first one: ${gitCommand(cwd, root, ["show", shellQuote(`${from}:./${example.path}`)])}`,
-    ]
-      .filter((part) => part !== "")
-      .join(" ");
-    for (const was of nowhere) {
-      const path = strayed(fold(was.id));
-      issues.push({
-        code: "task_record_lost_in_migration",
-        taskId: was.id,
-        ...(path === undefined ? {} : { path }),
-        hint,
-      });
-    }
+  if (example !== undefined) {
+    const mover = early.includes(example.path) ? first : moved;
+    const rev = mover === null ? "HEAD" : `${mover.slice(0, 12)}^`;
+    const from = before.has(fold(example.id)) ? rev : moved?.slice(0, 12);
+    const hint = `${count(missing)} that Git held before ${mover === null ? "the move" : `commit ${mover.slice(0, 7)} moved ${LEGACY_DATA_DIRECTORY}/`} ${are(missing)} neither in Git nor on this disk: ${nameList(missing.map((was) => was.id))}. This version can't tell where they are. First run doctor on the computer that ran migrate; its copies may be newer. The last version in Git of the first one: ${gitCommand(cwd, root, ["show", shellQuote(`${from}:./${example.path}`)])}`;
+    for (const { id: taskId } of missing)
+      issues.push({ code: "task_record_lost_in_migration", taskId, hint });
   }
 
   const lost = gone.flatMap(([id, was]) => {
@@ -425,31 +384,18 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
     names.has(fold(name)) ||
     [...names].some((other) => other.startsWith(`${fold(name)}/`));
   const moves: string[][] = [];
-  const clashes: [string, string][] = [];
+  const clashes: string[][] = [];
+  let more = false;
   for (const { from, to, folder } of renames.values()) {
-    // Both there under exactly these names: the disk tells them apart.
-    if (
-      !(await listedExactly(root, from)) ||
-      !(await listedExactly(root, to))
-    ) {
-      moves.push(renameCommands(cwd, root, from, to, folder, taken));
-      continue;
+    // Each comparison reads folders, and five are enough to act on.
+    if (moves.length + clashes.length === 5) {
+      more = true;
+      break;
     }
-    const plan = movesInto(
-      folder
-        ? [...inNew, ...added.map((l) => l.path)].filter((path) =>
-            path.startsWith(`${from}/`),
-          )
-        : [from],
-      from,
-      to,
-      folder ? await listNames(root, to) : [],
-    );
-    clashes.push(...plan.clashes);
-    for (const pair of plan.moves)
-      moves.push([
-        gitCommand(cwd, root, ["mv", ...pair.map((name) => shellQuote(name))]),
-      ]);
+    // Both there under exactly these names: the disk tells them apart.
+    if ((await listedExactly(root, from)) && (await listedExactly(root, to)))
+      clashes.push([from, to]);
+    else moves.push(renameCommands(cwd, root, from, to, folder, taken));
   }
   const inTasks = ["--", NEW_DATA_DIRECTORY];
   const commands =
@@ -459,7 +405,7 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
           ...(lost.length > 0
             ? [gitCommand(cwd, root, ["add", "-A", ...inTasks])]
             : []),
-          ...moves.slice(0, 5).flat(),
+          ...moves.flat(),
         ];
 
   const ignored = new Map<string, IgnoreRule>();
@@ -506,14 +452,11 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
       : `${count(misspelled)} ${are(misspelled)} in Git under a name that differs in upper/lower case from the one before the move: ${nameList(misspelled.map((m) => m.record.id))}. A disk that distinguishes case reads other files there.`,
     clashes.length === 0
       ? ""
-      : `Both of these exist, so no command is given: ${clashes
-          .slice(0, 5)
-          .map((pair) => pair.map((name) => shellQuote(name)).join(" and "))
-          .join("; ")}. Keep one of each, then run doctor again.`,
+      : noCommand(clashes, more ? ", and there may be more" : ""),
     lost.length === 0 || commands.length === 0
       ? ""
       : `The first command adds everything in ${NEW_DATA_DIRECTORY}: new, changed and deleted. To see that before, run \`${gitCommand(cwd, root, ["status", "--porcelain", "--untracked-files=all", ...inTasks])}\`.`,
-    moves.length > 5 && commands.length > 0
+    more && commands.length > 0
       ? "The commands are for the first five moves; run doctor again after them."
       : "",
     // Commands last and one a line: sh, PowerShell and cmd all read that.
