@@ -133,30 +133,10 @@ jobs:
     name: lore check
     runs-on: ubuntu-24.04
     env:
-      # DEC-169 (opum-doc, 2026-10-07, opum-ai/opum-doc#809): this job installs
-      # the pinned lore from npm as always, and FALLS BACK to building it from a
-      # Context git commit when npm does not yet have it -- the mirror of
-      # Context's own setup-quest action (DEC-55). It exists because the pair
-      # rule refuses a mismatched lore against this tree (exit 6), while Context
-      # cannot publish the pair version until this repository's `main` reads it.
-      # The source fallback lets this job go green before either side publishes.
-      # It was introduced for the 0.15.0 pair, which was tagged on both sides and
-      # never published (DEC-204 (2)).
-      #
-      # FOR 1.0.1 THE PIN IS A COMMIT ON CONTEXT'S DEV, DELIBERATELY. The pair
-      # lands Tasks first, so this checkout declares 1.0.1 while npm has no
-      # 1.0.1 to install; the fallback is the published path here, not a
-      # stopgap. OTSK-655: the value is Context's dev squash for
-      # opum-ai/opum-context#77 (landed 2026-12-11T23:12:10Z), whose
-      # package.json was read at that exact ref and reads 1.0.0 -- it moves to
-      # Context's 1.0.1 dev commit with this bump, and the pair assertion below
-      # fails loudly until it does. Note the
-      # repository: Context moved to opum-ai/opum-context in the rebrand, and
-      # the install name stays @opum-ai/lore because that is its alias package.
-      # The assertion step below fails loudly if the ref does not carry this
-      # checkout's version. The commit is in Context's dev history, so it stays
-      # reachable; repin to the npm install once 1.0.1 publishes.
-      LORE_SOURCE_REF: 1fa072e4134ba20a5217b2357e666b1302fbeb34
+      # LORE_SOURCE_REF pins the 1.0.1 version commit of opum-ai/opum-context on
+      # hold/1.0.1-pair-source, whose package.json reads 1.0.1; the branch stays
+      # until 1.0.1 is on npm, so the source fallback is the LIVE path.
+      LORE_SOURCE_REF: 5ae7075bb6502315d31c8aea36aaf85aec1195ff
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
