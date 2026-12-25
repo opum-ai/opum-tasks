@@ -859,6 +859,65 @@ test.skipIf(IGNORES_CASE !== true || process.platform === "win32")(
   },
 );
 
+/** Exit code and message of a dry run and a real run, nothing changed. */
+async function answers(repo: Repo): Promise<[number, string][]> {
+  const disk = snapshot(repo.top);
+  const index = git(repo.top, ["ls-files", "-s"]);
+  const said: [number, string][] = [];
+  for (const extra of [["--dry-run"], []]) {
+    const result = await migrate(repo, repo.root, ...extra);
+    const body = JSON.parse(result.stderr || result.stdout);
+    said.push([result.exitCode, body.message ?? body.data.message]);
+    expect(snapshot(repo.top)).toEqual(disk);
+    expect(git(repo.top, ["ls-files", "-s"])).toBe(index);
+  }
+  return said;
+}
+
+test(".quest itself as a submodule is refused, and nothing is written", async () => {
+  const other = repository({ "workspace.toml": "schemaVersion = 1\n" });
+  const repo = repository({ "CLAUDE.md": BLOCK });
+  git(repo.top, [
+    "-c",
+    "protocol.file.allow=always",
+    "submodule",
+    "add",
+    "-q",
+    other.top,
+    ".quest",
+  ]);
+  commit(repo.top);
+  expect(git(repo.top, ["status", "--porcelain"])).toBe("");
+  const refusal =
+    "A submodule is inside .quest/, and moving the folder would break it: .quest. Nothing was written. Move it out of .quest/, commit, then run migrate again. Run: git mv .quest .quest";
+  expect(await answers(repo)).toEqual([
+    [6, refusal],
+    [6, refusal],
+  ]);
+});
+
+for (const [kind, mode] of [
+  ["a link", "120000"],
+  ["a file", "100644"],
+])
+  test(`.quest as ${kind} in the index still counts as the data folder`, async () => {
+    const repo = repository({ ".gitignore": ".opum/\n", "CLAUDE.md": BLOCK });
+    const blob = git(repo.top, ["rev-parse", ":CLAUDE.md"]).trim();
+    git(repo.top, [
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      `${mode},${blob},.quest`,
+    ]);
+    commit(repo.top);
+    write(repo.root, ".quest/workspace.toml", "schemaVersion = 1\n");
+    const [preview, real] = await answers(repo);
+    expect(preview?.[0]).toBe(6);
+    expect(preview?.[1]).toStartWith("git ignores .opum/tasks/");
+    expect(real?.[0]).toBe(5);
+    expect(real?.[1]).toContain("uncommitted changes");
+  });
+
 test("5,000 records: the spelling check takes less than two seconds", async () => {
   const files = { ...FILES };
   for (let at = 1; at <= 5000; at += 1)

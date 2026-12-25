@@ -421,6 +421,12 @@ function unstagedRewrites(
     : `the index does not hold what migrate wrote in ${nameList(wrong)}`;
 }
 
+/** An index path of the data folder. The entry of that name counts too: a
+ * submodule, a link or a file. */
+const inDataFolder = (path: string): boolean =>
+  path === LEGACY_DATA_DIRECTORY ||
+  path.startsWith(`${LEGACY_DATA_DIRECTORY}/`);
+
 /** The key under which a disk that ignores case holds one name; Unicode form
  * is no difference either. */
 const fold = (path: string): string => path.normalize("NFC").toLowerCase();
@@ -1273,9 +1279,7 @@ export async function migrateDataDirectory(
       // those the disk lacks too.
       ...[
         ...(await listNames(root, LEGACY_DATA_DIRECTORY)),
-        ...listed
-          .map(({ path }) => path)
-          .filter((path) => path.startsWith(`${LEGACY_DATA_DIRECTORY}/`)),
+        ...listed.map(({ path }) => path).filter(inDataFolder),
       ].map(twin),
     ],
     listed.map(({ path }) => path),
@@ -1362,9 +1366,7 @@ export async function migrateDataDirectory(
       );
   }
   // What the one index step will name, read BEFORE anything is written.
-  const old = listed.filter(({ path }) =>
-    path.startsWith(`${LEGACY_DATA_DIRECTORY}/`),
-  );
+  const old = listed.filter(({ path }) => inDataFolder(path));
   if (old.length > 0) {
     assertNewNotIgnored(root);
     assertNoSubmodule(root, cwd, old);
