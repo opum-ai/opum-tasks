@@ -106,15 +106,20 @@ async function remoteGit(
 ): Promise<string> {
   const result = await git(repositoryPath, args);
   if (result.code !== 0)
-    throw new GitPreparationError(
-      remoteFailure(
-        `git ${args[0]} failed`,
-        { exitCode: result.code, signal: result.signal },
-        result.stderr,
-        { command: "git ls-remote origin", whose: "Git's" },
-      ),
-    );
+    throw new GitPreparationError(remoteGitFailure(args, result));
   return result.stdout;
+}
+
+function remoteGitFailure(
+  args: readonly string[],
+  result: CommandResult,
+): string {
+  return remoteFailure(
+    `git ${args[0]} failed`,
+    { exitCode: result.code, signal: result.signal },
+    result.stderr,
+    { command: "git ls-remote origin", whose: "Git's" },
+  );
 }
 
 async function requiredGit(
@@ -123,9 +128,22 @@ async function requiredGit(
   options?: { readonly env?: Record<string, string>; readonly stdin?: string },
 ): Promise<string> {
   const result = await git(repositoryPath, args, options);
-  if (result.code !== 0)
-    throw new GitPreparationError(result.stderr || "Git failed.");
-  return result.stdout;
+  if (result.code === 0) return result.stdout;
+  // A `rev-parse` of a plain name reads no tree, so it asks no remote.
+  const mayFetch = args[0] !== "rev-parse" || args.at(-1)?.includes(":");
+  if (mayFetch && (await isPartialClone(repositoryPath)))
+    throw new GitPreparationError(remoteGitFailure(args, result));
+  throw new GitPreparationError(result.stderr || "Git failed.");
+}
+
+/** In such a clone Git fetches a missing object by itself. */
+async function isPartialClone(repositoryPath: string): Promise<boolean> {
+  const result = await git(repositoryPath, [
+    "config",
+    "--get-regexp",
+    "^(extensions\\.partialclone|remote\\..*\\.promisor)$",
+  ]);
+  return result.code === 0;
 }
 
 function digest(value: unknown): string {

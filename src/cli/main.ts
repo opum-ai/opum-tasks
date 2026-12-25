@@ -209,15 +209,14 @@ function failure(
 
 const REF_IS_AN_ADDRESS = "--ref takes the name of a ref, not an address.";
 
-/** `scheme://`, or an `@` with `:` before it or a host after it. A ref such as
- *  `user@{upstream}`, `feature/a@b` or `pkg@1.0.1` is none of these. */
+/** `scheme://`, or an `@` with `:` before it or `host:` after it: no ref name can
+ *  hold a `:`. A name such as `pkg@2.0.0-rc.next` or `jeremy@corp.com/fix`, and
+ *  `user@{upstream}`, is none of these. */
 function isAddress(value: string): boolean {
   return (
     value.includes("://") ||
     /:.*@(?!\{)/u.test(value) ||
-    /@(\[|[\p{L}\p{N}-]+:|([\p{L}\p{N}-]+\.)+\p{L}{2,}($|[:/])|(\d+\.){3}\d+($|[:/]))/u.test(
-      value,
-    )
+    /@(\[|[\p{L}\p{N}.-]+:)/u.test(value)
   );
 }
 

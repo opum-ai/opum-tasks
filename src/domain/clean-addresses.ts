@@ -144,9 +144,15 @@ function hasValues(text: string): boolean {
 
 const LEADING_PUNCTUATION = /^[([{,=]*/u;
 const LOCAL_PATH = /^(?:[A-Za-z]:[\\/]|\/(?!\/)|\.\.?[\\/]|~)/u;
-const HOST_AND_SEPARATOR = /(\[[0-9A-Fa-f:.]+\]|[\p{L}\p{M}\p{N}._-]+)([:/])/uy;
+const HOST_AND_SEPARATOR =
+  /(\[[0-9A-Fa-f:.]+\]|[\p{L}\p{M}\p{N}._-]+)([:/]?)/uy;
 
-/** `name@host:path` and `name@host/path`, without a scheme. */
+/** What reads as a host with nothing after it: a domain or a full IP. */
+const WHOLE_HOST = /^\[|^\d+\.\d+\.\d+\.\d+\.?$|\.\p{L}{2,}\.?$/u;
+/** Digits and dots that are no IP: a version, as in the folder `app@2.0`. */
+const VERSION = /^(?!\d+\.\d+\.\d+\.\d+\.?$)\d*\.[\d.]*$/u;
+
+/** `name@host`, `name@host:path` and `name@host/path`, without a scheme. */
 function cleanBare(text: string): string {
   return text.replace(/[^\s'"<>]+/gu, (word) => {
     if (!word.includes("@")) return word;
@@ -165,6 +171,7 @@ function cleanBareWord(word: string): string {
   if (LOCAL_PATH.test(value)) return word;
   // Where a name of the form `x:y` starts.
   const pair = value.search(/.:./u);
+  const slash = value.indexOf("/");
   for (
     let at = value.lastIndexOf("@");
     at > -1;
@@ -178,7 +185,12 @@ function cleanBareWord(word: string): string {
     if (name === "" || name.endsWith("/") || name.endsWith(":")) continue;
     const [, host = "", separator] = match;
     const named = pair !== -1 && pair + 3 <= at;
-    if (separator === ":") {
+    const folder = slash !== -1 && slash < at;
+    // A local path, as in `packages/ui@2.0/`.
+    if (!named && (folder || VERSION.test(host))) continue;
+    if (separator === "") {
+      if (!named || folder || !WHOLE_HOST.test(host)) continue;
+    } else if (separator === ":") {
       if (HOST_AND_SEPARATOR.lastIndex === value.length && !named) continue;
     } else if (!/[.[]/u.test(host) && !named) continue;
     return name === "git" ? word : prefix + value.slice(at + 1);

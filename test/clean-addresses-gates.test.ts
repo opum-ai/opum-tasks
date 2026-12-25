@@ -357,13 +357,16 @@ test("a ref with `@` is refused only where it reads as an address", async () => 
     ["u:kettle@h.example:o/r", true],
     ["u:kettle@h", true],
     ["kettle@h.example:o/r", true],
-    ["kettle@h.example/o", true],
-    ["kettle@127.0.0.1/o", true],
     ["kettle@h:o", true],
     ["user@{upstream}", false],
     ["HEAD@{1}", false],
     ["feature/a@b", false],
     ["pkg@1.0.1", false],
+    ["kettle@h.example/o", false],
+    ["kettle@127.0.0.1/o", false],
+    ["jeremy@corp.com/fix", false],
+    ["feature/a@b.co", false],
+    ["pkg@2.0.0-rc.next", false],
   ] as const) {
     for (const args of [
       ["task", "list", "--across-refs", "--ref"],
@@ -378,6 +381,59 @@ test("a ref with `@` is refused only where it reads as an address", async () => 
     }
   }
 }, 120_000);
+
+test("a branch whose name has `@` can be read", async () => {
+  const work = await workspace();
+  for (const ref of [
+    "jeremy@corp.com/fix",
+    "feature/a@b.co",
+    "pkg@2.0.0-rc.next",
+  ]) {
+    await ok(work, ["git", "branch", ref]);
+    for (const args of [
+      ["task", "list", "--across-refs", "--ref"],
+      ["task", "view", "T-1", "--ref"],
+    ]) {
+      const result = await tasks(work, [...args, ref, "--json"]);
+      expect({ ref, args, code: result.exitCode }).toEqual({
+        ref,
+        args,
+        code: 0,
+      });
+      expect(result.stdout).toContain("T-1");
+    }
+  }
+}, 120_000);
+
+test("a fetch that Git starts by itself is named in fixed words", async () => {
+  const work = await workspace();
+  await ok(work, ["git", "config", "uploadpack.allowFilter", "true"]);
+  const clone = join(await mkdtemp(join(root, "partial-")), "clone");
+  const options = ["-q", "--filter=tree:0", "--no-checkout"];
+  await ok(work, ["git", "clone", ...options, `file://${work}`, clone]);
+  const origin = "ssh://kettle@h.invalid/o/r.git";
+  await ok(clone, ["git", "config", "remote.origin.url", origin]);
+  const ssh = await fakeProgram(
+    "ssh",
+    printing("kettle@h.example: Permission denied (publickey).", 255),
+  );
+  process.env.GIT_SSH_COMMAND = join(ssh, "ssh");
+  try {
+    const port = new LocalGitPort();
+    const message = await messageOf(
+      port.listBlobsRequired(clone, "HEAD", ".quest/tasks"),
+    );
+    expect(message).toBe(
+      `git ls-tree failed (exit 128, sign-in refused). ${GIT_SEE}`,
+    );
+    // A name that does not resolve stays in Git's words.
+    expect(await messageOf(port.readRevision(clone, "none"))).toStartWith(
+      "fatal: ",
+    );
+  } finally {
+    delete process.env.GIT_SSH_COMMAND;
+  }
+}, 60_000);
 
 test("Git receives the configured address", async () => {
   const work = await workspace();

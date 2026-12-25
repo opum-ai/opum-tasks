@@ -64,6 +64,8 @@ const CLEANED: readonly (readonly [string, string])[] = [
     "u:kettle@h.example: Permission denied (publickey).",
     "h.example: Permission denied (publickey).",
   ],
+  ["u:kettle@h.example", "h.example"],
+  ["sign-in for u:kettle@127.0.0.1, again", "sign-in for 127.0.0.1, again"],
 ];
 
 const UNCHANGED: readonly string[] = [
@@ -93,6 +95,11 @@ const UNCHANGED: readonly string[] = [
   "https://a.example,https://b.example/o",
   "refs/pull/7/head",
   "origin/dev",
+  "git sparse-checkout add packages/ui@2.0/.quest",
+  '-C "/Users/x/My Work/app@2.0/repo"',
+  "cd ui@2.0/.quest",
+  "npm:pkg@1.0.1",
+  "main:feature/a@b.co",
 ];
 
 test("addresses are cleaned (table)", () => {
