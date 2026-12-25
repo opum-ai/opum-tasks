@@ -45,15 +45,12 @@ operations they advertise.
    The manifest is the compatibility boundary. Do not invoke a command merely
    because an internal module or a future runbook names it.
 
-2. Initialize and enroll a workspace only through an approved integration
-   using Quest's workspace boundary. Version 0.1 does not advertise `init`,
-   `enroll`, or projection commands in its executable manifest, so an operator
-   must not fabricate command syntax for them. The integration must inspect a
-   non-bare Git worktree, write only `.quest/workspace.toml`, reject an
-   already-initialized workspace, and record each enrolled worktree separately
-   even when worktrees share one Git common directory. Preserve a rejected path
-   and its diagnostic; never create configuration outside the inspected
-   worktree.
+2. Initialize a workspace with `quest init`, run in a non-bare Git worktree.
+   It writes `.opum/tasks/workspace.toml` and refuses a workspace that is
+   already initialized; preserve a rejected path and its diagnostic.
+   `quest help init` lists its options, and `quest init --reconfigure` changes
+   an existing workspace. The manifest advertises no `enroll` or projection
+   command, so do not fabricate command syntax for them.
 
 3. Inspect work before changing it:
 
@@ -64,7 +61,7 @@ operations they advertise.
    ```
 
    Use the canonical task identifier returned by Quest. An alias that is
-   ambiguous must be resolved before a claim or a write is attempted.
+   ambiguous must be resolved before a write is attempted.
 
 4. Create or update tracker tasks only with an explicit actor declaration:
 

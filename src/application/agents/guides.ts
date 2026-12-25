@@ -432,7 +432,8 @@ None of the three destroys a task: an archived task stays readable, and there
 is no task delete command at all — not an omission but a decision (DEC-8,
 QCLI-164). Milestone and decision each carry delete alongside archive; task
 deliberately does not, because a task record is audit-significant in a way
-those two are not. A throwaway probe task is archived like any other. (\`${COMMAND_NAME}
+those two are not: it holds the work's acceptance criteria, notes, comments
+and final summary. A throwaway probe task is archived like any other. (\`${COMMAND_NAME}
 cleanup\` is unrelated to tasks — it removes closed, unreferenced milestones
 and superseded decisions.)
 

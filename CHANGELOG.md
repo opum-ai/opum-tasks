@@ -65,6 +65,14 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
   it stays resolvable after any alias is removed. The option is advertised
   in `task edit`'s help and in the manifest.
 
+- **README.md, SECURITY.md and the guides said that records keep who acted**
+  (OTSK-730). That was not true. Tasks refuses a write until the caller says
+  who acts and, for an agent, which person answers for it. In 1.0 this is a
+  check at the moment of writing: most changes to a task record do not keep
+  these names. Two things record who acted: blocking or unblocking a task, and
+  answering or withdrawing a question. No command of 1.0 records the person who
+  answers for an agent.
+
 ## 1.0.0
 
 **The rebrand release: Quest becomes Opum Tasks.** The module publishes as
