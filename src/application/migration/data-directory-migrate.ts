@@ -256,7 +256,7 @@ interface GitResult {
  * it reports an error and is handled as "could not ask git", never as clean. */
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
-function git(
+export function git(
   root: string,
   args: readonly string[],
   input?: string,
@@ -267,7 +267,7 @@ function git(
     planned = planStart("git", ["-C", root, ...args]);
   } catch (error) {
     return {
-      code: 1,
+      code: -1,
       stdout: "",
       stderr: "",
       error: error instanceof Error ? error.message : String(error),
@@ -288,14 +288,19 @@ function git(
       : {}),
   });
   return {
-    code: result.status ?? 1,
+    // A killed git has no status; 1 would read as an answer to `check-ignore`.
+    code: result.status ?? -1,
     stdout: result.stdout ?? "",
     stderr: result.stderr ?? "",
-    error: result.error ? result.error.message : null,
+    error: result.error
+      ? result.error.message
+      : result.signal
+        ? `git was killed by ${result.signal}`
+        : null,
   };
 }
 
-function gitFailureReason(result: GitResult): string {
+export function gitFailureReason(result: GitResult): string {
   const stderr = result.stderr.trim();
   if (stderr.length > 0) return stderr;
   if (result.error !== null) return result.error;
@@ -309,7 +314,7 @@ function gitFailureReason(result: GitResult): string {
  * here" is told apart from "a repository is here but git failed": when no
  * `.git` entry exists at or above the root there is nothing to ask, so a
  * repository-free folder needs no git executable at all. */
-function findGitEntry(root: string): string | null {
+export function findGitEntry(root: string): string | null {
   let current = resolve(root);
   for (;;) {
     const candidate = join(current, ".git");
@@ -429,10 +434,44 @@ const inDataFolder = (path: string): boolean =>
 
 /** The key under which a disk that ignores case holds one name; Unicode form
  * is no difference either. */
-const fold = (path: string): string => path.normalize("NFC").toLowerCase();
+export const fold = (path: string): string =>
+  path.normalize("NFC").toLowerCase();
+
+/** A temporary name beside `path` that is not in use. */
+function freeName(
+  path: string,
+  mark: string,
+  taken: (name: string) => boolean,
+): string {
+  let name = `${path}${mark}tmp`;
+  for (let at = 2; taken(name); at += 1) name = `${path}${mark}tmp${at}`;
+  return name;
+}
+
+/** The two `git mv` commands that change the spelling of one name; in one step
+ * a disk that ignores case would see no change. */
+export function renameCommands(
+  cwd: string,
+  root: string,
+  from: string,
+  to: string,
+  folder: boolean,
+  taken: (name: string) => boolean,
+): string[] {
+  const parked = freeName(from, folder ? "-" : ".", taken);
+  return [
+    [from, parked],
+    [parked, to],
+  ].map((pair) =>
+    gitCommand(cwd, root, ["mv", ...pair.map((name) => shellQuote(name))]),
+  );
+}
 
 /** Every entry below `folder`, spelled exactly as the directory lists it. */
-async function listNames(root: string, folder: string): Promise<string[]> {
+export async function listNames(
+  root: string,
+  folder: string,
+): Promise<string[]> {
   const out: string[] = [];
   const entries = await readdir(join(root, folder), { withFileTypes: true });
   // With `.quest/` and `.Quest/` side by side, each keeps its own name.
@@ -464,7 +503,10 @@ const ignoresCase = (root: string): boolean =>
   ]).trim() === "true";
 
 /** Whether each folder of `path` is listed under exactly this name. */
-async function listedExactly(top: string, path: string): Promise<boolean> {
+export async function listedExactly(
+  top: string,
+  path: string,
+): Promise<boolean> {
   let at = top;
   for (const part of path.split("/").filter(Boolean)) {
     const names = await readdir(at).catch(() => []);
@@ -694,23 +736,11 @@ export async function assertSameSpelling(
     }
   }
   if (differing.length === 0) return;
-  const free = (path: string, mark: string) => {
-    let name = `${path}${mark}tmp`;
-    for (let at = 2; taken(name); at += 1) name = `${path}${mark}tmp${at}`;
-    return name;
-  };
   const named = differing.slice(0, 5);
   const commands: string[] = [];
   for (const { git, disk: spelled, to } of named) {
     const folder = (await lstat(join(root, spelled))).isDirectory();
-    const parked = free(git, folder ? "-" : ".");
-    for (const [from, into] of [
-      [git, parked],
-      [parked, to],
-    ] as const)
-      commands.push(
-        gitCommand(cwd, root, ["mv", shellQuote(from), shellQuote(into)]),
-      );
+    commands.push(...renameCommands(cwd, root, git, to, folder, taken));
   }
   const commit = named.some(({ git, to }) => git !== to);
   const list = named
@@ -964,7 +994,7 @@ function lockNotice(root: string): string {
 
 /** Double quotes, which sh, cmd.exe and PowerShell all read. PowerShell also
  * reads a bare `,` or a leading `@` as its own syntax. */
-function shellQuote(value: string): string {
+export function shellQuote(value: string): string {
   if (/^(?!@)[A-Za-z0-9_./:@%+-]+$/u.test(value)) return value;
   const escaped = value
     .replaceAll("\\", "\\\\")
@@ -982,7 +1012,7 @@ function pathspec(path: string, ...magic: string[]): string {
 }
 
 /** At most five paths by name, then the rest by count. */
-function nameList(paths: readonly string[]): string {
+export function nameList(paths: readonly string[]): string {
   const named = paths.slice(0, 5).map(shellQuote).join(", ");
   const rest = paths.length - 5;
   return rest > 0 ? `${named}, and ${rest} more` : named;
@@ -997,7 +1027,7 @@ function realOrGiven(path: string): string {
 }
 
 /** `git ...` as the user runs it from `cwd`; `args` are already quoted. */
-function gitCommand(
+export function gitCommand(
   cwd: string,
   root: string,
   args: readonly string[],
@@ -1058,7 +1088,7 @@ async function remedy(
   return [
     excluded.length === 0
       ? ""
-      : `Left out of the command, because git had no old path for them: ${nameList(excluded)}. Add to .gitignore those git should not see.`,
+      : `Left out of the command, because git had no old path for them: ${nameList(excluded)}. Look at them before you commit; a task record must be in Git.`,
     edited.length === 0
       ? ""
       : `These moved files were edited since, and the command adds them as they are now: ${nameList(edited)}.`,
@@ -1100,9 +1130,10 @@ function noLongerIgnored(
     moved.filter((path) => !still.has(path)),
     holding,
   );
-  return names.length === 0
-    ? ""
-    : `git ignored these under ${LEGACY_DATA_DIRECTORY}/ and does not ignore them under ${NEW_DATA_DIRECTORY}/: ${nameList(names)}. Add them to .gitignore if git should not see them.`;
+  if (names.length === 0) return "";
+  // Only a folder kept private as a whole is advised for .gitignore: a line
+  // for something inside the data folder can hide task records.
+  return `git ignored these under ${LEGACY_DATA_DIRECTORY}/ and does not ignore them under ${NEW_DATA_DIRECTORY}/: ${nameList(names)}.${old.length > 0 ? "" : " Add them to .gitignore if git should not see them."}`;
 }
 
 function sentences(parts: readonly string[]): string {

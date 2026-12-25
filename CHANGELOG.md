@@ -27,6 +27,18 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 - **`migrate` is no longer affected by the `GIT_*_PATHSPECS` variables**
   (OTSK-723). With one of them set, it could fail or move the folder without
   staging it.
+- **A repository that 1.0.0 damaged is now recognised** (OTSK-723). `doctor`,
+  and `migrate` run again (exit 6), name the task records that the move left out
+  of Git: on your disk but not in Git (with the `git add` and `git mv` commands
+  that put them back), in Git under a name that differs in upper/lower case (with
+  `git mv`), or nowhere to be found (named; no command). Where Git holds a
+  record or a record folder under two such names at once, or both names are on
+  the disk, no command is printed: the names are given, because the two files
+  can be different tasks.
+- **A clone too shallow to show the move is reported as not checked, not as
+  damaged** (OTSK-723). `doctor --json`, and `migrate --json` on an
+  already-migrated workspace, carry a new field `recordsInGit`: `checked` is
+  `true`, or `false` with a `reason` and a `hint`.
 
 ## 1.0.0
 

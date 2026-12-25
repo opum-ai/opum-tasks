@@ -672,7 +672,7 @@ test("without a difference the output is what it was, byte for byte", async () =
       `"dryRun":false,${places},${plan},"dirty":[],"staged":true,"leftovers":[],"outcome":"migrated","message":"Moved .quest/ to .opum/tasks/ and rewrote 2 file(s); staged with git, not committed."`,
     ),
     envelope(
-      `"dryRun":false,${places},"moves":[],"rewrites":[],"dirty":[],"staged":false,"leftovers":[],"outcome":"already-migrated","message":"Already migrated: .opum/tasks/ is the data directory and .quest/ is absent. Nothing was written."`,
+      `"dryRun":false,${places},"moves":[],"rewrites":[],"dirty":[],"staged":false,"leftovers":[],"outcome":"already-migrated","message":"Already migrated: .opum/tasks/ is the data directory and .quest/ is absent. Nothing was written.","recordsInGit":{"checked":true}`,
     ),
   ]);
   process.env.OPUM_TASKS_TASK_STORE = repository(files).root;

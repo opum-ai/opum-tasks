@@ -190,7 +190,7 @@ jobs:
       # case test that did not run into a failure.
       - name: Migrate spelling on a disk that ignores case (macOS and Windows legs)
         if: startsWith(matrix.target, 'darwin') || startsWith(matrix.target, 'win32')
-        run: bun test test/otsk723-migrate-spelling.test.ts
+        run: bun test test/otsk723-migrate-spelling.test.ts test/otsk723-records-in-git.test.ts
         env:
           OTSK723_REQUIRE_CASE_TESTS: "1"
       # QCLI-543 / ODOC-556: the Codex skill path and the non-interactive init

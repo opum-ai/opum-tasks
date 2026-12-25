@@ -1558,7 +1558,7 @@ test("a record parked at the retired paused literal is named by doctor and leave
       data: expect.objectContaining({ status: "In Progress" }),
     });
     const well = await run(["doctor", "--json"]);
-    expect(json(well).data).toEqual({ healthy: true, issues: [] });
+    expect(json(well).data).toMatchObject({ healthy: true, issues: [] });
 
     // ...after which pause parks it at the configured literal.
     const paused = await run(["task", "pause", "T-1", ...actor, "--json"]);

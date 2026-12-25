@@ -207,6 +207,7 @@ export const commandManifest = {
         "message",
         "moves",
         "outcome",
+        "recordsInGit",
         "rewrites",
         "staged",
         "to",
