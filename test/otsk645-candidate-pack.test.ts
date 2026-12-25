@@ -343,8 +343,10 @@ test("release.yml has the pack-only mode, and no stage or credential path is rea
   expect(doc.jobs.plan.if).toBe(
     `!cancelled() && ${TAG_GATE} && needs.gate.result == 'success'`,
   );
+  // OTSK-727: publish additionally requires inputs.publish == true, so a dry
+  // run (publish=false) never enters the credential job.
   expect(doc.jobs.publish.if).toBe(
-    `!cancelled() && ${TAG_GATE} && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'`,
+    `!cancelled() && ${TAG_GATE} && inputs.publish == true && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'`,
   );
   expect(doc.jobs.record.if).toBe(
     `!cancelled() && ${TAG_GATE} && inputs.publish == true && needs.gate.result == 'success' && needs.plan.result == 'success' && needs.publish.result == 'success'`,
@@ -358,8 +360,8 @@ test("release.yml has the pack-only mode, and no stage or credential path is rea
   // refuses an always() that would keep the credential job alive on cancel.
   expect(credentialJobProblems(text)).toEqual([]);
   const alwaysPublish = text.replace(
-    `if: "!cancelled() && ${TAG_GATE} && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'"`,
-    `if: "always() && ${TAG_GATE} && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'"`,
+    `if: "!cancelled() && ${TAG_GATE} && inputs.publish == true && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'"`,
+    `if: "always() && ${TAG_GATE} && inputs.publish == true && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'"`,
   );
   expect(alwaysPublish).not.toBe(text);
   expect(credentialJobProblems(alwaysPublish).join("\n")).toContain(

@@ -21,6 +21,8 @@
 //   no-checkout, no-run-step attest job) and its exact shape -> ATTEST_JOB
 //   the runtime guard every run step begins with            -> GUARD_SHA256
 //   every run step's full text                              -> runSha256
+//   the dry-run guard: the job condition must carry `inputs.publish == true`
+//   as one && conjunct (OTSK-727)                           -> publishConjunct
 //   what reaches the job without editing it: scalar permissions, workflow
 //   defaults/env, the dispatch input's default, and the preflight's
 //   environment name are checked structurally here.
@@ -89,7 +91,7 @@ export const CREDENTIAL_JOB = Object.freeze({
   runsOn: "ubuntu-latest",
   environment: "npm-release",
   needs: ["gate", "preflight", "plan"],
-  if: "!cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'",
+  if: "!cancelled() && startsWith(github.ref, 'refs/tags/v') && inputs.publish == true && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'",
   permissions: { contents: "read", actions: "read", "id-token": "write" },
   steps: [
     {
@@ -134,11 +136,10 @@ export const CREDENTIAL_JOB = Object.freeze({
       name: "Stage the planned packages",
       env: {
         NODE_AUTH_TOKEN: "${{ secrets.NPM_STAGE_TOKEN }}",
-        DRY: "${{ inputs.publish == true && ' ' || '--dry-run' }}",
         STAGE_PLAN: "${{ needs.plan.outputs.stage_plan }}",
       },
       runSha256:
-        "dc5e8bc1e673a314a774c554926ba76ed7f3112b50a805ea15bce58da8a0d15b",
+        "e96fe4aa1284a296911895874b2f41eed679de58e988fd55a3e678ffc6449999",
     },
   ],
 });
@@ -245,7 +246,6 @@ const ALLOWED_EXPRESSIONS = new Set([
   "needs.gate.outputs.bundle_digest",
   "inputs.publish == true",
   "secrets.NPM_STAGE_TOKEN",
-  "inputs.publish == true && ' ' || '--dry-run'",
   "needs.plan.outputs.stage_plan",
 ]);
 
@@ -265,6 +265,17 @@ export const RELEASE_PROFILE = Object.freeze({
   preflightPins: PREFLIGHT_JOB,
   /** Feeder jobs whose declared outputs the credential job reads. */
   outputFeeds: ["plan"],
+  /**
+   * OTSK-727: a dry run (publish: false) must never enter the credential job,
+   * so its job condition must demand the publish input as one `&&` conjunct
+   * -- the one form that is false for every value a dry run can carry
+   * (boolean false, the string "false", an empty string, or the input missing
+   * entirely). The check demands the exact clause rather than evaluating the
+   * condition: a bare `inputs.publish` is truthy for the string "false", and
+   * `inputs.publish != false` stays true for a missing input, so both are
+   * refused even though each reads like a dry-run guard.
+   */
+  publishConjunct: "inputs.publish == true",
   /**
    * DEC-317 (a39) RULING 7: the one other job key allowed to hold
    * `id-token: write` -- the pinned attest job. `null` means no exception.
@@ -712,6 +723,39 @@ export function credentialJobProblems(text, options = {}) {
     problems.push(
       `the job condition is ${JSON.stringify(job.if)}, not ${JSON.stringify(pins.if)}`,
     );
+  // OTSK-727: checked apart from the exact pin above, so it holds when the pin
+  // is edited too. The condition is split on `&&`; every trimmed part must be
+  // exactly one of `!cancelled()`, the tag test, the publish conjunct or
+  // `needs.<job>.result == 'success'`, no part may repeat, and the publish
+  // conjunct must be one of them.
+  if (profile.publishConjunct !== undefined) {
+    const conjunct = profile.publishConjunct;
+    const parts = String(job.if ?? "")
+      .split("&&")
+      .map((part) => part.trim());
+    const fixed = [
+      "!cancelled()",
+      "startsWith(github.ref, 'refs/tags/v')",
+      conjunct,
+    ];
+    parts.forEach((part, index) => {
+      if (
+        !fixed.includes(part) &&
+        !/^needs\.[A-Za-z_][A-Za-z0-9_-]*\.result == 'success'$/.test(part)
+      )
+        problems.push(
+          `the job condition part ${JSON.stringify(part)} is not allowed: every && part is exactly ${fixed.join(", ")} or needs.<job>.result == 'success'`,
+        );
+      else if (parts.indexOf(part) !== index)
+        problems.push(
+          `the job condition repeats the part ${JSON.stringify(part)}`,
+        );
+    });
+    if (!parts.includes(conjunct))
+      problems.push(
+        `the job condition must carry ${conjunct} as one && conjunct: publish=false (boolean or the string "false"), an empty input and a missing input must never run the credential job`,
+      );
+  }
   // always() stays true on a cancelled run and would let the credential job
   // stage after Cancel; !cancelled() is true on a skipped need and false on cancel.
   if (/\balways\s*\(\s*\)/.test(String(job.if)))
@@ -852,8 +896,8 @@ export function credentialJobProblems(text, options = {}) {
   }
 
   // The dispatch input decides dry run vs real stage. A default of true would
-  // run the token-bearing path on any plain dispatch, and the pinned `if:` and
-  // DRY expression would still look correct.
+  // run the token-bearing path on any plain dispatch, and the pinned `if:`
+  // (with its publishConjunct, OTSK-727) would still look correct.
   // `on` is a string under the CORE_SCHEMA used here; the `true` lookup keeps
   // the check working if a caller ever parses with a YAML 1.1-style schema.
   const triggers = document.on ?? document[true];
