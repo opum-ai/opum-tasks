@@ -30,7 +30,7 @@ On Windows, a command file among these runs through Node or `cmd.exe`.
 `quest browser` (only with the `@opum-ai/quest` alias) opens a loopback port
 and serves a read-only overview and board of the workspace with no password.
 It answers only requests for `127.0.0.1`, `localhost` and `[::1]` with its
-own port. Any program on this computer can read them while it runs.
+own port. Any program on this computer can read the overview and board while it runs.
 
 `.opum/tasks/` (`.quest/` in an older workspace) — task, question, draft,
 decision, and milestone records — is committed to Git and must contain **no

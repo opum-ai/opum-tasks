@@ -348,7 +348,7 @@ export const commandHelp: Record<
       "operations refuse with dependency_target_ambiguous as exit-6 validation naming each " +
       "task's stored spelling and this repair; a clash the store does not hold twice stays " +
       "exit-5 conflict. Known limit: two duplicate-alias pairs on different owners " +
-      "cannot be repaired by following the hints; multi-record repair comes in a later release. " +
+      "cannot be repaired by following the hints. " +
       "A value matching " +
       "nothing is an exit-6 validation error naming the task id and echoing the value " +
       "JSON-delimited (so a miss caused by a trailing space or a tab is visible), and NOTHING is " +
