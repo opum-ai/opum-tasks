@@ -38,27 +38,27 @@ operations they advertise.
 1. Identify the installed surface and version before automating it:
 
    ```sh
-   quest --version
-   quest manifest --json
-   quest task status-flow --json
+   opum-tasks --version
+   opum-tasks manifest --json
+   opum-tasks task status-flow --json
    ```
 
    The manifest is the compatibility boundary. Do not invoke a command merely
    because an internal module or a future runbook names it.
 
-2. Initialize a workspace with `quest init`, run in a non-bare Git worktree.
+2. Initialize a workspace with `opum-tasks init`, run in a non-bare Git worktree.
    It writes `.opum/tasks/workspace.toml` and refuses a workspace that is
    already initialized; preserve a rejected path and its diagnostic.
-   `quest help init` lists its options, and `quest init --reconfigure` changes
+   `opum-tasks help init` lists its options, and `opum-tasks init --reconfigure` changes
    an existing workspace. The manifest advertises no `enroll` or projection
    command, so do not fabricate command syntax for them.
 
 3. Inspect work before changing it:
 
    ```sh
-   quest task list --json
-   quest task view T-123 --json
-   quest search "release readiness" --json
+   opum-tasks task list --json
+   opum-tasks task view T-123 --json
+   opum-tasks search "release readiness" --json
    ```
 
    Use the canonical task identifier returned by Quest. An alias that is
@@ -67,8 +67,8 @@ operations they advertise.
 4. Create or update tracker tasks only with an explicit actor declaration:
 
    ```sh
-   quest task create "Investigate release gate" --actor human-42 --actor-kind human --json
-   quest task edit T-123 --status "In Progress" --actor agent-7 --actor-kind delegated-agent --accountable-human human-42 --json
+   opum-tasks task create "Investigate release gate" --actor human-42 --actor-kind human --json
+   opum-tasks task edit T-123 --status "In Progress" --actor agent-7 --actor-kind delegated-agent --accountable-human human-42 --json
    ```
 
    Keep the request and result envelope in the task's review evidence. A
@@ -104,6 +104,5 @@ operations they advertise.
 Stop a failed operation at its reported boundary and retain its diagnostic,
 operation identifier, and current Git head. Restore authoritative records by
 using the recorded compensating operation or a reviewed Git repair that
-preserves history. It is safe to discard and rebuild a derived projection; it
-is not safe to discard authored records, lease events, gate evidence, or an
+preserves history. It is not safe to discard authored records or an
 unexplained dirty path.

@@ -68,8 +68,8 @@ name: lore check
 # did not yet carry it, build lore from a pinned Context git commit -- the
 # mirror of Context's own setup-quest action. HISTORY, superseded by the 1.0.0
 # pair: with 0.13.0 published the npm pin WAS the only path once more (QCLI-433
-# step 5), but for 1.0.0 the source fallback is the LIVE path, because Tasks
-# lands first so npm has no 1.0.0 to install (see LORE_SOURCE_REF below). The
+# step 5), but for 1.0.1 the source fallback is the LIVE path, because Tasks
+# lands first so npm has no 1.0.1 to install (see LORE_SOURCE_REF below). The
 # DEC-169 precedent is on QCLI-433 and is the shape to reach for whenever a
 # future pair must go green before one side publishes.
 # Run the new lore with `npx --yes @opum-ai/lore@<version>` rather than upgrading
@@ -143,17 +143,19 @@ jobs:
       # It was introduced for the 0.15.0 pair, which was tagged on both sides and
       # never published (DEC-204 (2)).
       #
-      # FOR 1.0.0 THE PIN IS A COMMIT ON CONTEXT'S DEV, DELIBERATELY. The pair
-      # lands Tasks first, so this checkout declares 1.0.0 while npm has no
-      # 1.0.0 to install; the fallback is the published path here, not a
+      # FOR 1.0.1 THE PIN IS A COMMIT ON CONTEXT'S DEV, DELIBERATELY. The pair
+      # lands Tasks first, so this checkout declares 1.0.1 while npm has no
+      # 1.0.1 to install; the fallback is the published path here, not a
       # stopgap. OTSK-655: the value is Context's dev squash for
       # opum-ai/opum-context#77 (landed 2026-12-11T23:12:10Z), whose
-      # package.json was read at that exact ref and reads 1.0.0. Note the
+      # package.json was read at that exact ref and reads 1.0.0 -- it moves to
+      # Context's 1.0.1 dev commit with this bump, and the pair assertion below
+      # fails loudly until it does. Note the
       # repository: Context moved to opum-ai/opum-context in the rebrand, and
       # the install name stays @opum-ai/lore because that is its alias package.
       # The assertion step below fails loudly if the ref does not carry this
       # checkout's version. The commit is in Context's dev history, so it stays
-      # reachable; repin to the npm install once 1.0.0 publishes.
+      # reachable; repin to the npm install once 1.0.1 publishes.
       LORE_SOURCE_REF: 1fa072e4134ba20a5217b2357e666b1302fbeb34
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -206,12 +208,12 @@ jobs:
         id: lore
         run: |
           set -euo pipefail
-          if npm install -g --ignore-scripts @opum-ai/lore@1.0.0; then
+          if npm install -g --ignore-scripts @opum-ai/lore@1.0.1; then
             echo "method=npm" >> "$GITHUB_OUTPUT"
-            echo "::notice::lore 1.0.0 installed from npm, exactly as before DEC-169"
+            echo "::notice::lore 1.0.1 installed from npm, exactly as before DEC-169"
           else
             echo "method=source" >> "$GITHUB_OUTPUT"
-            echo "::notice::lore 1.0.0 is not on npm; building opum-ai/opum-context at $LORE_SOURCE_REF"
+            echo "::notice::lore 1.0.1 is not on npm; building opum-ai/opum-context at $LORE_SOURCE_REF"
           fi
 
       - if: steps.lore.outputs.method == 'source'

@@ -10,6 +10,8 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ## Unreleased
 
+## 1.0.1
+
 ### Fixed
 
 - `task list --across-refs` cleans addresses before it shows or stores them,
@@ -47,8 +49,6 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
   doesn't accept, also one without a Host header, with more than one, or with a
   request target that cannot be read, is refused with `400 Bad Request` before
   any workspace data is read.
-
-### Corrected
 
 - **The 1.0.0 entry names `opum tasks migrate` without saying it needs Opum
   Core** (OTSK-730). `opum tasks` is the Opum Core dispatcher; a plain

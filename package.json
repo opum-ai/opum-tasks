@@ -1,6 +1,6 @@
 {
   "name": "@opum-ai/tasks",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publishConfig": {
     "access": "public"
   },
@@ -63,12 +63,12 @@
     "publish:release": "node scripts/publish-release.mjs"
   },
   "optionalDependencies": {
-    "@opum-ai/tasks-darwin-arm64": "1.0.0",
-    "@opum-ai/tasks-darwin-x64": "1.0.0",
-    "@opum-ai/tasks-linux-arm64": "1.0.0",
-    "@opum-ai/tasks-linux-x64": "1.0.0",
-    "@opum-ai/tasks-win32-arm64": "1.0.0",
-    "@opum-ai/tasks-win32-x64": "1.0.0"
+    "@opum-ai/tasks-darwin-arm64": "1.0.1",
+    "@opum-ai/tasks-darwin-x64": "1.0.1",
+    "@opum-ai/tasks-linux-arm64": "1.0.1",
+    "@opum-ai/tasks-linux-x64": "1.0.1",
+    "@opum-ai/tasks-win32-arm64": "1.0.1",
+    "@opum-ai/tasks-win32-x64": "1.0.1"
   },
   "taskPlatformPackages": {
     "@opum-ai/tasks-darwin-arm64": "0384c7f7fbdc87215c5ff7bdb1b63d7d7d9efb1be5206ced4fe6914d2b9c0f0d",

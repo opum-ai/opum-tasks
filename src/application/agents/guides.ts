@@ -306,8 +306,7 @@ holds two duplicate-alias pairs on different owners, removing one alias still
 leaves the other pair, so the whole-graph validation refuses every repair edit
 and the diagnostic keeps naming the first committed pair -- following the
 hints loops on the same command, and \`task edit-batch\` cannot unlock the store
-either (it validates the graph before applying). Multi-record repair comes
-in a later release.
+either (it validates the graph before applying).
 
 ## Checklist positions renumber after a removal
 

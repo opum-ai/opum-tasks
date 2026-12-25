@@ -920,7 +920,7 @@ package now names SLOW as a possibility alongside staged and never-landed.
 <!-- quest:agent-instructions:begin -->
 # Quest agent instructions
 
-This project uses Quest CLI 1.0.0 for tracker operations. Run `opum-tasks manifest --json` to discover the supported command contract.
+This project uses Quest CLI 1.0.1 for tracker operations. Run `opum-tasks manifest --json` to discover the supported command contract.
 
 If `opum-tasks` is not found, use `quest` in its place: that is the command name of the older package, `@opum-ai/quest`.
 
