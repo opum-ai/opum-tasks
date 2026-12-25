@@ -271,9 +271,7 @@ export function git(
       code: -1,
       stdout: "",
       stderr: "",
-      error: cleanAddresses(
-        error instanceof Error ? error.message : String(error),
-      ),
+      error: error instanceof Error ? error.message : String(error),
     };
   }
   // GIT_*_PATHSPECS change what a path argument matches, and some commands

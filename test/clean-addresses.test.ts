@@ -39,6 +39,31 @@ const CLEANED: readonly (readonly [string, string])[] = [
     "could not read Password for 'http://kettle@127.0.0.1:81': no",
     "could not read Password for 'http://127.0.0.1:81': no",
   ],
+  [
+    "https://p.example/?https://u:kettle@h.example/o",
+    "https://p.example/?https://h.example/o",
+  ],
+  [
+    "https://a.example,https://u:kettle@h.example/b",
+    "https://a.example,https://h.example/b",
+  ],
+  ["file:///a,https://u:kettle@h.example/b", "file:///a,https://h.example/b"],
+  [
+    "u:kettle@h.example/o,https://x.example/y",
+    "h.example/o,https://x.example/y",
+  ],
+  [
+    "https://x.example/y,u:kettle@h.example/o",
+    "https://x.example/y,h.example/o",
+  ],
+  ["https://h.example/o?x=https://y.example/&key=kettle", "https://<removed>"],
+  ["https://u:kettle://lamp@h.example/o", "https://<removed>://h.example/o"],
+  ["u:kettle@münchen.example/o/r.git", "münchen.example/o/r.git"],
+  ["https://u:kettle@münchen.example/o", "https://münchen.example/o"],
+  [
+    "u:kettle@h.example: Permission denied (publickey).",
+    "h.example: Permission denied (publickey).",
+  ],
 ];
 
 const UNCHANGED: readonly string[] = [
@@ -63,6 +88,9 @@ const UNCHANGED: readonly string[] = [
   "file:///home/a@b.example/r",
   "https://h.example/docs#part",
   "https://h.example: failed",
+  "`https://h.example`",
+  "https://münchen.example/o",
+  "https://a.example,https://b.example/o",
   "refs/pull/7/head",
   "origin/dev",
 ];

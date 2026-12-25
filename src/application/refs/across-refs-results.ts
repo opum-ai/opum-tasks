@@ -1,4 +1,5 @@
 import {
+  lstat,
   mkdir,
   readdir,
   readFile,
@@ -282,6 +283,13 @@ export class AcrossRefsResults implements AcrossRefsResultsPort {
   }
 
   async removeEarlier(): Promise<string | null> {
+    // A link is left alone: the files it leads to are not this store's.
+    const linked = await lstat(this.directory).then(
+      (stats) => stats.isSymbolicLink(),
+      () => false,
+    );
+    if (linked)
+      return `note: ${this.directory} is a symbolic link, so no earlier across-refs result file was removed.`;
     let names: string[];
     try {
       names = await this.io.readdir(this.directory);

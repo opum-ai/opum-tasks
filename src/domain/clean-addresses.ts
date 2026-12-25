@@ -24,61 +24,78 @@ function runEnd(pattern: RegExp, text: string, from: number): number {
   return pattern.lastIndex;
 }
 
-function schemeStart(text: string, separator: number, floor: number): number {
-  let start = separator;
-  while (start > floor && SCHEME_CHARACTER.test(text[start - 1] as string))
-    start -= 1;
-  return start;
+interface Address {
+  /** Where the scheme starts. */
+  readonly start: number;
+  /** Where the text after `://` starts. */
+  readonly body: number;
 }
 
-/** Addresses with `scheme://`. */
+/** The next `scheme://` whose scheme starts at or after `from`. */
+function nextAddress(text: string, from: number): Address | null {
+  let separator = text.indexOf("://", from);
+  while (separator !== -1) {
+    let start = separator;
+    while (start > from && SCHEME_CHARACTER.test(text[start - 1] as string))
+      start -= 1;
+    if (start < separator) return { start, body: separator + 3 };
+    separator = text.indexOf("://", separator + 3);
+  }
+  return null;
+}
+
+/** Inside quotes an address runs to the closing quote, spaces included. */
+function addressEnd(text: string, { start, body }: Address): number {
+  const quote = text[start - 1];
+  if (quote === "'" || quote === '"') {
+    const close = runEnd(
+      quote === "'" ? SINGLE_QUOTED : DOUBLE_QUOTED,
+      text,
+      body,
+    );
+    if (text[close] === quote) return close;
+  }
+  return runEnd(UNQUOTED, text, body);
+}
+
+/** Addresses with `scheme://`. Each one in a word is read on its own. */
 function cleanSchemed(text: string): string {
   let out = "";
   let done = 0;
-  // The end of the unquoted word being read, shared by the addresses in it.
-  let word = -1;
-  let separator = text.indexOf("://");
-  while (separator !== -1) {
-    const start = schemeStart(text, separator, done);
-    const body = separator + 3;
-    let next = text.indexOf("://", body);
-    if (start === separator) {
-      separator = next;
+  let address = nextAddress(text, 0);
+  while (address !== null) {
+    const first = address;
+    const end = addressEnd(text, first);
+    const inside = [first];
+    address = nextAddress(text, first.body);
+    while (address !== null && address.start < end) {
+      inside.push(address);
+      address = nextAddress(text, address.body);
+    }
+    // Values may run on into a further address, so nothing is kept.
+    if (inside.length > 1 && hasValues(text.slice(first.body, end))) {
+      out += `${text.slice(done, first.body)}<removed>`;
+      done = end;
       continue;
     }
-    // Inside quotes an address runs to the closing quote, spaces included.
-    const quote = text[start - 1];
-    let end = -1;
-    if (quote === "'" || quote === '"') {
-      const close = runEnd(
-        quote === "'" ? SINGLE_QUOTED : DOUBLE_QUOTED,
-        text,
-        body,
-      );
-      if (text[close] === quote && (next === -1 || next > close)) end = close;
-    }
-    if (end === -1) {
-      if (word < body) word = runEnd(UNQUOTED, text, body);
-      end = word;
-    }
-    // A second address joined to the path of the first is read on its own.
-    if (next !== -1 && next < end) {
-      const second = schemeStart(text, next, body);
-      const before = text.slice(body, second);
-      const slash = before.indexOf("/");
+    for (const [index, { start, body }] of inside.entries()) {
+      if (text.slice(start, body).toLowerCase() === "file://") continue;
+      const following = inside[index + 1];
+      const segment = text.slice(body, following?.start ?? end);
+      // The next `://` stands in this one's name or password: the word before
+      // it goes too.
       if (
-        slash !== -1 &&
-        isHostAndPort(before.slice(0, slash)) &&
-        !/[?#]/u.test(before)
-      )
-        end = second;
+        following !== undefined &&
+        (segment.endsWith(":") ||
+          !isHostAndPort(segment.split("/", 1)[0] as string))
+      ) {
+        out += `${text.slice(done, body)}<removed>`;
+        done = following.body - 3;
+        continue;
+      }
+      out += text.slice(done, body) + cleanAfterScheme(segment);
+      done = following?.start ?? end;
     }
-    if (next !== -1 && next < end) next = text.indexOf("://", end);
-    if (text.slice(start, separator).toLowerCase() !== "file") {
-      out += text.slice(done, body) + cleanAfterScheme(text.slice(body, end));
-      done = end;
-    }
-    separator = next;
   }
   return out + text.slice(done);
 }
@@ -88,8 +105,8 @@ function isHostAndPort(head: string): boolean {
   if (head.includes("@")) return false;
   const value = head.split(/[?#]/u, 1)[0] as string;
   let end = value.length;
-  while (end > 0 && ".,;:)".includes(value[end - 1] as string)) end -= 1;
-  const host = /^(\[[0-9A-Fa-f:.]+\]|[^\s/:[\]%'"\\]+)(?::[0-9]*)?$/u.exec(
+  while (end > 0 && ".,;:)}`".includes(value[end - 1] as string)) end -= 1;
+  const host = /^(\[[0-9A-Fa-f:.]+\]|[\p{L}\p{M}\p{N}.-]+)(?::[0-9]*)?$/u.exec(
     value.slice(0, end),
   )?.[1];
   return (
@@ -127,35 +144,44 @@ function hasValues(text: string): boolean {
 
 const LEADING_PUNCTUATION = /^[([{,=]*/u;
 const LOCAL_PATH = /^(?:[A-Za-z]:[\\/]|\/(?!\/)|\.\.?[\\/]|~)/u;
-const HOST_AND_SEPARATOR = /(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)([:/])/uy;
+const HOST_AND_SEPARATOR = /(\[[0-9A-Fa-f:.]+\]|[\p{L}\p{M}\p{N}._-]+)([:/])/uy;
 
 /** `name@host:path` and `name@host/path`, without a scheme. */
 function cleanBare(text: string): string {
   return text.replace(/[^\s'"<>]+/gu, (word) => {
-    if (!word.includes("@") || word.includes("://")) return word;
-    const prefix = LEADING_PUNCTUATION.exec(word)?.[0] ?? "";
-    const value = word.slice(prefix.length);
-    if (LOCAL_PATH.test(value)) return word;
-    // Where a name of the form `x:y` starts.
-    const pair = value.search(/.:./u);
-    for (
-      let at = value.lastIndexOf("@");
-      at > -1;
-      at = at === 0 ? -1 : value.lastIndexOf("@", at - 1)
-    ) {
-      HOST_AND_SEPARATOR.lastIndex = at + 1;
-      const match = HOST_AND_SEPARATOR.exec(value);
-      if (match === null) continue;
-      const name = value.slice(0, at);
-      // `@scope/name`, also after `npm:` or a folder.
-      if (name === "" || name.endsWith("/") || name.endsWith(":")) continue;
-      const [, host = "", separator] = match;
-      if (separator === ":") {
-        if (HOST_AND_SEPARATOR.lastIndex === value.length) continue;
-      } else if (!/[.[]/u.test(host) && (pair === -1 || pair + 3 > at))
-        continue;
-      return name === "git" ? word : prefix + value.slice(at + 1);
-    }
-    return word;
+    if (!word.includes("@")) return word;
+    if (!word.includes("://")) return cleanBareWord(word);
+    // A word with a schemed address can hold a bare one beside it.
+    return word
+      .split(/([,;|?&#=]+)/u)
+      .map((part) => (part.includes("://") ? part : cleanBareWord(part)))
+      .join("");
   });
+}
+
+function cleanBareWord(word: string): string {
+  const prefix = LEADING_PUNCTUATION.exec(word)?.[0] ?? "";
+  const value = word.slice(prefix.length);
+  if (LOCAL_PATH.test(value)) return word;
+  // Where a name of the form `x:y` starts.
+  const pair = value.search(/.:./u);
+  for (
+    let at = value.lastIndexOf("@");
+    at > -1;
+    at = at === 0 ? -1 : value.lastIndexOf("@", at - 1)
+  ) {
+    HOST_AND_SEPARATOR.lastIndex = at + 1;
+    const match = HOST_AND_SEPARATOR.exec(value);
+    if (match === null) continue;
+    const name = value.slice(0, at);
+    // `@scope/name`, also after `npm:` or a folder.
+    if (name === "" || name.endsWith("/") || name.endsWith(":")) continue;
+    const [, host = "", separator] = match;
+    const named = pair !== -1 && pair + 3 <= at;
+    if (separator === ":") {
+      if (HOST_AND_SEPARATOR.lastIndex === value.length && !named) continue;
+    } else if (!/[.[]/u.test(host) && !named) continue;
+    return name === "git" ? word : prefix + value.slice(at + 1);
+  }
+  return word;
 }

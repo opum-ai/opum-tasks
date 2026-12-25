@@ -209,6 +209,18 @@ function failure(
 
 const REF_IS_AN_ADDRESS = "--ref takes the name of a ref, not an address.";
 
+/** `scheme://`, or an `@` with `:` before it or a host after it. A ref such as
+ *  `user@{upstream}`, `feature/a@b` or `pkg@1.0.1` is none of these. */
+function isAddress(value: string): boolean {
+  return (
+    value.includes("://") ||
+    /:.*@(?!\{)/u.test(value) ||
+    /@(\[|[\p{L}\p{N}-]+:|([\p{L}\p{N}-]+\.)+\p{L}{2,}($|[:/])|(\d+\.){3}\d+($|[:/]))/u.test(
+      value,
+    )
+  );
+}
+
 /**
  * QCLI-266: keys `quest help` prints before the alphabetical rest. `summary`
  * and `usage` are the only lines that show a command's positional form, and
@@ -499,7 +511,7 @@ async function acrossRefsListing(
       "usage",
       "task list --assignee and --unassigned cannot be combined.",
     );
-  if (parsed.values.get("--ref")?.some((value) => value.includes("://")))
+  if (parsed.values.get("--ref")?.some(isAddress))
     return failure("usage", REF_IS_AN_ADDRESS);
   // `--ready` is deliberately absent from the list above rather than
   // implemented approximately: readiness is evaluated over one coherent
@@ -4601,7 +4613,8 @@ async function runQuestInvocation(
       );
       const maxNotes = maxNotesValue(one(parsed, "--max-notes"));
       const ref = one(parsed, "--ref");
-      if (ref?.includes("://")) return failure("usage", REF_IS_AN_ADDRESS);
+      if (ref !== undefined && isAddress(ref))
+        return failure("usage", REF_IS_AN_ADDRESS);
       let extras: EnvelopeExtras = {};
       let response: Awaited<ReturnType<typeof dispatchTrackerTaskCommand>>;
       if (ref === undefined) {

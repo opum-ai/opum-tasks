@@ -1,4 +1,4 @@
-import { cleanAddresses } from "../../domain/clean-addresses.ts";
+import { remoteFailure } from "../../domain/remote-failure.ts";
 import type { GitPort } from "../../ports/git.ts";
 import type {
   DiscoveredPullRequest,
@@ -152,21 +152,25 @@ async function runGh(
       `gh did not finish within ${GH_TIMEOUT_MS / 1000}s.`,
     );
   }
-  const [exitCode, stdout] = outcome;
-  const stderr = cleanAddresses(outcome[2]);
+  const [exitCode, stdout, stderr] = outcome;
   if (exitCode !== 0)
     throw new DiscoveryError(
-      `gh pr list failed (exit ${exitCode})${firstLine(stderr) === "" ? "" : `: ${firstLine(stderr)}`}`,
+      ghFailure("gh pr list failed", exitCode, child.signalCode, stderr),
     );
   return { exitCode, stdout, stderr };
 }
 
-function firstLine(text: string): string {
-  const line = text
-    .split("\n")
-    .map((value) => value.trim())
-    .find((value) => value.length > 0);
-  return line ?? "";
+/** gh's text is dropped here: only its kind is told. */
+function ghFailure(
+  what: string,
+  exitCode: number,
+  signal: string | null,
+  stderr: string,
+): string {
+  return remoteFailure(what, { exitCode, signal }, stderr, {
+    command: "gh pr list",
+    whose: "gh's",
+  });
 }
 
 /** `owner/repo#N` from a pull request's html url, or null when it is not one. */
@@ -296,23 +300,16 @@ export class GhRefDiscovery implements RefDiscoveryPort {
       repositoryPath,
       ghPullRequestArguments(slug, base),
     );
-    let rows: readonly DiscoveredPullRequest[];
-    try {
-      rows = parseOpenPullRequests(outcome.stdout);
-    } catch (error) {
-      // `gh` writes its own diagnostics to stderr; a parse failure with
-      // something on stderr is more useful with that attached, and a bare
-      // "did not return JSON" without it looks like a bug in this adapter.
-      const detail = firstLine(outcome.stderr);
-      throw detail === "" || !(error instanceof DiscoveryError)
-        ? error
-        : new DiscoveryError(`${error.message} (gh stderr: ${detail})`);
-    }
-    // `slug` is the origin's own owner/repo; naming it in the error keeps a
-    // "no open PRs" answer attributable to the repository it was asked about.
-    if (rows.length === 0 && firstLine(outcome.stderr).length > 0)
+    const rows = parseOpenPullRequests(outcome.stdout);
+    // An empty listing with a message is not "no open pull requests".
+    if (rows.length === 0 && outcome.stderr.trim() !== "")
       throw new DiscoveryError(
-        `gh pr list reported no usable rows for ${slug}: ${firstLine(outcome.stderr)}`,
+        ghFailure(
+          "gh pr list reported no usable rows and printed a message",
+          outcome.exitCode,
+          null,
+          outcome.stderr,
+        ),
       );
     return rows;
   }

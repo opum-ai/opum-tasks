@@ -12,8 +12,9 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ### Fixed
 
-- `task list --across-refs` cleans addresses before it shows or stores them, and
-  removes its earlier stored results.
+- `task list --across-refs` cleans addresses before it shows or stores them,
+  names what failed at a remote in fixed words, and removes its earlier stored
+  results.
 - **`migrate` refuses where Git and the disk spell a name differently in upper
   and lower case** (OTSK-723). On a disk that ignores case, such as the default
   on macOS and Windows, Git can know `.quest/tasks/T-1.json` while the disk has

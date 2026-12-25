@@ -10,6 +10,7 @@ import type {
   GitSynchronization,
 } from "../../ports/git.ts";
 import { cleanAddresses } from "../../domain/clean-addresses.ts";
+import { remoteFailure } from "../../domain/remote-failure.ts";
 import { planStart } from "../../ports/process/start-program.ts";
 import type { OriginRemote } from "../../ports/ref-discovery.ts";
 
@@ -33,6 +34,7 @@ interface CommandResult {
   readonly code: number;
   readonly stdout: string;
   readonly stderr: string;
+  readonly signal: string | null;
 }
 
 /**
@@ -57,9 +59,11 @@ function githubSlug(url: string): string | null {
 
 function normalizeRepoPath(path: string): string | null {
   const slug = path
-    .replace(/^\/+/u, "")
-    .replace(/\/+$/u, "")
-    .replace(/\.git$/u, "");
+    .replace(/\/{2,}/gu, "/")
+    .replace(/^\//u, "")
+    .replace(/\/$/u, "")
+    .replace(/\.git$/u, "")
+    .replace(/\/$/u, "");
   return /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/u.test(slug) ? slug : null;
 }
 
@@ -91,7 +95,26 @@ async function git(
     code: await child.exited,
     stdout: (await new Response(child.stdout).text()).trim(),
     stderr: cleanAddresses((await new Response(child.stderr).text()).trim()),
+    signal: child.signalCode,
   };
+}
+
+/** A git command that contacts a remote: Git's text about it is dropped here. */
+async function remoteGit(
+  repositoryPath: string,
+  args: readonly string[],
+): Promise<string> {
+  const result = await git(repositoryPath, args);
+  if (result.code !== 0)
+    throw new GitPreparationError(
+      remoteFailure(
+        `git ${args[0]} failed`,
+        { exitCode: result.code, signal: result.signal },
+        result.stderr,
+        { command: "git ls-remote origin", whose: "Git's" },
+      ),
+    );
+  return result.stdout;
 }
 
 async function requiredGit(
@@ -395,11 +418,7 @@ export class LocalGitPort implements GitPort {
     remote: string,
     ref: string,
   ): Promise<string | null> {
-    const output = await requiredGit(repositoryPath, [
-      "ls-remote",
-      remote,
-      ref,
-    ]);
+    const output = await remoteGit(repositoryPath, ["ls-remote", remote, ref]);
     for (const line of output.split("\n")) {
       const [sha, name] = line.split("\t");
       if (name === ref && sha && /^[0-9a-f]{40}$/.test(sha)) return sha;
@@ -421,7 +440,7 @@ export class LocalGitPort implements GitPort {
     remote: string,
     ref: string,
   ): Promise<void> {
-    await requiredGit(repositoryPath, [
+    await remoteGit(repositoryPath, [
       "fetch",
       "--no-tags",
       "--refmap=",

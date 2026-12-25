@@ -6,13 +6,19 @@ import {
   readdir,
   readFile,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join, relative } from "node:path";
 
+import { CliAgentPluginPort } from "../src/adapters/agents/cli-agent-plugins.ts";
 import { LocalGitPort } from "../src/adapters/git/local-git.ts";
+import { LoreBacklogCli } from "../src/adapters/lore/backlog-cli.ts";
+import { LoreCliProjectionReader } from "../src/adapters/lore/lore-cli.ts";
 import { GhRefDiscovery } from "../src/adapters/refs/gh-ref-discovery.ts";
+import { git as migrationGit } from "../src/application/migration/data-directory-migrate.ts";
+import { sanitizeReason } from "../src/application/refs/across-refs.ts";
 import {
   AcrossRefsResults,
   acrossRefsResultsDirectory,
@@ -133,14 +139,43 @@ async function setOrigin(work: string, url: string, extra = ""): Promise<void> {
 const local = (userinfo: string): string =>
   `http://${userinfo}@127.0.0.1:${server.port}/o/r.git`;
 
-async function fakeGh(line: string): Promise<string> {
+/** A folder with one fake program in it. */
+async function fakeProgram(name: string, body: string): Promise<string> {
   const bin = await mkdtemp(join(root, "bin-"));
-  await writeFile(join(bin, "gh"), `#!/bin/sh\necho "${line}" >&2\nexit 1\n`);
-  await chmod(join(bin, "gh"), 0o755);
+  await writeFile(join(bin, name), `#!/bin/sh\n${body}\n`);
+  await chmod(join(bin, name), 0o755);
+  return bin;
+}
+
+const printing = (line: string, code = 1): string =>
+  `echo "${line}" >&2\nexit ${code}`;
+
+async function fakeGh(line: string): Promise<string> {
+  const bin = await fakeProgram("gh", printing(line));
   return `${bin}${delimiter}${process.env.PATH}`;
 }
 
-test("Git's messages are cleaned", async () => {
+/** Runs `work` with the given PATH. */
+async function withPath<T>(path: string, work: () => Promise<T>): Promise<T> {
+  const before = process.env.PATH;
+  process.env.PATH = path;
+  try {
+    return await work();
+  } finally {
+    process.env.PATH = before;
+  }
+}
+
+const messageOf = (work: Promise<unknown>): Promise<string> =>
+  work.then(
+    () => "no error",
+    (error: Error) => error.message,
+  );
+
+const GIT_SEE = "Run `git ls-remote origin` to see Git's own message.";
+const GH_SEE = "Run `gh pr list` to see gh's own message.";
+
+test("a failure at a remote is named in fixed words", async () => {
   const work = await workspace();
   const port = new LocalGitPort();
   for (const userinfo of [
@@ -151,38 +186,137 @@ test("Git's messages are cleaned", async () => {
     "user:kettle",
   ]) {
     await setOrigin(work, local(userinfo));
-    const message = await port
-      .remoteRevision(work, "origin", "refs/heads/dev")
-      .then(
-        () => "no error",
-        (error: Error) => error.message,
-      );
-    expect(message).toContain("fatal");
-    expect({ userinfo, kept: /kettle|lamp/u.test(message) }).toEqual({
-      userinfo,
-      kept: false,
-    });
+    const message = await messageOf(
+      port.remoteRevision(work, "origin", "refs/heads/dev"),
+    );
+    expect(message).toStartWith("git ls-remote failed (exit 128");
+    expect(message).toEndWith(`). ${GIT_SEE}`);
+    expect(message).not.toMatch(/kettle|lamp|127\.0\.0\.1|fatal/u);
+  }
+  await setOrigin(work, local("user:kettle"));
+  expect(
+    await messageOf(port.fetchRef(work, "origin", "refs/heads/dev")),
+  ).toStartWith("git fetch failed (exit 128");
+}, 60_000);
+
+test("the known kinds of failure", async () => {
+  const work = await workspace();
+  const real = Bun.which("git") as string;
+  for (const [line, ending] of [
+    ["fatal: Authentication failed for 'kettle'", ", sign-in refused"],
+    ["kettle: Permission denied (publickey).", ", sign-in refused"],
+    ["fatal: Could not resolve host: kettle", ", host not found"],
+    ["fatal: repository 'kettle' not found", ", repository not found"],
+    ["Failed to connect to kettle: Connection refused", ", no connection"],
+    ["ssh: connect to host kettle: Operation timed out", ", time-out"],
+    ["kettle", ""],
+  ] as const) {
+    const bin = await fakeProgram(
+      "git",
+      `case " $* " in *" ls-remote "*) ${printing(line, 7).replace("\n", "; ")} ;; esac\nexec ${real} "$@"`,
+    );
+    const message = await withPath(
+      `${bin}${delimiter}${process.env.PATH}`,
+      () =>
+        messageOf(
+          new LocalGitPort().remoteRevision(work, "origin", "refs/heads/dev"),
+        ),
+    );
+    expect(message).toBe(`git ls-remote failed (exit 7${ending}). ${GIT_SEE}`);
   }
 }, 60_000);
 
-test("`gh` messages are cleaned", async () => {
+test("a failure of `gh` is named in fixed words", async () => {
   const work = await workspace();
-  const path = process.env.PATH;
-  process.env.PATH = await fakeGh(
-    "HTTP 401 for https://user:kettle@h.example/api",
+  const list = async (body: string): Promise<string> => {
+    const bin = await fakeProgram("gh", body);
+    return withPath(`${bin}${delimiter}${process.env.PATH}`, () =>
+      messageOf(
+        new GhRefDiscovery(new LocalGitPort()).listOpenPullRequests(
+          work,
+          "o/r",
+          "dev",
+        ),
+      ),
+    );
+  };
+  const line = "HTTP 401 for https://user:kettle@h.example/api";
+  expect(await list(printing(line))).toBe(
+    `gh pr list failed (exit 1, sign-in refused). ${GH_SEE}`,
   );
-  try {
-    const message = await new GhRefDiscovery(new LocalGitPort())
-      .listOpenPullRequests(work, "o/r", "dev")
-      .then(
-        () => "no error",
-        (error: Error) => error.message,
-      );
-    expect(message).toContain("https://h.example/api");
-    expect(message).not.toContain("kettle");
-  } finally {
-    process.env.PATH = path;
-  }
+  expect(await list(`echo "[]"\n${printing(line, 0)}`)).toBe(
+    `gh pr list reported no usable rows and printed a message (exit 0, sign-in refused). ${GH_SEE}`,
+  );
+  expect(await list(`echo kettle\n${printing(line, 0)}`)).toBe(
+    "gh pr list did not return JSON.",
+  );
+  expect(await list("kill -KILL $$")).toBe(
+    `gh pr list failed (signal SIGKILL). ${GH_SEE}`,
+  );
+});
+
+test("other messages from Git are cleaned", async () => {
+  const work = await workspace();
+  const bin = await fakeProgram(
+    "git",
+    printing("fatal: https://user:kettle@h.example/o"),
+  );
+  const message = await withPath(bin, () =>
+    messageOf(new LocalGitPort().readRevision(work, "HEAD")),
+  );
+  expect(message).toBe("fatal: https://h.example/o");
+});
+
+test("a migration's Git messages are cleaned", async () => {
+  const bin = await fakeProgram(
+    "git",
+    printing("fatal: https://user:kettle@h.example/o"),
+  );
+  const result = await withPath(bin, async () =>
+    migrationGit(root, ["status"]),
+  );
+  expect(result.stderr).toBe("fatal: https://h.example/o\n");
+});
+
+test("Lore's messages are cleaned", async () => {
+  const bin = await fakeProgram(
+    "lore",
+    printing("failed at https://user:kettle@h.example/o"),
+  );
+  const executable = join(bin, "lore");
+  for (const work of [
+    new LoreCliProjectionReader({ executable }).exportProjection(),
+    new LoreBacklogCli(undefined, executable).status("m"),
+  ])
+    expect(await messageOf(work)).toBe("failed at https://h.example/o");
+});
+
+test("an agent runtime's messages are cleaned before they are cut", async () => {
+  // The address stands across the cut: the part before it would hold the
+  // password and no `@`.
+  const lineAt = (cut: number): string =>
+    `${"x ".repeat(cut)}`.slice(0, cut - "https://user:kettle".length) +
+    "https://user:kettle@h.example/o";
+  const port = async (body: string): Promise<CliAgentPluginPort> => {
+    const bin = await fakeProgram("claude", body);
+    return new CliAgentPluginPort(root, {
+      env: { PATH: `${bin}:/usr/bin:/bin` },
+    });
+  };
+  const listing = await (await port(printing(lineAt(200)))).list("claude");
+  expect(listing).toMatchObject({ kind: "unavailable" });
+  expect((listing as { reason: string }).reason).toContain("exited 1: x ");
+  expect((listing as { reason: string }).reason).not.toContain("kettle");
+  const outcome = await (await port(printing(lineAt(300)))).update("claude");
+  expect(outcome.ok).toBe(false);
+  expect(outcome.detail).toContain("exited 1: x ");
+  expect(outcome.detail).not.toContain("kettle");
+});
+
+test("a reason is cleaned", () => {
+  expect(sanitizeReason("at https://user:kettle@h.example/o")).toBe(
+    "at https://h.example/o",
+  );
 });
 
 test("errors are cleaned", async () => {
@@ -216,6 +350,35 @@ test("a ref that is an address is refused", async () => {
   }
 }, 60_000);
 
+test("a ref with `@` is refused only where it reads as an address", async () => {
+  const work = await workspace();
+  const refused = "--ref takes the name of a ref, not an address.";
+  for (const [ref, expected] of [
+    ["u:kettle@h.example:o/r", true],
+    ["u:kettle@h", true],
+    ["kettle@h.example:o/r", true],
+    ["kettle@h.example/o", true],
+    ["kettle@127.0.0.1/o", true],
+    ["kettle@h:o", true],
+    ["user@{upstream}", false],
+    ["HEAD@{1}", false],
+    ["feature/a@b", false],
+    ["pkg@1.0.1", false],
+  ] as const) {
+    for (const args of [
+      ["task", "list", "--across-refs", "--ref"],
+      ["task", "view", "T-1", "--ref"],
+    ]) {
+      const result = await tasks(work, [...args, ref, "--json"]);
+      expect({
+        ref,
+        args,
+        refused: result.stderr.includes(refused),
+      }).toEqual({ ref, args, refused: expected });
+    }
+  }
+}, 120_000);
+
 test("Git receives the configured address", async () => {
   const work = await workspace();
   await setOrigin(work, local("user:kettle"));
@@ -238,10 +401,16 @@ test("a repository name outside GitHub's characters is not a name", async () => 
     kind: "github",
     slug: "o/r",
   });
+  await setOrigin(work, "https://github.com/o//r.git");
+  expect(await port.remoteForge(work, "origin")).toEqual({
+    kind: "github",
+    slug: "o/r",
+  });
 });
 
 /** Files that start a program and never quote what it printed. */
 const QUOTES_NOTHING: Readonly<Record<string, string>> = {
+  "adapters/refs/gh-ref-discovery.ts": "its errors are fixed texts",
   "adapters/workspaces/local-workspaces.ts": "its errors are fixed texts",
   "adapters/migration/backlog/importer.ts": "its errors are fixed texts",
   "adapters/migration/jira/importer.ts": "reads the output, quotes none of it",
@@ -304,6 +473,17 @@ test("a record that cannot be removed gives one note", async () => {
   );
 });
 
+test("a results folder that is a link is left alone", async () => {
+  const target = await mkdtemp(join(root, "target-"));
+  await writeFile(join(target, `${KEY}.json`), "one");
+  const link = join(root, "linked-results");
+  await symlink(target, link);
+  expect(await new AcrossRefsResults(link).removeEarlier?.()).toBe(
+    `note: ${link} is a symbolic link, so no earlier across-refs result file was removed.`,
+  );
+  expect(await readdir(target)).toEqual([`${KEY}.json`]);
+});
+
 async function filesBelow(directory: string): Promise<string[]> {
   const entries = await readdir(directory, {
     recursive: true,
@@ -334,7 +514,17 @@ test("output and files hold clean addresses", async () => {
     ["user:kettle@h.invalid/o/r.git"],
     ["short:o/r.git", rewrite],
     [github, proxy],
+    // The proxy is local, so the made-up host is never looked up.
+    ["https://kettle/lamp@h.invalid/o/r.git", proxy],
+    ["ssh://user:kettle@h.invalid/o/r.git"],
   ];
+  const ssh = join(
+    await fakeProgram(
+      "ssh",
+      printing("user:kettle@h.example: Permission denied (publickey).", 255),
+    ),
+    "ssh",
+  );
   const forms = [
     ["--json"],
     ["--plain"],
@@ -345,6 +535,8 @@ test("output and files hold clean addresses", async () => {
   ];
   const secret = /kettle|lamp/u;
   let files = 0;
+  /** The text of every record of this version that was read. */
+  let records = "";
   for (const [url, extra] of origins) {
     await setOrigin(work, url, extra);
     const config = await readFile(join(work, ".git", "config"), "utf8");
@@ -354,7 +546,7 @@ test("output and files hold clean addresses", async () => {
         const result = await tasks(
           work,
           ["task", "list", "--across-refs", ...form],
-          { PATH: gh, GIT_TRACE: trace },
+          { PATH: gh, GIT_TRACE: trace, GIT_SSH_COMMAND: ssh },
         );
         expect({
           url,
@@ -371,6 +563,7 @@ test("output and files hold clean addresses", async () => {
       if (name === "FETCH_HEAD" && url.includes("?")) continue;
       files += 1;
       const text = (await readFile(file)).toString("latin1");
+      if (name.endsWith(".v3.json")) records += text;
       expect({ url, name, held: secret.test(text) }).toEqual({
         url,
         name,
@@ -379,5 +572,7 @@ test("output and files hold clean addresses", async () => {
     }
   }
   expect(files).toBeGreaterThan(20);
+  expect(records).toContain("git ls-remote failed (exit 128");
+  expect(records).toContain("sign-in refused");
   expect(await readdir(results)).not.toContain(`${KEY}.json`);
 }, 240_000);
