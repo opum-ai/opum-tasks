@@ -22,10 +22,7 @@ import {
   legacyCodexQuestSkillPath,
   questSkillMarker,
 } from "../agents/agent-instructions.ts";
-import {
-  planStart,
-  type StartEnvironment,
-} from "../../ports/process/start-program.ts";
+import { planStart } from "../../ports/process/start-program.ts";
 
 /**
  * OTSK-602 / DEC-317 Q3 and ADR section 11: `opum tasks migrate` moves the
@@ -264,11 +261,10 @@ export function git(
   args: readonly string[],
   input?: string,
   maxBuffer = GIT_MAX_BUFFER,
-  env?: StartEnvironment,
 ): GitResult {
   let planned: ReturnType<typeof planStart>;
   try {
-    planned = planStart("git", ["-C", root, ...args], env);
+    planned = planStart("git", ["-C", root, ...args]);
   } catch (error) {
     return {
       code: -1,
@@ -507,7 +503,10 @@ const ignoresCase = (root: string): boolean =>
   ]).trim() === "true";
 
 /** Whether each folder of `path` is listed under exactly this name. */
-async function listedExactly(top: string, path: string): Promise<boolean> {
+export async function listedExactly(
+  top: string,
+  path: string,
+): Promise<boolean> {
   let at = top;
   for (const part of path.split("/").filter(Boolean)) {
     const names = await readdir(at).catch(() => []);

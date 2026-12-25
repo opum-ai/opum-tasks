@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmod,
@@ -35,6 +35,9 @@ import { runQuest } from "../src/cli/main.ts";
  * contract, so removing a clause from the implementation turns exactly its test
  * red. Never run on this repository itself: every fixture is a temp directory.
  */
+
+// An older test here took longer than Bun's 5 seconds on a loaded computer.
+setDefaultTimeout(60_000);
 
 const roots: string[] = [];
 const previousStore = process.env.OPUM_TASKS_TASK_STORE;

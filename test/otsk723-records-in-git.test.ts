@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -15,7 +15,22 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import * as records from "../src/application/migration/records-in-git.ts";
 import { runQuest } from "../src/cli/main.ts";
+
+setDefaultTimeout(60_000);
+
+/** CI sets OTSK723_REQUIRE_CASE_TESTS where the disk ignores case, so a case
+ * test cannot skip there without a failure. */
+const IGNORES_CASE = (() => {
+  const folder = mkdtempSync(join(tmpdir(), "otsk723r-probe-"));
+  try {
+    writeFileSync(join(folder, "A"), "a");
+    return existsSync(join(folder, "a"));
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+})();
 
 /**
  * OTSK-723: a repository that 1.0.0 damaged is recognised. The damaged states
@@ -37,8 +52,13 @@ afterEach(() => {
     rmSync(root, { recursive: true, force: true });
 });
 
+test("the disk probe: this run has the disk CI asked for", () => {
+  if (process.env.OTSK723_REQUIRE_CASE_TESTS) expect(IGNORES_CASE).toBe(true);
+});
+
 function temporary(): string {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "otsk723r-")));
+  // Native: git names long paths where Windows' temporary folder is short.
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "otsk723r-")));
   roots.push(root);
   return root;
 }
@@ -304,7 +324,10 @@ for (const kind of ["folder", "file"] as const)
       expect(commandsOf(first?.hint ?? "")).toEqual([
         ...(first?.commands ?? []),
       ]);
-      expect(first?.commands?.[0]).toBe("git add -A -- .opum/tasks");
+      // `git add` is printed only where a record is missing from Git.
+      expect(first?.commands?.[0]?.startsWith("git add -A")).toBe(
+        !stage.endsWith("wrong"),
+      );
 
       const again = await cli(repo, ["migrate"]);
       expect(again.exitCode, again.stdout).toBe(6);
@@ -314,7 +337,7 @@ for (const kind of ["folder", "file"] as const)
 
       run(repo.root, commandsOf(message));
       await healed(repo, tree);
-    }, 30_000);
+    });
 
 for (const from of ["the workspace", "the top"])
   test(`a workspace below the top, started from ${from}`, async () => {
@@ -326,7 +349,7 @@ for (const from of ["the workspace", "the top"])
     expect(report.issues.map((i) => i.taskId)).toEqual(["T-1", "T-2"]);
     run(start, report.issues[0]?.commands ?? []);
     await healed(repo, tree, "app", start);
-  }, 30_000);
+  });
 
 test("a .gitignore line is named first, and the commands work without it", async () => {
   const tree = await healthyTree();
@@ -344,9 +367,9 @@ test("a .gitignore line is named first, and the commands work without it", async
   rmSync(at(repo, ".gitignore"));
   run(repo.root, first?.commands ?? []);
   await healed(repo, tree);
-}, 30_000);
+});
 
-test("a new task in the damaged folder is named as added too, and an edit is no difference", async () => {
+test("the hint says what git add adds and how to see it first", async () => {
   const repo = await migrated();
   damage(repo, "folder", "staged");
   writeFileSync(at(repo, ".opum/tasks/Tasks/T-3.json"), "{}\n");
@@ -354,8 +377,210 @@ test("a new task in the damaged folder is named as added too, and an edit is no 
   const report = await cli(repo, ["migrate"]);
   const { message } = JSON.parse(report.stderr);
   expect(message).toContain("2 task records");
-  expect(message).toContain("also adds: .opum/tasks/Tasks/T-3.json");
-}, 30_000);
+  expect(message).toContain(
+    "adds everything in .opum/tasks: new, changed and deleted",
+  );
+  expect(message).toContain(
+    "`git status --porcelain --untracked-files=all -- .opum/tasks`",
+  );
+  expect(message).not.toContain("T-3");
+});
+
+test("only misspelled names: no git add, so a private file stays out", async () => {
+  const tree = await healthyTree();
+  const repo = await migrated();
+  damage(repo, "folder", "staged-wrong");
+  mkdirSync(at(repo, ".opum/tasks/cache"));
+  writeFileSync(at(repo, ".opum/tasks/cache/a"), "private\n");
+  const [first] = (await doctor(repo)).issues;
+  run(repo.root, first?.commands ?? []);
+  expect(git(repo.top, ["ls-files", "--", ".opum/tasks/cache"])).toBe("");
+  rmSync(at(repo, ".opum/tasks/cache"), { recursive: true });
+  await healed(repo, tree);
+});
+
+/** A tracker removed for good, and later a new one with one task. */
+test("an old tracker removed and a new one started later: no issue", async () => {
+  const repo = await legacy();
+  git(repo.top, ["rm", "-r", "-q", ".quest"]);
+  commit(repo.top);
+  for (const [path, bytes] of await legacyFiles()) {
+    if (path.endsWith("T-2.json")) continue;
+    mkdirSync(dirname(at(repo, `.opum/tasks/${path}`)), { recursive: true });
+    writeFileSync(at(repo, `.opum/tasks/${path}`), bytes);
+  }
+  git(repo.top, ["add", "-A"]);
+  commit(repo.top);
+  await quiet(repo);
+});
+
+test("a promoted or deleted draft is not lost; a draft not in Git is reported", async () => {
+  // The draft was in `.quest/` before the move.
+  const repo = await migrated();
+  await ok(repo, ["draft", "create", "idea", ...ACTOR]);
+  renameSync(at(repo, ".opum/tasks"), at(repo, ".quest"));
+  git(repo.top, ["reset", "-q"]);
+  git(repo.top, ["add", "-A"]);
+  commit(repo.top);
+  await ok(repo, ["migrate"]);
+  const [first = ""] = readdirSync(at(repo, ".opum/tasks/drafts"));
+  await ok(repo, ["draft", "promote", first.slice(0, -5), ...ACTOR]);
+  git(repo.top, ["add", "-A"]);
+  commit(repo.top);
+  await quiet(repo);
+
+  await ok(repo, ["draft", "create", "other", ...ACTOR]);
+  git(repo.top, ["add", "-A"]);
+  commit(repo.top);
+  const drafts = readdirSync(at(repo, ".opum/tasks/drafts"));
+  const name = drafts.find((file) => file.endsWith(".json")) ?? "";
+  git(repo.top, ["rm", "-q", "--cached", `.opum/tasks/drafts/${name}`]);
+  commit(repo.top);
+  // Removed from Git on purpose, so quiet even though it is on the disk.
+  await quiet(repo);
+});
+
+test("a draft on this disk that the move left out of Git is reported", async () => {
+  const repo = await migrated();
+  await ok(repo, ["draft", "create", "idea", ...ACTOR]);
+  renameSync(at(repo, ".opum/tasks"), at(repo, ".quest"));
+  git(repo.top, ["reset", "-q"]);
+  git(repo.top, ["add", "-A"]);
+  commit(repo.top);
+  await ok(repo, ["migrate"]);
+  const [name = ""] = readdirSync(at(repo, ".opum/tasks/drafts"));
+  git(repo.top, ["rm", "-q", "--cached", `.opum/tasks/drafts/${name}`]);
+  expect((await doctor(repo)).issues.map((i) => i.code)).toEqual([
+    "task_record_not_in_git",
+  ]);
+});
+
+test("a record the move held that Git now holds in no record folder is reported", async () => {
+  const repo = await migrated();
+  commit(repo.top);
+  mkdirSync(at(repo, `${FOLDER}/Tasks-tmp`));
+  git(repo.top, ["mv", `${FOLDER}/T-1.json`, `${FOLDER}/Tasks-tmp/T-1.json`]);
+  commit(repo.top);
+  const report = await doctor(repo);
+  expect(report.issues.map((i) => [i.code, i.taskId])).toEqual([
+    ["task_record_lost_in_migration", "T-1"],
+  ]);
+  expect(report.issues[0]?.hint).toContain(`${FOLDER}/Tasks-tmp/T-1.json`);
+  expect(report.issues[0]?.hint).not.toContain("neither in Git");
+});
+
+test("a record removed and staged, not yet committed: no issue", async () => {
+  const repo = await migrated();
+  commit(repo.top);
+  git(repo.top, ["rm", "-q", `${FOLDER}/T-1.json`]);
+  await quiet(repo);
+});
+
+test("moving into a folder that exists: file by file, and a name in both stops it", () => {
+  const from = ".opum/tasks/Tasks";
+  const to = ".opum/tasks/tasks";
+  const files = [`${from}/T-1.json`, `${from}/T-2.json`];
+  expect(records.movesInto(files, from, to, [`${to}/T-3.json`])).toEqual({
+    moves: [
+      [`${from}/T-1.json`, `${to}/T-1.json`],
+      [`${from}/T-2.json`, `${to}/T-2.json`],
+    ],
+    clashes: [],
+  });
+  expect(records.movesInto(files, from, to, [`${to}/t-2.json`])).toMatchObject({
+    clashes: [[`${from}/T-2.json`, `${to}/t-2.json`]],
+  });
+  // A folder the target lacks moves whole: nothing is in its way.
+  expect(
+    records.movesInto(
+      [".opum/tasks/Archive/tasks/T-1.json"],
+      ".opum/tasks/Archive",
+      ".opum/tasks/archive",
+      [],
+    ).moves,
+  ).toEqual([[".opum/tasks/Archive/tasks", ".opum/tasks/archive/tasks"]]);
+});
+
+test.skipIf(IGNORES_CASE)(
+  "both folders on the disk: the printed moves do not nest one in the other [not run unless this disk distinguishes case]",
+  async () => {
+    const repo = await migrated();
+    damage(repo, "folder", "committed-wrong");
+    // The program reads only `tasks/`: a record there makes the target exist.
+    const one = readFileSync(at(repo, ".opum/tasks/Tasks/T-1.json"), "utf8");
+    mkdirSync(at(repo, FOLDER));
+    writeFileSync(
+      at(repo, `${FOLDER}/T-3.json`),
+      one.replace('"T-1"', '"T-3"'),
+    );
+    git(repo.top, ["add", "-A"]);
+    commit(repo.top);
+    const [first] = (await doctor(repo)).issues;
+    run(repo.root, first?.commands ?? []);
+    commit(repo.top);
+    await quiet(repo);
+    expect(readdirSync(at(repo, FOLDER)).sort()).toEqual([
+      "T-1.json",
+      "T-2.json",
+      "T-3.json",
+    ]);
+  },
+);
+
+test("Git spells the old folder .Quest: compared all the same", async () => {
+  const repo = await legacy();
+  git(repo.top, ["rm", "-r", "-q", "--cached", ".quest"]);
+  renameSync(at(repo, ".quest"), at(repo, ".away"));
+  renameSync(at(repo, ".away"), at(repo, ".Quest"));
+  git(repo.top, ["add", "-A"]);
+  commit(repo.top);
+  git(repo.top, ["rm", "-r", "-q", "--cached", ".Quest"]);
+  mkdirSync(at(repo, ".opum"));
+  renameSync(at(repo, ".Quest"), at(repo, ".opum/tasks"));
+  git(repo.top, ["add", "-A"]);
+  git(repo.top, ["rm", "-q", "--cached", `${FOLDER}/T-1.json`]);
+  commit(repo.top);
+  expect((await doctor(repo)).issues.map((i) => i.taskId)).toEqual(["T-1"]);
+});
+
+test.skipIf(!IGNORES_CASE)(
+  ".Opum made by 1.0.0: recognised, and the commands give .opum [not run unless this disk ignores case]",
+  async () => {
+    const tree = await healthyTree();
+    const repo = await legacy();
+    mkdirSync(at(repo, ".Opum"));
+    git(repo.top, ["mv", ".quest", ".Opum/tasks"]);
+    commit(repo.top);
+    const report = await doctor(repo);
+    expect(report.issues.map((i) => [i.code, i.taskId])).toEqual([
+      ["task_record_misspelled", "T-1"],
+      ["task_record_misspelled", "T-2"],
+    ]);
+    run(repo.root, report.issues[0]?.commands ?? []);
+    await healed(repo, tree);
+  },
+);
+
+test("an ignore rule outside the workspace is named in full, without remove", async () => {
+  const outside = temporary();
+  writeFileSync(join(outside, "excludes"), "Tasks\n");
+  for (const setup of ["global", "info", "above"] as const) {
+    // At the top, `.git/info/exclude` is below the workspace folder.
+    const repo = await migrated(setup === "info" ? "" : "app");
+    damage(repo, "folder", "staged");
+    const file = {
+      global: join(outside, "excludes"),
+      info: join(repo.top, ".git/info/exclude"),
+      above: join(repo.top, ".gitignore"),
+    }[setup];
+    if (setup === "global")
+      git(repo.top, ["config", "core.excludesFile", file]);
+    else writeFileSync(file, "Tasks\n", { flag: "a" });
+    const hint = (await doctor(repo)).issues[0]?.hint ?? "";
+    expect(hint, setup).toContain(file.replaceAll("\\", "/"));
+    expect(hint, setup).not.toContain("remove");
+  }
+});
 
 test("records gone from this disk too: it can't tell where they are", async () => {
   // A completed and an archived record count like an active one.
@@ -382,7 +607,7 @@ test("records gone from this disk too: it can't tell where they are", async () =
   ]);
   expect(report.issues[0]?.hint).toContain("can't tell where they are");
   expect((await cli(repo, ["migrate"])).exitCode).toBe(6);
-}, 30_000);
+});
 
 test("healthy, new, completed and archived tasks: no issue", async () => {
   const repo = await migrated();
@@ -399,7 +624,7 @@ test("healthy, new, completed and archived tasks: no issue", async () => {
   git(repo.top, ["add", "-A"]);
   commit(repo.top);
   await quiet(repo);
-}, 30_000);
+});
 
 test("removed on purpose in a later commit, also after a repair: no issue", async () => {
   const repo = await migrated();
@@ -416,7 +641,7 @@ test("removed on purpose in a later commit, also after a repair: no issue", asyn
   git(restored.top, ["rm", "-q", `${FOLDER}/T-1.json`]);
   commit(restored.top);
   await quiet(restored);
-}, 30_000);
+});
 
 test("a tracker that is private on purpose: no issue", async () => {
   // Ignored from the start: Git never held it.
@@ -442,7 +667,7 @@ test("a tracker that is private on purpose: no issue", async () => {
   mkdirSync(at(later, ".opum"));
   renameSync(at(later, ".quest"), at(later, ".opum/tasks"));
   await quiet(later);
-}, 30_000);
+});
 
 test("no Git, and a repository without a commit: no issue, not checked", async () => {
   const plain = await migrated();
@@ -450,7 +675,7 @@ test("no Git, and a repository without a commit: no issue, not checked", async (
   await quiet(plain, plain.root, "not-a-git-repository");
   git(plain.top, ["init", "-q", "-b", "work"]);
   await quiet(plain, plain.root, "no-commit");
-}, 30_000);
+});
 
 /** The migration on a branch of its own, brought to `work` afterwards. */
 async function onBranch(
@@ -480,7 +705,7 @@ for (const how of ["merge", "squash"] as const)
     await quiet(await onBranch(false, how));
     const report = await doctor(await onBranch(true, how));
     expect(report.issues.map((i) => i.taskId)).toEqual(["T-1"]);
-  }, 30_000);
+  });
 
 /** `doctor` as text. */
 async function said(repo: Repo): Promise<string> {
@@ -505,7 +730,7 @@ test("a shallow clone of a healthy repository: not checked, not damaged", async 
     ),
   ]);
   expect(await said(repo)).toBe("healthy: true\nissues:\n  (empty)\n");
-}, 30_000);
+});
 
 test("a shallow clone of a damaged repository: --unshallow gives the answer", async () => {
   const repo = await migrated();
@@ -521,7 +746,7 @@ test("a shallow clone of a damaged repository: --unshallow gives the answer", as
     ["task_record_lost_in_migration", "T-2"],
   ]);
   expect((await cli(shallow, ["migrate"])).exitCode).toBe(6);
-}, 30_000);
+});
 
 test("a shallow clone deep enough to show the loss reports it", async () => {
   const repo = await legacy();
@@ -543,7 +768,7 @@ test("a shallow clone deep enough to show the loss reports it", async () => {
   });
   expect(report.issues.map((i) => i.taskId)).toEqual(["T-1", "T-2"]);
   expect((await cli(deep, ["migrate"])).exitCode).toBe(6);
-}, 30_000);
+});
 
 test("the four pathspec variables of Git change no answer", async () => {
   const unrecorded = await migrated();
@@ -567,7 +792,7 @@ test("the four pathspec variables of Git change no answer", async () => {
       delete process.env[variable];
     }
   }
-}, 60_000);
+});
 
 const CALLS = [
   ["ls-files", "committed"],
@@ -616,7 +841,6 @@ for (const [call, state] of CALLS)
         const again = await cli(repo, ["migrate"]);
         expect(again.exitCode, again.stdout).toBe(6);
       },
-      30_000,
     );
   }
 
@@ -644,4 +868,4 @@ test("the texts no longer advise .gitignore for a task record", async () => {
   expect(readFileSync(at(ignored, ".gitignore"), "utf8")).toBe(
     ".quest/cache/\n",
   );
-}, 30_000);
+});

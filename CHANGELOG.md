@@ -28,12 +28,14 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
   (OTSK-723). With one of them set, it could fail or move the folder without
   staging it.
 - **A repository that 1.0.0 damaged is now recognised** (OTSK-723). `doctor`,
-  and `migrate` run again (exit 6), name the task records that are on your disk
-  but not in Git, and print the commands that put them back.
-- **A shallow clone is reported as not checked, not as damaged** (OTSK-723).
-  `doctor --json`, and `migrate --json` on an already-migrated workspace, carry
-  a new field `recordsInGit`: `checked` is `true`, or `false` with a `reason` and
-  a `hint`.
+  and `migrate` run again (exit 6), name the task records that the move left out
+  of Git: on your disk but not in Git (with the `git add` and `git mv` commands
+  that put them back), in Git under a name that differs in upper/lower case (with
+  `git mv`), or nowhere to be found (named; no command).
+- **A clone too shallow to show the move is reported as not checked, not as
+  damaged** (OTSK-723). `doctor --json`, and `migrate --json` on an
+  already-migrated workspace, carry a new field `recordsInGit`: `checked` is
+  `true`, or `false` with a `reason` and a `hint`.
 
 ## 1.0.0
 
