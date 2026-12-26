@@ -71,7 +71,7 @@ function walk(value: unknown, schema: z.ZodType): unknown {
       // Unknown field: its name, and every string beneath it, are cleaned.
       defineCleaned(result, key, cleanStrings(entry));
     } else {
-      defineField(result, key, walk(entry, child));
+      result[key] = walk(entry, child);
     }
   }
   return result;

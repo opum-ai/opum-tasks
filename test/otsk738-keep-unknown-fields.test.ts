@@ -165,12 +165,12 @@ interface TaskExtras {
   readonly event?: string;
 }
 
-/** Names that exist on every plain object, so `in` and assignment mistake them. */
+/** Names that exist on every plain object, so `in` mistakes them. */
 const ODD_NAMES = [
   "constructor",
   "toString",
+  "valueOf",
   "hasOwnProperty",
-  "__proto__",
 ] as const;
 
 function own(target: object, key: string, value: unknown): void {
@@ -950,6 +950,50 @@ test("test 1: every manifest write command keeps unknown fields on disk", async 
     }).toEqual({ command: entry.name, covered: true });
   }
 }, 60_000);
+
+/** The one name that is not kept: it goes without changing any prototype. */
+test("a record with a __proto__ key is read and written without it", async () => {
+  await withStore(async (store, run) => {
+    const path = join(dataDirectory(store), "tasks", "T-1.json");
+    await mkdir(dirname(path), { recursive: true });
+    // JSON text, so that the name is an own key of every object in the record.
+    const text = JSON.stringify(
+      extraTask("In Progress", { source: "kept" }, true),
+    ).replaceAll("{", '{"__proto__":{"polluted":"yes"},');
+    await writeFile(path, `${text}\n`);
+
+    for (const argv of [
+      ["task", "view", "T-1", "--json"],
+      ["task", "edit", "T-1", "--summary", "edited", ...OPERATOR, "--json"],
+    ]) {
+      const result = await run(argv);
+      expect({ exitCode: result.exitCode }).toEqual({ exitCode: 0 });
+      const { gateEvents: events, ...shown } = JSON.parse(result.stdout)
+        .data as Record<string, unknown>;
+      expect(JSON.stringify(shown)).not.toContain("__proto__");
+      // The shown copy is rebuilt name by name, and must not set a prototype.
+      expect(Object.hasOwn(pathValue(events, [0]) as object, "__proto__")).toBe(
+        true,
+      );
+    }
+    const record = JSON.parse(await readFile(path, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    // Gate events are not checked inside, so theirs stays, as an own key.
+    const { gateEvents, ...checked } = record;
+    expect(JSON.stringify(checked)).not.toContain("__proto__");
+    const event = pathValue(gateEvents, [0]) as object;
+    expect(Object.hasOwn(event, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(event)).toBe(Object.prototype);
+    expect(pathValue(record, ["title"])).toBe("Extra subject");
+    expect(pathValue(record, ["summary"])).toBe("edited");
+    expect(pathValue(record, ["acceptanceCriteria", 0, "text"])).toBe("a");
+    expect(pathValue(record, ["comments", 0, "body"])).toBe("body");
+    expect(pathValue(record, ["source", "extraSource"])).toBe("kept");
+    expect("polluted" in {}).toBe(false);
+  });
+});
 
 /** OTSK-738 test 2: a secret in an unknown field never reaches a show. */
 test("test 2: every command that shows a record cleans unknown fields", async () => {

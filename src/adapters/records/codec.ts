@@ -1,7 +1,6 @@
 import type { z } from "zod";
 
 import { RecordValidationError } from "../../domain/records.ts";
-import { restoreProtoKeys } from "../../domain/unknown-fields.ts";
 
 /** Decode authored bytes strictly: malformed UTF-8 and unsupported schemas never normalize input. */
 export function decodeAuthoredRecord<T>(
@@ -26,7 +25,7 @@ export function decodeAuthoredRecord<T>(
       "Unsupported or malformed authored record schema.",
     );
   }
-  return restoreProtoKeys(value, parsed.data) as T;
+  return parsed.data;
 }
 
 export function encodeAuthoredRecord(
@@ -40,6 +39,5 @@ export function encodeAuthoredRecord(
     );
   // Newline-terminated, as every other record writer in the store is
   // (planning.json, tasks/, drafts/), so a question file ends like the rest.
-  const data = restoreProtoKeys(record, parsed.data);
-  return new TextEncoder().encode(`${JSON.stringify(data)}\n`);
+  return new TextEncoder().encode(`${JSON.stringify(parsed.data)}\n`);
 }

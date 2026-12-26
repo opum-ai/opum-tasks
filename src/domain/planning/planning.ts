@@ -1,7 +1,6 @@
 import { z } from "zod";
 
 import { RecordValidationError } from "../records.ts";
-import { restoreProtoKeys } from "../unknown-fields.ts";
 
 export type MilestoneId = `M-${number}`;
 export type DecisionId = `DEC-${number}`;
@@ -98,7 +97,7 @@ function unique(values: readonly string[], name: string): void {
 export function milestone(value: Milestone): Milestone {
   const parsed = milestoneSchema.safeParse(value);
   if (!parsed.success) throw new RecordValidationError("Invalid milestone.");
-  const result = restoreProtoKeys(value, parsed.data) as Milestone;
+  const result = parsed.data as Milestone;
   unique(result.taskIds, "Milestone task ids");
   return result;
 }
@@ -106,7 +105,7 @@ export function milestone(value: Milestone): Milestone {
 export function decision(value: Decision): Decision {
   const parsed = decisionSchema.safeParse(value);
   if (!parsed.success) throw new RecordValidationError("Invalid decision.");
-  const result = restoreProtoKeys(value, parsed.data) as Decision;
+  const result = parsed.data as Decision;
   unique(result.adrs ?? [], "Decision adr ids");
   unique(result.supersedes ?? [], "Decision supersedes ids");
   return result;
