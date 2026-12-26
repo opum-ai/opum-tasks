@@ -14,12 +14,12 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 - `draft promote` now refuses (exit 6) if the draft file holds a field that only tasks have, such as `status`. Before, it dropped the field silently. Remove the field from the draft file, then retry.
 - A name, task ID prefix or skill source in `workspace.toml` is now read when a comment follows it, or when it is written with single quotes or a quoted key. New tasks then get this prefix. To keep the old one, correct the line before updating. Opum Tasks 1.0.1 and earlier still ignore such a line, so update everyone who works in the project.
-- Where the task ID prefix in `workspace.toml` isn't valid, a command that would make a new task ID now names the file, the line and the way out, instead of "Invalid canonical id". Exit codes are unchanged.
+- Where the task ID prefix in `workspace.toml` isn't valid, a command that would make a new task ID now names the file, the line and the way out, instead of "Invalid canonical id". The exit code of every command that failed before stays; a preview that could never be applied now exits 6.
 
 ### Fixed
 
 - Opum Tasks keeps fields that it does not know.
-- A write changes only what it must. Linking a milestone to a task rewrites that task and no other, and a failed write puts the files back exactly. `planning.json` keeps the entries you did not change, other top-level keys, indentation and line ends. `init --reconfigure` changes only the lines of the settings you set, so comments and other settings stay; if it cannot do that, it refuses (exit 6) and writes nothing.
+- A write changes only what it must. Linking a milestone to a task rewrites that task and no other, and a failed write puts the files back exactly. `planning.json` keeps the entries you did not change, other top-level keys, indentation and line ends. `init --reconfigure` changes only the lines of the settings you set and, as before, adds the default types and priorities to a file that sets neither, so comments and other settings stay; if it cannot do that, it refuses (exit 6) and writes nothing.
 
 ## 1.0.1
 

@@ -62,7 +62,10 @@ export async function taskIdPrefixProblem(
   ))
     ? NEW_DATA_DIRECTORY
     : LEGACY_DATA_DIRECTORY;
-  const shown = [...printable(cleanAddresses(prefix))].slice(0, 80).join("");
+  // Hidden characters go first: one inside an address would keep its login from
+  // being cleaned. `printable` trims, so a space at either end is put back.
+  const spaced = `${/^\s/u.test(prefix) ? " " : ""}${cleanAddresses(printable(prefix))}${/\s$/u.test(prefix) ? " " : ""}`;
+  const shown = [...spaced].slice(0, 80).join("");
   return `The task ID prefix in ${directory}/workspace.toml isn't valid: taskIdPrefix = "${shown}". It must start with a letter and contain only letters and digits. Correct the line, or run \`${command} init --reconfigure --task-id-prefix ABC\`.`;
 }
 

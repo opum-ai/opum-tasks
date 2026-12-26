@@ -10,6 +10,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import {
+  taskIdPrefixProblem,
+  type WorkspacePort,
+} from "../src/application/workspaces/workspaces.ts";
 import { LEGACY_ALIAS_MARKER } from "../src/domain/command-name.ts";
 
 /** OTSK-739: an invalid task ID prefix names its file and the way out. */
@@ -158,6 +162,96 @@ test("the value is cleaned and cut to 80 characters", async () => {
       );
     },
   );
+});
+
+for (const [name, hidden] of [
+  ["plain", ""],
+  ["with a zero-width space", "\\u200b"],
+  ["with an escape sequence", "\\u001b[0m"],
+])
+  test(`an address ${name} is shown without its login`, async () => {
+    await withProject(
+      ".opum/tasks",
+      `taskIdPrefix = "https:${hidden}//someone:notreal@host.example"`,
+      async (root) => {
+        const result = run(
+          root,
+          "task",
+          "create",
+          "One",
+          ...OPERATOR,
+          "--json",
+        );
+        expect(result.exitCode).toBe(6);
+        expect(JSON.parse(result.stderr).message).toBe(
+          message(".opum/tasks", "https://host.example"),
+        );
+        for (const output of [result.stdout, result.stderr]) {
+          expect(output).not.toContain("someone");
+          expect(output).not.toContain("notreal");
+        }
+      },
+    );
+  });
+
+// The CLI cleans an error envelope once more, so the message is also read
+// before that: it must not rely on the envelope.
+test("the message itself holds no login, whatever hides the address", async () => {
+  const port = {
+    inspect: async () => ({ worktreePath: "/project" }),
+    exists: async () => true,
+  } as unknown as WorkspacePort;
+  for (const hidden of ["", "\u200b", "\u001b[0m"])
+    expect(
+      await taskIdPrefixProblem(
+        port,
+        "/project",
+        `https:${hidden}//someone:notreal@host.example`,
+        "opum-tasks",
+      ),
+    ).toBe(message(".opum/tasks", "https://host.example"));
+});
+
+for (const value of ["ABC ", " ABC"])
+  test(`the space in "${value}" is shown`, async () => {
+    await withProject(
+      ".opum/tasks",
+      `taskIdPrefix = "${value}"`,
+      async (root) => {
+        await expectRefused(
+          root,
+          message(".opum/tasks", value),
+          "task",
+          "create",
+          "One",
+          ...OPERATOR,
+        );
+      },
+    );
+  });
+
+test(".quest: the suggested command runs, then the preview", async () => {
+  await withProject(".quest", 'taskIdPrefix = "my-app"', async (root) => {
+    const preview = [
+      "migration",
+      "backlog",
+      "preview",
+      ...(await backlogSource(root)),
+    ];
+    await expectRefused(root, message(".quest", "my-app"), ...preview);
+    const repair = run(
+      root,
+      "init",
+      "--reconfigure",
+      "--task-id-prefix",
+      "ABC",
+      "--json",
+    );
+    expect(repair.exitCode).toBe(0);
+    const result = run(root, ...preview, "--json");
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("ABC-1");
+  });
 });
 
 test("started as quest, the way out names quest", async () => {
