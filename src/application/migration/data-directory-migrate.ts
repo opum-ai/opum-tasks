@@ -17,13 +17,23 @@ import {
   LEGACY_DATA_DIRECTORY,
   NEW_DATA_DIRECTORY,
 } from "../../domain/data-directory.ts";
+import { COMMAND_NAME } from "../../domain/command-name.ts";
+import {
+  MinimumVersionError,
+  type MinimumProblem,
+  minimumVersionMessage,
+} from "../minimum-version.ts";
 import {
   legacyClaudeQuestSkillPath,
   legacyCodexQuestSkillPath,
   questSkillMarker,
 } from "../agents/agent-instructions.ts";
 import { cleanAddresses } from "../../domain/clean-addresses.ts";
-import { assertNoneNewer, newerRecordsIn } from "../record-newer.ts";
+import {
+  assertNoneNewer,
+  newerRecordMessage,
+  newerRecordsIn,
+} from "../record-newer.ts";
 import { planStart } from "../../ports/process/start-program.ts";
 
 /**
@@ -1225,6 +1235,8 @@ export async function migrateDataDirectory(
      * anywhere else. */
     readonly cwd?: string;
     readonly onStep?: (step: MigrationStep) => void;
+    /** OTSK-741: what the project's minimum version says of this one. */
+    readonly minimumVersion?: () => Promise<MinimumProblem | undefined>;
   },
 ): Promise<MigrationReport> {
   const cwd = options.cwd ?? process.cwd();
@@ -1298,10 +1310,17 @@ export async function migrateDataDirectory(
     };
   }
 
+  // OTSK-741: the project's minimum version comes first. A dry run still runs,
+  // and says below that migrate would refuse.
+  const tooOld = await options.minimumVersion?.();
+  if (tooOld && !options.dryRun) throw new MinimumVersionError(tooOld);
+
   // OTSK-740: a newer record is moved and rewritten by a newer version only, so
   // the refusal comes before anything moves, in a dry run too. An already
-  // migrated project got its answer above.
-  assertNoneNewer(await newerRecordsIn(root, LEGACY_DATA_DIRECTORY));
+  // migrated project got its answer above. Under an unmet minimum, the dry run
+  // names these records beside it instead.
+  const newer = await newerRecordsIn(root, LEGACY_DATA_DIRECTORY);
+  if (!tooOld) assertNoneNewer(newer);
 
   const inWorktree =
     gitEntry !== null &&
@@ -1457,10 +1476,11 @@ export async function migrateDataDirectory(
     return {
       ...plannedReport,
       outcome: "planned",
-      message:
+      message: `${
         dirty.length === 0
           ? `Dry run: would move ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrite ${rewrites.length} file(s)${old.length > 0 ? ", staging with git and never committing" : inWorktree ? "; git does not track the folder, so the move would not be staged" : ""}. Nothing was written.`
-          : `Dry run: would move ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrite ${rewrites.length} file(s). Nothing was written. The tree has uncommitted changes under the paths migrate would touch (${touched.join(", ")}): ${dirty.join(", ")}; a real run refuses until they are committed or stashed, so this dry run exits 5.`,
+          : `Dry run: would move ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrite ${rewrites.length} file(s). Nothing was written. The tree has uncommitted changes under the paths migrate would touch (${touched.join(", ")}): ${dirty.join(", ")}; a real run refuses until they are committed or stashed, so this dry run exits 5.`
+      }${tooOld ? ` \`${COMMAND_NAME} migrate\` would refuse: ${minimumVersionMessage(tooOld)}${newer.length > 0 ? `. ${newerRecordMessage(newer, "It would write nothing")}` : ""}` : ""}`,
     };
 
   // OTSK-602 review findings: every content write lands BEFORE the move, and

@@ -15,6 +15,7 @@ import {
   defaultTaskVocabulary,
   type TaskVocabulary,
 } from "../../domain/tasks/vocabulary.ts";
+import { assertMinimumVersion } from "../minimum-version.ts";
 import {
   WorkspaceError,
   type AgentSkillSource,
@@ -245,6 +246,8 @@ export async function reconfigureWorkspace(
       "not_initialized",
       "Workspace is not initialized. Run `opum-tasks init` (or `opum tasks init`, or `quest init`), without --reconfigure, from a Git worktree.",
     );
+  // OTSK-741: the project's minimum version, before the newer mark.
+  await assertMinimumVersion(port, identity.worktreePath);
   // OTSK-740: a configuration of a newer version is not changed. The mark
   // blocks nothing else.
   assertNoneNewer((await port.newerMarks?.(identity.worktreePath)) ?? []);

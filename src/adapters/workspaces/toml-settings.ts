@@ -54,6 +54,39 @@ function lineEndAt(text: string, from: number): number {
   return text[end - 1] === "\r" ? end - 1 : end;
 }
 
+/**
+ * The text with each multi-line string cut down to `""`, so that no line inside
+ * one is taken for a setting. For files that do not parse: an unclosed one
+ * takes the rest of the file with it.
+ */
+export function withoutMultilineTexts(text: string): string {
+  let result = "";
+  let from = 0;
+  let at = 0;
+  while (at < text.length) {
+    const next = text[at];
+    if (next === "#") at = lineEndAt(text, at);
+    else if (next !== '"' && next !== "'") at += 1;
+    else if (text.startsWith(next.repeat(3), at)) {
+      result += `${text.slice(from, at)}""`;
+      try {
+        at = skipString(text, at);
+      } catch {
+        return result;
+      }
+      from = at;
+    } else {
+      // An ordinary string ends at its quote or with its line.
+      at += 1;
+      while (at < text.length && text[at] !== next && text[at] !== "\n")
+        at +=
+          next === '"' && text[at] === "\\" && text[at + 1] !== "\n" ? 2 : 1;
+      if (text[at] === next) at += 1;
+    }
+  }
+  return result + text.slice(from);
+}
+
 /** Skips blanks, line ends and comments. */
 function skipTrivia(text: string, start: number): number {
   let at = start;
