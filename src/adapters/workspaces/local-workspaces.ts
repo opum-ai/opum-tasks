@@ -27,8 +27,13 @@ import {
   type RecordProblem,
   shownRecordPath,
 } from "../../domain/records.ts";
+import type { MinimumSetting } from "../../domain/minimum-version.ts";
 import { resolveDataDirectory } from "./data-directory.ts";
-import { editWorkspaceSettings, parseToml } from "./toml-settings.ts";
+import {
+  editWorkspaceSettings,
+  parseToml,
+  withoutMultilineTexts,
+} from "./toml-settings.ts";
 import {
   WorkspaceError,
   type WorkspaceConfiguration,
@@ -231,7 +236,60 @@ async function nativeRealpath(path: string): Promise<string> {
   return realpathSync.native(path);
 }
 
+const FORMAT = `(?:format|"format"|'format')`;
+/** `[format]`, also without its closing bracket. */
+const FORMAT_HEADER = new RegExp(`^\\s*\\[\\s*${FORMAT}\\s*(?:\\]|#|$)`, "u");
+/** `format.minimum` or `format = {`. */
+const FORMAT_KEY = new RegExp(
+  `^\\s*${FORMAT}\\s*(?:\\.\\s*(?:minimum|"minimum"|'minimum')(?![A-Za-z0-9_-])|=\\s*\\{)`,
+  "u",
+);
+const KEY = `(?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*')`;
+/** A line that opens any table. */
+const HEADER = new RegExp(
+  `^\\s*\\[\\[?\\s*${KEY}(?:\\s*\\.\\s*${KEY})*\\s*(?:\\]\\]?)?\\s*(?:#.*)?$`,
+  "u",
+);
+
+/** Whether a file that does not parse seems to set a minimum version. */
+function seemsToSetMinimum(content: string): boolean {
+  let beforeTables = true;
+  for (const line of withoutMultilineTexts(content).split(/\r?\n/u)) {
+    if (FORMAT_HEADER.test(line)) return true;
+    if (HEADER.test(line)) beforeTables = false;
+    else if (beforeTables && FORMAT_KEY.test(line)) return true;
+  }
+  return false;
+}
+
+/** A configuration that is simply not there. */
+function isAbsent(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
 export class LocalWorkspacePort implements WorkspacePort {
+  /** OTSK-741: the configuration is read once, however many questions are
+   * asked of it. Both writers forget it. */
+  readonly #texts = new Map<string, Promise<string>>();
+
+  #text(path: string): Promise<string> {
+    let text = this.#texts.get(path);
+    if (!text) {
+      text = readFile(path, "utf8");
+      this.#texts.set(path, text);
+    }
+    return text;
+  }
+
+  /** The configuration file in use: the new layout wins. */
+  async #configurationFile(root: string): Promise<string> {
+    const newTarget = resolve(root, NEW_DATA_DIRECTORY, "workspace.toml");
+    return (await this.exists(newTarget))
+      ? newTarget
+      : resolve(root, LEGACY_DATA_DIRECTORY, "workspace.toml");
+  }
+
   async inspect(path: string): Promise<WorkspaceIdentity> {
     const suppliedPath = await nativeRealpath(path);
     if (
@@ -292,6 +350,7 @@ export class LocalWorkspacePort implements WorkspacePort {
     const parent = dirname(target);
     await mkdir(parent, { recursive: true });
     await assertNoSymlinkEscape(root, target);
+    this.#texts.clear();
     await writeFile(target, content, { encoding: "utf8", flag: "wx" });
   }
 
@@ -320,6 +379,7 @@ export class LocalWorkspacePort implements WorkspacePort {
     const parent = dirname(target);
     await mkdir(parent, { recursive: true });
     await assertNoSymlinkEscape(root, target);
+    this.#texts.clear();
     let previous: Buffer;
     try {
       previous = await readFile(target);
@@ -365,16 +425,14 @@ export class LocalWorkspacePort implements WorkspacePort {
 
   async newerMarks(path: string): Promise<readonly RecordProblem[]> {
     const root = await realpath(path);
-    // The same choice of file as readConfiguration: the new layout wins.
-    const newTarget = resolve(root, NEW_DATA_DIRECTORY, "workspace.toml");
-    const legacyTarget = resolve(root, LEGACY_DATA_DIRECTORY, "workspace.toml");
-    const target = (await this.exists(newTarget)) ? newTarget : legacyTarget;
+    const target = await this.#configurationFile(root);
     let content: string;
     try {
-      content = await readFile(target, "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw error;
+      content = await this.#text(target);
+    } catch {
+      // A file that can't be opened has no mark to read; see
+      // unopenedConfiguration.
+      return [];
     }
     const document = parsedToml(content.replace(/^\uFEFF/u, "")) as
       | Readonly<Record<string, unknown>>
@@ -389,17 +447,55 @@ export class LocalWorkspacePort implements WorkspacePort {
       : [];
   }
 
+  async formatMinimum(path: string): Promise<MinimumSetting | undefined> {
+    // A store that does not exist yet sets nothing.
+    const root = await realpath(path).catch(() => path);
+    const target = await this.#configurationFile(root);
+    const file = shownRecordPath(target);
+    const unreadable = { file, minimum: null };
+    let content: string;
+    try {
+      content = await this.#text(target);
+    } catch {
+      // Settings that can't be opened stop nothing.
+      return undefined;
+    }
+    const document = parsedToml(content) as
+      | Readonly<Record<string, unknown>>
+      | undefined;
+    if (document === undefined)
+      return seemsToSetMinimum(content.replace(/^\uFEFF/u, ""))
+        ? unreadable
+        : undefined;
+    const format = document.format;
+    // A `format` that isn't a table is the project's own key.
+    if (format === null || typeof format !== "object" || Array.isArray(format))
+      return undefined;
+    if (!Object.hasOwn(format, "minimum")) return undefined;
+    const minimum = (format as { minimum?: unknown }).minimum;
+    return { file, minimum: typeof minimum === "string" ? minimum : null };
+  }
+
+  async unopenedConfiguration(path: string): Promise<string | undefined> {
+    const root = await realpath(path).catch(() => path);
+    const target = await this.#configurationFile(root);
+    try {
+      await this.#text(target);
+    } catch (error) {
+      return isAbsent(error) ? undefined : shownRecordPath(target);
+    }
+    return undefined;
+  }
+
   async readConfiguration(path: string): Promise<WorkspaceConfiguration> {
     const root = await realpath(path);
     // OTSK-601: prefer the new layout, fall back to the legacy one. A workspace
     // migrated in place keeps its config readable either way.
-    const newTarget = resolve(root, NEW_DATA_DIRECTORY, "workspace.toml");
-    const legacyTarget = resolve(root, LEGACY_DATA_DIRECTORY, "workspace.toml");
-    const target = (await this.exists(newTarget)) ? newTarget : legacyTarget;
+    const target = await this.#configurationFile(root);
     const file = relative(root, target);
     let content: string;
     try {
-      content = await readFile(target, "utf8");
+      content = await this.#text(target);
     } catch {
       return { schemaVersion: 1 };
     }

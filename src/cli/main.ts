@@ -7,9 +7,21 @@ import { basename, join } from "node:path";
 import { Command } from "commander";
 import {
   bothPresentReadNotice,
+  isWriteCommand,
   LEGACY_WRITE_GUARD_ACTIVE,
   legacyOnlyWriteRefusal,
 } from "../application/legacy-write-guard.ts";
+import {
+  assertMinimumVersion,
+  MinimumVersionError,
+  minimumVersionDoctorIssues,
+  minimumVersionHint,
+  minimumVersionInput,
+  minimumVersionMessage,
+  minimumVersionProblem,
+  unopenedDoctorIssues,
+  unopenedWarning,
+} from "../application/minimum-version.ts";
 import {
   agentInstructionPathForTarget,
   type AgentInstructionCheck,
@@ -2307,7 +2319,10 @@ export async function runQuest(
   stdinIsTty: boolean = process.stdin.isTTY === true,
   options: { readonly legacyWriteGuard?: boolean } = {},
 ): Promise<InvocationResult> {
-  const state: { stderrNotice: string | null } = { stderrNotice: null };
+  const state: InvocationNotices = {
+    stderrNotice: null,
+    stderrWarning: null,
+  };
   const result = await runQuestInvocation(
     input,
     stdoutIsTty,
@@ -2317,9 +2332,19 @@ export async function runQuest(
   );
   // DEC-317 (a9): the both-present read notice goes to stderr, after anything
   // the command wrote there, and never to stdout.
+  // OTSK-741: a warning goes first, so an error envelope stays the last line.
+  const warned =
+    state.stderrWarning === null
+      ? result
+      : { ...result, stderr: `${state.stderrWarning}\n${result.stderr}` };
   return state.stderrNotice === null
-    ? result
-    : { ...result, stderr: `${result.stderr}${state.stderrNotice}\n` };
+    ? warned
+    : { ...warned, stderr: `${warned.stderr}${state.stderrNotice}\n` };
+}
+
+interface InvocationNotices {
+  stderrNotice: string | null;
+  stderrWarning: string | null;
 }
 
 async function runQuestInvocation(
@@ -2327,7 +2352,7 @@ async function runQuestInvocation(
   stdoutIsTty: boolean,
   stdinIsTty: boolean,
   options: { readonly legacyWriteGuard?: boolean },
-  state: { stderrNotice: string | null },
+  state: InvocationNotices,
 ): Promise<InvocationResult> {
   try {
     // OTSK-594: the alias launcher's marker, consumed before anything reads
@@ -2348,7 +2373,13 @@ async function runQuestInvocation(
         stdoutIsTty,
       });
     let root: Promise<string> | undefined;
+    // One port, so workspace.toml is read once however much is asked of it.
+    const workspacePort = createWorkspacePort();
     const unguardedRoot = () => (root ??= taskStoreRoot());
+    const warnIfUnopened = async (at: string) => {
+      const file = await workspacePort.unopenedConfiguration?.(at);
+      if (file !== undefined) state.stderrWarning = unopenedWarning(file);
+    };
     // OTSK-600 / DEC-317 Q3 and (a9): a write on a legacy-only data directory,
     // or with both present, refuses (exit 6 drift); a read with both present
     // takes the new directory and prints one stderr line.
@@ -2361,6 +2392,12 @@ async function runQuestInvocation(
     let guardChecked: Promise<void> | undefined;
     const checkGuard = (): Promise<void> =>
       (guardChecked ??= (async () => {
+        // OTSK-741: the project's minimum version comes before every other
+        // refusal of a write. It is read from the store the command writes to.
+        if (isWriteCommand(arguments_)) {
+          await assertMinimumVersion(workspacePort, await unguardedRoot());
+          await warnIfUnopened(await unguardedRoot());
+        }
         if (!(options.legacyWriteGuard ?? LEGACY_WRITE_GUARD_ACTIVE)) return;
         let guardRoot: string | undefined;
         try {
@@ -2411,7 +2448,7 @@ async function runQuestInvocation(
           return { vocabulary: {} };
         try {
           const configuration = await resolveWorkspaceConfiguration(
-            createWorkspacePort(),
+            workspacePort,
             process.cwd(),
           );
           return { vocabulary: configuration.taskVocabulary ?? {} };
@@ -2445,7 +2482,7 @@ async function runQuestInvocation(
         if (taskStoreOverride() !== undefined) return "T";
         try {
           const configuration = await resolveWorkspaceConfiguration(
-            createWorkspacePort(),
+            workspacePort,
             process.cwd(),
           );
           return configuration.taskIdPrefix ?? "T";
@@ -2456,7 +2493,7 @@ async function runQuestInvocation(
     // OTSK-739: asked before an id is made, so a refusal reserves no number.
     const configuredPrefixProblem = async () =>
       taskIdPrefixProblem(
-        createWorkspacePort(),
+        workspacePort,
         process.cwd(),
         await configuredTaskIdPrefix(),
         COMMAND_NAME,
@@ -2566,6 +2603,10 @@ async function runQuestInvocation(
         const root = await migrateRoot();
         const report = await migrateDataDirectory(root, {
           dryRun: parsed.values.has("--dry-run"),
+          minimumVersion: async () => {
+            await warnIfUnopened(root);
+            return minimumVersionProblem(workspacePort, root);
+          },
         });
         // OTSK-723: "already migrated" is not all well if records are not in
         // Git. The last hint ends with the commands, so they stay last.
@@ -2707,7 +2748,7 @@ async function runQuestInvocation(
           `Task ID prefix must start with a letter and contain only letters and digits: ${taskIdPrefix}`,
         );
       const workspace = reconfigure
-        ? await reconfigureWorkspace(createWorkspacePort(), process.cwd(), {
+        ? await reconfigureWorkspace(workspacePort, process.cwd(), {
             name,
             taskIdPrefix,
             agentSkillSource,
@@ -3343,12 +3384,22 @@ async function runQuestInvocation(
             await resolveActiveDataDirectory(await resolvedRoot()),
           ),
           taskStoreOverride() === undefined
-            ? ((await createWorkspacePort().newerMarks?.(
-                await resolvedRoot(),
-              )) ?? [])
+            ? ((await workspacePort.newerMarks?.(await resolvedRoot())) ?? [])
             : [],
         );
-        const issues = [...report.issues, ...records.issues, ...newer];
+        // OTSK-741: an override store's [format] counts.
+        const minimum = minimumVersionDoctorIssues(
+          await minimumVersionProblem(workspacePort, await resolvedRoot()),
+        );
+        const issues = [
+          ...report.issues,
+          ...records.issues,
+          ...newer,
+          ...minimum,
+          ...unopenedDoctorIssues(
+            await workspacePort.unopenedConfiguration?.(await resolvedRoot()),
+          ),
+        ];
         return outputWithRecordsCheck(
           "project.doctor",
           { healthy: issues.length === 0, issues },
@@ -5659,6 +5710,12 @@ async function runQuestInvocation(
       return failure("drift", newerRecordMessage(error.records, error.done), {
         input: { reason: "record_newer", records: error.records },
         hint: newerRecordHint(error.records),
+      });
+    // OTSK-741: the project asks for a newer version. Nothing was written.
+    if (error instanceof MinimumVersionError)
+      return failure("drift", minimumVersionMessage(error.problem), {
+        input: minimumVersionInput(error.problem),
+        hint: minimumVersionHint(error.problem),
       });
     if (error instanceof LegacyWriteRefusal)
       return failure("drift", error.message);

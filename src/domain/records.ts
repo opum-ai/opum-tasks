@@ -53,11 +53,15 @@ export function shownRecordPath(path: string): string {
   return slashed;
 }
 
+/** A stored text as messages show it: cleaned and cut short. */
+export function shownText(text: string): string {
+  return cleanAddresses(printable(text)).slice(0, 80);
+}
+
 function shownValue(value: unknown): string {
-  const clean = (text: string) => cleanAddresses(printable(text)).slice(0, 80);
   return typeof value === "string"
-    ? JSON.stringify(clean(value))
-    : clean(JSON.stringify(value) ?? String(value));
+    ? JSON.stringify(shownText(value))
+    : shownText(JSON.stringify(value) ?? String(value));
 }
 
 /** A `$schema` that holds an "@" once percent-decoded, or cannot be decoded,
