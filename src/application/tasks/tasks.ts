@@ -16,6 +16,7 @@ import {
   type DraftLocation,
   type DraftState,
   defaultLifecyclePolicy,
+  draftSchema,
   evaluateReadySet,
   findDuplicateAliasClaim,
   findTask,
@@ -33,6 +34,7 @@ import {
   type TaskStatus,
   taskIdSortKey,
   taskResolutionKinds,
+  taskSchema,
   taskState,
   transitionTask,
   unresolvedAtCompletion,
@@ -417,6 +419,22 @@ function sortTasksBy(
     // Ties always break by ascending id, independent of sort direction.
     return compareTaskIds(a.id, b.id);
   });
+}
+
+/**
+ * OTSK-738: `draft promote` refuses a draft that holds a field only tasks
+ * know -- promoting would drop it, which is exactly the silent loss this
+ * work exists to stop. The field is named in the message; nothing is written.
+ */
+export class DraftPromotionFieldError extends RecordValidationError<{
+  readonly field: string;
+}> {
+  constructor(readonly field: string) {
+    super(
+      `The draft carries ${JSON.stringify(field)}, a field only tasks know. Nothing was written.`,
+      { field },
+    );
+  }
 }
 
 export class TaskService {
@@ -1171,6 +1189,16 @@ export class TaskService {
     const allTasks = this.taskRecords(snapshot);
     if (allTasks.some((record) => record.task.id === taskId))
       throw new RecordValidationError("task_already_exists");
+    // OTSK-738: a draft field only tasks know would be dropped by the mapping
+    // below, so promoting it is refused before anything is written. Fields
+    // neither schema knows ride along; the version marks never do.
+    const carried: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(current.draft)) {
+      if (key in draftSchema.shape) continue;
+      if (key === "schemaVersion" || key === "$schema") continue;
+      if (key in taskSchema.shape) throw new DraftPromotionFieldError(key);
+      carried[key] = value;
+    }
     // Promotion creates a task, so it stamps like `create` does. Without
     // this the record could never acquire a createdAt: nothing backfills.
     const task = this.stamped(
@@ -1182,6 +1210,7 @@ export class TaskService {
           labels: current.draft.labels,
           documentation: current.draft.documentation,
           source: current.draft.source,
+          ...carried,
         },
         this.lifecycle,
       ),

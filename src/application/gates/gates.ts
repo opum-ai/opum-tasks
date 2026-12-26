@@ -10,6 +10,7 @@ import {
   findTask,
   type TaskGate,
   taskState,
+  unknownGateFields,
 } from "../../domain/tasks/tasks.ts";
 import type { TaskMutationResult, TaskRepository } from "../tasks/tasks.ts";
 
@@ -31,8 +32,14 @@ export interface SubmitEvidenceCommand {
   readonly operationId: string;
 }
 
-function projectedGates(events: readonly GateEvent[]): readonly TaskGate[] {
+function projectedGates(
+  events: readonly GateEvent[],
+  stored: readonly TaskGate[],
+): readonly TaskGate[] {
   return replayGateHistory(events).gates.map((gate) => ({
+    // OTSK-738: unknown fields on the stored gate with the same id ride the
+    // new projection, so a later version's gate fields are not dropped here.
+    ...unknownGateFields(stored.find((candidate) => candidate.id === gate.id)),
     id: gate.id,
     title: gate.title,
     blocking: gate.blocking,
@@ -70,7 +77,7 @@ export class GateService {
     const next = taskState({
       ...task,
       gateEvents: events,
-      gates: projectedGates(events),
+      gates: projectedGates(events, task.gates),
       // A gate change mutates the task, so its updatedAt advances (QCLI-137).
       updatedAt: new Date().toISOString(),
     });

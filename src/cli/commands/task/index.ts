@@ -1,3 +1,4 @@
+import { cleanRecordForDisplay } from "../../../application/clean-record.ts";
 import {
   foldEditPatch,
   type EditPatchVocabulary as TrackerEditPatch,
@@ -75,14 +76,21 @@ export type WithCheckPositions<T extends Checklisted> = Omit<
  * without going through {@link dispatchTrackerTaskCommand} -- can carry the
  * same `position` field instead of silently omitting it (QCLI-252's
  * cross-reference).
+ *
+ * OTSK-738: every task shown to a caller passes through
+ * {@link cleanRecordForDisplay} first, so an unknown field holding a login
+ * never reaches stdout or stderr. The cleaning is display-only: the disk and
+ * every revision keep the original value, and it runs before `--fields`
+ * picks columns.
  */
 export function withCheckPositions<T extends Checklisted>(
   task: T,
 ): WithCheckPositions<T> {
+  const cleaned = cleanRecordForDisplay(task, "task");
   return {
-    ...task,
-    acceptanceCriteria: withPositions(task.acceptanceCriteria),
-    definitionOfDone: withPositions(task.definitionOfDone),
+    ...cleaned,
+    acceptanceCriteria: withPositions(cleaned.acceptanceCriteria),
+    definitionOfDone: withPositions(cleaned.definitionOfDone),
   };
 }
 

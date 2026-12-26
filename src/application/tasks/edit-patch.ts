@@ -225,6 +225,8 @@ export function foldEditPatch(
       patch.addComments,
       patch.removeComments,
       { recordId, flag: "--remove-comment" },
+      // OTSK-738: only a wholesale replacement matches stored comments by id.
+      patch.comments !== undefined ? current.comments : undefined,
     );
   const acceptanceCriteria = foldCheckList(
     current.acceptanceCriteria,
@@ -345,6 +347,8 @@ function mergeComments(
   added: readonly unknown[] | undefined,
   removed: readonly string[] | undefined,
   site: RemovalSite,
+  /** OTSK-738: the stored list, only when `current` is a wholesale replacement. */
+  replaced: readonly unknown[] | undefined,
 ): readonly unknown[] {
   const dropped = new Set(removed ?? []);
   const isCommentId = (comment: unknown): boolean =>
@@ -357,7 +361,26 @@ function mergeComments(
       .map((comment) => (comment as { id: string }).id),
   );
   assertEveryRemovalMatched(removed, (value) => commentIds.has(value), site);
-  const result = current.filter((comment) => {
+  // OTSK-738: a replacement that restates a stored comment's id keeps the
+  // stored comment's unknown fields, with the typed known fields winning; a
+  // comment whose id is not stored is new and carries only what was typed.
+  const enriched =
+    replaced === undefined
+      ? current
+      : current.map((comment) => {
+          const id = isCommentId(comment)
+            ? (comment as { id: string }).id
+            : undefined;
+          if (id === undefined) return comment;
+          const stored = replaced.find(
+            (candidate) =>
+              isCommentId(candidate) && (candidate as { id: string }).id === id,
+          );
+          return stored === undefined
+            ? comment
+            : { ...(stored as object), ...(comment as object) };
+        });
+  const result = enriched.filter((comment) => {
     const id = isCommentId(comment) ? (comment as { id: string }).id : "";
     return !dropped.has(id);
   });
@@ -402,7 +425,10 @@ function foldCheckList(
     return [];
   }
   if (!addressed) {
-    if (replacement !== undefined) assertNoCheckedLoss(current, replacement);
+    if (replacement !== undefined) {
+      assertNoCheckedLoss(current, replacement);
+      return carryCheckListExtras(current, replacement);
+    }
     return replacement;
   }
   if (replacement !== undefined)
@@ -490,11 +516,43 @@ function assertNoCheckedLoss(
 function reindex(
   list: readonly (string | TaskCheckItem)[],
 ): readonly TaskCheckItem[] {
-  return list.map((entry, index) =>
-    typeof entry === "string"
-      ? { index, text: entry, checked: false }
-      : { index, text: entry.text, checked: entry.checked },
+  return list.map((entry, index) => {
+    if (typeof entry === "string")
+      return { index, text: entry, checked: false };
+    // OTSK-738: spread first, so an entry's unknown fields ride the new index.
+    return { ...entry, index };
+  });
+}
+
+/**
+ * OTSK-738: a wholesale checklist replacement keeps each stored element's
+ * unknown fields when its text is restated exactly. The match is by exact
+ * text, each stored object used once, in order; a reworded element is new and
+ * carries only what the caller typed. A bare-string replacement has no place
+ * for extras and stays a string.
+ */
+function carryCheckListExtras(
+  current: readonly (string | TaskCheckItem)[],
+  replacement: readonly (string | TaskCheckItem)[],
+): readonly (string | TaskCheckItem)[] {
+  const unused = current.map((entry) =>
+    typeof entry === "string" ? undefined : entry,
   );
+  return replacement.map((entry) => {
+    if (typeof entry === "string") return entry;
+    const match = unused.findIndex(
+      (candidate) => candidate !== undefined && candidate.text === entry.text,
+    );
+    if (match < 0) return entry;
+    const stored = unused[match];
+    unused[match] = undefined;
+    return {
+      ...(stored as TaskCheckItem),
+      index: entry.index,
+      text: entry.text,
+      checked: entry.checked,
+    };
+  });
 }
 
 /** Validates 1-based public positions against the base list length. */

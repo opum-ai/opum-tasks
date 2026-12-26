@@ -110,6 +110,7 @@ import {
   type DependencyCycleDetails,
   type DependencyTargetAmbiguousDetails,
   type DependencyTargetNotFoundDetails,
+  DraftPromotionFieldError,
   findCommittedDuplicateClaim,
   type LocatedDraft,
   RecordValidationError,
@@ -134,6 +135,7 @@ import {
   WorkspaceError,
 } from "../application/workspaces/workspaces.ts";
 import { QUEST_VERSION } from "../application/version.ts";
+import { cleanRecordForDisplay } from "../application/clean-record.ts";
 import {
   dispatchTrackerTaskCommand,
   recordFromMutation,
@@ -1160,10 +1162,18 @@ function checkListValue(
       )
     )
       throw new Error("not a check list");
-    return items as (
-      | string
-      | { index: number; text: string; checked: boolean }
-    )[];
+    // OTSK-738: only the known fields of a typed item are stored. A shown
+    // record carries the presentation-only `position`, and passing shown
+    // criteria back must not persist it -- or any other key the caller typed.
+    return items.map((item) =>
+      typeof item === "string"
+        ? item
+        : {
+            index: (item as { index: number }).index,
+            text: (item as { text: string }).text,
+            checked: (item as { checked: boolean }).checked,
+          },
+    ) as (string | { index: number; text: string; checked: boolean })[];
   } catch {
     throw new FlagUsageError(
       `${name} must be a JSON array of strings or {index,text,checked} items.`,
@@ -1216,7 +1226,18 @@ function commentsValue(
       )
     )
       throw new Error("not a comment array");
-    return items as {
+    // OTSK-738: only the known fields of a typed comment are stored; keys the
+    // caller typed alongside them are not. Stored extras return through the
+    // fold, matched by id, never through this input.
+    return items.map((item) => {
+      const comment = item as Record<string, unknown>;
+      return {
+        id: comment.id,
+        authorId: comment.authorId,
+        body: comment.body,
+        createdAt: comment.createdAt,
+      };
+    }) as {
       id: string;
       authorId: string;
       body: string;
@@ -3526,11 +3547,14 @@ async function runQuestInvocation(
       if (action === "list") {
         if (!only(parsed, listFlags))
           return usageFailure(parsed, listFlags, planningFallback);
-        const data = isMilestone
-          ? await (await planning()).listMilestones(
-              parsed.values.has("--include-archived"),
-            )
-          : await (await planning()).listDecisions();
+        const kind = isMilestone ? "milestone" : "decision";
+        const data = (
+          isMilestone
+            ? await (await planning()).listMilestones(
+                parsed.values.has("--include-archived"),
+              )
+            : await (await planning()).listDecisions()
+        ).map((record) => cleanRecordForDisplay(record, kind));
         return output(
           {
             schemaVersion: 1,
@@ -3543,9 +3567,13 @@ async function runQuestInvocation(
       if (action === "view" && rest[0]) {
         if (!only(parsed, []))
           return usageFailure(parsed, [], planningFallback);
-        const data = isMilestone
-          ? await (await planning()).viewMilestone(rest[0])
-          : await (await planning()).viewDecision(rest[0]);
+        const kind = isMilestone ? "milestone" : "decision";
+        const data = cleanRecordForDisplay(
+          isMilestone
+            ? await (await planning()).viewMilestone(rest[0])
+            : await (await planning()).viewDecision(rest[0]),
+          kind,
+        );
         return output(
           {
             schemaVersion: 1,
@@ -3638,7 +3666,10 @@ async function runQuestInvocation(
               kind: isMilestone ? "milestone.created" : "decision.created",
               // QCLI-265: the record itself, not {record, result}. `result` is
               // the same mutation wrapper QCLI-264 unwrapped elsewhere.
-              data: result.record,
+              data: cleanRecordForDisplay(
+                result.record,
+                isMilestone ? "milestone" : "decision",
+              ),
             },
             modeFor(parsed),
           ),
@@ -3668,7 +3699,10 @@ async function runQuestInvocation(
           {
             schemaVersion: 1,
             kind: isMilestone ? "milestone.deleted" : "decision.deleted",
-            data: data.record,
+            data: cleanRecordForDisplay(
+              data.record,
+              isMilestone ? "milestone" : "decision",
+            ),
           },
           modeFor(parsed),
         );
@@ -3752,7 +3786,10 @@ async function runQuestInvocation(
           {
             schemaVersion: 1,
             kind: isMilestone ? "milestone.updated" : "decision.updated",
-            data: data.record,
+            data: cleanRecordForDisplay(
+              data.record,
+              isMilestone ? "milestone" : "decision",
+            ),
           },
           modeFor(parsed),
         );
@@ -3771,11 +3808,14 @@ async function runQuestInvocation(
           {
             schemaVersion: 1,
             kind: "milestone.archived",
-            data: (
-              await (
-                await planning()
-              ).archiveMilestone(rest[0], crypto.randomUUID())
-            ).record,
+            data: cleanRecordForDisplay(
+              (
+                await (
+                  await planning()
+                ).archiveMilestone(rest[0], crypto.randomUUID())
+              ).record,
+              "milestone",
+            ),
           },
           modeFor(parsed),
         );
@@ -3809,7 +3849,15 @@ async function runQuestInvocation(
         {
           schemaVersion: 1,
           kind: "search.results",
-          data: { tasks: tasks.data, ...planning },
+          data: {
+            tasks: tasks.data,
+            milestones: planning.milestones.map((record) =>
+              cleanRecordForDisplay(record, "milestone"),
+            ),
+            decisions: planning.decisions.map((record) =>
+              cleanRecordForDisplay(record, "decision"),
+            ),
+          },
         },
         modeFor(parsed),
       );
@@ -3852,7 +3900,9 @@ async function runQuestInvocation(
               await (
                 await tasks()
               ).listDrafts(parsed.values.has("--include-archived"))
-            ).map(flattenLocatedDraft),
+            ).map((record) =>
+              cleanRecordForDisplay(flattenLocatedDraft(record), "draft"),
+            ),
           },
           modeFor(parsed),
         );
@@ -3863,7 +3913,10 @@ async function runQuestInvocation(
           {
             schemaVersion: 1,
             kind: "draft.view",
-            data: flattenLocatedDraft(await (await tasks()).viewDraft(rest[0])),
+            data: cleanRecordForDisplay(
+              flattenLocatedDraft(await (await tasks()).viewDraft(rest[0])),
+              "draft",
+            ),
           },
           modeFor(parsed),
         );
@@ -3909,7 +3962,11 @@ async function runQuestInvocation(
         );
         return withAllocationNotice(
           output(
-            { schemaVersion: 1, kind: "draft.created", data },
+            {
+              schemaVersion: 1,
+              kind: "draft.created",
+              data: cleanRecordForDisplay(data, "draft"),
+            },
             modeFor(parsed),
           ),
           allocation,
@@ -3951,7 +4008,11 @@ async function runQuestInvocation(
         );
         return withAllocationNotice(
           output(
-            { schemaVersion: 1, kind: "draft.promoted", data },
+            {
+              schemaVersion: 1,
+              kind: "draft.promoted",
+              data: cleanRecordForDisplay(data, "task"),
+            },
             modeFor(parsed),
           ),
           allocation,
@@ -3972,7 +4033,11 @@ async function runQuestInvocation(
           "draft",
         );
         return output(
-          { schemaVersion: 1, kind: "draft.archived", data },
+          {
+            schemaVersion: 1,
+            kind: "draft.archived",
+            data: cleanRecordForDisplay(data, "draft"),
+          },
           modeFor(parsed),
         );
       }
@@ -4007,7 +4072,9 @@ async function runQuestInvocation(
           {
             schemaVersion: 1,
             kind: "question.list",
-            data: await (await questions()).list(one(parsed, "--status")),
+            data: (await (await questions()).list(one(parsed, "--status"))).map(
+              (record) => cleanRecordForDisplay(record, "question"),
+            ),
           },
           modeFor(parsed),
         );
@@ -4019,7 +4086,10 @@ async function runQuestInvocation(
           {
             schemaVersion: 1,
             kind: "question.view",
-            data: await (await questions()).view(rest[0]),
+            data: cleanRecordForDisplay(
+              await (await questions()).view(rest[0]),
+              "question",
+            ),
           },
           modeFor(parsed),
         );
@@ -4069,7 +4139,11 @@ async function runQuestInvocation(
         );
         return withAllocationNotice(
           output(
-            { schemaVersion: 1, kind: "question.asked", data },
+            {
+              schemaVersion: 1,
+              kind: "question.asked",
+              data: cleanRecordForDisplay(data, "question"),
+            },
             modeFor(parsed),
           ),
           allocation,
@@ -4107,7 +4181,11 @@ async function runQuestInvocation(
           answeredAt: new Date().toISOString(),
         });
         return output(
-          { schemaVersion: 1, kind: "question.answered", data },
+          {
+            schemaVersion: 1,
+            kind: "question.answered",
+            data: cleanRecordForDisplay(data, "question"),
+          },
           modeFor(parsed),
         );
       }
@@ -4134,7 +4212,11 @@ async function runQuestInvocation(
           withdrawnAt: new Date().toISOString(),
         });
         return output(
-          { schemaVersion: 1, kind: "question.withdrawn", data },
+          {
+            schemaVersion: 1,
+            kind: "question.withdrawn",
+            data: cleanRecordForDisplay(data, "question"),
+          },
           modeFor(parsed),
         );
       }
@@ -5231,6 +5313,18 @@ async function runQuestInvocation(
                 "usage",
                 `Patch key ${patchKey} must be a string or {index,text,checked} list in operations item at line ${index + 1}.`,
               );
+            // OTSK-738: only the known fields of a typed item are stored, the
+            // same rule as the flag path's parser (shown-only `position`
+            // included); stored extras return through the fold by text.
+            patchObject[patchKey] = fieldValue.map((entry) =>
+              typeof entry === "string"
+                ? entry
+                : {
+                    index: (entry as { index: number }).index,
+                    text: (entry as { text: string }).text,
+                    checked: (entry as { checked: boolean }).checked,
+                  },
+            );
           } else if (commentFields.has(patchKey)) {
             if (
               !Array.isArray(fieldValue) ||
@@ -5246,6 +5340,17 @@ async function runQuestInvocation(
                 "usage",
                 `Patch key ${patchKey} must be a comment object list in operations item at line ${index + 1}.`,
               );
+            // OTSK-738: typed comment keys are not stored; stored extras
+            // return through the fold by id.
+            patchObject[patchKey] = fieldValue.map((entry) => {
+              const comment = entry as Record<string, unknown>;
+              return {
+                id: comment.id,
+                authorId: comment.authorId,
+                body: comment.body,
+                createdAt: comment.createdAt,
+              };
+            });
           } else if (isListField) {
             if (!Array.isArray(fieldValue))
               return failure(
@@ -5580,6 +5685,13 @@ async function runQuestInvocation(
           hint: `Pass the id of the task that carries the work forward; \`${COMMAND_NAME} search\` or \`${COMMAND_NAME} task list --include-archived\` finds it.`,
         },
       );
+    // OTSK-738: promoting a draft that holds a field only tasks know is
+    // refused before anything is written; the draft file stays as it is.
+    if (error instanceof DraftPromotionFieldError)
+      return failure("validation", error.message, {
+        input: { field: error.field },
+        hint: "Remove the field from the draft file, then retry.",
+      });
     // QCLI-330: exit 6 like any other value the record's own rules refuse,
     // with the allowed set in `input` so a caller can correct the value
     // without a second round trip to `quest manifest`.

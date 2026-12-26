@@ -10,6 +10,10 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ## Unreleased
 
+### Fixed
+
+- Opum Tasks keeps fields that it does not know.
+
 ## 1.0.1
 
 ### Fixed
