@@ -12,6 +12,8 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ### Changed
 
+- With both `.quest/` and `.opum/tasks/` (usually an old branch merged after the move), a refused write or `migrate` now names what is only in `.quest/` and what differs, and says how to bring it over.
+- A read in that state names what is only in `.quest/`; with `--json` it carries `bothFolders`.
 - `doctor` now reports what makes `task list --ready` fail (loops, missing tasks, bad blockers and claims, two files with one id, files that can't be opened) and an invalid `taskIdPrefix` or `skill_source`. It only reports.
 - `draft promote` now refuses (exit 6) if the draft file holds a field that only tasks have, such as `status`. Before, it dropped the field silently. Remove the field from the draft file, then retry.
 - A name, task ID prefix or skill source in `workspace.toml` is now read when a comment follows it, or when it is written with single quotes or a quoted key. New tasks then get this prefix. To keep the old one, correct the line before updating. Opum Tasks 1.0.1 and earlier still ignore such a line, so update everyone who works in the project.

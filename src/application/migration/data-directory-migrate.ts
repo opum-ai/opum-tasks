@@ -16,8 +16,10 @@ import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import {
   LEGACY_DATA_DIRECTORY,
   NEW_DATA_DIRECTORY,
+  ONE_FOLDER_SENTENCE,
 } from "../../domain/data-directory.ts";
 import { COMMAND_NAME } from "../../domain/command-name.ts";
+import { bothFoldersRefusal, sameFolder } from "../both-folders.ts";
 import {
   MinimumVersionError,
   type MinimumProblem,
@@ -111,7 +113,17 @@ export interface MigrationReport {
 export type MigrationStep = "rewrite" | "rewritten" | "renamed" | "indexed";
 
 /** A refusal that maps to exit 5 (conflict): nothing was written. */
-export class MigrationConflict extends Error {}
+export class MigrationConflict extends Error {
+  constructor(
+    message: string,
+    readonly details?: {
+      readonly hint: string;
+      readonly input: Readonly<Record<string, unknown>>;
+    },
+  ) {
+    super(message);
+  }
+}
 
 /** The workspace is migrated on disk but its git index still records the old
  * location (the index step failed, or an earlier run was killed before it),
@@ -1258,16 +1270,24 @@ export async function migrateDataDirectory(
     leftovers,
   } as const;
 
-  if (await isSymlink(legacyPath))
+  const oneFolder = hasLegacy && hasNew && (await sameFolder(root));
+  if (!oneFolder && (await isSymlink(legacyPath)))
     throw new MigrationConflict(
       `${LEGACY_DATA_DIRECTORY} in this workspace is a symbolic link, and migrate will not follow it: moving the link would either move its target or leave the records behind, and nothing on disk says which the workspace meant. Replace it with a real directory, or move the records by hand; nothing was written.`,
     );
   // `.opum/Tasks/` answers to the new path: name the two, not "both exist".
   if (hasLegacy && hasNew)
     await assertTargetSpelling(root, [NEW_DATA_DIRECTORY], [], false);
+  if (hasLegacy && hasNew && !oneFolder) {
+    const { message, ...details } = await bothFoldersRefusal(
+      root,
+      "migrate will not merge them and writes nothing",
+    );
+    throw new MigrationConflict(message, details);
+  }
   if (hasLegacy && hasNew)
     throw new MigrationConflict(
-      `Both ${LEGACY_DATA_DIRECTORY}/ and ${NEW_DATA_DIRECTORY}/ exist, so migrate will not merge them. Reconcile the two into ${NEW_DATA_DIRECTORY}/ by hand; nothing was written.`,
+      `both ${LEGACY_DATA_DIRECTORY}/ and ${NEW_DATA_DIRECTORY}/ exist, so migrate will not merge them and writes nothing. ${ONE_FOLDER_SENTENCE}`,
     );
   const gitEntry = findGitEntry(root);
   if (!hasLegacy) {
