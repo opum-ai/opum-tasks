@@ -29,6 +29,13 @@ import type {
   MigrationTransactionRepository,
   MigrationTransactionRequest,
 } from "../../ports/backlog-import.ts";
+import {
+  backUpFile,
+  type FileBackup,
+  replaceFile,
+  RestoreFailedError,
+  restoreFiles,
+} from "../../ports/files.ts";
 import type { PlanningRepository } from "../../ports/planning.ts";
 import {
   acquireWriteLock,
@@ -42,6 +49,8 @@ import type {
 } from "./tasks.ts";
 
 const LOCK_WAIT_MS = 500;
+
+export { RestoreFailedError } from "../../ports/files.ts";
 
 export interface DuplicateIdentityRecord {
   readonly id: string;
@@ -978,65 +987,77 @@ export class LocalTaskRepository
           .map((record) => record.task.id),
       );
 
-      for (const record of nextRecordsArray) {
-        await this.writeLifecycleRecord(
-          this.taskPath(record.task.id, record.location),
-          record.task,
-        );
-      }
-      for (const record of Array.from(byId.values())) {
-        if (!nextRecords.has(record.task.id)) {
-          await rm(this.taskPath(record.task.id, record.location), {
-            force: true,
+      // OTSK-739: only the tasks this request names are touched. Their bytes
+      // are kept before the first write, so a failure puts exactly them back.
+      const changedIds = new Set(
+        request.taskChanges.map((change) =>
+          "remove" in change ? change.taskId : change.task.id,
+        ),
+      );
+      const writes: { readonly path: string; readonly task: TaskState }[] = [];
+      const removals: string[] = [];
+      for (const id of changedIds) {
+        const next = nextRecords.get(id);
+        const previous = byId.get(id);
+        if (next)
+          writes.push({
+            path: this.taskPath(id, next.location),
+            task: next.task,
           });
-        }
+        else if (previous) removals.push(this.taskPath(id, previous.location));
       }
-      {
-        // Compensate every touched record, not only removals: updated
-        // in-place tasks must return to their pre-transaction content so a
-        // failed planning write never leaves half-mutated task state. A busy
-        // planning lock now throws `WriteLockHeldError` instead of returning
-        // a conflict, so that path compensates the same way and rethrows the
-        // typed error unchanged.
-        const restoreTasks = async (): Promise<void> => {
-          for (const record of Array.from(byId.values())) {
-            await this.writeLifecycleRecord(
-              this.taskPath(record.task.id, record.location),
-              record.task,
-            );
-          }
-          for (const record of nextRecordsArray) {
-            if (!byId.has(record.task.id)) {
-              await rm(this.taskPath(record.task.id, record.location), {
-                force: true,
-              });
-            }
-          }
+      const backups = new Map<string, FileBackup>();
+      for (const path of [...writes.map((write) => write.path), ...removals])
+        backups.set(path, await backUpFile(path));
+
+      const restoreTasks = async (cause: unknown): Promise<void> => {
+        const failures = await restoreFiles([...backups.values()]);
+        if (failures.length > 0)
+          throw new RestoreFailedError(
+            failures.map((failure) => failure.path),
+            // A held lock says "Nothing was changed", which is now untrue.
+            cause instanceof WriteLockHeldError
+              ? cause.after("The task files were being written")
+              : cause,
+          );
+      };
+
+      // A busy planning lock throws `WriteLockHeldError`; that path restores
+      // the tasks like any other and rethrows the typed error unchanged.
+      let planningResult: Awaited<ReturnType<PlanningRepository["write"]>>;
+      try {
+        for (const { path, task } of writes) {
+          const backup = backups.get(path);
+          const lineEnd = backup?.bytes?.toString("utf8").endsWith("\r\n")
+            ? "\r\n"
+            : "\n";
+          await mkdir(dirname(path), { recursive: true });
+          await replaceFile(
+            path,
+            `${JSON.stringify(task)}${lineEnd}`,
+            backup?.mode,
+          );
+        }
+        for (const path of removals) await rm(path, { force: true });
+        planningResult = await planning.write({
+          expectedRevision: request.expectedPlanningRevision,
+          milestones: nextMilestones,
+          decisions: nextDecisions,
+          operationId: request.operationId,
+        });
+      } catch (error) {
+        await restoreTasks(error);
+        throw error;
+      }
+      if (planningResult.kind === "conflict") {
+        await restoreTasks(new Error("planning changed concurrently"));
+        return {
+          kind: "conflict" as const,
+          expectedRevision: request.expectedPlanningRevision,
+          actualRevision: planningSnapshot.revision,
+          operationId: request.operationId,
+          ownedPaths: request.ownedPaths,
         };
-        let planningResult:
-          | Awaited<ReturnType<PlanningRepository["write"]>>
-          | undefined;
-        try {
-          planningResult = await planning.write({
-            expectedRevision: request.expectedPlanningRevision,
-            milestones: nextMilestones,
-            decisions: nextDecisions,
-            operationId: request.operationId,
-          });
-        } catch (error) {
-          await restoreTasks();
-          throw error;
-        }
-        if (planningResult.kind === "conflict") {
-          await restoreTasks();
-          return {
-            kind: "conflict" as const,
-            expectedRevision: request.expectedPlanningRevision,
-            actualRevision: planningSnapshot.revision,
-            operationId: request.operationId,
-            ownedPaths: request.ownedPaths,
-          };
-        }
       }
 
       return {

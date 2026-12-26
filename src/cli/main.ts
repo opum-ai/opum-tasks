@@ -96,6 +96,7 @@ import {
   type DuplicateIdentityRecord,
   LocalTaskRepository,
   RecordDuplicateIdentityError,
+  RestoreFailedError,
 } from "../application/tasks/local-task-repository.ts";
 import { RemovalValueNotFoundError } from "../application/tasks/edit-patch.ts";
 import { dataDirectoryAtRevision } from "../application/tasks/data-directory-at-ref.ts";
@@ -132,6 +133,7 @@ import {
   reconfigureWorkspace,
   resolveInitializedWorkspace,
   resolveWorkspaceConfiguration,
+  taskIdPrefixProblem,
   WorkspaceError,
 } from "../application/workspaces/workspaces.ts";
 import { QUEST_VERSION } from "../application/version.ts";
@@ -2444,6 +2446,19 @@ async function runQuestInvocation(
           return "T";
         }
       })());
+    // OTSK-739: asked before an id is made, so a refusal reserves no number.
+    const configuredPrefixProblem = async () =>
+      taskIdPrefixProblem(
+        createWorkspacePort(),
+        process.cwd(),
+        await configuredTaskIdPrefix(),
+        COMMAND_NAME,
+      );
+    const usableTaskIdPrefix = async () => {
+      const problem = await configuredPrefixProblem();
+      if (problem !== undefined) throw new RecordValidationError(problem);
+      return configuredTaskIdPrefix();
+    };
     if (arguments_.length === 0) {
       return output(
         {
@@ -3142,6 +3157,7 @@ async function runQuestInvocation(
                 backlogDirectory,
                 await configuredTaskIdPrefix(),
                 backlogAllocation(),
+                await configuredPrefixProblem(),
               )
             ).preview(preservation),
           },
@@ -3183,6 +3199,7 @@ async function runQuestInvocation(
               allocationNotice.brokeStaleLock = true;
               allocationNotice.lockPath = block.lockPath;
             }),
+            await configuredPrefixProblem(),
           )
         ).apply(digest, preservation);
         return withAllocationNotice(
@@ -3993,7 +4010,7 @@ async function runQuestInvocation(
           async () =>
             nextTaskId(
               await tasks(),
-              await configuredTaskIdPrefix(),
+              await usableTaskIdPrefix(),
               git,
               await resolvedRoot(),
               await resolvedCommonDirectory(),
@@ -5034,7 +5051,7 @@ async function runQuestInvocation(
       const allocation = await idForCreate(explicitId, async () =>
         nextTaskId(
           tasks,
-          await configuredTaskIdPrefix(),
+          await usableTaskIdPrefix(),
           git,
           await resolvedRoot(),
           await resolvedCommonDirectory(),
@@ -5612,6 +5629,12 @@ async function runQuestInvocation(
     if (error instanceof FlagUsageError) return failure("usage", error.message);
     if (error instanceof LegacyWriteRefusal)
       return failure("drift", error.message);
+    // OTSK-739: an undo that failed must never read as "nothing was changed".
+    if (error instanceof RestoreFailedError)
+      return failure("drift", error.message, {
+        input: { reason: "restore_failed", files: error.files },
+        hint: "Compare the named files with Git and repair them, then retry.",
+      });
     const message =
       error instanceof Error
         ? error.message

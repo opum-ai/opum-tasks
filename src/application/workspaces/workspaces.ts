@@ -3,7 +3,9 @@ import { join } from "node:path";
 import {
   DATA_DIRECTORIES,
   INITIALIZATION_DATA_DIRECTORY,
+  LEGACY_DATA_DIRECTORY,
   LEGACY_UNCONFIGURED_MESSAGE,
+  NEW_DATA_DIRECTORY,
 } from "../../domain/data-directory.ts";
 import { canonicalIdPrefixPattern } from "../../domain/records.ts";
 import {
@@ -38,6 +40,33 @@ export {
  * layer directly (see scripts/check-layers.mjs). */
 export function isValidTaskIdPrefix(value: string): boolean {
   return canonicalIdPrefixPattern.test(value);
+}
+
+/**
+ * OTSK-739: why no new id can be made from the configured prefix, naming the
+ * file it was read from and the way out; undefined when the prefix is valid.
+ */
+export async function taskIdPrefixProblem(
+  port: WorkspacePort,
+  path: string,
+  prefix: string,
+  command: string,
+): Promise<string | undefined> {
+  if (isValidTaskIdPrefix(prefix)) return undefined;
+  const { worktreePath } = await port.inspect(path);
+  // The same choice of file as readConfiguration: the new layout wins.
+  const directory = (await port.exists(
+    join(worktreePath, NEW_DATA_DIRECTORY, "workspace.toml"),
+  ))
+    ? NEW_DATA_DIRECTORY
+    : LEGACY_DATA_DIRECTORY;
+  // Only plain text is shown: anything else could be, or hide, an address with a
+  // login in it.
+  const plain = /^[ -~]*$/u.test(prefix) && !/[:/@]/u.test(prefix);
+  const value = plain
+    ? `: taskIdPrefix = "${prefix.slice(0, 80)}"`
+    : " (its value isn't shown here)";
+  return `The task ID prefix in ${directory}/workspace.toml isn't valid${value}. It must start with a letter and contain only letters and digits. Correct the line, or run \`${command} init --reconfigure --task-id-prefix ABC\`.`;
 }
 
 export interface WorkspaceEntry extends WorkspaceIdentity {
@@ -227,29 +256,22 @@ export async function reconfigureWorkspace(
     taskVocabulary:
       input.taskVocabulary ?? current.taskVocabulary ?? defaultTaskVocabulary,
   };
-  // serializeConfiguration rewrites the WHOLE file, dropping comments and
-  // any table Quest does not serialize, so a no-op reconfigure must not
-  // write at all (reviewer finding 3): a reconfigure that changes nothing
-  // is the run that must change nothing, not even the file's comments.
-  const pick = (c: WorkspaceInitializationInput) => ({
-    name: c.name,
-    taskIdPrefix: c.taskIdPrefix,
-    agentSkillSource: c.agentSkillSource,
-    taskVocabulary: c.taskVocabulary,
-  });
-  if (
-    JSON.stringify(pick(next)) !==
-    JSON.stringify({
-      name: current.name,
-      taskIdPrefix: current.taskIdPrefix,
-      agentSkillSource: current.agentSkillSource,
-      taskVocabulary: current.taskVocabulary,
-    })
-  )
-    await port.writeConfiguration(
-      identity.worktreePath,
-      serializeConfiguration(next),
-    );
+  // OTSK-739: an existing file is changed line by line, so only the settings
+  // asked for are passed on. A bare reconfigure of a configured workspace
+  // asks for none and writes nothing. `next` is the content for a workspace
+  // with no file.
+  await port.updateConfiguration(
+    identity.worktreePath,
+    {
+      name: input.name,
+      taskIdPrefix: input.taskIdPrefix,
+      agentSkillSource: input.agentSkillSource,
+      taskVocabulary:
+        input.taskVocabulary ??
+        (current.taskVocabulary ? undefined : defaultTaskVocabulary),
+    },
+    serializeConfiguration(next),
+  );
   return identity;
 }
 

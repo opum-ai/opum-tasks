@@ -68,14 +68,27 @@ export interface WorkspaceConfiguration {
   readonly taskVocabulary?: TaskVocabulary;
 }
 
+/** The settings one reconfigure sets. An absent one is left as it is. */
+export interface WorkspaceSettings {
+  readonly name?: string;
+  readonly taskIdPrefix?: string;
+  readonly agentSkillSource?: AgentSkillSource;
+  readonly taskVocabulary?: TaskVocabulary;
+}
+
 export interface WorkspacePort {
   inspect(path: string): Promise<WorkspaceIdentity>;
   writeInitialization(path: string, content: string): Promise<void>;
-  /** Unconditional create-or-overwrite of workspace.toml, for reconfiguring
-   * an existing workspace (or adopting one whose config file alone was
-   * removed while its task records survived). Unlike writeInitialization,
-   * this never refuses because the file already exists. */
-  writeConfiguration(path: string, content: string): Promise<void>;
+  /** Reconfigures an existing workspace (or adopts one whose config file alone
+   * was removed while its task records survived). Without a file, `whole` is
+   * written. With one, only the lines of `settings` change (OTSK-739); a change
+   * that would alter anything else throws `invalid_configuration` and writes
+   * nothing. */
+  updateConfiguration(
+    path: string,
+    settings: WorkspaceSettings,
+    whole: string,
+  ): Promise<void>;
   readConfiguration(path: string): Promise<WorkspaceConfiguration>;
   /** True if the worktree holds any Quest-owned task/planning record, config
    * file aside -- used to tell a genuinely fresh directory apart from one

@@ -102,6 +102,7 @@ export async function createBacklogImportService(
   backlogDirectory?: string,
   taskIdPrefix?: string,
   allocation?: BacklogIdAllocation,
+  taskIdPrefixProblem?: string,
 ) {
   const directory = await resolveActiveDataDirectory(root);
   return new BacklogImportService(
@@ -115,6 +116,7 @@ export async function createBacklogImportService(
     taskIdPrefix,
     allocation,
     directory,
+    taskIdPrefixProblem,
   );
 }
 
