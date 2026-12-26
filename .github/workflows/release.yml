@@ -658,9 +658,32 @@ jobs:
         with:
           ref: ${{ steps.tag.outputs.sha }}
           persist-credentials: false
+          # OTSK-286: the CHANGELOG baseline gate reads the newest v<semver> tag
+          # reachable from HEAD; the default shallow checkout fetches no tags.
+          fetch-depth: 0
+          fetch-tags: true
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
         with:
           node-version: 24
+
+      # OTSK-286 / opum-doc rulings 2026-12-20 B and DEC-343 (6): a
+      # fail-closed release-path check that CHANGELOG.md at this commit
+      # carries notes for this release (a non-empty "## Unreleased" or
+      # "## <version>" section), with the newest v<semver> tag reachable from
+      # HEAD as the baseline, and that CHANGELOG.md did not stay unchanged
+      # while a shipped path changed since the previous release tag (the
+      # newest reachable v<semver> tag other than this release's own tag; no
+      # earlier tag refuses). Shipped paths, read from HEAD: src/, the root
+      # package.json files paths, package.json, and each npm/*/package.json
+      # with its files paths; an unreadable manifest or missing/empty root
+      # files refuses. The checkout above fetches tags explicitly
+      # (fetch-depth: 0, fetch-tags: true). It needs only the checkout and
+      # node, so it runs here -- before every credential read that follows the
+      # checkout in this job (the qualification lookup, the artifact reads and
+      # the E2E_RECEIPT_READ_TOKEN step) and before the credential publish
+      # job.
+      - name: Gate the release CHANGELOG baseline (OTSK-286)
+        run: node scripts/qualification/release-changelog-baseline.mjs --require
 
       - name: Assert the tag names this version
         id: version
@@ -962,8 +985,10 @@ jobs:
       # patch-level bump of the pair. The peer's (opum-ai/opum-context)
       # CHANGELOG is read at the same commit as the parity gate above
       # (OTSK-654, OTSK-660 N2); an unreadable or sectionless CHANGELOG
-      # refuses. Here rather than in source-gates, because a network read
-      # would make that required context flaky.
+      # refuses, and an empty Unreleased or version section refuses too (an
+      # empty section is not notes, OTSK-686 N2/N3). Here rather than in
+      # source-gates, because a network read would make that required context
+      # flaky.
       - name: Gate the pair's bump level on both CHANGELOGs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

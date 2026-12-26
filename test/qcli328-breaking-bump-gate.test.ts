@@ -95,13 +95,93 @@ test("a breaking heading in an OLDER section does not bind the current bump", ()
     "",
     "### Fixed",
     "",
+    "- A patch fix.",
+    "",
     "## 1.5.0 - 2026-09-02",
     "",
     "### Changed (breaking)",
     "",
+    "- A breaking change.",
+    "",
     "## 1.4.0 - 2026-09-01",
+    "",
+    "### Fixed",
+    "",
+    "- Earlier.",
   ].join("\n");
   expect(breakingBumpProblems(history, "1.5.1").problems).toEqual([]);
+});
+
+test("an empty own-version section refuses, naming the empty section; a non-empty one passes (OTSK-686 N2)", () => {
+  const empty = [
+    "# Changelog",
+    "",
+    "## Unreleased",
+    "",
+    "- Pending.",
+    "",
+    "## 1.4.1 - 2026-09-02",
+    "",
+    "### Fixed",
+    "",
+    "## 1.4.0 - 2026-09-01",
+    "",
+    "### Fixed",
+    "",
+    "- Earlier.",
+  ].join("\n");
+  const red = breakingBumpProblems(empty, "1.4.1");
+  expect(red.source).toBe("## 1.4.1 - 2026-09-02");
+  expect(red.problems).toHaveLength(1);
+  expect(red.problems[0]).toContain(
+    'has an empty "## 1.4.1 - 2026-09-02" section',
+  );
+  expect(red.problems[0]).toContain("nothing was read for 1.4.1");
+
+  const green = breakingBumpProblems(
+    empty.replace(
+      "## 1.4.1 - 2026-09-02\n\n### Fixed\n",
+      "## 1.4.1 - 2026-09-02\n\n### Fixed\n\n- A real fix.\n",
+    ),
+    "1.4.1",
+  );
+  expect(green.problems).toEqual([]);
+});
+
+test("notes-free Unreleased text is refused; a real bullet note passes (OTSK-686 N3)", () => {
+  const base = [
+    "# Changelog",
+    "",
+    "## Unreleased",
+    "__BODY__",
+    "## 1.4.0 - 2026-09-01",
+    "",
+    "### Fixed",
+    "",
+    "- Earlier.",
+  ].join("\n");
+  for (const body of [
+    "<!-- notes go here -->",
+    "<!--\nnotes go here\non several lines\n-->",
+    "_Nothing yet._",
+    "-",
+    "*",
+    "+",
+  ]) {
+    const result = breakingBumpProblems(
+      base.replace("__BODY__", `\n${body}\n`),
+      "1.4.1",
+    );
+    expect(result.source).toBe("## Unreleased");
+    expect(result.problems).toHaveLength(1);
+    expect(result.problems[0]).toContain("is empty");
+    expect(result.problems[0]).toContain("nothing was read for 1.4.1");
+  }
+  const green = breakingBumpProblems(
+    base.replace("__BODY__", "\n- A real note.\n"),
+    "1.4.1",
+  );
+  expect(green.problems).toEqual([]);
 });
 
 test("the real CHANGELOG: the current version passes, and 0.6.2 -- the motivating case -- is caught", async () => {

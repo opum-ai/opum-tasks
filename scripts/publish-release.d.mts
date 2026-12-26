@@ -209,6 +209,140 @@ export function registryHoldsTarball(
   },
 ): Promise<HeldTarball>;
 
+// OTSK-514: CHANGELOG.md at the release commit must carry the `## <version>`
+// heading, or the tag cannot produce its GitHub Release notes.
+
+export type ChangelogRead =
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly error: string };
+
+export type ChangelogHeadingVerdict =
+  | { readonly ok: true; readonly problem: null; readonly message: string }
+  | { readonly ok: false; readonly problem: string };
+
+export function checkChangelogHeading(facts: {
+  version: string;
+  commit: string;
+  changelogRead: ChangelogRead | null | undefined;
+}): ChangelogHeadingVerdict;
+
+export function readChangelogAt(
+  commit: string,
+  options?: {
+    execFile?: (
+      command: string,
+      args: readonly string[],
+      options?: Record<string, unknown>,
+    ) => Promise<{ stdout: string; stderr?: string }>;
+    cwd?: string;
+  },
+): Promise<ChangelogRead>;
+
+export function requireChangelogHeading(options: {
+  version: string;
+  commit: string;
+  read?: () => Promise<ChangelogRead>;
+}): Promise<ChangelogHeadingVerdict>;
+
+// OTSK-286 / ruling B + DEC-343 (6): a release-path check that a reachable
+// v<semver> tag exists, CHANGELOG at the commit carries a non-empty Unreleased
+// or version section, and CHANGELOG.md did not stay unchanged while a shipped
+// path changed since the previous release tag.
+
+export type ReleaseTagRead =
+  | { readonly ok: true; readonly tags: readonly string[] }
+  | { readonly ok: false; readonly error: string };
+
+export type ReleaseShippedPathsRead =
+  | { readonly ok: true; readonly paths: readonly string[] }
+  | { readonly ok: false; readonly error: string };
+
+export type ReleaseStalenessRead =
+  | {
+      readonly ok: true;
+      readonly shippedCommits: readonly string[];
+      readonly changelogChanged: boolean;
+    }
+  | { readonly ok: false; readonly error: string };
+
+export type ReleaseChangelogBaselineVerdict =
+  | {
+      readonly ok: true;
+      readonly problem: null;
+      readonly message: string;
+      readonly baseline: { readonly tag: string; readonly version: string };
+      readonly previous: { readonly tag: string; readonly version: string } | null;
+    }
+  | {
+      readonly ok: false;
+      readonly problem: string;
+      readonly message: null;
+      readonly baseline: { readonly tag: string; readonly version: string } | null;
+      readonly previous: { readonly tag: string; readonly version: string } | null;
+    };
+
+export function releaseTagVersion(tag: string): string | null;
+export function newestReleaseTag(
+  tags: readonly string[],
+): { readonly tag: string; readonly version: string } | null;
+export function previousReleaseTag(
+  tags: readonly string[],
+  version: string,
+): { readonly tag: string; readonly version: string } | null;
+export function readReachableReleaseTags(
+  commit: string,
+  options?: {
+    execFile?: (
+      command: string,
+      args: readonly string[],
+      options?: Record<string, unknown>,
+    ) => Promise<{ stdout: string; stderr?: string }>;
+    cwd?: string;
+  },
+): Promise<ReleaseTagRead>;
+export function readShippedPaths(
+  commit: string,
+  options?: {
+    execFile?: (
+      command: string,
+      args: readonly string[],
+      options?: Record<string, unknown>,
+    ) => Promise<{ stdout: string; stderr?: string }>;
+    cwd?: string;
+  },
+): Promise<ReleaseShippedPathsRead>;
+export function readReleaseStaleness(
+  baseline: string,
+  commit: string,
+  options?: {
+    execFile?: (
+      command: string,
+      args: readonly string[],
+      options?: Record<string, unknown>,
+    ) => Promise<{ stdout: string; stderr?: string }>;
+    cwd?: string;
+    readShipped?: () => Promise<ReleaseShippedPathsRead>;
+  },
+): Promise<ReleaseStalenessRead>;
+export function checkReleaseChangelogBaseline(facts: {
+  version: string;
+  commit: string;
+  tagsRead: ReleaseTagRead | null | undefined;
+  changelogRead: ChangelogRead | null | undefined;
+  stalenessRead?: ReleaseStalenessRead | null | undefined;
+}): ReleaseChangelogBaselineVerdict;
+export function requireReleaseChangelogBaseline(options?: {
+  version: string;
+  commit: string;
+  cwd?: string;
+  readTags?: () => Promise<ReleaseTagRead>;
+  readChangelog?: () => Promise<ChangelogRead>;
+  readStaleness?: (
+    baseline: string,
+    commit: string,
+  ) => Promise<ReleaseStalenessRead>;
+}): Promise<ReleaseChangelogBaselineVerdict>;
+
 /** Constitution Article 3 clause 5 (QCLI-385): every publish stages here. */
 export const STAGE_TAG: "release-candidate";
 export function publishArgs(

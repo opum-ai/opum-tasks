@@ -47,6 +47,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { changelogSection } from "./github-release.mjs";
+import { hasNotes } from "./check-breaking-bump.mjs";
 import {
   registryHoldsTarball,
   verifyRegistryHoldsBundle,
@@ -607,6 +609,508 @@ export async function diagnoseStaged(target, { publish }) {
   }
 }
 
+/**
+ * OTSK-514: a release tag must carry `## <version>` in CHANGELOG.md AT THE
+ * COMMIT BEING PUBLISHED, or the GitHub Release cut in promote-release.mjs
+ * cannot produce its notes (QCLI-499: 0.14.1 was tagged and staged with no
+ * 0.14.1 heading, and the refusal came only at promote time). This is the
+ * pure verdict; `readChangelogAt` below does the git read.
+ *
+ * `changelogRead` is `{ ok: true, text }` or `{ ok: false, error }`. A failed
+ * read refuses too -- fail closed, never assume the section is there.
+ * `changelogSection` returns null both when the heading is absent (or fenced)
+ * and when its section is empty; both are refused and the refusal names the
+ * missing `## <version>` heading and the commit.
+ */
+export function checkChangelogHeading({ version, commit, changelogRead }) {
+  if (
+    !changelogRead ||
+    changelogRead.ok !== true ||
+    typeof changelogRead.text !== "string"
+  ) {
+    const error = changelogRead?.error ?? "the read returned no text";
+    return {
+      ok: false,
+      problem: `CHANGELOG.md could not be read at commit ${commit} (${error}); refusing rather than assuming the "## ${version}" section exists`,
+    };
+  }
+  const section = changelogSection(changelogRead.text, version);
+  if (!section)
+    return {
+      ok: false,
+      problem: `CHANGELOG.md at commit ${commit} has no "## ${version}" section (the heading is absent or fenced, or the section is empty); the GitHub Release for ${version} is cut from that commit's CHANGELOG.md, so this tag cannot produce its release notes`,
+    };
+  return {
+    ok: true,
+    problem: null,
+    message: `CHANGELOG.md at ${commit.slice(0, 7)} carries the "## ${version}" section.`,
+  };
+}
+
+/**
+ * Reads CHANGELOG.md at `commit` through git (`git show <commit>:CHANGELOG.md`),
+ * never from the working tree, so an uncommitted heading cannot satisfy the
+ * check for a commit that lacks it. A failed git read comes back as
+ * `{ ok: false, error }` with its first stderr line, never thrown.
+ */
+export async function readChangelogAt(
+  commit,
+  { execFile: execFileFn = execFile, cwd = root } = {},
+) {
+  try {
+    const { stdout } = await execFileFn(
+      "git",
+      ["show", `${commit}:CHANGELOG.md`],
+      { cwd, maxBuffer: 16 * 1024 * 1024 },
+    );
+    return { ok: true, text: stdout };
+  } catch (error) {
+    const detail = String(error?.stderr || error?.message || error)
+      .trim()
+      .split("\n")[0];
+    return { ok: false, error: detail || "git show failed" };
+  }
+}
+
+/** Reads CHANGELOG.md at `commit` and returns the heading verdict (OTSK-514). */
+export async function requireChangelogHeading({
+  version,
+  commit,
+  read = () => readChangelogAt(commit),
+} = {}) {
+  return checkChangelogHeading({
+    version,
+    commit,
+    changelogRead: await read(),
+  });
+}
+
+/**
+ * OTSK-286 / opum-doc rulings 2026-12-20 B and DEC-343 (6): a fail-closed
+ * release-path check that CHANGELOG.md at the release commit carries notes
+ * for this release, and that the CHANGELOG did not stay unchanged while a
+ * shipped path changed since the previous release.
+ *
+ * The baseline is the newest v<semver> tag reachable from HEAD. Under ruling
+ * B(4) the baseline tag is proof that the tags were fetched and the name in
+ * the message; the NOTES check compares nothing against it. With no such tag
+ * the check refuses by name: tags were not fetched or have been lost. A
+ * non-empty "## Unreleased" section, or a non-empty section for the
+ * package.json version, satisfies the notes check; notes-free template text
+ * is not notes (the same hasNotes rule as OTSK-686 N3).
+ *
+ * DEC-343 (6) adds the staleness rule: once the baseline tag is resolved, if
+ * any commit in <baseline>..HEAD touches a shipped path and CHANGELOG.md is
+ * unchanged between them (`git diff --quiet <baseline> HEAD -- CHANGELOG.md`
+ * reports no change), refuse by name -- CHANGELOG.md unchanged since
+ * <baseline> while shipped paths changed. The shipped paths are read from
+ * HEAD (opum-doc widening ruling of 2026-12-20, A: "in addition to", not "in
+ * place of"): `src/`, the root package.json `files` paths, the root
+ * package.json itself, and every npm/<pkg>/package.json with its own `files`
+ * paths. That rule DOES compare against a tag, so its baseline is the newest
+ * reachable v<semver> tag OTHER than the release's own v<package.json
+ * version> tag: at a tag dispatch HEAD IS the release tag, so including it
+ * would make the range empty and pass vacuously; on the local route before
+ * tagging the own tag does not exist yet. With no earlier tag it refuses,
+ * fail closed -- as it does when package.json or an npm package manifest is
+ * unreadable, when the root `files` list is missing or empty, when no
+ * npm/<pkg>/package.json manifest is found at HEAD, or when a root
+ * `optionalDependencies` package has no npm/<pkg>/package.json declaring it.
+ * No note content is parsed (accepted as the ruling's deliberate trade: any
+ * byte change to CHANGELOG.md clears the staleness check).
+ */
+
+const RELEASE_TAG = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+
+/** The X.Y.Z of a `v<semver>` release tag, or null for any other name. */
+export function releaseTagVersion(tag) {
+  const match = RELEASE_TAG.exec(tag);
+  return match ? `${match[1]}.${match[2]}.${match[3]}` : null;
+}
+
+function compareReleaseVersions(left, right) {
+  const a = left.split(".").map(Number);
+  const b = right.split(".").map(Number);
+  for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) return a[i] - b[i];
+  return 0;
+}
+
+/** The newest `v<semver>` tag in `tags` by semver, or null. */
+export function newestReleaseTag(tags) {
+  let best = null;
+  for (const tag of tags) {
+    const version = releaseTagVersion(tag);
+    if (version === null) continue;
+    if (best === null || compareReleaseVersions(version, best.version) > 0)
+      best = { tag, version };
+  }
+  return best;
+}
+
+/**
+ * The tag the DEC-343 (6) staleness comparison runs from: the newest
+ * reachable `v<semver>` tag OTHER than the release's own
+ * `v<package.json version>` tag. At a tag dispatch HEAD IS that tag, so
+ * excluding it is what leaves the work since the previous release inside
+ * `<previous>..HEAD`; before tagging the own tag is not there anyway.
+ */
+export function previousReleaseTag(tags, version) {
+  return newestReleaseTag(tags.filter((tag) => tag !== `v${version}`));
+}
+
+/**
+ * The shipped paths whose change makes a release's CHANGELOG stale, read from
+ * HEAD (opum-doc widening ruling of 2026-12-20, A: "in addition to", not "in
+ * place of"): `src/`, the root package.json `files` paths, the root
+ * package.json itself, and every `npm/<pkg>/package.json` with its own
+ * `files` paths (prefixed by its directory). Every manifest is read at
+ * `commit` through git, never from the working tree. Fail closed by name: an
+ * unreadable or unparsable root package.json, a root `files` that is missing
+ * or empty, a malformed `optionalDependencies` field, an unreadable or
+ * unparsable npm package manifest, a malformed `files` field, no
+ * npm/<pkg>/package.json manifests at all, or a root `optionalDependencies`
+ * package name that no npm/<pkg>/package.json declares (matched by each
+ * manifest's `name`) comes back as `{ ok: false, error }`.
+ */
+export async function readShippedPaths(
+  commit,
+  { execFile: execFileFn = execFile, cwd = root } = {},
+) {
+  const firstLine = (error) =>
+    String(error?.stderr || error?.message || error)
+      .trim()
+      .split("\n")[0];
+  const show = async (file) => {
+    try {
+      const { stdout } = await execFileFn(
+        "git",
+        ["show", `${commit}:${file}`],
+        { cwd, maxBuffer: 16 * 1024 * 1024 },
+      );
+      return { ok: true, text: stdout };
+    } catch (error) {
+      return { ok: false, error: firstLine(error) || "git show failed" };
+    }
+  };
+  const parseManifest = (text) => {
+    try {
+      const manifest = JSON.parse(text);
+      return manifest &&
+        typeof manifest === "object" &&
+        !Array.isArray(manifest)
+        ? { ok: true, manifest }
+        : { ok: false, error: "not a JSON object" };
+    } catch {
+      return { ok: false, error: "not valid JSON" };
+    }
+  };
+  const paths = new Set(["src", "package.json"]);
+
+  const rootRead = await show("package.json");
+  if (!rootRead.ok)
+    return {
+      ok: false,
+      error: `root package.json at ${commit} could not be read (${rootRead.error})`,
+    };
+  const rootParsed = parseManifest(rootRead.text);
+  if (!rootParsed.ok)
+    return {
+      ok: false,
+      error: `root package.json at ${commit} is ${rootParsed.error}`,
+    };
+  const rootFiles = rootParsed.manifest.files;
+  if (
+    !Array.isArray(rootFiles) ||
+    rootFiles.length === 0 ||
+    !rootFiles.every((one) => typeof one === "string" && one.trim() !== "")
+  )
+    return {
+      ok: false,
+      error: `root package.json at ${commit} has a missing or empty "files" list; the shipped-path staleness trigger is read from it, so refusing rather than assuming what ships`,
+    };
+  for (const file of rootFiles) paths.add(file);
+  const optionalDependencies = rootParsed.manifest.optionalDependencies;
+  if (
+    optionalDependencies !== undefined &&
+    (optionalDependencies === null ||
+      typeof optionalDependencies !== "object" ||
+      Array.isArray(optionalDependencies))
+  )
+    return {
+      ok: false,
+      error: `root package.json at ${commit} has a malformed "optionalDependencies" field; refusing rather than assuming which npm packages ship`,
+    };
+
+  let npmList;
+  try {
+    const { stdout } = await execFileFn(
+      "git",
+      ["ls-tree", "-r", "--name-only", commit, "--", "npm"],
+      { cwd, maxBuffer: 16 * 1024 * 1024 },
+    );
+    npmList = stdout
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+  } catch (error) {
+    return {
+      ok: false,
+      error: `could not list the npm package manifests at ${commit} (${firstLine(error) || "git ls-tree failed"}); refusing rather than assuming which packages ship`,
+    };
+  }
+  const npmManifests = npmList.filter((one) =>
+    /^npm\/[^/]+\/package\.json$/.test(one),
+  );
+  if (npmManifests.length === 0)
+    return {
+      ok: false,
+      error: `no npm/*/package.json manifests were found at ${commit} (npm/ is absent or holds none); refusing rather than assuming no npm package ships`,
+    };
+  const declaredNames = new Set();
+  for (const file of npmManifests) {
+    paths.add(file);
+    const read = await show(file);
+    if (!read.ok)
+      return {
+        ok: false,
+        error: `${file} at ${commit} could not be read (${read.error}); refusing rather than assuming what it ships`,
+      };
+    const parsed = parseManifest(read.text);
+    if (!parsed.ok)
+      return {
+        ok: false,
+        error: `${file} at ${commit} is ${parsed.error}; refusing rather than assuming what it ships`,
+      };
+    const files = parsed.manifest.files;
+    if (files !== undefined && !Array.isArray(files))
+      return {
+        ok: false,
+        error: `${file} at ${commit} has a malformed "files" field; refusing rather than assuming what it ships`,
+      };
+    const dir = file.slice(0, file.lastIndexOf("/") + 1);
+    for (const one of files ?? []) {
+      if (typeof one !== "string" || one.trim() === "")
+        return {
+          ok: false,
+          error: `${file} at ${commit} has a malformed "files" entry; refusing rather than assuming what it ships`,
+        };
+      paths.add(`${dir}${one}`);
+    }
+    if (typeof parsed.manifest.name === "string")
+      declaredNames.add(parsed.manifest.name);
+  }
+  for (const name of Object.keys(optionalDependencies ?? {}))
+    if (!declaredNames.has(name))
+      return {
+        ok: false,
+        error: `root package.json at ${commit} lists ${name} in optionalDependencies, but no npm/*/package.json at ${commit} declares that package name; refusing rather than assuming its manifest exists`,
+      };
+  return { ok: true, paths: [...paths] };
+}
+
+/**
+ * What changed between `baseline` and `commit` for the DEC-343 (6) staleness
+ * rule: the commits in `<baseline>..<commit>` that touch a shipped path
+ * (readShippedPaths at HEAD; empty means nothing shipped changed), and
+ * whether CHANGELOG.md differs between them (`git diff --quiet <baseline>
+ * <commit> -- CHANGELOG.md`: exit 0 means no change, exit 1 means a change,
+ * anything else is an error). A git failure, or a manifest that cannot be
+ * read, comes back as `{ ok: false, error }` -- never thrown, never read as
+ * "unchanged".
+ */
+export async function readReleaseStaleness(
+  baseline,
+  commit,
+  {
+    execFile: execFileFn = execFile,
+    cwd = root,
+    readShipped = () => readShippedPaths(commit, { execFile: execFileFn, cwd }),
+  } = {},
+) {
+  try {
+    const shipped = await readShipped();
+    if (
+      !shipped ||
+      shipped.ok !== true ||
+      !Array.isArray(shipped.paths) ||
+      shipped.paths.length === 0
+    )
+      return {
+        ok: false,
+        error: shipped?.error ?? "no shipped paths were read",
+      };
+    const { stdout } = await execFileFn(
+      "git",
+      ["rev-list", `${baseline}..${commit}`, "--", ...shipped.paths],
+      { cwd, maxBuffer: 16 * 1024 * 1024 },
+    );
+    const shippedCommits = stdout
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+    let changelogChanged = true;
+    try {
+      await execFileFn(
+        "git",
+        ["diff", "--quiet", baseline, commit, "--", "CHANGELOG.md"],
+        { cwd },
+      );
+      changelogChanged = false;
+    } catch (error) {
+      if (error?.code === 1) changelogChanged = true;
+      else throw error;
+    }
+    return { ok: true, shippedCommits, changelogChanged };
+  } catch (error) {
+    const detail = String(error?.stderr || error?.message || error)
+      .trim()
+      .split("\n")[0];
+    return { ok: false, error: detail || "git comparison failed" };
+  }
+}
+
+/** `v<semver>` tags reachable from `commit`, through git's own reachability. */
+export async function readReachableReleaseTags(
+  commit,
+  { execFile: execFileFn = execFile, cwd = root } = {},
+) {
+  try {
+    const { stdout } = await execFileFn(
+      "git",
+      ["tag", "--merged", commit, "--list", "v*"],
+      { cwd, maxBuffer: 16 * 1024 * 1024 },
+    );
+    return {
+      ok: true,
+      tags: stdout
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line !== ""),
+    };
+  } catch (error) {
+    const detail = String(error?.stderr || error?.message || error)
+      .trim()
+      .split("\n")[0];
+    return { ok: false, error: detail || "git tag failed" };
+  }
+}
+
+function changelogHasNotesFor(changelog, heading) {
+  const section = changelogSection(changelog, heading);
+  return section !== null && hasNotes(section.body);
+}
+
+/**
+ * Pure verdict for OTSK-286. `tagsRead` is `{ ok: true, tags }` or
+ * `{ ok: false, error }`; `changelogRead` is OTSK-514's ChangelogRead;
+ * `stalenessRead` is readReleaseStaleness's result (or null/undefined when it
+ * was not read, which refuses: fail closed).
+ */
+export function checkReleaseChangelogBaseline({
+  version,
+  commit,
+  tagsRead,
+  changelogRead,
+  stalenessRead,
+}) {
+  const failed = (problem, baseline = null, previous = null) => ({
+    ok: false,
+    problem,
+    message: null,
+    baseline,
+    previous,
+  });
+  if (!tagsRead || tagsRead.ok !== true || !Array.isArray(tagsRead.tags))
+    return failed(
+      `could not list release tags reachable from HEAD at ${commit} (${tagsRead?.error ?? "the read returned no tags"}); refusing rather than assuming a baseline`,
+    );
+  const baseline = newestReleaseTag(tagsRead.tags);
+  if (baseline === null)
+    return failed(
+      `no release tag reachable from HEAD at ${commit}: the baseline is the newest v<semver> tag reachable from HEAD, so tags were not fetched or have been lost; refusing`,
+    );
+  if (
+    !changelogRead ||
+    changelogRead.ok !== true ||
+    typeof changelogRead.text !== "string"
+  )
+    return failed(
+      `CHANGELOG.md could not be read at commit ${commit} (${changelogRead?.error ?? "the read returned no text"}); refusing rather than assuming notes exist`,
+      baseline,
+    );
+  const unreleased = changelogHasNotesFor(changelogRead.text, "Unreleased");
+  const versioned = changelogHasNotesFor(changelogRead.text, version);
+  if (!unreleased && !versioned)
+    return failed(
+      `CHANGELOG.md at commit ${commit} has neither a non-empty "## Unreleased" section nor a non-empty "## ${version}" section (release baseline ${baseline.tag}); notes-free template text is not notes`,
+      baseline,
+    );
+  // DEC-343 (6): the staleness comparison runs from the previous release tag,
+  // never from the release's own tag (at a tag dispatch HEAD IS that tag, so
+  // the range would be empty and pass vacuously). No earlier tag refuses.
+  const previous = previousReleaseTag(tagsRead.tags, version);
+  if (previous === null)
+    return failed(
+      `no release tag reachable from HEAD at ${commit} other than the release's own tag v${version}: the staleness comparison baseline is the newest v<semver> tag reachable from HEAD other than v${version}, and none exists; refusing rather than comparing against nothing`,
+      baseline,
+    );
+  if (
+    !stalenessRead ||
+    stalenessRead.ok !== true ||
+    !Array.isArray(stalenessRead.shippedCommits) ||
+    typeof stalenessRead.changelogChanged !== "boolean"
+  )
+    return failed(
+      `could not compare the shipped paths and CHANGELOG.md between ${previous.tag} and ${commit} (${stalenessRead?.error ?? "the comparison returned nothing"}); refusing rather than assuming the CHANGELOG is current`,
+      baseline,
+      previous,
+    );
+  if (
+    stalenessRead.shippedCommits.length > 0 &&
+    stalenessRead.changelogChanged === false
+  )
+    return failed(
+      `CHANGELOG.md unchanged since ${previous.tag} while shipped paths changed (${stalenessRead.shippedCommits.length} commit(s) in ${previous.tag}..${commit} touch src/, the package.json files paths, package.json or an npm/*/package.json with its files paths); refusing: add a CHANGELOG.md entry for this release`,
+      baseline,
+      previous,
+    );
+  const heading = unreleased ? "## Unreleased" : `## ${version}`;
+  return {
+    ok: true,
+    problem: null,
+    message: `CHANGELOG.md at ${commit.slice(0, 7)} carries a non-empty "${heading}" section (release baseline ${baseline.tag}; staleness compared ${previous.tag}..${commit.slice(0, 7)}).`,
+    baseline,
+    previous,
+  };
+}
+
+/** Reads tags, CHANGELOG.md and the shipped-path staleness comparison at `commit`. */
+export async function requireReleaseChangelogBaseline({
+  version,
+  commit,
+  cwd = root,
+  readTags = () => readReachableReleaseTags(commit, { cwd }),
+  readChangelog = () => readChangelogAt(commit, { cwd }),
+  readStaleness = (baseline, head) =>
+    readReleaseStaleness(baseline, head, { cwd }),
+} = {}) {
+  const tagsRead = await readTags();
+  const changelogRead = await readChangelog();
+  const previous =
+    tagsRead?.ok === true && Array.isArray(tagsRead.tags)
+      ? previousReleaseTag(tagsRead.tags, version)
+      : null;
+  const stalenessRead =
+    previous === null ? null : await readStaleness(previous.tag, commit);
+  return checkReleaseChangelogBaseline({
+    version,
+    commit,
+    tagsRead,
+    changelogRead,
+    stalenessRead,
+  });
+}
+
 async function main(argv) {
   const flag = (name) => {
     const index = argv.indexOf(name);
@@ -640,6 +1144,30 @@ async function main(argv) {
     process.exit(1);
   }
   console.log(parity.message);
+
+  // OTSK-514: the GitHub Release for this version is cut from the
+  // `## <version>` section of CHANGELOG.md at THIS commit. A tag whose
+  // CHANGELOG lacks that heading cannot produce release notes, so refuse here
+  // -- before the receipt, qualification, any credential read or any npm call
+  // -- and in dry runs too, so a dry run answers "would this publish".
+  const changelog = await requireChangelogHeading({ version, commit });
+  if (!changelog.ok) {
+    console.error(`Refusing to publish ${version}: ${changelog.problem}`);
+    process.exit(1);
+  }
+  console.log(changelog.message);
+
+  // OTSK-286 / opum-doc ruling 2026-12-20 B: the release-path CHANGELOG
+  // baseline gate -- a reachable v<semver> tag must exist, and CHANGELOG.md
+  // at this commit must carry a non-empty "## Unreleased" or "## <version>"
+  // section. Runs before the receipt, qualification, any credential read or
+  // npm call, and in dry runs too.
+  const notes = await requireReleaseChangelogBaseline({ version, commit });
+  if (!notes.ok) {
+    console.error(`Refusing to publish ${version}: ${notes.problem}`);
+    process.exit(1);
+  }
+  console.log(notes.message);
 
   // Same gate as CI: the receipt must bind THIS commit and version, and every
   // digest is re-derived from the artifact on disk rather than trusted.

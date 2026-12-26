@@ -8,6 +8,8 @@ export function bumpLevel(
   next: string,
 ): "major" | "minor" | "patch" | null;
 
+export function hasNotes(body: string): boolean;
+
 export interface BreakingBumpResult {
   readonly problems: readonly string[];
   readonly version: string;
@@ -31,6 +33,12 @@ export function checkBreakingBump(options?: {
 }): Promise<BreakingBumpResult>;
 
 export const LORE: { readonly repository: string; readonly ref: string };
+
+export function formatPeerLocation(
+  repository: string,
+  ref: string,
+  sha: string | null,
+): string;
 
 export const LORE_SHA_ENV: string;
 
