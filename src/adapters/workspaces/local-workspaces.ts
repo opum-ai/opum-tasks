@@ -27,7 +27,10 @@ import {
   type RecordProblem,
   shownRecordPath,
 } from "../../domain/records.ts";
-import type { MinimumSetting } from "../../domain/minimum-version.ts";
+import type {
+  MinimumSetting,
+  TomlCause,
+} from "../../domain/minimum-version.ts";
 import { resolveDataDirectory } from "./data-directory.ts";
 import {
   editWorkspaceSettings,
@@ -262,6 +265,22 @@ function seemsToSetMinimum(content: string): boolean {
   return false;
 }
 
+/** An unquoted whole number of 16 digits or more, where a value can stand. */
+const LONG_NUMBER = /(?<=[=[,]\s*)[+-]?\d(?:_?\d){15,}(?=\s*(?:[,\]}#]|$))/gmu;
+
+/** Why a file that does not parse doesn't: whether it does once every whole
+ * number beyond 2^53 is quoted. */
+function tomlCause(content: string): TomlCause {
+  const quoted = content.replace(LONG_NUMBER, (number) =>
+    Number.isSafeInteger(Number(number.replaceAll("_", "")))
+      ? number
+      : `"${number}"`,
+  );
+  return quoted !== content && parsedToml(quoted) !== undefined
+    ? "number"
+    : "toml";
+}
+
 /** A configuration that is simply not there. */
 function isAbsent(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException).code;
@@ -431,7 +450,7 @@ export class LocalWorkspacePort implements WorkspacePort {
       content = await this.#text(target);
     } catch {
       // A file that can't be opened has no mark to read; see
-      // unopenedConfiguration.
+      // unreadConfiguration.
       return [];
     }
     const document = parsedToml(content.replace(/^\uFEFF/u, "")) as
@@ -463,10 +482,12 @@ export class LocalWorkspacePort implements WorkspacePort {
     const document = parsedToml(content) as
       | Readonly<Record<string, unknown>>
       | undefined;
-    if (document === undefined)
-      return seemsToSetMinimum(content.replace(/^\uFEFF/u, ""))
-        ? unreadable
+    if (document === undefined) {
+      const text = content.replace(/^\uFEFF/u, "");
+      return seemsToSetMinimum(text)
+        ? { ...unreadable, cause: tomlCause(text) }
         : undefined;
+    }
     const format = document.format;
     // A `format` that isn't a table is the project's own key.
     if (format === null || typeof format !== "object" || Array.isArray(format))
@@ -476,15 +497,21 @@ export class LocalWorkspacePort implements WorkspacePort {
     return { file, minimum: typeof minimum === "string" ? minimum : null };
   }
 
-  async unopenedConfiguration(path: string): Promise<string | undefined> {
+  async unreadConfiguration(path: string) {
     const root = await realpath(path).catch(() => path);
     const target = await this.#configurationFile(root);
+    const file = shownRecordPath(target);
+    let content: string;
     try {
-      await this.#text(target);
+      content = await this.#text(target);
     } catch (error) {
-      return isAbsent(error) ? undefined : shownRecordPath(target);
+      return isAbsent(error) ? undefined : { file, cause: "unopened" as const };
     }
-    return undefined;
+    const text = content.replace(/^\uFEFF/u, "");
+    // One that seems to set a minimum is formatMinimum's: it stops writing.
+    return parsedToml(text) === undefined && !seemsToSetMinimum(text)
+      ? { file, cause: tomlCause(text) }
+      : undefined;
   }
 
   async readConfiguration(path: string): Promise<WorkspaceConfiguration> {

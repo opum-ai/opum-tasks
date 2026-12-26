@@ -231,9 +231,49 @@ test("a file that does not parse stops writing only when it holds [format]", asy
       await refused(root, run, create, null);
       succeeds(run("task", "view", "T-1", "--json"));
     }
-    // Holds none of it: as before.
+    // Holds none of it: it writes, with one warning.
     await put(root, FILE, "name = \nformatting = 1\n# [format]\n");
-    succeeds(run(...create));
+    const made = run(...create, "--json");
+    expect({ exit: made.exitCode, stderr: made.stderr }).toEqual({
+      exit: 0,
+      stderr: NOT_TOML,
+    });
+  });
+}, 60_000);
+
+const NOT_TOML = `warning: ${FILE} can't be read as TOML. A minimum version for writing, if there is one, was not read.\n`;
+const QUOTE =
+  "can't be read as TOML: a whole number beyond 2^53 must be written in quotes";
+
+test("a settings file that can't be read says so", async () => {
+  await withProject(async (root, run) => {
+    const issue = () =>
+      JSON.parse(succeeds(run("doctor", "--json")).stdout).data.issues.filter(
+        (entry: { code: string }) => entry.code === "workspace_unreadable",
+      );
+    await put(root, FILE, 'note = """\n[format]\n');
+    expect(issue()).toEqual([
+      {
+        code: "workspace_unreadable",
+        file: FILE,
+        hint: "correct the file so that it can be read as TOML; until then a minimum version, if there is one, is not read",
+      },
+    ]);
+    const big = "[work]\nid = 9007199254740993\n";
+    await put(root, FILE, big);
+    const made = run(...create, "--json");
+    expect({ exit: made.exitCode, stderr: made.stderr }).toEqual({
+      exit: 0,
+      stderr: `warning: ${FILE} ${QUOTE}. A minimum version for writing, if there is one, was not read.\n`,
+    });
+    expect(issue()[0].hint).toStartWith("write each whole number beyond 2^53");
+    // With a minimum beside it, writing stops and the message says why.
+    await put(root, FILE, `[format]\nminimum = "0.9.0"\n${big}`);
+    const refusal = run(...create, "--json");
+    expect(errorOf(refusal).message).toBe(
+      `the minimum version for writing can't be read ([format] minimum in ${FILE}). The file ${QUOTE}. Correct the file, or remove the setting.`,
+    );
+    expect(issue()).toEqual([]);
   });
 }, 60_000);
 
@@ -252,7 +292,7 @@ test("a `format` that is not the setting stops nothing", async () => {
       'format = "markdown"\n',
       "format = 3\n",
       '[[format]]\nminimum = "99.0.0"\n',
-      // Broken ones.
+      // Broken ones, which warn.
       '[export]\nformat = "csv"\nname =\n',
       'format = "csv"\nname =\n',
       "[export]\nformat.minimum = 1\nname =\n",
@@ -266,10 +306,12 @@ test("a `format` that is not the setting stops nothing", async () => {
       for (const spelled of spellings(content)) {
         await put(root, FILE, spelled);
         const made = run(...create, "--json");
+        const valid =
+          content.startsWith("format = ") && !content.includes("name =");
         expect({ spelled, exit: made.exitCode, stderr: made.stderr }).toEqual({
           spelled,
           exit: 0,
-          stderr: "",
+          stderr: valid || content.startsWith("[[format]]") ? "" : NOT_TOML,
         });
       }
   });
@@ -578,6 +620,13 @@ test("test 22: exactly the write commands of the manifest are refused", async ()
       `Nothing was written. \`opum-tasks migrate\` would refuse: ${tooOld(HIGHER, file)}. .quest/tasks/T-1.json has schemaVersion 2, which Opum Tasks ${QUEST_VERSION} does not know. It would write nothing.`,
     );
     expect(await files(root)).toEqual(before);
+    // An unreadable minimum ends in a full stop of its own.
+    await put(root, file, settings("5"));
+    commit(root);
+    const unread = succeeds(run("migrate", "--dry-run", "--json"));
+    const { message } = JSON.parse(unread.stdout).data;
+    expect(message).toContain("or remove the setting. .quest/tasks/T-1.json");
+    expect(message).not.toContain("..");
   }, ".quest");
 }, 180_000);
 
@@ -648,6 +697,7 @@ test("doctor names a minimum that is not met or cannot be read", async () => {
         },
       ],
     });
+    // Note 5: one full stop between the two sentences of a dry run.
     await put(root, FILE, settings("5"));
     expect(issues()).toMatchObject({
       healthy: false,

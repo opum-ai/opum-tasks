@@ -3,15 +3,27 @@ import { dirname, join } from "node:path";
 import {
   type Decision,
   decision,
+  decisionSchema,
   type Milestone,
   milestone,
+  milestoneSchema,
 } from "../../domain/planning/planning.ts";
 import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
 import {
+  readStoredRecord,
+  type StoredRecordKind,
+  unreadableFile,
+} from "../../domain/record-problems.ts";
+import {
   assertNoneNewer,
   newerMarks,
+  noteOrigin,
+  PLANNING_ID_FORM,
   type RecordProblem,
+  type RecordSink,
   RecordValidationError,
+  reportBroken,
+  shownId,
   shownRecordPath,
 } from "../../domain/records.ts";
 import { backUpFile, replaceFile } from "../../ports/files.ts";
@@ -100,6 +112,9 @@ export class LocalPlanningRepository implements PlanningRepository {
      * root resolves it; the legacy default keeps direct constructions --
      * tests and migration -- on the path they already name. */
     private readonly dataDirectory: string = LEGACY_DATA_DIRECTORY,
+    /** OTSK-742: given only by a read command. It makes `read` partial, and a
+     * repository that holds one writes nothing. */
+    private readonly partial?: RecordSink,
   ) {}
 
   private path(): string {
@@ -133,19 +148,78 @@ export class LocalPlanningRepository implements PlanningRepository {
       ),
     };
   }
-  /** The strict read of one file content; `undefined` is no file. */
-  private checked(text: string | undefined): StoredPlanning {
-    if (text === undefined) return { milestones: [], decisions: [] };
+  /**
+   * The read of one file content; `undefined` is no file. Strict without a
+   * sink (OTSK-742): every broken entry is found, then the read stops.
+   */
+  private checked(text: string | undefined, sink?: RecordSink): StoredPlanning {
+    const none = { milestones: [], decisions: [] };
+    if (text === undefined) return none;
+    const file = shownRecordPath(this.path());
+    let raw: unknown;
+    let lists: unknown[][];
     try {
-      return this.validated(JSON.parse(text) as StoredPlanning);
-    } catch (error) {
-      if (error instanceof RecordValidationError) throw error;
-      throw new RecordValidationError("Invalid planning storage.");
+      raw = JSON.parse(text);
+      const document = raw as Record<string, unknown> | null;
+      lists = [document?.milestones, document?.decisions] as unknown[][];
+      if (!lists.every(Array.isArray)) throw new Error("not_a_planning_file");
+    } catch {
+      reportBroken(
+        [unreadableFile(file, text, "is not a planning file")],
+        sink,
+      );
+      return none;
     }
+    if (sink)
+      for (const mark of newerMarks(raw, file, null)) sink.add(mark, false);
+    const broken: RecordProblem[] = [];
+    const entries = <T>(
+      name: "milestones" | "decisions",
+      list: unknown[],
+      kind: StoredRecordKind<T>,
+    ): T[] =>
+      list.flatMap((entry, position) => {
+        const id = (entry as { id?: unknown } | null)?.id;
+        // OTSK-742: the list that holds the entry, whatever its id says.
+        const origin = { entry: `${name}[${position}]` };
+        const before = broken.length;
+        const record = readStoredRecord(
+          { raw: entry },
+          file,
+          shownId(id, PLANNING_ID_FORM),
+          kind,
+          broken,
+          sink && {
+            add: (problem, isBroken) => {
+              noteOrigin(problem, origin);
+              sink.add(problem, isBroken);
+            },
+          },
+        );
+        for (const problem of broken.slice(before)) noteOrigin(problem, origin);
+        return record === undefined ? [] : [record];
+      });
+    const milestones = entries("milestones", lists[0] as unknown[], {
+      schema: milestoneSchema,
+      check: milestone,
+    });
+    const decisions = entries("decisions", lists[1] as unknown[], {
+      schema: decisionSchema,
+      check: decision,
+    });
+    reportBroken(broken, sink);
+    return {
+      milestones: validateUniqueRecords(milestones, "milestone"),
+      decisions: validateUniqueRecords(decisions, "decision"),
+    };
   }
-  async read(): Promise<PlanningSnapshot> {
-    const value = this.checked(await this.text());
-    return { revision: this.revision(value), ...value };
+  /** OTSK-742: strict unless this repository was built for a read command. A
+   * partial read has no revision, so no write can start from it. */
+  async read(
+    sink: RecordSink | undefined = this.partial,
+  ): Promise<PlanningSnapshot> {
+    const value = this.checked(await this.text(), sink);
+    return { revision: sink ? "" : this.revision(value), ...value };
   }
   /** The document a write of `value` would leave, and whether it differs. */
   private merged(
@@ -220,6 +294,7 @@ export class LocalPlanningRepository implements PlanningRepository {
     await releaseWriteLock(this.lockPath());
   }
   async write(request: Parameters<PlanningRepository["write"]>[0]) {
+    if (this.partial) throw new Error("partial_reader_cannot_write");
     if (!request.operationId.trim())
       throw new RecordValidationError("operation_id_required");
     await mkdir(dirname(this.path()), { recursive: true });

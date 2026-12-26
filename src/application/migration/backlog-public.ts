@@ -10,6 +10,7 @@ import {
   type AliasOccupant,
   assertNoneNewer,
   RecordNewerError,
+  RecordUnreadableError,
   canonicalIdPrefixPattern,
   type CanonicalId,
   collectAliasCollisions,
@@ -17,6 +18,7 @@ import {
   occupantClause,
   RecordConflictError,
   RecordValidationError,
+  TASK_FILES_WRITTEN,
 } from "../../domain/records.ts";
 import {
   canonicalizeTaskLinks,
@@ -1229,6 +1231,7 @@ export class BacklogImportService {
       }
       reservedTask = reserved;
     }
+    let unchanged = "No task or milestone was changed";
     try {
       const receipt: Receipt = previous ?? {
         schemaVersion: 1,
@@ -1241,6 +1244,11 @@ export class BacklogImportService {
         taskFingerprints: {},
       };
       await save(path, receipt);
+      // OTSK-742: a journal is settled by the writes below, so they no longer
+      // leave every task as it was.
+      if (await repository.hasJournal?.())
+        unchanged =
+          "Apart from settling an interrupted command, no task or milestone was changed";
       const survivors = new Set(receipt.survivors);
       const fingerprints = { ...receipt.taskFingerprints };
       // Milestone names map deterministically: sorted distinct source names,
@@ -1395,7 +1403,7 @@ export class BacklogImportService {
             // The receipt was saved above, so something did change.
             throw error instanceof WriteLockHeldError
               ? error.after(
-                  `No task or milestone was changed, only the migration receipt records the attempt, and running the same apply again finishes it`,
+                  `${unchanged}, only the migration receipt records the attempt, and running the same apply again finishes it`,
                 )
               : error;
           });
@@ -1440,9 +1448,10 @@ export class BacklogImportService {
       // a release failure rides along as its cause rather than replacing it.
       // OTSK-740: a newer mark met here comes after the receipt was saved.
       const surfaced =
-        error instanceof RecordNewerError
+        error instanceof RecordNewerError ||
+        error instanceof RecordUnreadableError
           ? error.after(
-              "No task or milestone was changed, only the migration receipt records the attempt, and running the same apply again finishes it",
+              `${unchanged}, only the migration receipt records the attempt, and running the same apply again finishes it`,
             )
           : error;
       throw attachReleaseFailures(surfaced, await releaseReservations());
@@ -1522,10 +1531,34 @@ export class BacklogImportService {
     // first: the task probe may settle a journal, after which "Nothing was
     // changed" would not hold.
     await this.planning.probeWriteLock?.();
+    const interrupted = await repository.hasJournal?.();
     await repository.probeWriteLock?.();
+    const removedIds = new Set<string>();
+    // A lock taken or a newer or broken record met midway stops the run; the
+    // receipt stays as it was, so the same command finishes the work. OTSK-742:
+    // a refusal says what had been written by then.
+    const stopped = (error: unknown): unknown => {
+      const refusal =
+        error instanceof RecordNewerError ||
+        error instanceof RecordUnreadableError;
+      if (!refusal && !(error instanceof WriteLockHeldError)) return error;
+      if (removedIds.size > 0)
+        return error.after(
+          `The rollback stopped partway: it removed ${[...removedIds].join(", ")}, their milestone links are still there, and running the same rollback again finishes it`,
+        );
+      return refusal && interrupted && error.done === "Nothing was written"
+        ? error.after(
+            "Apart from settling an interrupted command, nothing was written",
+          )
+        : error;
+    };
+    const orStop = <T>(work: Promise<T>): Promise<T> =>
+      work.catch((error: unknown) => {
+        throw stopped(error);
+      });
     // OTSK-740: after both probes, before the first removal. A task edited since
     // the import stays, so only the others are changed.
-    const stored = (await repository.readAll()).taskRecords;
+    const stored = (await orStop(repository.readAll())).taskRecords;
     const removing: { id: string; location: TaskLocation }[] = [];
     const leaving = new Set<string>();
     for (const { targetIdentifier: id } of receipt.mappings) {
@@ -1536,36 +1569,32 @@ export class BacklogImportService {
         removing.push({ id, location: found.location });
       }
     }
-    const planned = await this.planning.read();
-    assertNoneNewer([
-      ...((await repository.newerRecords?.(removing)) ?? []),
-      ...((await this.planning.newerMarks?.(
-        {
-          milestones: planned.milestones.map((m) => ({
-            ...m,
-            taskIds: m.taskIds.filter((id) => !leaving.has(id)),
-          })),
-          decisions: planned.decisions,
-        },
-        true,
+    const planned = await orStop(this.planning.read());
+    const newer = [
+      ...((await orStop(
+        Promise.resolve(repository.newerRecords?.(removing)),
       )) ?? []),
-    ]);
+      ...((await orStop(
+        Promise.resolve(
+          this.planning.newerMarks?.(
+            {
+              milestones: planned.milestones.map((m) => ({
+                ...m,
+                taskIds: m.taskIds.filter((id) => !leaving.has(id)),
+              })),
+              decisions: planned.decisions,
+            },
+            true,
+          ),
+        ),
+      )) ?? []),
+    ];
+    if (newer.length > 0) throw stopped(new RecordNewerError(newer));
     const survivors: string[] = [];
-    const removedIds = new Set<string>();
     // Removed now or by an earlier run that stopped: none may stay linked.
     const goneIds = new Set<string>();
-    // A lock taken or a newer mark met midway stops the run; the receipt stays
-    // as it was, so the same command finishes the work.
-    const stopped = (error: unknown): unknown =>
-      (error instanceof WriteLockHeldError ||
-        error instanceof RecordNewerError) &&
-      removedIds.size > 0
-        ? error.after(
-            `The rollback stopped partway: it removed ${[...removedIds].join(", ")}, their milestone links are still there, and running the same rollback again finishes it`,
-          )
-        : error;
     for (const mapping of receipt.mappings) {
-      const snapshot = await repository.readAll();
+      const snapshot = await orStop(repository.readAll());
       const located = snapshot.taskRecords.find(
         (entry) => entry.task.id === mapping.targetIdentifier,
       );
@@ -1597,6 +1626,12 @@ export class BacklogImportService {
           draftChanges: [],
         })
         .catch((error: unknown) => {
+          // OTSK-742: the read after the removal failed, so the task is gone.
+          if (
+            error instanceof RecordUnreadableError &&
+            error.done === TASK_FILES_WRITTEN
+          )
+            removedIds.add(mapping.targetIdentifier);
           throw stopped(error);
         });
       if (result.kind === "conflict") survivors.push(mapping.targetIdentifier);
@@ -1607,7 +1642,7 @@ export class BacklogImportService {
     }
     // Keep forward/back closure: strip removed task ids from milestone
     // membership instead of leaving dangling milestone back-references.
-    const planningSnapshot = await this.planning.read();
+    const planningSnapshot = await orStop(this.planning.read());
     if (
       planningSnapshot.milestones.some((m) =>
         m.taskIds.some((id) => goneIds.has(id)),

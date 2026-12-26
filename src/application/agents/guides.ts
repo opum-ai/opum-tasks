@@ -82,6 +82,10 @@ Every command supports \`--json\` and \`--plain\` (human-readable, auto-selected
 off a TTY). Branch on the semantic exit code, never on prose: \`0\` ok, \`2\`
 usage, \`3\` not_found, \`4\` denied, \`5\` conflict, \`6\` validation or drift.
 
+**Read the exit code, not only stdout.** A list, search, board or overview that
+had to leave out a broken record exits \`6\` and still prints what it could read
+on stdout, with the records it left out under \`recordProblems\`.
+
 \`--json\` emits one of TWO envelope shapes, and they share no payload key:
 
 - success: \`{schemaVersion, contractVersion, kind, data, principal}\`
