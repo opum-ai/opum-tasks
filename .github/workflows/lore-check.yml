@@ -66,10 +66,12 @@ name: lore check
 # DEC-169 (opum-doc, 2026-10-07, opum-ai/opum-doc#809) introduced the source
 # fallback here for the paired 0.13.0 release: install the npm pin, and when npm
 # did not yet carry it, build lore from a pinned Context git commit -- the
-# mirror of Context's own setup-quest action. HISTORY, superseded by the 1.0.0
-# pair: with 0.13.0 published the npm pin WAS the only path once more (QCLI-433
-# step 5), but for 1.0.1 the source fallback is the LIVE path, because Tasks
-# lands first so npm has no 1.0.1 to install (see LORE_SOURCE_REF below). The
+# mirror of Context's own setup-quest action. HISTORY, superseded by the 1.0.1
+# publication: with 0.13.0 published the npm pin WAS the only path once more
+# (QCLI-433 step 5), but for 1.0.1 the source fallback is the LIVE path, because
+# Tasks lands first so npm has no 1.0.1 to install (see LORE_SOURCE_REF below);
+# that was true only until 1.0.1 was published, and npm is the live path again
+# now, the source build only the fallback for when npm does not answer. The
 # DEC-169 precedent is on QCLI-433 and is the shape to reach for whenever a
 # future pair must go green before one side publishes.
 # Run the new lore with `npx --yes @opum-ai/lore@<version>` rather than upgrading
@@ -133,10 +135,11 @@ jobs:
     name: lore check
     runs-on: ubuntu-24.04
     env:
-      # LORE_SOURCE_REF pins the 1.0.1 version commit of opum-ai/opum-context on
-      # hold/1.0.1-pair-source, whose package.json reads 1.0.1; the branch stays
-      # until 1.0.1 is on npm, so the source fallback is the LIVE path.
-      LORE_SOURCE_REF: 5ae7075bb6502315d31c8aea36aaf85aec1195ff
+      # LORE_SOURCE_REF pins the commit that tag v1.0.1 of opum-ai/opum-context
+      # names, on its main branch, so it outlives hold/1.0.1-pair-source; npm is
+      # the normal path again now that 1.0.1 is published, and the source build
+      # is only the fallback when npm does not answer.
+      LORE_SOURCE_REF: 9f1c4d3f97ff4948fb06c19a6a8ea0928ba0e1c3
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
