@@ -1,9 +1,13 @@
 import { join } from "node:path";
 
+import { printable } from "../../domain/agent-plugins.ts";
+import { cleanAddresses } from "../../domain/clean-addresses.ts";
 import {
   DATA_DIRECTORIES,
   INITIALIZATION_DATA_DIRECTORY,
+  LEGACY_DATA_DIRECTORY,
   LEGACY_UNCONFIGURED_MESSAGE,
+  NEW_DATA_DIRECTORY,
 } from "../../domain/data-directory.ts";
 import { canonicalIdPrefixPattern } from "../../domain/records.ts";
 import {
@@ -38,6 +42,28 @@ export {
  * layer directly (see scripts/check-layers.mjs). */
 export function isValidTaskIdPrefix(value: string): boolean {
   return canonicalIdPrefixPattern.test(value);
+}
+
+/**
+ * OTSK-739: why no new id can be made from the configured prefix, naming the
+ * file it was read from and the way out; undefined when the prefix is valid.
+ */
+export async function taskIdPrefixProblem(
+  port: WorkspacePort,
+  path: string,
+  prefix: string,
+  command: string,
+): Promise<string | undefined> {
+  if (isValidTaskIdPrefix(prefix)) return undefined;
+  const { worktreePath } = await port.inspect(path);
+  // The same choice of file as readConfiguration: the new layout wins.
+  const directory = (await port.exists(
+    join(worktreePath, NEW_DATA_DIRECTORY, "workspace.toml"),
+  ))
+    ? NEW_DATA_DIRECTORY
+    : LEGACY_DATA_DIRECTORY;
+  const shown = [...printable(cleanAddresses(prefix))].slice(0, 80).join("");
+  return `The task ID prefix in ${directory}/workspace.toml isn't valid: taskIdPrefix = "${shown}". It must start with a letter and contain only letters and digits. Correct the line, or run \`${command} init --reconfigure --task-id-prefix ABC\`.`;
 }
 
 export interface WorkspaceEntry extends WorkspaceIdentity {

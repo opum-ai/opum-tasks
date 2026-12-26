@@ -800,6 +800,8 @@ async function previewInternal(
     visibleIds: readonly string[],
     marker?: string,
   ) => Promise<readonly string[]>,
+  /** OTSK-739: set when the configured prefix cannot make an id. */
+  taskIdPrefixProblem?: string,
 ): Promise<{
   preview: BacklogPreview;
   records: readonly BacklogImportRecord[];
@@ -840,6 +842,8 @@ async function previewInternal(
   // Targets the destination workspace's own configured taskIdPrefix (QCLI-157)
   // instead of a hardcoded "T-": a migration must land in the same id family
   // native `quest task create` already uses there, not a disconnected island.
+  if (taskIdPrefixProblem !== undefined && snapshot.records.length > 0)
+    throw new RecordValidationError(taskIdPrefixProblem);
   const marker = `${taskIdPrefix}-`;
   const highest = existing.taskRecords.reduce((maximum, entry) => {
     if (!entry.task.id.startsWith(marker)) return maximum;
@@ -983,6 +987,7 @@ export class BacklogImportService {
     /** OTSK-601: the active data directory (DEC-305 (11)). Receipts and the
      * declared owned paths live under it. */
     private readonly dataDirectory: string = LEGACY_DATA_DIRECTORY,
+    private readonly taskIdPrefixProblem?: string,
   ) {}
 
   /**
@@ -1083,6 +1088,7 @@ export class BacklogImportService {
         this.taskIdPrefix,
         preserveSourceIds,
         this.taskIdSource(),
+        this.taskIdPrefixProblem,
       )
     ).preview;
   }
@@ -1143,6 +1149,7 @@ export class BacklogImportService {
       taskIdPrefix,
       preserveSourceIds,
       peekTaskIds,
+      this.taskIdPrefixProblem,
     );
     if (preview.digest !== digest)
       throw new Error("migration_approval_digest_mismatch");

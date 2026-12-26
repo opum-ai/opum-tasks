@@ -133,6 +133,7 @@ import {
   reconfigureWorkspace,
   resolveInitializedWorkspace,
   resolveWorkspaceConfiguration,
+  taskIdPrefixProblem,
   WorkspaceError,
 } from "../application/workspaces/workspaces.ts";
 import { QUEST_VERSION } from "../application/version.ts";
@@ -2445,6 +2446,19 @@ async function runQuestInvocation(
           return "T";
         }
       })());
+    // OTSK-739: asked before an id is made, so a refusal reserves no number.
+    const configuredPrefixProblem = async () =>
+      taskIdPrefixProblem(
+        createWorkspacePort(),
+        process.cwd(),
+        await configuredTaskIdPrefix(),
+        COMMAND_NAME,
+      );
+    const usableTaskIdPrefix = async () => {
+      const problem = await configuredPrefixProblem();
+      if (problem !== undefined) throw new RecordValidationError(problem);
+      return configuredTaskIdPrefix();
+    };
     if (arguments_.length === 0) {
       return output(
         {
@@ -3143,6 +3157,7 @@ async function runQuestInvocation(
                 backlogDirectory,
                 await configuredTaskIdPrefix(),
                 backlogAllocation(),
+                await configuredPrefixProblem(),
               )
             ).preview(preservation),
           },
@@ -3184,6 +3199,7 @@ async function runQuestInvocation(
               allocationNotice.brokeStaleLock = true;
               allocationNotice.lockPath = block.lockPath;
             }),
+            await configuredPrefixProblem(),
           )
         ).apply(digest, preservation);
         return withAllocationNotice(
@@ -3994,7 +4010,7 @@ async function runQuestInvocation(
           async () =>
             nextTaskId(
               await tasks(),
-              await configuredTaskIdPrefix(),
+              await usableTaskIdPrefix(),
               git,
               await resolvedRoot(),
               await resolvedCommonDirectory(),
@@ -5035,7 +5051,7 @@ async function runQuestInvocation(
       const allocation = await idForCreate(explicitId, async () =>
         nextTaskId(
           tasks,
-          await configuredTaskIdPrefix(),
+          await usableTaskIdPrefix(),
           git,
           await resolvedRoot(),
           await resolvedCommonDirectory(),
