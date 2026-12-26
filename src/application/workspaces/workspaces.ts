@@ -1,7 +1,5 @@
 import { join } from "node:path";
 
-import { printable } from "../../domain/agent-plugins.ts";
-import { cleanAddresses } from "../../domain/clean-addresses.ts";
 import {
   DATA_DIRECTORIES,
   INITIALIZATION_DATA_DIRECTORY,
@@ -62,11 +60,13 @@ export async function taskIdPrefixProblem(
   ))
     ? NEW_DATA_DIRECTORY
     : LEGACY_DATA_DIRECTORY;
-  // Hidden characters go first: one inside an address would keep its login from
-  // being cleaned. `printable` trims, so a space at either end is put back.
-  const spaced = `${/^\s/u.test(prefix) ? " " : ""}${cleanAddresses(printable(prefix))}${/\s$/u.test(prefix) ? " " : ""}`;
-  const shown = [...spaced].slice(0, 80).join("");
-  return `The task ID prefix in ${directory}/workspace.toml isn't valid: taskIdPrefix = "${shown}". It must start with a letter and contain only letters and digits. Correct the line, or run \`${command} init --reconfigure --task-id-prefix ABC\`.`;
+  // Only plain text is shown: anything else could be, or hide, an address with a
+  // login in it.
+  const plain = /^[ -~]*$/u.test(prefix) && !/[:/@]/u.test(prefix);
+  const value = plain
+    ? `: taskIdPrefix = "${prefix.slice(0, 80)}"`
+    : " (its value isn't shown here)";
+  return `The task ID prefix in ${directory}/workspace.toml isn't valid${value}. It must start with a letter and contain only letters and digits. Correct the line, or run \`${command} init --reconfigure --task-id-prefix ABC\`.`;
 }
 
 export interface WorkspaceEntry extends WorkspaceIdentity {

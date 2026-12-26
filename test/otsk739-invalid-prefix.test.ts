@@ -146,15 +146,14 @@ for (const comment of ["", " # ours"])
     );
   });
 
-test("the value is cleaned and cut to 80 characters", async () => {
-  const value = `\\u001b[31mmy-\\napp${"x".repeat(300)}`;
+test("the value is cut to 80 characters", async () => {
   await withProject(
     ".opum/tasks",
-    `taskIdPrefix = "${value}"`,
+    `taskIdPrefix = "my-app${"x".repeat(300)}"`,
     async (root) => {
       await expectRefused(
         root,
-        message(".opum/tasks", `my- app${"x".repeat(73)}`),
+        message(".opum/tasks", `my-app${"x".repeat(74)}`),
         "task",
         "create",
         "One",
@@ -164,15 +163,43 @@ test("the value is cleaned and cut to 80 characters", async () => {
   );
 });
 
-for (const [name, hidden] of [
-  ["plain", ""],
-  ["with a zero-width space", "\\u200b"],
-  ["with an escape sequence", "\\u001b[0m"],
-])
-  test(`an address ${name} is shown without its login`, async () => {
+const notShown =
+  "The task ID prefix in .opum/tasks/workspace.toml isn't valid (its value isn't shown here). It must start with a letter and contain only letters and digits. Correct the line, or run `opum-tasks init --reconfigure --task-id-prefix ABC`.";
+
+const LOGIN = "//someone:notreal@host.example";
+
+const HIDDEN_VALUES: readonly (readonly [string, string])[] = [
+  ["a joiner before the slashes", `https\u200d:${LOGIN}`],
+  ["a joiner after the colon", `https:\u200d${LOGIN}`],
+  ["a byte order mark after the colon", `https:\ufeff${LOGIN}`],
+  ["one slash", "https:/someone:notreal@host.example"],
+  ["a plain address", `https:${LOGIN}`],
+  ["a zero-width space", `https:\u200b${LOGIN}`],
+  ["an escape sequence", `https:\u001b[0m${LOGIN}`],
+  ["a letter with an accent", "Caf\u00e9"],
+];
+
+// The CLI cleans an error envelope once more, so the message is also read
+// before that: it must not rely on the envelope.
+test("the message itself shows only plain text", async () => {
+  const port = {
+    inspect: async () => ({ worktreePath: "/project" }),
+    exists: async () => true,
+  } as unknown as WorkspacePort;
+  const problem = (value: string) =>
+    taskIdPrefixProblem(port, "/project", value, "opum-tasks");
+  for (const [, value] of HIDDEN_VALUES)
+    expect(await problem(value)).toBe(notShown);
+  for (const value of ["my-app", "ABC "])
+    expect(await problem(value)).toBe(message(".opum/tasks", value));
+});
+
+for (const [name, value] of HIDDEN_VALUES)
+  test(`a value with ${name} is not shown`, async () => {
+    // A JSON string is also a TOML basic string, escapes included.
     await withProject(
       ".opum/tasks",
-      `taskIdPrefix = "https:${hidden}//someone:notreal@host.example"`,
+      `taskIdPrefix = ${JSON.stringify(value)}`,
       async (root) => {
         const result = run(
           root,
@@ -183,9 +210,7 @@ for (const [name, hidden] of [
           "--json",
         );
         expect(result.exitCode).toBe(6);
-        expect(JSON.parse(result.stderr).message).toBe(
-          message(".opum/tasks", "https://host.example"),
-        );
+        expect(JSON.parse(result.stderr).message).toBe(notShown);
         for (const output of [result.stdout, result.stderr]) {
           expect(output).not.toContain("someone");
           expect(output).not.toContain("notreal");
@@ -193,24 +218,6 @@ for (const [name, hidden] of [
       },
     );
   });
-
-// The CLI cleans an error envelope once more, so the message is also read
-// before that: it must not rely on the envelope.
-test("the message itself holds no login, whatever hides the address", async () => {
-  const port = {
-    inspect: async () => ({ worktreePath: "/project" }),
-    exists: async () => true,
-  } as unknown as WorkspacePort;
-  for (const hidden of ["", "\u200b", "\u001b[0m"])
-    expect(
-      await taskIdPrefixProblem(
-        port,
-        "/project",
-        `https:${hidden}//someone:notreal@host.example`,
-        "opum-tasks",
-      ),
-    ).toBe(message(".opum/tasks", "https://host.example"));
-});
 
 for (const value of ["ABC ", " ABC"])
   test(`the space in "${value}" is shown`, async () => {
