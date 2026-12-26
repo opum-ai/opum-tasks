@@ -142,6 +142,7 @@ import {
   TrackerWriteConflictError,
   withCheckPositions,
   withNoteCap,
+  withoutComputedFields,
 } from "./commands/task/index.ts";
 import {
   createAcrossRefsService,
@@ -4011,7 +4012,7 @@ async function runQuestInvocation(
             {
               schemaVersion: 1,
               kind: "draft.promoted",
-              data: cleanRecordForDisplay(data, "task"),
+              data: cleanRecordForDisplay(withoutComputedFields(data), "task"),
             },
             modeFor(parsed),
           ),
@@ -4028,15 +4029,20 @@ async function runQuestInvocation(
             "denied",
             "Draft writes require an explicit actor declaration.",
           );
+        // OTSK-738: `location` is computed for draft list and view, so a
+        // field of that name from the file is not shown here either.
         const data = recordFromMutation(
           await (await tasks()).archiveDraft(rest[0], crypto.randomUUID()),
           "draft",
         );
+        const { location: _location, ...shown } = data as typeof data & {
+          readonly location?: unknown;
+        };
         return output(
           {
             schemaVersion: 1,
             kind: "draft.archived",
-            data: cleanRecordForDisplay(data, "draft"),
+            data: cleanRecordForDisplay(shown, "draft"),
           },
           modeFor(parsed),
         );
@@ -4766,7 +4772,11 @@ async function runQuestInvocation(
         // a sha.
         extras = { ref: { ref, sha: atRef.sha } };
         const recorded = withNoteCap(
-          { ...withCheckPositions(atRef.task), revision: atRef.revision },
+          {
+            ...withCheckPositions(atRef.task),
+            path: atRef.task.path,
+            revision: atRef.revision,
+          },
           maxNotes,
         );
         response = { schemaVersion: 1, kind: "task.view", data: recorded };

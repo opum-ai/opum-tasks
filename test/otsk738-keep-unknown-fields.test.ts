@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import {
   lstat,
   mkdir,
@@ -12,7 +12,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { commandManifest } from "../src/application/command-contract.ts";
+import { GateService } from "../src/application/gates/gates.ts";
+import { PlanningService } from "../src/application/planning/planning.ts";
+import { QuestionService } from "../src/application/questions/questions.ts";
+import { TaskService } from "../src/application/tasks/tasks.ts";
 import { runQuest } from "../src/cli/main.ts";
+import { QuestTrackerClient } from "../src/contract/tracker/index.ts";
+import { taskState } from "../src/domain/tasks/tasks.ts";
 
 /**
  * OTSK-738: the tracker keeps fields it does not know. Loose schemas on every
@@ -995,24 +1001,244 @@ test("a record with a __proto__ key is read and written without it", async () =>
   });
 });
 
+const SECRET = "https://user:secret@host.example/x";
+const secretExtras: TaskExtras = {
+  top: SECRET,
+  criteria: SECRET,
+  comment: SECRET,
+  blocker: SECRET,
+  source: SECRET,
+  gate: SECRET,
+  claim: SECRET,
+  resolution: SECRET,
+  uac: SECRET,
+  uacTop: SECRET,
+  uacDod: SECRET,
+  event: SECRET,
+};
+
+/** Every record kind, with a secret in an unknown field of each. */
+async function seedSecretStore(
+  store: string,
+  taskStatus = "In Progress",
+  withBlocker = true,
+): Promise<void> {
+  await writeRecord(
+    store,
+    "tasks/T-1.json",
+    // Non-blocking gate: `task complete` must be allowed to run.
+    extraTask(taskStatus, secretExtras, withBlocker, false),
+  );
+  await writeRecord(store, "tasks/T-2.json", NEIGHBOUR_TASK);
+  await writeRecord(store, "drafts/D-1.json", {
+    id: "D-1",
+    title: "Extra draft",
+    labels: [],
+    documentation: [],
+    source: { system: "backlog", reference: "d1", extraDraftSource: SECRET },
+    extraTop: SECRET,
+  });
+  await writeRecord(store, "questions/Q-1.json", {
+    ...OPEN_QUESTION,
+    extraTop: SECRET,
+    options: [
+      { key: "A", label: "Yes", description: "ship", extraOption: SECRET },
+      { key: "B", label: "No", description: "wait" },
+    ],
+  });
+  await writeRecord(store, "questions/Q-2.json", {
+    ...ANSWERED_QUESTION,
+    answer: { ...ANSWERED_QUESTION.answer, extraAnswer: SECRET },
+  });
+  await writeRecord(store, "questions/Q-3.json", {
+    ...WITHDRAWN_QUESTION,
+    withdrawal: { ...WITHDRAWN_QUESTION.withdrawal, extraWithdrawal: SECRET },
+  });
+  await writeRecord(store, "planning.json", {
+    milestones: [
+      {
+        id: "M-1",
+        title: "Extra milestone",
+        status: "open",
+        taskIds: [],
+        extraMilestone: SECRET,
+      },
+    ],
+    decisions: [
+      {
+        id: "DEC-1",
+        title: "Extra decision",
+        outcome: "Undecided",
+        status: "proposed",
+        extraDecision: SECRET,
+      },
+    ],
+  });
+}
+
+/**
+ * A new record holds typed values only, so these stand in for a service that
+ * hands the CLI a record with an unknown field: what a create command prints
+ * must be cleaned like any other record.
+ */
+function stubCreates(): () => void {
+  const extra = { extraTop: SECRET };
+  const { create, createDraft } = TaskService.prototype;
+  const { createMilestone, createDecision } = PlanningService.prototype;
+  const { ask } = QuestionService.prototype;
+  const spies = [
+    spyOn(TaskService.prototype, "create").mockImplementation(async function (
+      this: TaskService,
+      ...args
+    ) {
+      const result = await create.apply(this, args);
+      return result.kind === "success"
+        ? { ...result, task: { ...result.task, ...extra } }
+        : result;
+    }),
+    spyOn(TaskService.prototype, "createDraft").mockImplementation(
+      async function (this: TaskService, ...args) {
+        const result = await createDraft.apply(this, args);
+        return result.kind === "success"
+          ? { ...result, draft: { ...result.draft, ...extra } }
+          : result;
+      },
+    ),
+    spyOn(PlanningService.prototype, "createMilestone").mockImplementation(
+      async function (this: PlanningService, ...args) {
+        const result = await createMilestone.apply(this, args);
+        return { ...result, record: { ...result.record, ...extra } };
+      },
+    ),
+    spyOn(PlanningService.prototype, "createDecision").mockImplementation(
+      async function (this: PlanningService, ...args) {
+        const result = await createDecision.apply(this, args);
+        return { ...result, record: { ...result.record, ...extra } };
+      },
+    ),
+    spyOn(QuestionService.prototype, "ask").mockImplementation(async function (
+      this: QuestionService,
+      ...args
+    ) {
+      return { ...(await ask.apply(this, args)), ...extra };
+    }),
+  ];
+  return () => {
+    for (const spy of spies) spy.mockRestore();
+  };
+}
+
+/** OTSK-738 test 2: every writing command that prints a record cleans it. */
+test("test 2: every writing command cleans the record it prints", async () => {
+  // Every command that writes is either run below or excused here, with why.
+  const PRINTS_NO_RECORD: Readonly<Record<string, string>> = {
+    init: "sets up a workspace and prints what it set up",
+    "init --reconfigure": "prints the workspace configuration",
+    agents: "writes instruction files",
+    migrate: "moves the data directory and prints paths",
+    cleanup: "prints record ids or a store revision",
+    "migration backlog apply": "prints an import receipt: ids and digests",
+    "migration backlog rollback": "prints an import receipt: ids and digests",
+  };
+  interface Write {
+    readonly argv: readonly string[];
+    readonly status?: string;
+    readonly withBlocker?: boolean;
+  }
+  const WRITES: Readonly<Record<string, Write>> = {
+    "task create": { argv: ["task", "create", "New", "--id", "T-3"] },
+    "task edit": { argv: ["task", "edit", "T-1", "--summary", "edited"] },
+    "task edit-batch": { argv: ["task", "edit-batch", "--file", "ops.jsonl"] },
+    "task pause": { argv: ["task", "pause", "T-1"] },
+    "task start": { argv: ["task", "start", "T-1"], status: "Paused" },
+    "task complete": { argv: ["task", "complete", "T-1"] },
+    "task archive": { argv: ["task", "archive", "T-1"] },
+    "task demote": { argv: ["task", "demote", "T-1", "--to", "To Do"] },
+    "task close": {
+      argv: [
+        ...["task", "close", "T-1", "--resolution", "duplicate"],
+        ...["--survivor", "T-2"],
+      ],
+    },
+    "task block": {
+      argv: ["task", "block", "T-1", "--question", "Q-1", "--reason", "w"],
+      withBlocker: false,
+    },
+    "task unblock": {
+      argv: ["task", "unblock", "T-1", "--question", "Q-1", "--reason", "c"],
+    },
+    "draft create": { argv: ["draft", "create", "New", "--id", "D-2"] },
+    "draft promote": {
+      argv: ["draft", "promote", "D-1", "--task-id", "T-3"],
+    },
+    "draft archive": { argv: ["draft", "archive", "D-1"] },
+    "milestone create": {
+      argv: ["milestone", "create", "New", "--id", "M-2"],
+    },
+    "milestone edit": {
+      argv: ["milestone", "edit", "M-1", "--title", "Edited"],
+    },
+    "milestone delete": { argv: ["milestone", "delete", "M-1"] },
+    "milestone archive": { argv: ["milestone", "archive", "M-1"] },
+    "decision create": {
+      argv: ["decision", "create", "New", "--id", "DEC-2"],
+    },
+    "decision edit": {
+      argv: ["decision", "edit", "DEC-1", "--title", "Edited"],
+    },
+    "decision delete": { argv: ["decision", "delete", "DEC-1"] },
+    "question ask": {
+      argv: [
+        ...["question", "ask", "--id", "Q-4", "--title", "New"],
+        ...["--option", "A=Yes:x", "--option", "B=No:y", "--recommend", "A"],
+      ],
+    },
+    "question answer": { argv: ["question", "answer", "Q-1", "--choice", "A"] },
+    "question withdraw": {
+      argv: ["question", "withdraw", "Q-1", "--reason", "moot"],
+    },
+  };
+  expect(
+    commandManifest.commands
+      .filter((entry) => entry.mutates)
+      .map((entry) => entry.name as string)
+      .sort(),
+  ).toEqual([...Object.keys(WRITES), ...Object.keys(PRINTS_NO_RECORD)].sort());
+
+  const restore = stubCreates();
+  try {
+    for (const [command, write] of Object.entries(WRITES)) {
+      await withStore(async (store, run) => {
+        await seedSecretStore(store, write.status, write.withBlocker);
+        const operations = join(store, "ops.jsonl");
+        await writeFile(
+          operations,
+          `${JSON.stringify({
+            reference: "T-1",
+            operationId: "op-1",
+            patch: { summary: "batch" },
+          })}\n`,
+        );
+        const argv = write.argv.map((word) =>
+          word === "ops.jsonl" ? operations : word,
+        );
+        const result = await run([...argv, ...OPERATOR, "--json"]);
+        // `shown` is the positive control: the cleaned value was printed.
+        expect({
+          command,
+          exitCode: result.exitCode,
+          shown: result.stdout.includes("https://host.example/x"),
+          leaked: `${result.stdout}${result.stderr}`.includes("secret"),
+        }).toEqual({ command, exitCode: 0, shown: true, leaked: false });
+      });
+    }
+  } finally {
+    restore();
+  }
+}, 60_000);
+
 /** OTSK-738 test 2: a secret in an unknown field never reaches a show. */
 test("test 2: every command that shows a record cleans unknown fields", async () => {
-  const SECRET = "https://user:secret@host.example/x";
-  const secretExtras: TaskExtras = {
-    top: SECRET,
-    criteria: SECRET,
-    comment: SECRET,
-    blocker: SECRET,
-    source: SECRET,
-    gate: SECRET,
-    claim: SECRET,
-    resolution: SECRET,
-    uac: SECRET,
-    uacTop: SECRET,
-    uacDod: SECRET,
-    event: SECRET,
-  };
-
   // Every command that reads is either run below or excused here, with why.
   const NO_RECORD_FIELDS: Readonly<Record<string, string>> = {
     manifest: "prints the command registry",
@@ -1079,57 +1305,7 @@ test("test 2: every command that shows a record cleans unknown fields", async ()
   ).toEqual([...Object.keys(SHOWS), ...Object.keys(NO_RECORD_FIELDS)].sort());
 
   await withStore(async (store, run) => {
-    await writeRecord(
-      store,
-      "tasks/T-1.json",
-      // Non-blocking gate: the `task complete` below must be allowed to run.
-      extraTask("In Progress", secretExtras, true, false),
-    );
-    await writeRecord(store, "tasks/T-2.json", NEIGHBOUR_TASK);
-    await writeRecord(store, "drafts/D-1.json", {
-      id: "D-1",
-      title: "Extra draft",
-      labels: [],
-      documentation: [],
-      source: { system: "backlog", reference: "d1", extraDraftSource: SECRET },
-      extraTop: SECRET,
-    });
-    await writeRecord(store, "questions/Q-1.json", {
-      ...OPEN_QUESTION,
-      extraTop: SECRET,
-      options: [
-        { key: "A", label: "Yes", description: "ship", extraOption: SECRET },
-        { key: "B", label: "No", description: "wait" },
-      ],
-    });
-    await writeRecord(store, "questions/Q-2.json", {
-      ...ANSWERED_QUESTION,
-      answer: { ...ANSWERED_QUESTION.answer, extraAnswer: SECRET },
-    });
-    await writeRecord(store, "questions/Q-3.json", {
-      ...WITHDRAWN_QUESTION,
-      withdrawal: { ...WITHDRAWN_QUESTION.withdrawal, extraWithdrawal: SECRET },
-    });
-    await writeRecord(store, "planning.json", {
-      milestones: [
-        {
-          id: "M-1",
-          title: "Extra milestone",
-          status: "open",
-          taskIds: [],
-          extraMilestone: SECRET,
-        },
-      ],
-      decisions: [
-        {
-          id: "DEC-1",
-          title: "Extra decision",
-          outcome: "Undecided",
-          status: "proposed",
-          extraDecision: SECRET,
-        },
-      ],
-    });
+    await seedSecretStore(store);
 
     // `task view --ref` and `check` read the records from Git.
     for (const args of [
@@ -1181,26 +1357,6 @@ test("test 2: every command that shows a record cleans unknown fields", async ()
       survivor: "T-2",
       extraResolution: "https://host.example/x",
     });
-
-    // Mutating commands also show the record they wrote.
-    const mutations: readonly (readonly string[])[] = [
-      ["task", "edit", "T-1", "--summary", "edited"],
-      ["task", "complete", "T-1"],
-      ["question", "answer", "Q-1", "--choice", "A"],
-      ["draft", "promote", "D-1", "--task-id", "T-3"],
-    ];
-    for (const argv of mutations) {
-      const result = await run([...argv, ...OPERATOR, "--json"]);
-      expect({ command: argv.join(" "), exitCode: result.exitCode }).toEqual({
-        command: argv.join(" "),
-        exitCode: 0,
-      });
-      expect({
-        command: argv.join(" "),
-        stdout: result.stdout.includes("secret"),
-        stderr: result.stderr.includes("secret"),
-      }).toEqual({ command: argv.join(" "), stdout: false, stderr: false });
-    }
 
     // An unknown KEY shaped like an address is cleaned by name too.
     const keyedTask = extraTask("In Progress", secretExtras, true) as Record<
@@ -1593,3 +1749,152 @@ test("an unknown field nested 5,000 levels deep stays", async () => {
     expect((await readFile(path, "utf8")).includes(deep)).toBe(true);
   });
 }, 60_000);
+
+/** A stored field named like a computed one stays in the file, unshown. */
+test("a stored revision, path, notesOmitted or location never passes for the computed one", async () => {
+  const STORED = { revision: 3, path: "x", notesOmitted: 9 };
+  await withStore(async (store, run) => {
+    await writeRecord(store, "tasks/T-1.json", {
+      ...NEIGHBOUR_TASK,
+      id: "T-1",
+      title: "Computed subject",
+      status: "In Progress",
+      ...STORED,
+    });
+    await writeRecord(store, "drafts/D-1.json", {
+      ...EXTRA_DRAFT,
+      location: "elsewhere",
+    });
+    await writeRecord(store, "drafts/D-2.json", {
+      ...EXTRA_DRAFT,
+      id: "D-2",
+      ...STORED,
+    });
+    for (const args of [
+      ["init", "-q"],
+      ["add", "-A"],
+      [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "records",
+      ],
+    ])
+      expect(Bun.spawnSync(["git", "-C", store, ...args]).exitCode).toBe(0);
+
+    const data = async (argv: readonly string[]): Promise<unknown> => {
+      const result = await run([...argv, "--json"]);
+      expect({ argv, exitCode: result.exitCode }).toEqual({
+        argv,
+        exitCode: 0,
+      });
+      return JSON.parse(result.stdout).data;
+    };
+    /** What a task output says under the three names. */
+    const named = (value: unknown) => {
+      const task = value as Record<string, unknown>;
+      return {
+        path: task.path,
+        revision: task.revision,
+        notesOmitted: task.notesOmitted,
+      };
+    };
+    const NONE = {
+      path: undefined,
+      revision: undefined,
+      notesOmitted: undefined,
+    };
+    const path = ".opum/tasks/tasks/T-1.json";
+
+    // The reader that other programs use accepts every answer.
+    const client = new QuestTrackerClient({
+      run: async (argv) => ({ ...(await run(argv)), timedOut: false }),
+    });
+    const actor = { id: "operator-1", kind: "human" } as const;
+
+    const listed = (await client.list()).find((task) => task.id === "T-1");
+    expect(named(listed)).toEqual({ ...NONE, path });
+    const viewed = await client.view("T-1");
+    const { revision } = viewed as { revision?: string };
+    expect(revision).toMatch(/^[0-9a-f]{64}$/);
+    expect(named(viewed)).toEqual({ ...NONE, path, revision });
+    const atRef = await data(["task", "view", "T-1", "--ref", "HEAD"]);
+    expect(named(atRef)).toEqual({ ...NONE, path, revision });
+    const capped = await data(["task", "view", "T-1", "--max-notes", "1"]);
+    expect(named(capped)).toEqual({ path, revision, notesOmitted: 0 });
+    for (const found of await client.search("Computed"))
+      expect(named(found)).toEqual(NONE);
+
+    expect(
+      named(await client.edit("T-1", { summary: "first" }, actor)),
+    ).toEqual(NONE);
+    const current = (await client.view("T-1")) as { revision?: string };
+    const guarded = await data([
+      ...["task", "edit", "T-1", "--summary", "second"],
+      ...["--if-revision", String(current.revision), ...OPERATOR],
+    ]);
+    expect(named(guarded)).toEqual(NONE);
+    expect(named(await data(["task", "pause", "T-1", ...OPERATOR]))).toEqual(
+      NONE,
+    );
+    const record = await readRecord(store, "tasks/T-1.json");
+    expect(named(record)).toEqual(STORED);
+
+    // Drafts: `location` is computed, and promotion makes a task.
+    const location = async (argv: readonly string[]) =>
+      ((await data(argv)) as { location?: unknown }).location;
+    expect(await location(["draft", "view", "D-1"])).toBe("drafts");
+    expect(await location(["draft", "archive", "D-1", ...OPERATOR])).toBe(
+      undefined,
+    );
+    expect(
+      pathValue(await readRecord(store, "archive/drafts/D-1.json"), [
+        "location",
+      ]),
+    ).toBe("elsewhere");
+    const promoted = await data([
+      ...["draft", "promote", "D-2", "--task-id", "T-3"],
+      ...OPERATOR,
+    ]);
+    expect(named(promoted)).toEqual(NONE);
+    expect(named(await readRecord(store, "tasks/T-3.json"))).toEqual(STORED);
+  });
+});
+
+/** The service's own write keeps the unknown fields of a stored gate. */
+test("GateService keeps unknown gate fields when it projects the gates", async () => {
+  let written = taskState(
+    extraTask(
+      "In Progress",
+      { gate: "gate-extra-1" },
+      false,
+    ) as unknown as Parameters<typeof taskState>[0],
+  );
+  const gates = new GateService(
+    {
+      readAll: async () => ({ revision: "r-1", tasks: [written] }),
+      write: async (request) => {
+        written = request.task;
+        return { kind: "success", revision: "r-2" };
+      },
+    },
+    [{ id: "reviewer", kind: "human", roles: ["reviewer"] }],
+  );
+  await gates.submitEvidence({
+    reference: "T-1",
+    gateId: "g1",
+    evidenceId: "ev-1",
+    evidenceReference: "proof",
+    actorId: "reviewer",
+    submittedAt: new Date("2026-01-01T00:00:00.000Z"),
+    eventId: "e2",
+    operationId: "op-2",
+  });
+  expect(pathValue(written.gates, [0, "extraGate"])).toBe("gate-extra-1");
+  expect(pathValue(written.gates, [0, "evidence"])).toEqual(["proof"]);
+});
