@@ -1,3 +1,7 @@
+import { z } from "zod";
+
+import { defineField } from "./unknown-fields.ts";
+
 /**
  * Cleans addresses before text is shown or stored: the name and password before
  * an address's host, a query or fragment that carries values, and the value of
@@ -8,6 +12,91 @@
  */
 export function cleanAddresses(text: string): string {
   return cleanBare(cleanSchemed(text.replace(HEADER, "$1<removed>")));
+}
+
+/**
+ * OTSK-738: the display half of keeping unknown fields. A record is shown
+ * through its schema so that every field this version KNOWS renders exactly
+ * as it always did, while anything this version has no name for is treated as
+ * opaque authored content: the unknown field's name, and every string beneath
+ * it, pass through {@link cleanAddresses}. Known fields are never cleaned
+ * here -- a known text field is shown as today.
+ *
+ * The schema is the same object the record was checked with, so the walk can
+ * never drift from the check: an unknown key is exactly a key the schema has
+ * no entry for. The disk and every revision keep the original value; this
+ * runs only on the copy a command is about to print, and it runs before
+ * `--fields` picks columns.
+ *
+ * The walk is driven by zod's PUBLIC class exports (`instanceof`), because
+ * the record schemas are plain `z.looseObject`/`z.array`/`z.union`
+ * compositions and zod 4.4.3 exposes no type-name accessor -- the internal
+ * `_zod.def` layout is version-private and is not read here.
+ */
+export function cleanUnknownFields<T>(value: T, schema: z.ZodType): T {
+  return walk(value, schema) as T;
+}
+
+/** Through the wrappers this repository's schemas actually use. */
+function innerSchema(schema: z.ZodType): z.ZodType {
+  let current = schema;
+  while (current instanceof z.ZodOptional || current instanceof z.ZodNullable) {
+    // `unwrap` returns zod's unbranded base type; every real schema instance
+    // satisfies the branded `ZodType` surface this walker uses.
+    current = current.unwrap() as z.ZodType;
+  }
+  return current;
+}
+
+function walk(value: unknown, schema: z.ZodType): unknown {
+  if (value === null || typeof value !== "object") return value;
+  const inner = innerSchema(schema);
+  if (Array.isArray(value)) {
+    if (!(inner instanceof z.ZodArray)) return value;
+    return value.map((entry) => walk(entry, inner.element as z.ZodType));
+  }
+  if (inner instanceof z.ZodUnion) {
+    const branch = (inner.options as readonly z.ZodType[]).find(
+      (option) => option.safeParse(value).success,
+    );
+    if (branch === undefined) return value;
+    return walk(value, branch);
+  }
+  if (!(inner instanceof z.ZodObject)) return value;
+  const shape = inner.shape;
+  const result: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    const child = Object.hasOwn(shape, key) ? shape[key] : undefined;
+    if (child === undefined) {
+      // Unknown field: its name, and every string beneath it, are cleaned.
+      defineCleaned(result, key, cleanStrings(entry));
+    } else {
+      result[key] = walk(entry, child);
+    }
+  }
+  return result;
+}
+
+/** Two names can be equal once cleaned; the later one gets a number. */
+function defineCleaned(target: object, key: string, value: unknown): void {
+  const cleaned = cleanAddresses(key);
+  let name = cleaned;
+  for (let number = 2; Object.hasOwn(target, name); number += 1)
+    name = `${cleaned} (${number})`;
+  defineField(target, name, value);
+}
+
+/** Every string in an opaque subtree, keys included (OTSK-738). */
+function cleanStrings(value: unknown): unknown {
+  if (typeof value === "string") return cleanAddresses(value);
+  if (Array.isArray(value)) return value.map(cleanStrings);
+  if (value !== null && typeof value === "object") {
+    const result: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>))
+      defineCleaned(result, key, cleanStrings(entry));
+    return result;
+  }
+  return value;
 }
 
 const HEADER =

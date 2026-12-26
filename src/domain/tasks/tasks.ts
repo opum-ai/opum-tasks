@@ -261,6 +261,42 @@ export interface TaskGate {
   readonly satisfiedBy?: string;
 }
 
+/** The fields this version has a name for on a gate (OTSK-738). */
+const GATE_FIELDS = [
+  "id",
+  "title",
+  "blocking",
+  "state",
+  "evidence",
+  "satisfiedBy",
+] as const;
+
+/** A gate reduced to its known fields in one fixed order, so two gates
+ * compare equal when their known fields agree (OTSK-738: an unknown field on
+ * a stored gate must not read as `gate_materialization_drift`). */
+export function knownGateFields(gate: TaskGate): TaskGate {
+  return {
+    id: gate.id,
+    title: gate.title,
+    blocking: gate.blocking,
+    state: gate.state,
+    evidence: gate.evidence,
+    ...(gate.satisfiedBy ? { satisfiedBy: gate.satisfiedBy } : {}),
+  };
+}
+
+/** The fields of a stored gate this version has no name for (OTSK-738). */
+export function unknownGateFields(
+  gate: TaskGate | undefined,
+): Record<string, unknown> {
+  if (gate === undefined) return {};
+  return Object.fromEntries(
+    Object.entries(gate).filter(
+      ([key]) => !(GATE_FIELDS as readonly string[]).includes(key),
+    ),
+  );
+}
+
 export interface TaskState {
   readonly id: CanonicalId;
   readonly aliases: readonly string[];
@@ -370,14 +406,17 @@ export interface DraftInput
 }
 
 const statusSchema = z.string().min(1);
-const checkItemSchema = z.object({
+const checkItemSchema = z.looseObject({
   index: z.number().int().min(0),
   text: z.string(),
   checked: z.boolean(),
 });
 const checkListSchema = z.array(z.union([z.string(), checkItemSchema]));
 const draftIdSchema = z.string().regex(/^D-[1-9][0-9]*$/) as z.ZodType<DraftId>;
-const draftSchema = z.object({
+// OTSK-738: every object in the record schemas is loose, on every level, so a
+// field this version has no name for parses, round-trips and is written back
+// instead of being dropped by the check.
+export const draftSchema = z.looseObject({
   id: draftIdSchema,
   title: z.string().min(1),
   description: z.string().optional(),
@@ -385,14 +424,14 @@ const draftSchema = z.object({
   documentation: z.array(z.string()),
   createdAt: z.string().optional(),
   source: z
-    .object({
+    .looseObject({
       system: z.string().min(1),
       reference: z.string().min(1),
       importedAt: z.string().optional(),
     })
     .optional(),
 });
-const taskSchema = z.object({
+export const taskSchema = z.looseObject({
   id: canonicalIdSchema,
   aliases: z.array(z.string().min(1)),
   title: z.string().min(1),
@@ -407,7 +446,7 @@ const taskSchema = z.object({
   plan: z.array(z.string()),
   implementationNotes: z.array(z.string()),
   comments: z.array(
-    z.object({
+    z.looseObject({
       id: z.string().min(1),
       authorId: z.string().min(1),
       body: z.string(),
@@ -426,7 +465,7 @@ const taskSchema = z.object({
   finalSummary: z.string().optional(),
   milestoneId: z.string().regex(milestoneIdPattern).optional(),
   blockers: z.array(
-    z.object({
+    z.looseObject({
       kind: z.enum(["opened", "cleared"]),
       blockId: z.string().min(1),
       actorId: z.string().min(1),
@@ -436,7 +475,7 @@ const taskSchema = z.object({
     }),
   ),
   gates: z.array(
-    z.object({
+    z.looseObject({
       id: z.string().min(1),
       title: z.string().min(1),
       blocking: z.boolean().optional(),
@@ -447,32 +486,32 @@ const taskSchema = z.object({
   ),
   gateEvents: z.array(z.unknown()),
   claim: z
-    .object({
+    .looseObject({
       holderId: z.string().min(1),
       leaseGeneration: z.string().min(1),
       expiresAt: z.string().min(1),
     })
     .optional(),
   source: z
-    .object({
+    .looseObject({
       system: z.string().min(1),
       reference: z.string().min(1),
       importedAt: z.string().optional(),
     })
     .optional(),
   unresolvedAtCompletion: z
-    .object({
+    .looseObject({
       acceptanceCriteria: z.array(
-        z.object({ index: z.number().int().min(0), text: z.string() }),
+        z.looseObject({ index: z.number().int().min(0), text: z.string() }),
       ),
       definitionOfDone: z.array(
-        z.object({ index: z.number().int().min(0), text: z.string() }),
+        z.looseObject({ index: z.number().int().min(0), text: z.string() }),
       ),
     })
     .optional(),
   // Lenient on read by design; see TaskResolution for why.
   resolution: z
-    .object({
+    .looseObject({
       kind: z.string().min(1),
       survivor: z.string().min(1).optional(),
     })
@@ -618,6 +657,11 @@ export function taskState(value: TaskState): TaskState {
     if (replayed.taskId !== state.id)
       throw new RecordValidationError("gate_task_mismatch");
     const gates: readonly TaskGate[] = replayed.gates.map((gate) => ({
+      // OTSK-738: unknown fields on a stored gate ride the rebuilt projection,
+      // matched by id, so a gate written by a later version keeps its fields.
+      ...unknownGateFields(
+        state.gates.find((candidate) => candidate.id === gate.id),
+      ),
       id: gate.id,
       title: gate.title,
       blocking: gate.blocking,
@@ -625,8 +669,13 @@ export function taskState(value: TaskState): TaskState {
       evidence: gate.evidence.map((item) => item.reference),
       ...(gate.satisfiedBy ? { satisfiedBy: gate.satisfiedBy } : {}),
     }));
-    // A projection is never separately authored when a gate event stream exists.
-    if (JSON.stringify(state.gates) !== JSON.stringify(gates))
+    // A projection is never separately authored when a gate event stream
+    // exists. Known fields only (OTSK-738): an unknown field on a stored gate
+    // must not read as drift.
+    if (
+      JSON.stringify(state.gates.map(knownGateFields)) !==
+      JSON.stringify(gates.map(knownGateFields))
+    )
       throw new RecordValidationError("gate_materialization_drift");
     state = { ...state, gates };
   }

@@ -93,24 +93,27 @@ export interface QuestionWithdrawInput {
 const questionIdSchema = z
   .string()
   .regex(/^Q-[1-9][0-9]*$/) as z.ZodType<QuestionId>;
-const optionSchema = z.object({
+// OTSK-738: loose, like every record schema, on every level, so a field this
+// version has no name for parses, round-trips and is written back instead of
+// being dropped by the check.
+const optionSchema = z.looseObject({
   key: z.string().min(1),
   label: z.string().min(1),
   description: z.string(),
 });
-const answerSchema = z.object({
+const answerSchema = z.looseObject({
   choice: z.string().min(1).optional(),
   text: z.string().min(1).optional(),
   answeredAt: z.string().min(1),
   actor: z.string().min(1),
   via: z.string().min(1).optional(),
 });
-const withdrawalSchema = z.object({
+const withdrawalSchema = z.looseObject({
   reason: z.string().min(1),
   by: z.string().min(1),
   at: z.string().min(1),
 });
-export const questionRecordSchema = z.object({
+export const questionRecordSchema = z.looseObject({
   id: questionIdSchema,
   title: z.string().min(1),
   context: z.string().optional(),
