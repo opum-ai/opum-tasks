@@ -170,6 +170,12 @@ import {
   unreadableRefusal,
 } from "../application/record-report.ts";
 import { QUEST_VERSION } from "../application/version.ts";
+import {
+  COMPARE_DUPLICATES,
+  duplicateDoctorIssues,
+  KEEP_DIFFERENT_RECORDS,
+  settingDoctorIssues,
+} from "../application/doctor-graph.ts";
 import { cleanRecordForDisplay } from "../application/clean-record.ts";
 import {
   dispatchTrackerTaskCommand,
@@ -1574,6 +1580,7 @@ async function createTaskReader(
 function withRecordProblems(
   result: InvocationResult,
   report: RecordReport,
+  json: boolean,
 ): InvocationResult & { readonly quiet?: boolean } {
   // A healthy record of the wanted id does not stand in for a broken one.
   const wanted = report.wanted(result.exitCode === 0);
@@ -1598,7 +1605,7 @@ function withRecordProblems(
   const found = report.problems();
   if (!found) return result;
   let stdout = `${result.stdout}${found.footer}`;
-  if (result.stdout.startsWith('{"schemaVersion"')) {
+  if (json) {
     // The key goes after `data` and its neighbours; `principal` stays last.
     const { principal, ...rest } = JSON.parse(result.stdout) as Record<
       string,
@@ -2204,7 +2211,7 @@ async function nextPlanningId(
  * QCLI-261/QCLI-424's static duplicate-identity guidance. QCLI-429 (DEC-92 A)
  * appends one detected-shape sentence to it; the prose itself is unchanged.
  */
-const DUPLICATE_IDENTITY_HINT = `Every ${COMMAND_NAME} command fails closed while a task or draft id exists under more than one of tasks/completed/archive/tasks (or drafts/archive/drafts). Two common causes. (1) A partial \`git add\` that staged a move's addition but not its deletion. (2) A lifecycle move (complete/archive) made on a branch and left uncommitted -- the tasks/<id>.json deletion unstaged or staged beside an untracked completed/<id>.json -- and then an operation that discards the tracked deletion (\`git switch -f\`, \`git reset --hard\`, \`git restore\`/\`git checkout\` of the data directory) while the untracked completed/ copy survives. Compare the listed paths yourself (diff, updatedAt, status): if they are the same record duplicated, keep the one reflecting the record's actual current state and remove the other(s) directly with \`rm\`/\`git rm\` -- ${COMMAND_NAME} cannot run any command to do this for you while the duplicate exists, so this is a sanctioned exception to editing the data directory by hand. For cause (2) the completed/ copy is the true current state, so removing the stale tasks/<id>.json is only half the recovery: land the move as well -- commit the deletion and the addition -- because removing the stale copy alone leaves the next restoring operation free to recreate the duplicate. If the records genuinely differ (two unrelated tasks collided on the same id), this is not a stale copy -- do not delete either without reconciling which one keeps the id.`;
+const DUPLICATE_IDENTITY_HINT = `Every ${COMMAND_NAME} command fails closed while a task or draft id exists under more than one of tasks/completed/archive/tasks (or drafts/archive/drafts). Two common causes. (1) A partial \`git add\` that staged a move's addition but not its deletion. (2) A lifecycle move (complete/archive) made on a branch and left uncommitted -- the tasks/<id>.json deletion unstaged or staged beside an untracked completed/<id>.json -- and then an operation that discards the tracked deletion (\`git switch -f\`, \`git reset --hard\`, \`git restore\`/\`git checkout\` of the data directory) while the untracked completed/ copy survives. ${COMPARE_DUPLICATES} -- ${COMMAND_NAME} cannot run any command to do this for you while the duplicate exists, so this is a sanctioned exception to editing the data directory by hand. For cause (2) the completed/ copy is the true current state, so removing the stale tasks/<id>.json is only half the recovery: land the move as well -- commit the deletion and the addition -- because removing the stale copy alone leaves the next restoring operation free to recreate the duplicate. ${KEEP_DIFFERENT_RECORDS}`;
 
 /**
  * QCLI-429 (DEC-92 A): ONE sentence naming the branch-switch/restore shape --
@@ -2337,7 +2344,7 @@ function dependencyTargetAmbiguousFailure(
   };
   if (kind === "duplicate-id") {
     return {
-      hint: `Two task records share the canonical id ${taskIds.join(", ")} (identity key ${JSON.stringify(key)}). A canonical id is not an alias: \`--remove-alias\` cannot remove or change it. Hand-edit the task record files to remove the duplicate record, then retry.`,
+      hint: `Two task records share the canonical id ${taskIds.join(", ")} (identity key ${JSON.stringify(key)}). A canonical id is not an alias: \`--remove-alias\` cannot remove or change it. ${COMPARE_DUPLICATES}. ${KEEP_DIFFERENT_RECORDS}`,
       input,
     };
   }
@@ -2414,7 +2421,11 @@ export async function runQuest(
     // The settings start `git`, so only a problem loads them.
     if (state.records.broken().length > 0)
       state.records.allowed = (await state.allowedValues?.()) ?? {};
-    const { quiet, ...reported } = withRecordProblems(result, state.records);
+    const { quiet, ...reported } = withRecordProblems(
+      result,
+      state.records,
+      input.includes("--json"),
+    );
     result = reported;
     if (quiet) return result;
   }
@@ -3507,8 +3518,12 @@ async function runQuestInvocation(
               .broken()
               .filter(inFolders(...TASK_FOLDERS))
               .flatMap((problem) => problem.id ?? []),
+          (id) => met.files.get(id) ?? `${id}.json`,
+          async () => ({
+            unlisted: met.unlisted.some((folder) => !/drafts$/u.test(folder)),
+            questions: await (await questionService(met)).list(),
+          }),
         );
-        await (await questionService(met)).list();
         const records = await recordsInGit(await resolvedRoot(), process.cwd());
         // OTSK-740: an override names a raw store, so no configuration is read.
         const newer = newerDoctorIssues(
@@ -3524,7 +3539,12 @@ async function runQuestInvocation(
         const issues = [
           ...report.issues,
           ...records.issues,
-          // OTSK-742: B5's loop and missing-dependency reports join this list.
+          ...duplicateDoctorIssues(met.duplicates),
+          ...(taskStoreOverride() === undefined
+            ? settingDoctorIssues(
+                await workspacePort.writtenSettings?.(await resolvedRoot()),
+              )
+            : []),
           ...unreadableDoctorIssues(
             met.broken(),
             met.broken().length > 0 ? await state.allowedValues!() : {},

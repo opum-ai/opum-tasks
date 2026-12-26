@@ -1684,6 +1684,39 @@ export function compareTaskIds(left: string, right: string): number {
   );
 }
 
+/**
+ * Why a task in the initial status is not ready, before its claim is read; the
+ * claim of such a task is never looked at. `doctor` asks this too (OTSK-745).
+ */
+export function heldBeforeClaim(
+  task: TaskState,
+  /** `waiting` is a dependency that isn't there; `dependencies` are the rest. */
+  graph: {
+    readonly waiting: boolean;
+    readonly dependencies: readonly (TaskState | undefined)[];
+  },
+  finished: readonly TaskStatus[],
+  questionStatuses?: QuestionStatusIndex,
+): "dependency_incomplete" | "explicitly_blocked" | "pending_gate" | undefined {
+  if (
+    graph.waiting ||
+    graph.dependencies.some(
+      (dependency) => !dependency || !finished.includes(dependency.status),
+    )
+  )
+    return "dependency_incomplete";
+  if (
+    (questionStatuses === undefined
+      ? activeBlockers(task.blockers)
+      : activeBlockersForReadiness(task.blockers, questionStatuses)
+    ).length
+  )
+    return "explicitly_blocked";
+  if (task.gates.some((gate) => gate.state === "pending"))
+    return "pending_gate";
+  return undefined;
+}
+
 /** Pure, deterministic ready-set evaluation; validates the whole graph before returning anything. */
 export function evaluateReadySet(
   tasks: readonly TaskState[],
@@ -1716,27 +1749,17 @@ export function evaluateReadySet(
       excluded.push({ taskId: task.id, reason: "lifecycle_ineligible" });
       continue;
     }
-    if (
-      waiting.has(task.id) ||
-      (links.get(task.id) ?? []).some((id) => {
-        const dependency = byId.get(id);
-        return !dependency || !finished.includes(dependency.status);
-      })
-    ) {
-      excluded.push({ taskId: task.id, reason: "dependency_incomplete" });
-      continue;
-    }
-    if (
-      (questionStatuses === undefined
-        ? activeBlockers(task.blockers)
-        : activeBlockersForReadiness(task.blockers, questionStatuses)
-      ).length
-    ) {
-      excluded.push({ taskId: task.id, reason: "explicitly_blocked" });
-      continue;
-    }
-    if (task.gates.some((gate) => gate.state === "pending")) {
-      excluded.push({ taskId: task.id, reason: "pending_gate" });
+    const held = heldBeforeClaim(
+      task,
+      {
+        waiting: waiting.has(task.id),
+        dependencies: (links.get(task.id) ?? []).map((id) => byId.get(id)),
+      },
+      finished,
+      questionStatuses,
+    );
+    if (held) {
+      excluded.push({ taskId: task.id, reason: held });
       continue;
     }
     if (claimState(task, now) === "live") {

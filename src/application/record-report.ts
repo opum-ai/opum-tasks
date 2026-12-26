@@ -43,12 +43,14 @@ export function inFolders(...folders: readonly string[]) {
 }
 
 /** The `planning.json` entries of one list, by the list that holds them, and
- * the problems of the file. */
+ * the problems of the file. One in a place no command knows counts too. */
 export function planningEntries(list: "milestones" | "decisions") {
   return (problem: RecordProblem) => {
     const { entry } = originOf(problem);
+    const folder = folderOf(problem.file);
+    if (!FOLDER_ORDER.includes(folder)) return true;
     return (
-      folderOf(problem.file) === "planning.json" &&
+      folder === "planning.json" &&
       (entry === undefined || entry.startsWith(`${list}[`))
     );
   };
@@ -201,7 +203,24 @@ export class RecordReport implements RecordSink {
   /** Set once there is a problem to show: a healthy read loads no settings. */
   allowed: AllowedValues = {};
 
-  constructor(readonly scope: RecordScope) {}
+  readonly doctor: RecordSink["doctor"];
+  /** For `doctor`: each record's file, and the ids that two files hold. */
+  readonly files = new Map<string, string>();
+  readonly duplicates: {
+    code: string;
+    id: string;
+    files: readonly string[];
+  }[] = [];
+  readonly unlisted: string[] = [];
+
+  constructor(readonly scope: RecordScope) {
+    if (scope.kind !== "doctor") return;
+    this.doctor = {
+      located: (id, file) => this.files.set(id, file),
+      duplicate: (code, id, files) => this.duplicates.push({ code, id, files }),
+      unlisted: (folder) => this.unlisted.push(folder),
+    };
+  }
 
   add(problem: RecordProblem, broken: boolean): void {
     const key = [

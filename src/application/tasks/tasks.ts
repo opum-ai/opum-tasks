@@ -3,7 +3,9 @@ import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
 import {
   assertNoneNewer,
   RecordNewerError,
+  RecordUnreadableError,
   RecordValidationError,
+  TASK_FILES_WRITTEN,
 } from "../../domain/records.ts";
 import { newerRecordMessage } from "../record-newer.ts";
 import {
@@ -1914,12 +1916,16 @@ export class TaskService {
           });
         }
         void index;
-        void appliedCount;
       }
 
       await session.finish();
       // Terminal revision ONLY after every durable write completed.
-      const terminal = await this.repository.readAll();
+      // OTSK-742: a file broken during the run stops it after the writes.
+      const terminal = await this.repository.readAll().catch((error) => {
+        throw error instanceof RecordUnreadableError && appliedCount > 0
+          ? error.after(TASK_FILES_WRITTEN)
+          : error;
+      });
       return { kind: "success", items: results, revision: terminal.revision };
     } finally {
       await session.finish();

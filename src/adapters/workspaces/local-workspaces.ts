@@ -497,6 +497,29 @@ export class LocalWorkspacePort implements WorkspacePort {
     return { file, minimum: typeof minimum === "string" ? minimum : null };
   }
 
+  async writtenSettings(path: string) {
+    const root = await realpath(path).catch(() => path);
+    const target = await this.#configurationFile(root);
+    let content: string;
+    try {
+      content = await this.#text(target);
+    } catch {
+      return undefined;
+    }
+    // The same reads as readConfiguration, without its refusals.
+    const document = parsedToml(content) as
+      | { taskIdPrefix?: unknown; agents?: { skill_source?: unknown } }
+      | undefined;
+    return {
+      file: shownRecordPath(target),
+      taskIdPrefix:
+        document?.taskIdPrefix ?? tomlString(content, "taskIdPrefix"),
+      skillSource:
+        document?.agents?.skill_source ??
+        tomlTableString(content, "agents", "skill_source"),
+    };
+  }
+
   async unreadConfiguration(path: string) {
     const root = await realpath(path).catch(() => path);
     const target = await this.#configurationFile(root);
