@@ -1015,7 +1015,10 @@ export class LocalTaskRepository
         if (failures.length > 0)
           throw new RestoreFailedError(
             failures.map((failure) => failure.path),
-            cause,
+            // A held lock says "Nothing was changed", which is now untrue.
+            cause instanceof WriteLockHeldError
+              ? cause.after("The task files were being written")
+              : cause,
           );
       };
 

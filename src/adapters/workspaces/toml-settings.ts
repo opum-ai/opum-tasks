@@ -193,6 +193,8 @@ function apply(text: string, setting: Setting): string {
   };
 
   if (table.length === 0) {
+    // Nothing goes in front of a byte-order mark.
+    const start = text.startsWith("\uFEFF") ? 1 : 0;
     const last = entries.findLast((entry) => entry.table.length === 0);
     if (last) return insertAfter(last.valueEnd, line(setting.path));
     const header = headers[0];
@@ -204,6 +206,7 @@ function apply(text: string, setting: Setting): string {
       if (!text.slice(previous, at).trimStart().startsWith("#")) break;
       at = previous;
     }
+    at = Math.max(at, start);
     return text.slice(0, at) + line(setting.path) + eol + text.slice(at);
   }
 
@@ -228,7 +231,8 @@ function apply(text: string, setting: Setting): string {
   return append(`[${bareName(table)}]${eol}${line(leaf)}`, true);
 }
 
-function parse(text: string): Record<string, unknown> {
+/** A TOML document; a byte-order mark at its start is not part of it. */
+export function parseToml(text: string): Record<string, unknown> {
   return Bun.TOML.parse(text.replace(/^\uFEFF/u, "")) as Record<
     string,
     unknown
@@ -291,7 +295,7 @@ export function editWorkspaceSettings(
     text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
       bytes,
     );
-    expected = parse(text);
+    expected = parseToml(text);
   } catch {
     throw refuse("the file is not valid TOML.");
   }
@@ -307,7 +311,7 @@ export function editWorkspaceSettings(
       result = apply(result, setting);
       write(expected, setting);
     }
-    unchanged = Bun.deepEquals(parse(result), expected, true);
+    unchanged = Bun.deepEquals(parseToml(result), expected, true);
   } catch {
     unchanged = false;
   }

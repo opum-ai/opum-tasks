@@ -23,7 +23,7 @@ import {
   vocabularyListProblem,
 } from "../../domain/tasks/vocabulary.ts";
 import { resolveDataDirectory } from "./data-directory.ts";
-import { editWorkspaceSettings } from "./toml-settings.ts";
+import { editWorkspaceSettings, parseToml } from "./toml-settings.ts";
 import {
   WorkspaceError,
   type WorkspaceConfiguration,
@@ -66,7 +66,7 @@ function tomlTableString(
 /** The parsed document, or nothing for a file that does not parse. */
 function parsedToml(content: string): unknown {
   try {
-    return Bun.TOML.parse(content.replace(/^\uFEFF/u, ""));
+    return parseToml(content);
   } catch {
     return undefined;
   }
@@ -114,7 +114,7 @@ function tomlTaskVocabulary(
 ): TaskVocabulary | undefined {
   let parsed: unknown;
   try {
-    parsed = Bun.TOML.parse(content);
+    parsed = parseToml(content);
   } catch {
     // The file does not parse, so presence is a best-effort line heuristic
     // that must recognise EVERY spelling a parsed file can carry -- a

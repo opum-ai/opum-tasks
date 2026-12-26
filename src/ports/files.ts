@@ -21,7 +21,7 @@ export class RestoreFailedError extends Error {
     cause: unknown,
   ) {
     super(
-      `The change failed (${cause instanceof Error ? cause.message : String(cause)}), and these files could not be put back as they were: ${files.join(", ")}. All other files are as before.`,
+      `The change failed (${cause instanceof Error ? cause.message : String(cause)}), and these files could not be put back as they were: ${files.join(", ")}. All other task files are as before.`,
       { cause },
     );
     this.name = "RestoreFailedError";

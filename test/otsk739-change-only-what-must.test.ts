@@ -21,6 +21,7 @@ import { reconfigureWorkspace } from "../src/application/workspaces/workspaces.t
 import { runQuest } from "../src/cli/main.ts";
 import type { TaskState } from "../src/domain/tasks/tasks.ts";
 import type { PlanningRepository } from "../src/ports/planning.ts";
+import { WriteLockHeldError } from "../src/ports/write-lock.ts";
 
 /** OTSK-739: a write changes only what it must. */
 
@@ -207,6 +208,25 @@ test("an undo that fails names the file and still restores the others", async ()
   });
 });
 
+test("a failed undo after a held lock does not say that nothing changed", async () => {
+  await withStore(async (store) => {
+    await seedTasks(store);
+    const blocked = data(store, "tasks", "T-1.json");
+    const { repository, planning } = failingPlanning(store, async () => {
+      await rm(blocked);
+      await mkdir(blocked);
+      throw new WriteLockHeldError("planning.json.lock", null, null);
+    });
+    const failure = await transaction(repository, planning, [
+      { ...task("T-1"), title: "changed" },
+    ]).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(RestoreFailedError);
+    expect((failure as Error).message).toContain("write_lock_held");
+    expect((failure as Error).message).toContain("All other task files");
+    expect((failure as Error).message).not.toContain("Nothing was changed");
+  });
+});
+
 const ENTRIES = {
   milestones: [
     {
@@ -362,6 +382,12 @@ const CASES: readonly {
       '# file\n\ntaskIdPrefix = "AB"\n# about work\n[work]\nname = "w"\n\n[tasks]\ntypes = ["a"]\n',
   },
   {
+    name: "a missing top key goes behind a byte-order mark",
+    before: '\uFEFF[work]\nname = "w"\n\n[tasks]\ntypes = ["a"]\n',
+    input: { name: "n" },
+    after: '\uFEFFname = "n"\n[work]\nname = "w"\n\n[tasks]\ntypes = ["a"]\n',
+  },
+  {
     name: "a missing top key follows the last one",
     before: 'schemaVersion = 1 # v\n[tasks]\ntypes = ["a"]',
     input: { name: "n" },
@@ -408,6 +434,33 @@ test("reconfigure: a missing table goes at the end and keeps the last line end a
     expect(after).toEndWith("]");
     expect(after.replaceAll("\r\n", "")).not.toContain("\n");
   });
+});
+
+test("a file with a byte-order mark still takes tasks after reconfigure", async () => {
+  await withWorkspace(
+    '\uFEFFschemaVersion = 1\ntaskIdPrefix = "ABC"\n',
+    async (root) => {
+      const env = { ...process.env };
+      delete env.OPUM_TASKS_TASK_STORE;
+      const run = (...argv: string[]) => {
+        const result = Bun.spawnSync([process.execPath, MAIN, ...argv], {
+          cwd: root,
+          env,
+        });
+        expect({
+          stderr: result.stderr.toString(),
+          exitCode: result.exitCode,
+        }).toEqual({ stderr: "", exitCode: 0 });
+      };
+      run("init", "--reconfigure", "--name", "x", "--json");
+      const read = await port.readConfiguration(root);
+      expect({ name: read.name, prefix: read.taskIdPrefix }).toEqual({
+        name: "x",
+        prefix: "ABC",
+      });
+      run("task", "create", "After", ...OPERATOR, "--json");
+    },
+  );
 });
 
 test("reconfigure refuses with exit 6 and writes nothing", async () => {

@@ -1018,17 +1018,25 @@ test("test 1: every manifest write command keeps unknown fields on disk", async 
     expect(pathValue(after, ["planningTop"])).toBe("planning-top-extra-1");
     for (const entry of entriesOf(before)) {
       const kept = entriesOf(after).find((other) => other.id === entry.id);
-      if (!changes.includes(entry.id))
+      if (!changes.includes(entry.id)) {
         expect({ command, entry: kept }).toEqual({ command, entry });
-      else if (kept) {
-        const extras = Object.entries(entry).filter(([name]) =>
-          name.startsWith("extra"),
-        );
-        expect({ command, kept }).toEqual({
-          command,
-          kept: expect.objectContaining(Object.fromEntries(extras)),
-        });
+        continue;
       }
+      // Only a delete or a cleanup may take a changed entry away.
+      if (!/ delete$|^cleanup$/u.test(command))
+        expect({ command, id: entry.id, there: kept !== undefined }).toEqual({
+          command,
+          id: entry.id,
+          there: true,
+        });
+      if (!kept) continue;
+      const extras = Object.entries(entry).filter(([name]) =>
+        name.startsWith("extra"),
+      );
+      expect({ command, kept }).toEqual({
+        command,
+        kept: expect.objectContaining(Object.fromEntries(extras)),
+      });
     }
   };
   for (const planningCase of planningCases) {
