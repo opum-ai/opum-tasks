@@ -50,6 +50,7 @@ import {
   isLauncherVersionOf,
   LAUNCHER,
   releaseRunIdText,
+  storedCandidateAccountabilityProblems,
   tarballName,
 } from "./e2e-receipt.mjs";
 import { REQUIRED_PLATFORMS } from "./native-execution-receipt.mjs";
@@ -195,7 +196,10 @@ export function candidateTarballNames(version) {
  *     is refused by name (DEC-317 (a45)); the X alias is bound by the
  *     candidate receipt row above;
  *   - verdict QUALIFIED only: the stored-candidate route honours NO override
- *     (DEC-317 (a49)); a flaky leg is re-run, never waived.
+ *     (DEC-317 (a49)); a flaky leg is re-run, never waived;
+ *   - the (a55) reader refusals: no non-false dryRun, complete harness,
+ *     counts and qualifiedAt blocks, and no aliasSubstitution,
+ *     launcherSubstitution or override* field anywhere recursively.
  *
  * `installedFrom.quest.source` is not read here: before promotion there is no
  * registry copy of the X launcher or alias, so the candidate receipt's
@@ -215,17 +219,11 @@ export function evaluateCandidatePairReceipt(doc, { version, candidate = {} }) {
     );
   const quest = isObject(doc.pair?.quest) ? doc.pair.quest : {};
   const lore = isObject(doc.pair?.lore) ? doc.pair.lore : {};
-  // DEC-317 (a45): the stored-candidate route has no rc alias, so a receipt
-  // carrying aliasSubstitution is refused by name even when the X-alias
-  // distIntegrity rows below would otherwise match.
-  for (const [where, substitution] of [
-    ["pair receipt", doc.aliasSubstitution],
-    ["pair.quest", quest.aliasSubstitution],
-  ])
-    if (substitution !== undefined)
-      problems.push(
-        `${where} carries aliasSubstitution, refused on the stored-candidate route: the rc-alias substitution is refused by name and DEC-317 (a45) binds the X alias through the candidate receipt row instead`,
-      );
+  // DEC-317 (a55): the (a55) reader refusals apply to the pair receipt too:
+  // dryRun present and not false; complete harness, counts and qualifiedAt
+  // blocks; and no aliasSubstitution, launcherSubstitution or override* field
+  // anywhere in the document (a45 no rc alias, a49 no override).
+  problems.push(...storedCandidateAccountabilityProblems(doc, "pair receipt"));
   if (quest.version !== version)
     problems.push(
       `pair.quest.version is ${JSON.stringify(quest.version)}, the promotion is ${version}`,

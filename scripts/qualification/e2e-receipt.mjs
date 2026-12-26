@@ -389,6 +389,107 @@ export function evaluateReceipt(
 }
 
 /**
+ * DEC-317 (a55): the stored-candidate reader's evidence and forbidden-field
+ * refusals, shared by evaluateStoredCandidateReceipt and
+ * evaluateCandidatePairReceipt. A candidate-binding-only reader accepts a
+ * dry-run document or a hand-typed stub that carries only the reader fields
+ * (verdict-e2e130 B2), so the stored-candidate route refuses:
+ *
+ *   - `dryRun` present and not exactly `false` (a dry run is not a receipt);
+ *   - a `harness`, `counts` or `qualifiedAt` block that is missing or
+ *     incomplete. harness mirrors opum-e2e's own pre-commit validator (commit
+ *     40-hex, commitMeaning, baseline, task); counts needs integer pass, fail
+ *     and blocked with 0 FAIL rows; qualifiedAt is a timestamp;
+ *   - any `aliasSubstitution`, `launcherSubstitution` or `override*` field
+ *     (a key beginning with `override`, case-insensitive) at ANY nesting
+ *     depth, refused by name with its path: DEC-317 (a45)/(a38) allow no
+ *     substitution on this route and (a49) honours no override;
+ *   - a non-object document (null, undefined, array or primitive), refused as
+ *     a non-JSON object rather than throwing.
+ *
+ * The rc-staging readers (evaluateReceipt / evaluatePairReceipt) are not
+ * affected.
+ */
+export function storedCandidateAccountabilityProblems(doc, what = "receipt") {
+  if (!isPlainObject(doc)) return [`${what} is not a JSON object`];
+  const problems = [];
+  // Recursive walk: the forbidden fields and dryRun are refused wherever they
+  // appear. `seen` guards against a cyclic object passed by a test; a JSON
+  // document from the receipt file can never be cyclic.
+  const seen = new Set();
+  const walk = (value, path) => {
+    if (value === null || typeof value !== "object" || seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => {
+        walk(item, path === "" ? `[${index}]` : `${path}[${index}]`);
+      });
+      return;
+    }
+    for (const [key, child] of Object.entries(value)) {
+      const at = path === "" ? key : `${path}.${key}`;
+      if (key === "dryRun") {
+        if (child !== false)
+          problems.push(
+            `${what} carries dryRun ${JSON.stringify(child)} at ${at}; a dry-run document is not a qualification receipt and is refused on the stored-candidate route (DEC-317 (a55))`,
+          );
+      } else if (key === "aliasSubstitution") {
+        problems.push(
+          `${what} carries aliasSubstitution at ${at}, refused on the stored-candidate route: the rc-alias substitution is refused by name and DEC-317 (a45) binds the X alias through the candidate receipt row, not an rc substitution`,
+        );
+      } else if (key === "launcherSubstitution") {
+        problems.push(
+          `${what} carries launcherSubstitution at ${at}, refused on the stored-candidate route: no X-rc.N launcher exists to substitute and launcherVersion is X (DEC-317 (a38)/(a55))`,
+        );
+      } else if (/^override/i.test(key)) {
+        problems.push(
+          `${what} carries ${key} at ${at}, refused on the stored-candidate route: the stored-candidate route honours NO verdict override (DEC-317 (a49)/(a55)): a flaky leg is re-run, never waived`,
+        );
+      }
+      walk(child, at);
+    }
+  };
+  walk(doc, "");
+
+  const harness = doc.harness;
+  const harnessOk =
+    isPlainObject(harness) &&
+    COMMIT_HEX.test(String(harness.commit ?? "")) &&
+    typeof harness.commitMeaning === "string" &&
+    harness.commitMeaning.trim() !== "" &&
+    typeof harness.baseline === "string" &&
+    harness.baseline.trim() !== "" &&
+    typeof harness.task === "string" &&
+    harness.task.trim() !== "";
+  if (!harnessOk)
+    problems.push(
+      `${what} carries no complete harness block (commit 40-hex, commitMeaning, baseline, task); a stored-candidate receipt names the harness that qualified it (DEC-317 (a55))`,
+    );
+
+  const counts = doc.counts;
+  const countsOk =
+    isPlainObject(counts) &&
+    Number.isInteger(counts.pass) &&
+    Number.isInteger(counts.fail) &&
+    Number.isInteger(counts.blocked) &&
+    counts.fail === 0;
+  if (!countsOk)
+    problems.push(
+      `${what} carries no complete counts block (integer pass, fail and blocked with 0 FAIL rows); a stored-candidate receipt carries the counts its verdict was read from (DEC-317 (a55))`,
+    );
+
+  const qualifiedAtOk =
+    typeof doc.qualifiedAt === "string" &&
+    !Number.isNaN(Date.parse(doc.qualifiedAt));
+  if (!qualifiedAtOk)
+    problems.push(
+      `${what} has no qualifiedAt timestamp; a stored-candidate receipt records when the qualifying run finished (DEC-317 (a55))`,
+    );
+
+  return problems;
+}
+
+/**
  * DEC-317 (a45): the pure verdict for the stored-candidate opum-e2e receipt.
  * The receipt must be candidate-shaped (DEC-317 (a38)):
  *
@@ -402,7 +503,10 @@ export function evaluateReceipt(
  *     sha512 integrity of the candidate receipt's @opum-ai/quest row. Any other
  *     key refuses by name (DEC-317 (a49));
  *   - verdict = QUALIFIED, with NO override honoured on this route: a flaky
- *     leg is re-run, never waived (DEC-317 (a49)).
+ *     leg is re-run, never waived (DEC-317 (a49));
+ *   - accountability evidence and forbidden fields per (a55): no non-false
+ *     dryRun, complete harness/counts/qualifiedAt, and no aliasSubstitution,
+ *     launcherSubstitution or override* field anywhere in the document.
  *
  * A receipt carrying aliasSubstitution is refused BY NAME (DEC-317 (a45)):
  * the rc-alias substitution is refused on the stored-candidate route.
@@ -434,10 +538,7 @@ export function evaluateStoredCandidateReceipt(
     problems.push(
       `receipt describes version ${JSON.stringify(doc.version)}, the release is ${version}`,
     );
-  if (doc.aliasSubstitution !== undefined)
-    problems.push(
-      "receipt carries aliasSubstitution, refused on the stored-candidate route: the rc-alias substitution is refused by name and DEC-317 (a45) binds the X alias through aliasIntegrity, not an rc substitution",
-    );
+  problems.push(...storedCandidateAccountabilityProblems(doc, "receipt"));
   if (!COMMIT_HEX.test(String(doc.commit ?? "")) || doc.commit !== commit)
     problems.push(
       `receipt describes commit ${JSON.stringify(doc.commit)}, the release is ${commit}`,
