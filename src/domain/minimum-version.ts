@@ -10,7 +10,13 @@ export interface MinimumSetting {
   readonly file: string;
   /** Null when the setting is there but can't be read. */
   readonly minimum: string | null;
+  /** Why the file as a whole can't be read, when that is the reason. */
+  readonly cause?: TomlCause;
 }
+
+/** Why a file can't be read as TOML: a whole number beyond 2^53, which the
+ * parser takes only in quotes, or anything else. */
+export type TomlCause = "toml" | "number";
 
 /** Why the running version may not write. `minimum` is null when the setting
  * isn't a full version; such a value is never shown. */
@@ -67,8 +73,9 @@ export function unmetMinimum(
   version: string,
 ): MinimumProblem | undefined {
   if (!setting) return undefined;
-  const { file, minimum } = setting;
-  if (minimum === null || !parts(minimum)) return { file, minimum: null };
+  const { file, minimum, cause } = setting;
+  if (minimum === null || !parts(minimum))
+    return { file, minimum: null, ...(cause ? { cause } : {}) };
   return compareVersions(version, minimum) < 0
     ? { file, minimum: shownText(minimum) }
     : undefined;

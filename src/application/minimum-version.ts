@@ -30,10 +30,23 @@ export async function assertMinimumVersion(
   if (problem) throw new MinimumVersionError(problem);
 }
 
-export function minimumVersionMessage({ file, minimum }: MinimumProblem) {
-  return minimum === null
-    ? `the minimum version for writing can't be read ([format] minimum in ${file}). Correct the file so that it is valid TOML and the value is a full version such as "1.2.3", or remove the setting.`
-    : `this project needs Opum Tasks ${minimum} or newer to write, and this is ${QUEST_VERSION} ([format] minimum in ${file})`;
+const TOML_REASON = {
+  toml: "can't be read as TOML",
+  number:
+    "can't be read as TOML: a whole number beyond 2^53 must be written in quotes",
+} as const;
+
+export function minimumVersionMessage({
+  file,
+  minimum,
+  cause,
+}: MinimumProblem) {
+  if (minimum !== null)
+    return `this project needs Opum Tasks ${minimum} or newer to write, and this is ${QUEST_VERSION} ([format] minimum in ${file})`;
+  const unread = `the minimum version for writing can't be read ([format] minimum in ${file}).`;
+  return cause
+    ? `${unread} The file ${TOML_REASON[cause]}. Correct the file, or remove the setting.`
+    : `${unread} Give a full version such as "1.2.3", or remove the setting.`;
 }
 
 export function minimumVersionHint({ minimum }: MinimumProblem) {
@@ -51,19 +64,33 @@ export function minimumVersionInput({ file, minimum }: MinimumProblem) {
   };
 }
 
-/** The warning of a write while `workspace.toml` can't be opened. */
-export function unopenedWarning(file: string) {
-  return `warning: ${file} could not be opened, so its settings, and a minimum version if there is one, were not read.`;
+type Unread = Awaited<
+  ReturnType<NonNullable<WorkspacePort["unreadConfiguration"]>>
+>;
+
+/** The warning of a write while `workspace.toml` can't be read. */
+export function unreadWarning({ file, cause }: NonNullable<Unread>) {
+  return cause === "unopened"
+    ? `warning: ${file} could not be opened, so its settings, and a minimum version if there is one, were not read.`
+    : `warning: ${file} ${TOML_REASON[cause]}. A minimum version for writing, if there is one, was not read.`;
 }
 
-/** `doctor`'s issue for a `workspace.toml` that can't be opened. */
-export function unopenedDoctorIssues(file: string | undefined) {
-  if (file === undefined) return [];
+const UNREAD_HINT = {
+  unopened:
+    "make it a file that can be read; until then its settings, and a minimum version if there is one, are not read",
+  toml: "correct the file so that it can be read as TOML; until then a minimum version, if there is one, is not read",
+  number:
+    "write each whole number beyond 2^53 in quotes; until then a minimum version, if there is one, is not read",
+} as const;
+
+/** `doctor`'s issue for a `workspace.toml` that can't be read. */
+export function unreadDoctorIssues(unread: Unread) {
+  if (!unread) return [];
   return [
     {
       code: "workspace_unreadable" as const,
-      file,
-      hint: "make it a file that can be read; until then its settings, and a minimum version if there is one, are not read",
+      file: unread.file,
+      hint: UNREAD_HINT[unread.cause],
     },
   ];
 }

@@ -128,6 +128,8 @@ export type MigrationTransactionResult =
 export interface MigrationTransactionRepository extends PublicTaskRepository {
   /** OTSK-714: throws now if the write lock cannot be taken. */
   probeWriteLock?(): Promise<void>;
+  /** OTSK-742: a dead command left a journal, which the next write settles. */
+  hasJournal?(): Promise<boolean>;
   /**
    * OTSK-740: the newer marks of the stored records at these places, and of a
    * leftover journal. Reads only.

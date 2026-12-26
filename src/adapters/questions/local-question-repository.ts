@@ -8,9 +8,16 @@ import {
 } from "../../domain/questions/questions.ts";
 import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
 import {
+  readStoredRecord,
+  type StoredRecordKind,
+} from "../../domain/record-problems.ts";
+import {
   assertNoneNewer,
   newerMarksInText,
+  type RecordProblem,
+  type RecordSink,
   RecordValidationError,
+  reportBroken,
   shownRecordPath,
 } from "../../domain/records.ts";
 import type {
@@ -18,13 +25,14 @@ import type {
   QuestionTransaction,
 } from "../../ports/questions.ts";
 import { acquireWriteLock, releaseWriteLock } from "../../ports/write-lock.ts";
-import {
-  decodeAuthoredRecord,
-  encodeAuthoredRecord,
-} from "../records/codec.ts";
+import { encodeAuthoredRecord } from "../records/codec.ts";
 
 const QUESTION_FILE = /^Q-[1-9][0-9]*\.json$/;
 const LOCK_WAIT_MS = 2000;
+const QUESTION_RECORD: StoredRecordKind<Question> = {
+  schema: questionRecordSchema,
+  check: questionRecord,
+};
 
 function sequence(id: string): number {
   return Number(id.slice("Q-".length));
@@ -48,7 +56,14 @@ export class LocalQuestionRepository implements QuestionRepository {
     private readonly root: string,
     /** OTSK-601: the active data directory (DEC-305 (11)). */
     private readonly dataDirectory: string = LEGACY_DATA_DIRECTORY,
+    /** OTSK-742: given only by a read command. It makes `readAll` partial, and
+     * a repository that holds one writes nothing. */
+    private readonly partial?: RecordSink,
   ) {}
+
+  /** The newer marks the last read met, by the id a file holds: that file is
+   * not always `<id>.json` (OTSK-742). */
+  private readonly newerById = new Map<string, RecordProblem[]>();
 
   private directory(): string {
     return join(this.root, this.dataDirectory, "questions");
@@ -58,7 +73,9 @@ export class LocalQuestionRepository implements QuestionRepository {
     return join(this.directory(), ".write.lock");
   }
 
-  async readAll(): Promise<readonly Question[]> {
+  async readAll(
+    sink: RecordSink | undefined = this.partial,
+  ): Promise<readonly Question[]> {
     let names: readonly string[];
     try {
       names = await readdir(this.directory());
@@ -67,7 +84,9 @@ export class LocalQuestionRepository implements QuestionRepository {
       throw new RecordValidationError("Invalid question storage.");
     }
     const records: Question[] = [];
-    for (const name of names) {
+    const broken: RecordProblem[] = [];
+    this.newerById.clear();
+    for (const name of [...names].sort()) {
       if (!QUESTION_FILE.test(name)) continue;
       // A read that fails (a vanished or unreadable file) is a storage error,
       // never a raw fs exception escaping the port.
@@ -77,15 +96,42 @@ export class LocalQuestionRepository implements QuestionRepository {
       } catch {
         throw new RecordValidationError("Invalid question storage.");
       }
-      const decoded = decodeAuthoredRecord(bytes, questionRecordSchema);
-      records.push(questionRecord(decoded as Question));
+      const file = shownRecordPath(join(this.directory(), name));
+      const id = name.slice(0, -".json".length);
+      let text: string;
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } catch {
+        broken.push({
+          file,
+          id,
+          field: null,
+          value: null,
+          problem: "is not valid UTF-8 text",
+        });
+        continue;
+      }
+      const record = readStoredRecord(
+        { text },
+        file,
+        id,
+        QUESTION_RECORD,
+        broken,
+        sink,
+      );
+      if (!record) continue;
+      const marks = newerMarksInText(text, file, record.id);
+      if (marks.length > 0) this.newerById.set(record.id, marks);
+      records.push(record);
     }
+    reportBroken(broken, sink);
     return records.sort(
       (left, right) => sequence(left.id) - sequence(right.id),
     );
   }
 
   async assertWritable(id: string): Promise<void> {
+    assertNoneNewer(this.newerById.get(id) ?? []);
     const target = join(this.directory(), `${id}.json`);
     // Only an id of the store's own names a file here.
     if (!QUESTION_FILE.test(`${id}.json`)) return;
@@ -107,6 +153,7 @@ export class LocalQuestionRepository implements QuestionRepository {
     | { readonly kind: "success"; readonly value: T }
     | { readonly kind: "conflict" }
   > {
+    if (this.partial) throw new Error("partial_reader_cannot_write");
     await mkdir(this.directory(), { recursive: true });
     const lockPath = this.lockPath();
     await acquireWriteLock(lockPath, LOCK_WAIT_MS);

@@ -19,8 +19,8 @@ import {
   minimumVersionInput,
   minimumVersionMessage,
   minimumVersionProblem,
-  unopenedDoctorIssues,
-  unopenedWarning,
+  unreadDoctorIssues,
+  unreadWarning,
 } from "../application/minimum-version.ts";
 import {
   agentInstructionPathForTarget,
@@ -132,6 +132,7 @@ import {
   type TaskResolutionKind,
   type TaskService,
   type TaskVocabularyContext,
+  defaultTaskLifecyclePolicy,
   TASK_LOCATIONS,
   taskResolutionKinds,
   VocabularyValueError,
@@ -152,9 +153,22 @@ import {
   newerDoctorIssues,
   newerRecordHint,
   newerRecordMessage,
-  newerRecordsIn,
   RecordNewerError,
 } from "../application/record-newer.ts";
+import {
+  type AllowedValues,
+  DRAFT_FOLDERS,
+  incompleteBoardNote,
+  inFolders,
+  planningEntries,
+  RecordReport,
+  type RecordScope,
+  type RecordSink,
+  RecordUnreadableError,
+  TASK_FOLDERS,
+  unreadableDoctorIssues,
+  unreadableRefusal,
+} from "../application/record-report.ts";
 import { QUEST_VERSION } from "../application/version.ts";
 import { cleanRecordForDisplay } from "../application/clean-record.ts";
 import {
@@ -1541,10 +1555,72 @@ function updatedMilestoneTaskIds(
   return result;
 }
 
-async function createTaskReader(root: string): Promise<LocalTaskRepository> {
+async function createTaskReader(
+  root: string,
+  /** OTSK-742: given for a read command only; without it the read is strict. */
+  partial?: RecordSink,
+): Promise<LocalTaskRepository> {
   return new LocalTaskRepository(
     join(root, await resolveActiveDataDirectory(root), "tasks"),
+    undefined,
+    partial,
   );
+}
+
+/**
+ * OTSK-742: adds what a read command's partial reads met to its answer: the
+ * `recordProblems` key or the footer, the warning or the exit code 6.
+ */
+function withRecordProblems(
+  result: InvocationResult,
+  report: RecordReport,
+): InvocationResult & { readonly quiet?: boolean } {
+  // A healthy record of the wanted id does not stand in for a broken one.
+  const wanted = report.wanted(result.exitCode === 0);
+  if (wanted.length > 0 && result.exitCode !== exitCodeFor("usage")) {
+    const refusal = unreadableRefusal(wanted, { allowed: report.allowed });
+    return failure("validation", refusal.message, {
+      hint: refusal.hint,
+      input: refusal.input,
+    });
+  }
+  if (result.exitCode !== 0) {
+    const files = report.problems()?.files ?? [];
+    if (result.exitCode !== exitCodeFor("not_found") || files.length === 0)
+      return result;
+    const error = JSON.parse(result.stderr) as { hint?: string };
+    const hint = `These files can't be read: ${files.join(", ")}.`;
+    return {
+      ...result,
+      stderr: `${JSON.stringify({ ...error, hint: error.hint ? `${error.hint} ${hint}` : hint })}\n`,
+    };
+  }
+  const found = report.problems();
+  if (!found) return result;
+  let stdout = `${result.stdout}${found.footer}`;
+  if (result.stdout.startsWith('{"schemaVersion"')) {
+    // The key goes after `data` and its neighbours; `principal` stays last.
+    const { principal, ...rest } = JSON.parse(result.stdout) as Record<
+      string,
+      unknown
+    >;
+    stdout = `${JSON.stringify({ ...rest, recordProblems: found.recordProblems, principal })}\n`;
+  }
+  if (found.failure)
+    return {
+      ...failure("validation", found.failure.message, {
+        hint: found.failure.hint,
+        input: found.failure.input,
+      }),
+      stdout,
+      quiet: true,
+    };
+  if (report.scope.kind === "doctor") return { ...result, stdout };
+  return {
+    ...result,
+    stdout,
+    stderr: `${result.stderr}${found.warning}\n`,
+  };
 }
 
 async function taskStoreRoot(): Promise<string> {
@@ -2296,7 +2372,10 @@ async function committedDuplicateClaim(): Promise<
   DependencyTargetAmbiguousDetails | undefined
 > {
   try {
-    const reader = await createTaskReader(await taskStoreRoot());
+    // OTSK-742: partial, so a broken record does not hide a real clash.
+    const reader = await createTaskReader(await taskStoreRoot(), {
+      add: () => {},
+    });
     const snapshot = await reader.readAll();
     const records =
       snapshot.taskRecords ??
@@ -2323,13 +2402,22 @@ export async function runQuest(
     stderrNotice: null,
     stderrWarning: null,
   };
-  const result = await runQuestInvocation(
+  let result = await runQuestInvocation(
     input,
     stdoutIsTty,
     stdinIsTty,
     options,
     state,
   );
+  // OTSK-742: beside an incomplete list, the error is all of stderr.
+  if (state.records) {
+    // The settings start `git`, so only a problem loads them.
+    if (state.records.broken().length > 0)
+      state.records.allowed = (await state.allowedValues?.()) ?? {};
+    const { quiet, ...reported } = withRecordProblems(result, state.records);
+    result = reported;
+    if (quiet) return result;
+  }
   // DEC-317 (a9): the both-present read notice goes to stderr, after anything
   // the command wrote there, and never to stdout.
   // OTSK-741: a warning goes first, so an error envelope stays the last line.
@@ -2345,6 +2433,10 @@ export async function runQuest(
 interface InvocationNotices {
   stderrNotice: string | null;
   stderrWarning: string | null;
+  /** OTSK-742: what a read command's partial reads met. */
+  records?: RecordReport;
+  /** The project's fixed lists, for messages about broken records. */
+  allowedValues?: () => Promise<AllowedValues>;
 }
 
 async function runQuestInvocation(
@@ -2376,9 +2468,9 @@ async function runQuestInvocation(
     // One port, so workspace.toml is read once however much is asked of it.
     const workspacePort = createWorkspacePort();
     const unguardedRoot = () => (root ??= taskStoreRoot());
-    const warnIfUnopened = async (at: string) => {
-      const file = await workspacePort.unopenedConfiguration?.(at);
-      if (file !== undefined) state.stderrWarning = unopenedWarning(file);
+    const warnIfUnread = async (at: string) => {
+      const unread = await workspacePort.unreadConfiguration?.(at);
+      if (unread) state.stderrWarning = unreadWarning(unread);
     };
     // OTSK-600 / DEC-317 Q3 and (a9): a write on a legacy-only data directory,
     // or with both present, refuses (exit 6 drift); a read with both present
@@ -2396,7 +2488,7 @@ async function runQuestInvocation(
         // refusal of a write. It is read from the store the command writes to.
         if (isWriteCommand(arguments_)) {
           await assertMinimumVersion(workspacePort, await unguardedRoot());
-          await warnIfUnopened(await unguardedRoot());
+          await warnIfUnread(await unguardedRoot());
         }
         if (!(options.legacyWriteGuard ?? LEGACY_WRITE_GUARD_ACTIVE)) return;
         let guardRoot: string | undefined;
@@ -2469,13 +2561,34 @@ async function runQuestInvocation(
       let made: Promise<T> | undefined;
       return () => (made ??= make());
     };
-    const taskService = async () =>
-      createTaskService(await resolvedRoot(), await configuredTaskVocabulary());
-    const taskReader = async () => createTaskReader(await resolvedRoot());
-    const planningService = async () =>
-      createPlanningService(await resolvedRoot());
-    const questionService = async () =>
-      createQuestionService(await resolvedRoot());
+    // OTSK-742: a `partial` sink is passed by the read commands only.
+    const taskService = async (partial?: RecordSink) =>
+      createTaskService(
+        await resolvedRoot(),
+        await configuredTaskVocabulary(),
+        partial,
+      );
+    const taskReader = async (partial?: RecordSink) =>
+      createTaskReader(await resolvedRoot(), partial);
+    const planningService = async (partial?: RecordSink) =>
+      createPlanningService(await resolvedRoot(), partial);
+    const questionService = async (partial?: RecordSink) =>
+      createQuestionService(await resolvedRoot(), partial);
+    state.allowedValues = async () => {
+      const { statuses, pausedStatus, closedStatus } =
+        defaultTaskLifecyclePolicy;
+      const { vocabulary }: TaskVocabularyContext =
+        await configuredTaskVocabulary();
+      return {
+        status: [...statuses, pausedStatus, closedStatus].filter(
+          (value): value is string => value !== undefined,
+        ),
+        priority: vocabulary.priorities,
+        type: vocabulary.types,
+      };
+    };
+    const reading = async (scope: RecordScope) =>
+      (state.records = new RecordReport(scope));
     let taskIdPrefix: Promise<string> | undefined;
     const configuredTaskIdPrefix = () =>
       (taskIdPrefix ??= (async () => {
@@ -2604,7 +2717,7 @@ async function runQuestInvocation(
         const report = await migrateDataDirectory(root, {
           dryRun: parsed.values.has("--dry-run"),
           minimumVersion: async () => {
-            await warnIfUnopened(root);
+            await warnIfUnread(root);
             return minimumVersionProblem(workspacePort, root);
           },
         });
@@ -3334,12 +3447,17 @@ async function runQuestInvocation(
         return failure("conflict", `${target} already exists.`, {
           hint: "Pass --force to overwrite it.",
         });
-      const planning = await planningService();
+      const report = await reading({
+        kind: "list",
+        reads: inFolders(...TASK_FOLDERS, "planning.json"),
+      });
+      const planning = await planningService(report);
       const tasks = await taskService();
-      const content = await planning.boardMarkdown(
-        await taskReader(),
+      const board = await planning.boardMarkdown(
+        await taskReader(report),
         tasks.lifecycle.statuses,
       );
+      const content = `${incompleteBoardNote(report)}${board}`;
       try {
         await writeFile(target, content, "utf8");
       } catch (error) {
@@ -3368,21 +3486,33 @@ async function runQuestInvocation(
           [],
           `${arguments_[0]} accepts only --json and --plain.`,
         );
-      const planning = await planningService();
+      // OTSK-742: `doctor` reads every store, the questions too.
+      const met = await reading(
+        arguments_[0] === "doctor"
+          ? { kind: "doctor", reads: () => true }
+          : {
+              kind: "list",
+              reads: inFolders(...TASK_FOLDERS, "planning.json"),
+            },
+      );
+      const planning = await planningService(met);
       if (arguments_[0] === "doctor") {
         const report = await planning.doctor(
-          await taskReader(),
+          await taskReader(met),
           (await taskService()).lifecycle,
           (await taskService()).vocabulary,
           (await taskService()).vocabularyProblem,
+          () =>
+            met
+              .broken()
+              .filter(inFolders(...TASK_FOLDERS))
+              .flatMap((problem) => problem.id ?? []),
         );
+        await (await questionService(met)).list();
         const records = await recordsInGit(await resolvedRoot(), process.cwd());
         // OTSK-740: an override names a raw store, so no configuration is read.
         const newer = newerDoctorIssues(
-          await newerRecordsIn(
-            await resolvedRoot(),
-            await resolveActiveDataDirectory(await resolvedRoot()),
-          ),
+          met.newer(),
           taskStoreOverride() === undefined
             ? ((await workspacePort.newerMarks?.(await resolvedRoot())) ?? [])
             : [],
@@ -3394,10 +3524,15 @@ async function runQuestInvocation(
         const issues = [
           ...report.issues,
           ...records.issues,
+          // OTSK-742: B5's loop and missing-dependency reports join this list.
+          ...unreadableDoctorIssues(
+            met.broken(),
+            met.broken().length > 0 ? await state.allowedValues!() : {},
+          ),
           ...newer,
           ...minimum,
-          ...unopenedDoctorIssues(
-            await workspacePort.unopenedConfiguration?.(await resolvedRoot()),
+          ...unreadDoctorIssues(
+            await workspacePort.unreadConfiguration?.(await resolvedRoot()),
           ),
         ];
         return outputWithRecordsCheck(
@@ -3409,8 +3544,8 @@ async function runQuestInvocation(
       }
       const data =
         arguments_[0] === "overview"
-          ? await planning.overview(await taskReader())
-          : await planning.board(await taskReader());
+          ? await planning.overview(await taskReader(met))
+          : await planning.board(await taskReader(met));
       const kind =
         arguments_[0] === "overview" ? "project.overview" : "project.board";
       return output({ schemaVersion: 1, kind, data }, modeFor(parsed));
@@ -3636,12 +3771,18 @@ async function runQuestInvocation(
         if (!only(parsed, listFlags))
           return usageFailure(parsed, listFlags, planningFallback);
         const kind = isMilestone ? "milestone" : "decision";
+        const stored = await planningService(
+          await reading({
+            kind: "list",
+            reads: planningEntries(isMilestone ? "milestones" : "decisions"),
+          }),
+        );
         const data = (
           isMilestone
-            ? await (await planning()).listMilestones(
+            ? await stored.listMilestones(
                 parsed.values.has("--include-archived"),
               )
-            : await (await planning()).listDecisions()
+            : await stored.listDecisions()
         ).map((record) => cleanRecordForDisplay(record, kind));
         return output(
           {
@@ -3656,10 +3797,17 @@ async function runQuestInvocation(
         if (!only(parsed, []))
           return usageFailure(parsed, [], planningFallback);
         const kind = isMilestone ? "milestone" : "decision";
+        const stored = await planningService(
+          await reading({
+            kind: "view",
+            reads: planningEntries(isMilestone ? "milestones" : "decisions"),
+            wanted: rest[0],
+          }),
+        );
         const data = cleanRecordForDisplay(
           isMilestone
-            ? await (await planning()).viewMilestone(rest[0])
-            : await (await planning()).viewDecision(rest[0]),
+            ? await stored.viewMilestone(rest[0])
+            : await stored.viewDecision(rest[0]),
           kind,
         );
         return output(
@@ -3920,20 +4068,27 @@ async function runQuestInvocation(
           ["--all"],
           "search accepts --all, --json, and --plain.",
         );
+      const found = await reading({
+        kind: "list",
+        reads: inFolders(
+          ...TASK_FOLDERS,
+          ...(parsed.values.has("--all") ? ["planning.json"] : []),
+        ),
+      });
       if (!parsed.values.has("--all"))
         return output(
-          await dispatchTrackerTaskCommand(await taskService(), {
+          await dispatchTrackerTaskCommand(await taskService(found), {
             command: "search",
             query: arguments_[1],
           }),
           modeFor(parsed),
         );
       const [tasks, planning] = await Promise.all([
-        dispatchTrackerTaskCommand(await taskService(), {
+        dispatchTrackerTaskCommand(await taskService(found), {
           command: "search",
           query: arguments_[1],
         }),
-        (await planningService()).search(arguments_[1]),
+        (await planningService(found)).search(arguments_[1]),
       ]);
       return output(
         {
@@ -3982,14 +4137,22 @@ async function runQuestInvocation(
       if (action === "list") {
         if (!only(parsed, ["--include-archived"]))
           return usageFailure(parsed, ["--include-archived"], draftFallback);
+        const listed = parsed.values.has("--include-archived")
+          ? DRAFT_FOLDERS
+          : (["drafts"] as const);
+        const stored = await taskService(
+          await reading({
+            kind: "list",
+            reads: inFolders(...DRAFT_FOLDERS),
+            lists: inFolders(...listed),
+          }),
+        );
         return output(
           {
             schemaVersion: 1,
             kind: "draft.list",
             data: (
-              await (
-                await tasks()
-              ).listDrafts(parsed.values.has("--include-archived"))
+              await stored.listDrafts(parsed.values.has("--include-archived"))
             ).map((record) =>
               cleanRecordForDisplay(flattenLocatedDraft(record), "draft"),
             ),
@@ -3999,12 +4162,19 @@ async function runQuestInvocation(
       }
       if (action === "view" && rest[0]) {
         if (!only(parsed, [])) return usageFailure(parsed, [], draftFallback);
+        const stored = await taskService(
+          await reading({
+            kind: "view",
+            reads: inFolders(...DRAFT_FOLDERS),
+            wanted: rest[0],
+          }),
+        );
         return output(
           {
             schemaVersion: 1,
             kind: "draft.view",
             data: cleanRecordForDisplay(
-              flattenLocatedDraft(await (await tasks()).viewDraft(rest[0])),
+              flattenLocatedDraft(await stored.viewDraft(rest[0])),
               "draft",
             ),
           },
@@ -4165,12 +4335,15 @@ async function runQuestInvocation(
         const listFlags = ["--status"];
         if (!only(parsed, listFlags))
           return usageFailure(parsed, listFlags, questionFallback);
+        const stored = await questionService(
+          await reading({ kind: "list", reads: inFolders("questions") }),
+        );
         return output(
           {
             schemaVersion: 1,
             kind: "question.list",
-            data: (await (await questions()).list(one(parsed, "--status"))).map(
-              (record) => cleanRecordForDisplay(record, "question"),
+            data: (await stored.list(one(parsed, "--status"))).map((record) =>
+              cleanRecordForDisplay(record, "question"),
             ),
           },
           modeFor(parsed),
@@ -4179,14 +4352,18 @@ async function runQuestInvocation(
       if (action === "view" && rest[0]) {
         if (!only(parsed, []))
           return usageFailure(parsed, [], questionFallback);
+        const stored = await questionService(
+          await reading({
+            kind: "view",
+            reads: inFolders("questions"),
+            wanted: rest[0],
+          }),
+        );
         return output(
           {
             schemaVersion: 1,
             kind: "question.view",
-            data: cleanRecordForDisplay(
-              await (await questions()).view(rest[0]),
-              "question",
-            ),
+            data: cleanRecordForDisplay(await stored.view(rest[0]), "question"),
           },
           modeFor(parsed),
         );
@@ -4702,25 +4879,39 @@ async function runQuestInvocation(
         declaredFields("task list"),
         "--fields",
       );
-      const listing = await dispatchTrackerTaskCommand(await taskService(), {
-        command,
-        status: one(parsed, "--status"),
-        labels: parsed.values.get("--label"),
-        ready: parsed.values.has("--ready") || undefined,
-        excludeStatuses: csvValues(parsed, "--exclude-status"),
-        assignees: csvValues(parsed, "--assignee"),
-        unassigned: parsed.values.has("--unassigned") || undefined,
-        milestoneId: one(parsed, "--milestone"),
-        parentId: one(parsed, "--parent"),
-        priority: one(parsed, "--priority"),
-        types: csvValues(parsed, "--type"),
-        search: one(parsed, "--search"),
-        limit: limitValue(one(parsed, "--limit")),
-        sort: sortValue(one(parsed, "--sort")),
-        includeArchived: parsed.values.has("--include-archived") || undefined,
-        unresolvedAtCompletion:
-          parsed.values.has("--unresolved-at-completion") || undefined,
+      // OTSK-742: a plain list counts only the folders it lists; `--ready`
+      // reads every task folder and the questions.
+      const ready = parsed.values.has("--ready");
+      const partly = await reading({
+        kind: "list",
+        reads: inFolders(...TASK_FOLDERS, ...(ready ? ["questions"] : [])),
+        lists:
+          ready || parsed.values.has("--include-archived")
+            ? () => true
+            : inFolders("tasks", "completed"),
       });
+      const listing = await dispatchTrackerTaskCommand(
+        await taskService(partly),
+        {
+          command,
+          status: one(parsed, "--status"),
+          labels: parsed.values.get("--label"),
+          ready: parsed.values.has("--ready") || undefined,
+          excludeStatuses: csvValues(parsed, "--exclude-status"),
+          assignees: csvValues(parsed, "--assignee"),
+          unassigned: parsed.values.has("--unassigned") || undefined,
+          milestoneId: one(parsed, "--milestone"),
+          parentId: one(parsed, "--parent"),
+          priority: one(parsed, "--priority"),
+          types: csvValues(parsed, "--type"),
+          search: one(parsed, "--search"),
+          limit: limitValue(one(parsed, "--limit")),
+          sort: sortValue(one(parsed, "--sort")),
+          includeArchived: parsed.values.has("--include-archived") || undefined,
+          unresolvedAtCompletion:
+            parsed.values.has("--unresolved-at-completion") || undefined,
+        },
+      );
       // QCLI-316 / DEC-6. The cross-ref difference is read ONLY when this
       // listing came back empty, and that is a deliberate line rather than a
       // cost dodge. A non-empty list already tells the reader that records
@@ -4796,7 +4987,12 @@ async function runQuestInvocation(
       let extras: EnvelopeExtras = {};
       let response: Awaited<ReturnType<typeof dispatchTrackerTaskCommand>>;
       if (ref === undefined) {
-        response = await dispatchTrackerTaskCommand(await taskService(), {
+        const one = await reading({
+          kind: "view",
+          reads: inFolders(...TASK_FOLDERS),
+          wanted: rest[0],
+        });
+        response = await dispatchTrackerTaskCommand(await taskService(one), {
           command,
           reference: rest[0],
           maxNotes,
@@ -4819,6 +5015,11 @@ async function runQuestInvocation(
             repositoryPath: await resolvedRoot(),
             reference: rest[0],
             ref,
+            report: await reading({
+              kind: "view",
+              reads: inFolders(...TASK_FOLDERS),
+              wanted: rest[0],
+            }),
           });
         } catch (error) {
           if (error instanceof RefNotResolvableError)
@@ -5705,6 +5906,18 @@ async function runQuestInvocation(
     return failure("usage", `Unknown or missing ${COMMAND_NAME} command.`);
   } catch (error) {
     if (error instanceof FlagUsageError) return failure("usage", error.message);
+    // OTSK-742: a strict read, a write's or another's, met broken records.
+    if (error instanceof RecordUnreadableError) {
+      const refusal = unreadableRefusal(error.records, {
+        allowed: await state.allowedValues?.(),
+        done: error.done,
+        journal: error.journal,
+      });
+      return failure("validation", refusal.message, {
+        hint: refusal.hint,
+        input: refusal.input,
+      });
+    }
     // OTSK-740: a write on a record of a newer version.
     if (error instanceof RecordNewerError)
       return failure("drift", newerRecordMessage(error.records, error.done), {

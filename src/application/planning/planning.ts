@@ -258,9 +258,13 @@ function vocabularyIssues(
 function resolutionIssues(
   tasks: readonly TaskState[],
   lifecycle: LifecyclePolicy,
+  /** OTSK-742: ids of broken task files, which exist all the same. */
+  broken: readonly string[],
 ): PlanningDoctorReport["issues"] {
   const known = new Set(
-    tasks.flatMap((task) => [task.id, ...task.aliases].map(aliasKey)),
+    [...broken, ...tasks.flatMap((task) => [task.id, ...task.aliases])].map(
+      aliasKey,
+    ),
   );
   const issues: PlanningDoctorReport["issues"][number][] = [];
   for (const task of [...tasks].sort((a, b) => compareTaskIds(a.id, b.id))) {
@@ -587,10 +591,9 @@ export class PlanningService {
     tasks: TaskReader,
     statuses: readonly string[],
   ): Promise<string> {
-    const [rendered, snapshot] = await Promise.all([
-      this.board(tasks),
-      tasks.readAll(),
-    ]);
+    // OTSK-742: the folders are read once, for the columns and the titles.
+    const snapshot = await tasks.readAll();
+    const rendered = await this.board({ readAll: async () => snapshot });
     const titles = new Map(
       snapshot.tasks.map((task) => [String(task.id), task.title]),
     );
@@ -643,15 +646,21 @@ export class PlanningService {
     lifecycle: LifecyclePolicy = defaultLifecyclePolicy,
     vocabulary: TaskVocabulary = {},
     vocabularyProblem?: string,
+    /** OTSK-742: asked after the reads, for the broken task files they met. */
+    brokenTaskIds: () => readonly string[] = () => [],
   ): Promise<PlanningDoctorReport> {
     const [planning, taskSnapshot] = await Promise.all([
       this.repository.read(),
       tasks.readAll(),
     ]);
     const records = taskSnapshot.taskRecords ?? taskSnapshot.tasks;
-    const known = new Set(
-      records.map((record) => ("task" in record ? record.task.id : record.id)),
-    );
+    const broken = brokenTaskIds();
+    const known = new Set([
+      ...broken,
+      ...records.map((record) =>
+        "task" in record ? record.task.id : record.id,
+      ),
+    ]);
     const milestoneIssues = planning.milestones
       .flatMap((item) =>
         item.taskIds
@@ -704,6 +713,7 @@ export class PlanningService {
       ...resolutionIssues(
         records.map((record) => ("task" in record ? record.task : record)),
         lifecycle,
+        broken,
       ),
       ...vocabularyIssues(
         records.map((record) => ("task" in record ? record.task : record)),

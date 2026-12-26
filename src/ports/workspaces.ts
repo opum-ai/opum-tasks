@@ -1,5 +1,5 @@
 import type { DataDirectoryKind } from "../domain/data-directory.ts";
-import type { MinimumSetting } from "../domain/minimum-version.ts";
+import type { MinimumSetting, TomlCause } from "../domain/minimum-version.ts";
 import type { RecordProblem } from "../domain/records.ts";
 import type { TaskVocabulary } from "../domain/tasks/vocabulary.ts";
 
@@ -97,9 +97,16 @@ export interface WorkspacePort {
   /** OTSK-741: `[format] minimum` of the `workspace.toml` in use; nothing when
    * it sets none. */
   formatMinimum?(path: string): Promise<MinimumSetting | undefined>;
-  /** OTSK-741: the `workspace.toml` in use, when it is there but can't be
-   * opened. */
-  unopenedConfiguration?(path: string): Promise<string | undefined>;
+  /** OTSK-741: the `workspace.toml` in use, when its settings can't be read and
+   * nothing in it stops a write: it can't be opened, or it isn't TOML and seems
+   * to set no minimum. */
+  unreadConfiguration?(path: string): Promise<
+    | {
+        readonly file: string;
+        readonly cause: "unopened" | TomlCause;
+      }
+    | undefined
+  >;
   /** True if the worktree holds any Quest-owned task/planning record, config
    * file aside -- used to tell a genuinely fresh directory apart from one
    * where only workspace.toml went missing. */

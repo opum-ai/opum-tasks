@@ -203,18 +203,25 @@ function expectNewer(result: Result, ...named: string[]): void {
     hint: string;
     input: {
       reason: string;
-      records: { file: string; field: string; value: string }[];
+      records: { file: string; field: string; value: string | null }[];
     };
   };
   expect(error.error_type).toBe("drift");
   expect(error.input.reason).toBe("record_newer");
-  expect(error.message).toBe(
-    `${error.input.records
-      .map((entry) => `${entry.file} has ${entry.field} ${entry.value}`)
-      .join(
-        "; ",
-      )}, which Opum Tasks ${QUEST_VERSION} does not know. Nothing was written.`,
-  );
+  // OTSK-742: `value` is always null; only the text names a whole-number
+  // schemaVersion.
+  const tail = `, which Opum Tasks ${QUEST_VERSION} does not know. Nothing was written.`;
+  expect(error.message).toEndWith(tail);
+  const parts = error.message.slice(0, -tail.length).split("; ");
+  expect(parts).toHaveLength(error.input.records.length);
+  for (const [index, entry] of error.input.records.entries()) {
+    expect(entry.value).toBeNull();
+    const shown = parts[index] as string;
+    expect(shown).toStartWith(`${entry.file} has `);
+    const rest = shown.slice(`${entry.file} has `.length);
+    if (rest !== `a ${entry.field} value`)
+      expect(rest).toMatch(/^schemaVersion \d+$/u);
+  }
   expect(error.hint).toBe(
     error.input.records.some((entry) => entry.field === "$schema")
       ? SCHEMA_HINT
@@ -339,7 +346,14 @@ test("test 13: every value of the version table, for every kind", async () => {
         }).toEqual({ kind: row.kind, mark, exit: 6 });
         expectNewer(result, `.opum/tasks/${row.path} has`);
         expect(await files(store)).toEqual(before);
-        await succeeds(run(...row.view));
+        // OTSK-742: reading works, and says that the record is newer.
+        const view = await run(...row.view);
+        expect({ kind: row.kind, mark, exit: view.exitCode }).toEqual({
+          kind: row.kind,
+          mark,
+          exit: 0,
+        });
+        expect(view.stderr).toStartWith(`Warning: .opum/tasks/${row.path} has`);
       });
     for (const mark of KNOWN)
       await withStore(async (store, run) => {
@@ -355,7 +369,7 @@ test("test 13: every value of the version table, for every kind", async () => {
   }
 }, 120_000);
 
-test("the message names the file as read, and shows the value cleaned and cut", async () => {
+test("the message names the file as read, and never shows a $schema", async () => {
   await withStore(async (store, run) => {
     await put(
       store,
@@ -367,16 +381,14 @@ test("the message names the file as read, and shows the value cleaned and cut", 
     const result = await run(
       ...["task", "edit", "T-1", "--summary", "s", ...OPERATOR],
     );
-    expectNewer(result, ".opum/tasks/tasks/T-1.json has $schema ");
-    expect(result.stderr).not.toContain("​");
+    expectNewer(result, ".opum/tasks/tasks/T-1.json has a $schema value");
+    expect(result.stderr).not.toContain("aaaa");
     const [entry] = JSON.parse(result.stderr).input.records;
-    // Cut to 80, inside the two quotes.
-    expect(entry.value.length).toBe(82);
     expect(entry).toEqual({
       file: ".opum/tasks/tasks/T-1.json",
       id: "T-1",
       field: "$schema",
-      value: entry.value,
+      value: null,
       problem: "newer_version",
     });
   });
@@ -713,7 +725,7 @@ test("test 17: cleanup deletes nothing when one entry to delete is newer, and th
           file: ".opum/tasks/planning.json",
           id: "M-2",
           field: "schemaVersion",
-          value: "2",
+          value: null,
           problem: "newer_version",
         },
       ],
@@ -1052,7 +1064,7 @@ test("init --reconfigure refuses a newer workspace.toml, which blocks nothing el
         root,
         run,
         ["init", "--reconfigure", "--name", "x", "--json"],
-        `.opum/tasks/workspace.toml has schemaVersion ${value}`,
+        `.opum/tasks/workspace.toml has ${value === '"1"' ? "a schemaVersion value" : `schemaVersion ${value}`}`,
       );
     }
     await writeFile(file, "schemaVersion = 2\n");
@@ -1070,7 +1082,7 @@ test("init --reconfigure refuses a newer workspace.toml, which blocks nothing el
         code: "workspace_newer",
         file: ".opum/tasks/workspace.toml",
         field: "schemaVersion",
-        value: "2",
+        value: null,
         hint: HINT,
       },
     ]);
@@ -1288,6 +1300,12 @@ test("a mark that appears midway through apply or rollback is not reported as no
     expect(await late(rollback)).toBe(
       `${refusal} The rollback stopped partway: it removed ${id}, their milestone links are still there, and running the same rollback again finishes it.`,
     );
+    // With the mark gone, the same command does finish it.
+    const stored = JSON.parse(await text(store, "planning.json"));
+    delete stored.schemaVersion;
+    await put(store, "planning.json", stored);
+    await succeeds(run(...rollback));
+    expect(await text(store, "planning.json")).not.toContain(id);
   });
 }, 60_000);
 
@@ -1317,10 +1335,7 @@ test("a $schema that could carry a login is not shown", async () => {
       const result = await run(
         ...["task", "edit", "T-1", "--summary", "s", ...OPERATOR],
       );
-      expectNewer(
-        result,
-        ".opum/tasks/tasks/T-1.json has $schema (its value isn't shown here)",
-      );
+      expectNewer(result, ".opum/tasks/tasks/T-1.json has a $schema value");
       expect(result.stderr).not.toContain("made-up-token");
       const report = await succeeds(run("doctor"));
       expect(report.stdout).not.toContain("made-up-token");
@@ -1333,12 +1348,14 @@ test("a journal that holds null, a number or a list is an invalid journal", asyn
     await withStore(async (store, run) => {
       await put(store, "tasks/T-1.json", task("T-1"));
       await put(store, "tasks/.lifecycle.journal.json", held);
+      const before = await files(store);
       const result = await run(
         ...["task", "edit", "T-1", "--summary", "s", ...OPERATOR],
       );
+      expect(await files(store)).toEqual(before);
       expect(result.exitCode).not.toBe(0);
       expect(JSON.parse(result.stderr).message).toBe(
-        "invalid_lifecycle_journal",
+        "invalid_lifecycle_journal: .opum/tasks/tasks/.lifecycle.journal.json isn't a journal this version can finish. Nothing was written.",
       );
       await expect(
         new LocalTaskRepository(at(store, "tasks")).newerRecords([]),

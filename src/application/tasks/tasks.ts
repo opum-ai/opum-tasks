@@ -136,6 +136,8 @@ export interface TaskReadSnapshot {
   /** All task records, including retention locations. Omitted by legacy readers. */
   readonly taskRecords?: readonly LocatedTask[];
   readonly drafts?: readonly LocatedDraft[];
+  /** OTSK-742: a partial read left a broken task file out. */
+  readonly brokenTasks?: boolean;
 }
 export interface LocatedTask {
   readonly task: TaskState;
@@ -741,6 +743,7 @@ export class TaskService {
             // them is the same benign point-in-time skew every readiness
             // answer has, never a second task write.
             await this.questionStatuses(),
+            snapshot.brokenTasks,
           ).ready,
         )
       : undefined;

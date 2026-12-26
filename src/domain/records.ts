@@ -12,10 +12,91 @@ export interface RecordProblem {
   readonly file: string;
   /** Null for a file as a whole, such as `planning.json` itself. */
   readonly id: string | null;
-  readonly field: string;
-  /** The stored value as shown: cleaned and cut short. */
-  readonly value: string;
+  /** The path of the field, or null when the file as a whole is the problem. */
+  readonly field: string | null;
+  /** OTSK-742: always null. A record's content is never shown; a newer
+   * record's whole-number `schemaVersion` stands in message texts only. */
+  readonly value: null;
   readonly problem: string;
+}
+
+/** OTSK-742: what texts need and no output shows as a field. */
+export interface ProblemOrigin {
+  /** The entry of `planning.json` the problem is in, as `decisions[2]`. */
+  readonly entry?: string;
+  /** A newer record's whole-number `schemaVersion`. */
+  readonly version?: string;
+}
+
+const origins = new WeakMap<RecordProblem, ProblemOrigin>();
+
+export function originOf(problem: RecordProblem): ProblemOrigin {
+  return origins.get(problem) ?? {};
+}
+
+export function noteOrigin(
+  problem: RecordProblem,
+  origin: ProblemOrigin,
+): void {
+  origins.set(problem, { ...originOf(problem), ...origin });
+}
+
+/**
+ * OTSK-742: what a partial read met: each broken record, and each newer mark
+ * of a record that was still read (`broken` false). A reader given no sink is
+ * strict.
+ */
+export interface RecordSink {
+  add(problem: RecordProblem, broken: boolean): void;
+}
+
+/** The form of an id in `planning.json`. */
+export const PLANNING_ID_FORM = /^(?:M|DEC)-[1-9][0-9]*$/u;
+
+/**
+ * OTSK-742: the id to show for a record that may not be valid. It is content,
+ * so it is null unless it has the form of an id.
+ */
+export function shownId(
+  id: unknown,
+  form: RegExp = canonicalIdPattern,
+): string | null {
+  return typeof id === "string" && form.test(id) ? id : null;
+}
+
+/** What a refusal had done when it met a record after a command's write. */
+export const TASK_FILES_WRITTEN = "The task files were written";
+
+/** Ends a read: broken records stop a strict one and go to a partial one's sink. */
+export function reportBroken(
+  broken: readonly RecordProblem[],
+  sink: RecordSink | undefined,
+): void {
+  if (broken.length === 0) return;
+  if (!sink) throw new RecordUnreadableError(broken);
+  for (const problem of broken) sink.add(problem, true);
+}
+
+/**
+ * OTSK-742: a strict read met broken records, or a view asked for one. The
+ * message is a stable code; the CLI builds the sentence shown.
+ */
+export class RecordUnreadableError extends Error {
+  readonly kind = "validation" as const;
+  constructor(
+    readonly records: readonly RecordProblem[],
+    /** The records are targets of a dead command's journal, which is kept. */
+    readonly journal = false,
+    /** What the command had done when it met them. */
+    readonly done: string = "Nothing was written",
+  ) {
+    super("record_unreadable");
+  }
+
+  /** The same refusal, met after the command had already written `done`. */
+  after(done: string): RecordUnreadableError {
+    return new RecordUnreadableError(this.records, this.journal, done);
+  }
 }
 
 /**
@@ -58,25 +139,6 @@ export function shownText(text: string): string {
   return cleanAddresses(printable(text)).slice(0, 80);
 }
 
-function shownValue(value: unknown): string {
-  return typeof value === "string"
-    ? JSON.stringify(shownText(value))
-    : shownText(JSON.stringify(value) ?? String(value));
-}
-
-/** A `$schema` that holds an "@" once percent-decoded, or cannot be decoded,
- * may carry a login, so none of it is shown. */
-function shownSchema(value: unknown): string {
-  const text =
-    typeof value === "string" ? value : (JSON.stringify(value) ?? "");
-  try {
-    if (!decodeURIComponent(text).includes("@")) return shownValue(value);
-  } catch {
-    // Undecodable: not shown.
-  }
-  return "(its value isn't shown here)";
-}
-
 /**
  * OTSK-740: the version marks of one stored record that this version does not
  * know, read from the content as it is, before any check of its shape. Known:
@@ -91,14 +153,22 @@ export function newerMarks(
   if (raw === null || typeof raw !== "object") return [];
   const record = raw as Readonly<Record<string, unknown>>;
   const found: RecordProblem[] = [];
-  const add = (field: string) =>
-    found.push({
+  const add = (field: string) => {
+    const mark = {
       file,
       id,
       field,
-      value: (field === "$schema" ? shownSchema : shownValue)(record[field]),
+      value: null,
       problem: "newer_version",
-    });
+    };
+    if (
+      field === "schemaVersion" &&
+      Number.isSafeInteger(record[field]) &&
+      (record[field] as number) >= 0
+    )
+      noteOrigin(mark, { version: String(record[field]) });
+    found.push(mark);
+  };
   if (
     Object.hasOwn(record, "schemaVersion") &&
     record.schemaVersion !== RECORD_SCHEMA_VERSION

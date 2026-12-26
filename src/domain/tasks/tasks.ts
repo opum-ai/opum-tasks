@@ -1246,6 +1246,12 @@ export function findDuplicateAliasClaim(
 /** Validates all dependency and parent links as one authoritative workspace graph. */
 export function validateTaskGraph(
   tasks: readonly TaskState[],
+  /**
+   * OTSK-742: set only by `--ready` beside a broken task file. A dependency
+   * that does not resolve is reported here instead of stopping, and a parent
+   * that does not resolve is ignored.
+   */
+  unresolved?: (taskId: CanonicalId) => void,
 ): Map<CanonicalId, readonly CanonicalId[]> {
   const byId = new Map<CanonicalId, TaskState>();
   for (const task of tasks) {
@@ -1272,15 +1278,21 @@ export function validateTaskGraph(
     return id;
   };
   const links = new Map<CanonicalId, readonly CanonicalId[]>();
+  const parentIsKnown = (task: TaskState): boolean =>
+    !unresolved || aliases.has(aliasKey(task.parentId as string));
   for (const task of tasks) {
-    const dependencies = task.dependencies.map((raw) =>
-      resolve(raw, task.id, "dependencies"),
-    );
+    const dependencies = task.dependencies.flatMap((raw) => {
+      if (unresolved && !aliases.has(aliasKey(raw))) {
+        unresolved(task.id);
+        return [];
+      }
+      return [resolve(raw, task.id, "dependencies")];
+    });
     if (dependencies.some((id) => id === task.id))
       throw new RecordValidationError("dependency_self_edge");
     if (new Set(dependencies).size !== dependencies.length)
       throw new RecordValidationError("dependency_duplicate_edge");
-    if (task.parentId) {
+    if (task.parentId && parentIsKnown(task)) {
       const parent = resolve(task.parentId, task.id, "parentId");
       if (parent === task.id)
         throw new RecordValidationError("parent_self_edge");
@@ -1290,7 +1302,7 @@ export function validateTaskGraph(
   // A parent cycle is also invalid even though parenthood is not a readiness edge.
   const parentOf = new Map<CanonicalId, CanonicalId>();
   for (const task of tasks)
-    if (task.parentId)
+    if (task.parentId && parentIsKnown(task))
       parentOf.set(task.id, resolve(task.parentId, task.id, "parentId"));
   for (const task of tasks) {
     const seen = new Set<CanonicalId>();
@@ -1684,9 +1696,15 @@ export function evaluateReadySet(
    * blockers existed, which callers with no question store keep.
    */
   questionStatuses?: QuestionStatusIndex,
+  /** OTSK-742: true beside a broken task file; see {@link validateTaskGraph}. */
+  brokenTasks = false,
 ): ReadySet {
   const configured = lifecyclePolicy(policy);
-  const links = validateTaskGraph(tasks);
+  const waiting = new Set<CanonicalId>();
+  const links = validateTaskGraph(
+    tasks,
+    brokenTasks ? (taskId) => waiting.add(taskId) : undefined,
+  );
   const byId = new Map(tasks.map((task) => [task.id, task]));
   // A dependency is satisfied by ANY terminal status, closed included: the
   // ADR has consumers read terminal membership, never a Done literal (QCLI-331).
@@ -1699,6 +1717,7 @@ export function evaluateReadySet(
       continue;
     }
     if (
+      waiting.has(task.id) ||
       (links.get(task.id) ?? []).some((id) => {
         const dependency = byId.get(id);
         return !dependency || !finished.includes(dependency.status);

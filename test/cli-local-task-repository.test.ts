@@ -266,15 +266,22 @@ test("a corrupt recovery journal preserves existing records without applying any
       }),
       "utf8",
     );
-    await expect(
-      repository.writeLifecycle({
+    const refused = await repository
+      .writeLifecycle({
         expectedRevision: snapshot.revision,
         operationId: "next-write",
         ownedPaths: [],
         taskChanges: [],
         draftChanges: [],
-      }),
-    ).rejects.toThrow("Invalid canonical id");
+      })
+      .then(
+        () => "written",
+        (error: Error) => error.message,
+      );
+    // The file is named; what stands in it is not repeated.
+    expect(refused).toContain("invalid_lifecycle_journal: ");
+    expect(refused).toContain(".lifecycle.journal.json isn't a journal");
+    expect(refused).not.toContain("outside");
     expect(await service.view("T-1")).toEqual(task);
     expect(await readFile(journal, "utf8")).toContain("../../outside");
     await expect(stat(join(root, "outside.json"))).rejects.toHaveProperty(

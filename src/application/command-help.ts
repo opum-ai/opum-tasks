@@ -11,6 +11,10 @@ export interface CommandHelpEntry {
 
 const ACTOR_FLAGS = ["--actor", "--actor-kind", "--accountable-human"] as const;
 
+/** OTSK-742: said by every listing that can be incomplete. */
+const INCOMPLETE =
+  " Beside a broken record it exits 6 and still prints what it could read: read the exit code, not only stdout.";
+
 export const commandHelp: Record<
   CommandManifestEntry["name"],
   CommandHelpEntry
@@ -158,7 +162,7 @@ export const commandHelp: Record<
     ],
   },
   "task list": {
-    summary: `List tasks, optionally filtered by status, label, readiness, assignee, milestone, parent, priority, type, unresolved-at-completion, or a search term. Completed tasks are included by default like any other status (QCLI-165); archived tasks need --include-archived. --unresolved-at-completion (QCLI-336) selects only tasks that completed with acceptance criteria or definition-of-done items still unchecked -- the persisted counterpart of the \`unresolvedAtCompletion\` field \`task complete\` adds to its own response (QCLI-252) -- so a sweep for 'what did we knowingly ship with open items' does not require reading every completed record by hand. SCOPE (QCLI-316): this reads the CHECKED-OUT ref's .opum/tasks/ and nothing else, so a result -- and an EMPTY result especially -- is a claim about that branch, not about the repository. A task filed on an unmerged branch is invisible here, which is exactly the task most likely to be forgotten. Every listing carries a \`scope\` field naming the branch it answered about; when the result is empty, scope also reports \`unseenTaskIds\`, the ids that exist on some other ref and not on this one (filenames only, one tree listing per ref, no record is read and no status is merged across refs). An empty list with an empty \`unseenTaskIds\` is load-bearing; an empty list naming ids is the check not having run on them. Before reporting that nothing is open, read \`scope\`, and cross-check an independent source such as \`gh pr list\`. \`${COMMAND_NAME} task list --across-refs\` (QCLI-417) is the complete form of that answer: one read-only view over origin/dev plus every open PR head into dev, with per-state provenance and a coverage report, so a nothing-open answer holds for the repository only when every planned ref was read. See \`${COMMAND_NAME} help 'task list --across-refs'\` -- that invocation, not this one, is where the flags it takes are documented. --fields <a,b,...> (QCLI-312 / DEC-161) narrows each record to EXACTLY the named fields: under --json every item carries exactly those keys (a named field absent from a record is null, never a dropped key), and the human form (both --plain and the default human mode) renders one TAB-separated line per task in the order named. The accepted names are exactly the fields \`${COMMAND_NAME} manifest --json\` advertises for this command -- QCLI-461 makes that the COMPLETE top-level key set a record can carry, not a curated subset, so every key a record emits is acceptable and a declared key appears only on a record that actually carries it; an unknown name is a usage error (exit 2) whose message lists the valid names. (QCLI-462 / DEC-161 (k)) The projection is the named keys PLUS, when a bound was supplied and its bounded field is among the named fields, that bound's omission marker beside them under its own key name; \`task list\` has no field-level bound (its --limit bounds the array of records, not a field), so its projection is never anything but the named keys. A projection itself reports no \`fieldsOmitted\` key.`,
+    summary: `List tasks, optionally filtered by status, label, readiness, assignee, milestone, parent, priority, type, unresolved-at-completion, or a search term. Completed tasks are included by default like any other status (QCLI-165); archived tasks need --include-archived. --unresolved-at-completion (QCLI-336) selects only tasks that completed with acceptance criteria or definition-of-done items still unchecked -- the persisted counterpart of the \`unresolvedAtCompletion\` field \`task complete\` adds to its own response (QCLI-252) -- so a sweep for 'what did we knowingly ship with open items' does not require reading every completed record by hand. SCOPE (QCLI-316): this reads the CHECKED-OUT ref's .opum/tasks/ and nothing else, so a result -- and an EMPTY result especially -- is a claim about that branch, not about the repository. A task filed on an unmerged branch is invisible here, which is exactly the task most likely to be forgotten. Every listing carries a \`scope\` field naming the branch it answered about; when the result is empty, scope also reports \`unseenTaskIds\`, the ids that exist on some other ref and not on this one (filenames only, one tree listing per ref, no record is read and no status is merged across refs). An empty list with an empty \`unseenTaskIds\` is load-bearing; an empty list naming ids is the check not having run on them. Before reporting that nothing is open, read \`scope\`, and cross-check an independent source such as \`gh pr list\`. \`${COMMAND_NAME} task list --across-refs\` (QCLI-417) is the complete form of that answer: one read-only view over origin/dev plus every open PR head into dev, with per-state provenance and a coverage report, so a nothing-open answer holds for the repository only when every planned ref was read. See \`${COMMAND_NAME} help 'task list --across-refs'\` -- that invocation, not this one, is where the flags it takes are documented. --fields <a,b,...> (QCLI-312 / DEC-161) narrows each record to EXACTLY the named fields: under --json every item carries exactly those keys (a named field absent from a record is null, never a dropped key), and the human form (both --plain and the default human mode) renders one TAB-separated line per task in the order named. The accepted names are exactly the fields \`${COMMAND_NAME} manifest --json\` advertises for this command -- QCLI-461 makes that the COMPLETE top-level key set a record can carry, not a curated subset, so every key a record emits is acceptable and a declared key appears only on a record that actually carries it; an unknown name is a usage error (exit 2) whose message lists the valid names. (QCLI-462 / DEC-161 (k)) The projection is the named keys PLUS, when a bound was supplied and its bounded field is among the named fields, that bound's omission marker beside them under its own key name; \`task list\` has no field-level bound (its --limit bounds the array of records, not a field), so its projection is never anything but the named keys. A projection itself reports no \`fieldsOmitted\` key.${INCOMPLETE}`,
     usage: `${COMMAND_NAME} task list [--status "To Do"] [--exclude-status "Done"] [--label backend] [--ready] [--assignee person-1 | --unassigned] [--milestone M-1] [--parent T-1] [--priority high] [--type feature] [--unresolved-at-completion] [--search text] [--sort id[:asc|desc]] [--limit 20] [--include-archived] [--fields id,status,title]`,
     flags: [
       "--status",
@@ -249,18 +253,20 @@ export const commandHelp: Record<
       "only at the ref resolves; an id absent there is exit 3 " +
       "(`task_not_found`, naming the ref and sha), a ref that does not resolve " +
       "is exit 3 with a distinct `ref_not_resolvable` message, and a ref whose " +
-      "`.opum/tasks` tree or record cannot be read is exit 6 (drift, never read as " +
-      "an empty ref). --max-notes and --fields compose with it unchanged.",
+      "`.opum/tasks` tree or a file in it cannot be read, or whose wanted record " +
+      "is broken, is exit 6 (never read as an empty ref). Another broken record " +
+      "at the ref does not stop the read: it is named under `recordProblems` and " +
+      "in a warning. --max-notes and --fields compose with it unchanged.",
     usage: `${COMMAND_NAME} task view <id> [--max-notes N] [--fields id,status,title] [--ref <ref>]`,
     flags: ["--max-notes", "--fields", "--ref"],
   },
   search: {
-    summary: "Search tasks by title and description.",
+    summary: `Search tasks by title and description.${INCOMPLETE}`,
     usage: `${COMMAND_NAME} search "query"`,
     flags: [],
   },
   "search --all": {
-    summary: "Search tasks, milestones, and decisions together.",
+    summary: `Search tasks, milestones, and decisions together.${INCOMPLETE}`,
     usage: `${COMMAND_NAME} search "query" --all`,
     flags: ["--all"],
   },
@@ -476,7 +482,7 @@ export const commandHelp: Record<
     flags: ["--id", "--description", "--label", "--doc", ...ACTOR_FLAGS],
   },
   "draft list": {
-    summary: "List drafts.",
+    summary: `List drafts.${INCOMPLETE}`,
     usage: `${COMMAND_NAME} draft list [--include-archived]`,
     flags: ["--include-archived"],
   },
@@ -496,7 +502,7 @@ export const commandHelp: Record<
     flags: [...ACTOR_FLAGS],
   },
   "milestone list": {
-    summary: "List milestones, excluding archived ones by default.",
+    summary: `List milestones, excluding archived ones by default.${INCOMPLETE}`,
     usage: `${COMMAND_NAME} milestone list [--include-archived]`,
     flags: ["--include-archived"],
   },
@@ -541,7 +547,7 @@ export const commandHelp: Record<
     flags: [...ACTOR_FLAGS],
   },
   "decision list": {
-    summary: "List decisions.",
+    summary: `List decisions.${INCOMPLETE}`,
     usage: `${COMMAND_NAME} decision list`,
     flags: [],
   },
@@ -616,7 +622,7 @@ export const commandHelp: Record<
     flags: ["--reason", ...ACTOR_FLAGS],
   },
   "question list": {
-    summary: "List question records, optionally filtered by --status.",
+    summary: `List question records, optionally filtered by --status.${INCOMPLETE}`,
     usage: `${COMMAND_NAME} question list [--status open|answered|withdrawn]`,
     flags: ["--status"],
   },
@@ -626,25 +632,24 @@ export const commandHelp: Record<
     flags: [],
   },
   overview: {
-    summary:
-      "Print a project-wide task overview. Task counts span every retention location -- .opum/tasks/tasks/, completed/ and archive/tasks/ -- so completing a task moves a count rather than removing the record from it; byLocation names how the total divides. Milestone counts report archived alongside open and closed: a retired milestone is neither open nor closed work, and is counted separately rather than silently dropped.",
+    summary: `Print a project-wide task overview. Task counts span every retention location -- .opum/tasks/tasks/, completed/ and archive/tasks/ -- so completing a task moves a count rather than removing the record from it; byLocation names how the total divides. Milestone counts report archived alongside open and closed: a retired milestone is neither open nor closed work, and is counted separately rather than silently dropped.${INCOMPLETE}`,
     usage: `${COMMAND_NAME} overview`,
     flags: [],
   },
   board: {
-    summary: "Print tasks grouped by status, like a kanban board.",
+    summary: `Print tasks grouped by status, like a kanban board.${INCOMPLETE}`,
     usage: `${COMMAND_NAME} board`,
     flags: [],
   },
   "board export": {
     summary:
-      "Write the board to a Markdown file, for pasting into a pull request or doc.",
+      "Write the board to a Markdown file, for pasting into a pull request or doc. Beside a broken record it still writes the file, with a note at its top, and exits 6.",
     usage: `${COMMAND_NAME} board export <file> [--force]`,
     flags: ["--force"],
   },
   doctor: {
     summary:
-      'Check the workspace for consistency problems: milestone references to unknown tasks, and active tasks parked at a status on neither the configured ladder nor the paused slot (for example the retired pre-0.7.0 paused literal "Blocked"), and task records that the move from .quest/ left out of Git, each with the command that repairs it where one is known. In --json, recordsInGit says whether that last check ran; a shallow clone cannot run it.',
+      'Check the workspace for consistency problems: broken and newer records (exit 0 with healthy false: read `healthy`, not only the exit code), milestone references to unknown tasks, and active tasks parked at a status on neither the configured ladder nor the paused slot (for example the retired pre-0.7.0 paused literal "Blocked"), and task records that the move from .quest/ left out of Git, each with the command that repairs it where one is known. In --json, recordsInGit says whether that last check ran; a shallow clone cannot run it.',
     usage: `${COMMAND_NAME} doctor`,
     flags: [],
   },

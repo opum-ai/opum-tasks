@@ -16,9 +16,9 @@ import {
   searchTasks,
   statusKey,
   type TaskState,
-  taskState,
 } from "../../domain/tasks/tasks.ts";
 import type { GitPort } from "../../ports/git.ts";
+import { taskFromText } from "../record-report.ts";
 import type { RefDiscoveryPort } from "../../ports/ref-discovery.ts";
 import { CONTINUITY_TASK_LOCATIONS } from "../checks/continuity.ts";
 import { dataDirectoryAtRevision } from "../tasks/data-directory-at-ref.ts";
@@ -498,8 +498,11 @@ type Materialized =
   | { readonly kind: "records"; readonly records: readonly RefRecord[] }
   | { readonly kind: "missing" }
   | { readonly kind: "unavailable"; readonly path: string }
-  | { readonly kind: "malformed"; readonly path: string }
-  | { readonly kind: "invalid"; readonly path: string }
+  | {
+      readonly kind: "broken";
+      readonly path: string;
+      readonly fault: string;
+    }
   | {
       readonly kind: "duplicate";
       readonly id: string;
@@ -523,18 +526,10 @@ function materialize(locations: AcrossRefsCachedLocations): Materialized {
       // R2-2: this build's filter selects the path, but the entry was written by
       // a build that did not read it. That is a MISS, not an empty record.
       if (file.text === null) return { kind: "unavailable", path: file.path };
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(file.text);
-      } catch {
-        return { kind: "malformed", path: file.path };
-      }
-      let task: TaskState;
-      try {
-        task = taskState(parsed as TaskState);
-      } catch {
-        return { kind: "invalid", path: file.path };
-      }
+      // OTSK-742: the reason names the field, never the record's content.
+      const read = taskFromText(file.text, file.path);
+      const task = read.task;
+      if (!task) return { kind: "broken", path: file.path, fault: read.fault };
       // A duplicate id inside one ref is NOT resolved by keeping the first
       // (QCLI-417 F4). Every other command fails closed on it, so the ref goes
       // unreadable and names both paths.
@@ -1260,13 +1255,9 @@ export class AcrossRefsViewService {
         // Unreachable on a fresh read: every location was populated and every
         // selected path was read just above.
         return unreadable(`${planned.ref} could not be read at ${planned.sha}`);
-      if (materialized.kind === "malformed")
+      if (materialized.kind === "broken")
         return unreadable(
-          `${planned.ref} carries a malformed ${materialized.path}`,
-        );
-      if (materialized.kind === "invalid")
-        return unreadable(
-          `${planned.ref} carries an invalid ${materialized.path}`,
+          `${planned.ref} carries an unreadable ${materialized.path} (${materialized.fault})`,
         );
       return unreadable(
         `${planned.ref} carries ${materialized.id} at both ${materialized.previous} and ${materialized.path}`,

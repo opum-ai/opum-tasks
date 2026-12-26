@@ -1480,7 +1480,7 @@ export async function migrateDataDirectory(
         dirty.length === 0
           ? `Dry run: would move ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrite ${rewrites.length} file(s)${old.length > 0 ? ", staging with git and never committing" : inWorktree ? "; git does not track the folder, so the move would not be staged" : ""}. Nothing was written.`
           : `Dry run: would move ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrite ${rewrites.length} file(s). Nothing was written. The tree has uncommitted changes under the paths migrate would touch (${touched.join(", ")}): ${dirty.join(", ")}; a real run refuses until they are committed or stashed, so this dry run exits 5.`
-      }${tooOld ? ` \`${COMMAND_NAME} migrate\` would refuse: ${minimumVersionMessage(tooOld)}${newer.length > 0 ? `. ${newerRecordMessage(newer, "It would write nothing")}` : ""}` : ""}`,
+      }${tooOld ? ` \`${COMMAND_NAME} migrate\` would refuse: ${newer.length > 0 ? `${minimumVersionMessage(tooOld).replace(/\.$/u, "")}. ${newerRecordMessage(newer, "It would write nothing")}` : minimumVersionMessage(tooOld)}` : ""}`,
     };
 
   // OTSK-602 review findings: every content write lands BEFORE the move, and
