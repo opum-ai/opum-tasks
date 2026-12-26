@@ -8,12 +8,17 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { decision, milestone } from "../../domain/planning/planning.ts";
 import {
+  assertNoneNewer,
   canonicalId,
+  newerMarks,
+  newerMarksInText,
+  type RecordProblem,
   RecordConflictError,
   RecordValidationError,
+  shownRecordPath,
 } from "../../domain/records.ts";
 import {
   type DraftLocation,
@@ -92,9 +97,90 @@ export class LocalTaskRepository
     private readonly planningRepository?: PlanningRepository,
   ) {}
 
+  /**
+   * OTSK-740: the newer marks of the stored files at these paths, as they are
+   * on disk now. A file that is not there, or is only broken, has none.
+   */
+  private async newerAt(
+    files: readonly { readonly path: string; readonly id: string }[],
+  ): Promise<RecordProblem[]> {
+    const found: RecordProblem[] = [];
+    for (const { path, id } of files) {
+      let text: string;
+      try {
+        text = await readFile(path, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        // A file of another name may hold the id: that is the one really read.
+        const location = relative(this.root(), dirname(path));
+        for (const other of await this.filesMatchingId(
+          id,
+          location as TaskLocation,
+        )) {
+          const held = await readFile(other, "utf8");
+          found.push(...newerMarksInText(held, shownRecordPath(other), id));
+        }
+        continue;
+      }
+      found.push(...newerMarksInText(text, shownRecordPath(path), id));
+    }
+    return found;
+  }
+
+  /** A leftover journal's own records first, then the stored records it would
+   * touch. Empty when there is no journal. */
+  private async newerInJournal(): Promise<RecordProblem[]> {
+    let journal: unknown;
+    try {
+      journal = JSON.parse(await readFile(this.lifecycleJournalPath(), "utf8"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+    const file = shownRecordPath(this.lifecycleJournalPath());
+    // A journal of any other shape is for the validation below to refuse.
+    const changes = journal as {
+      taskChanges?: { task?: { id?: string } }[];
+      draftChanges?: { draft?: { id?: string } }[];
+    } | null;
+    const listed = <T>(value: T[] | undefined): T[] =>
+      Array.isArray(value) ? value : [];
+    const contained = [
+      ...listed(changes?.taskChanges).map((change) => change?.task),
+      ...listed(changes?.draftChanges).map((change) => change?.draft),
+    ].flatMap((record) => newerMarks(record, file, record?.id ?? null));
+    if (contained.length > 0) return contained;
+    const request = this.validateLifecycleRequest(journal);
+    const { writes, removals } = this.journalTargets(request);
+    return this.newerAt(
+      [...writes, ...removals].map(({ key, id }) => ({
+        path: join(this.root(), key),
+        id,
+      })),
+    );
+  }
+
+  async newerRecords(
+    places: readonly {
+      readonly id: string;
+      readonly location: TaskLocation | DraftLocation;
+    }[],
+  ): Promise<readonly RecordProblem[]> {
+    return [
+      ...(await this.newerInJournal()),
+      ...(await this.newerAt(
+        places.map(({ id, location }) => ({
+          path: join(this.root(), location, `${id}.json`),
+          id,
+        })),
+      )),
+    ];
+  }
+
   /** Typed active-record persistence shared by single writes and sessions. */
   async writeActiveRecord(task: TaskState): Promise<void> {
     const destination = this.pathFor(task.id);
+    assertNoneNewer(await this.newerAt([{ path: destination, id: task.id }]));
     const temporary = `${destination}.${crypto.randomUUID()}.tmp`;
     await writeFile(temporary, `${JSON.stringify(task)}\n`, "utf8");
     await rename(temporary, destination);
@@ -110,7 +196,9 @@ export class LocalTaskRepository
     task: TaskState,
     location: TaskLocation,
   ): Promise<void> {
-    await this.writeLifecycleRecord(this.taskPath(task.id, location), task);
+    const path = this.taskPath(task.id, location);
+    assertNoneNewer(await this.newerAt([{ path, id: task.id }]));
+    await this.writeLifecycleRecord(path, task);
   }
 
   private pathFor(id: string): string {
@@ -418,6 +506,8 @@ export class LocalTaskRepository
       const journal = JSON.parse(
         await readFile(this.lifecycleJournalPath(), "utf8"),
       );
+      // OTSK-740: a journal that holds or touches a newer record is kept.
+      assertNoneNewer(await this.newerInJournal());
       const request = this.validateLifecycleRequest(journal);
       if (!(await this.journalIsStale(request, journal.base)))
         await this.applyLifecycle(request);
@@ -819,6 +909,9 @@ export class LocalTaskRepository
         };
       }
       const destination = this.pathFor(request.task.id);
+      assertNoneNewer(
+        await this.newerAt([{ path: destination, id: request.task.id }]),
+      );
       const payload = `${JSON.stringify(request.task)}\n`;
       const temporary = `${destination}.${crypto.randomUUID()}.tmp`;
       await writeFile(temporary, payload, "utf8");
@@ -866,6 +959,15 @@ export class LocalTaskRepository
           operationId: request.operationId,
           ownedPaths: request.ownedPaths,
         };
+      const { writes, removals } = this.journalTargets(request);
+      assertNoneNewer(
+        await this.newerAt(
+          [...writes, ...removals].map(({ key, id }) => ({
+            path: join(this.root(), key),
+            id,
+          })),
+        ),
+      );
       await this.writeLifecycleRecord(this.lifecycleJournalPath(), {
         ...request,
         base: await this.journalBase(request),
@@ -1006,6 +1108,21 @@ export class LocalTaskRepository
           });
         else if (previous) removals.push(this.taskPath(id, previous.location));
       }
+      // OTSK-740: every task and planning entry this would write, on what is
+      // stored, before the first byte. planning.write checks again.
+      assertNoneNewer([
+        ...(await this.newerAt(
+          [...changedIds].flatMap((id) => {
+            const next = nextRecords.get(id);
+            const location = next?.location ?? byId.get(id)?.location;
+            return location ? [{ path: this.taskPath(id, location), id }] : [];
+          }),
+        )),
+        ...((await planning.newerMarks?.({
+          milestones: nextMilestones,
+          decisions: nextDecisions,
+        })) ?? []),
+      ]);
       const backups = new Map<string, FileBackup>();
       for (const path of [...writes.map((write) => write.path), ...removals])
         backups.set(path, await backUpFile(path));

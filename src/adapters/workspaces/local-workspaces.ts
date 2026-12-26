@@ -22,6 +22,11 @@ import {
   type TaskVocabulary,
   vocabularyListProblem,
 } from "../../domain/tasks/vocabulary.ts";
+import {
+  newerMarks,
+  type RecordProblem,
+  shownRecordPath,
+} from "../../domain/records.ts";
 import { resolveDataDirectory } from "./data-directory.ts";
 import { editWorkspaceSettings, parseToml } from "./toml-settings.ts";
 import {
@@ -356,6 +361,32 @@ export class LocalWorkspacePort implements WorkspacePort {
       }
     }
     return false;
+  }
+
+  async newerMarks(path: string): Promise<readonly RecordProblem[]> {
+    const root = await realpath(path);
+    // The same choice of file as readConfiguration: the new layout wins.
+    const newTarget = resolve(root, NEW_DATA_DIRECTORY, "workspace.toml");
+    const legacyTarget = resolve(root, LEGACY_DATA_DIRECTORY, "workspace.toml");
+    const target = (await this.exists(newTarget)) ? newTarget : legacyTarget;
+    let content: string;
+    try {
+      content = await readFile(target, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+    const document = parsedToml(content.replace(/^\uFEFF/u, "")) as
+      | Readonly<Record<string, unknown>>
+      | undefined;
+    // Only the version: a `$schema` line here is not a record's mark.
+    return document && Object.hasOwn(document, "schemaVersion")
+      ? newerMarks(
+          { schemaVersion: document.schemaVersion },
+          shownRecordPath(target),
+          null,
+        )
+      : [];
   }
 
   async readConfiguration(path: string): Promise<WorkspaceConfiguration> {

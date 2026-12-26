@@ -190,6 +190,15 @@ test("the message itself shows only plain text", async () => {
     taskIdPrefixProblem(port, "/project", value, "opum-tasks");
   for (const [, value] of HIDDEN_VALUES)
     expect(await problem(value)).toBe(notShown);
+  // One value per character, so that each is guarded on its own.
+  for (const value of [
+    "someone:notreal@host.example",
+    "a:b",
+    "a@b",
+    "a/b",
+    "a%40b",
+  ])
+    expect(await problem(value)).toBe(notShown);
   for (const value of ["my-app", "ABC "])
     expect(await problem(value)).toBe(message(".opum/tasks", value));
 });

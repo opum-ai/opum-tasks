@@ -14,11 +14,15 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 - `draft promote` now refuses (exit 6) if the draft file holds a field that only tasks have, such as `status`. Before, it dropped the field silently. Remove the field from the draft file, then retry.
 - A name, task ID prefix or skill source in `workspace.toml` is now read when a comment follows it, or when it is written with single quotes or a quoted key. New tasks then get this prefix. To keep the old one, correct the line before updating. Opum Tasks 1.0.1 and earlier still ignore such a line, so update everyone who works in the project.
-- Where the task ID prefix in `workspace.toml` isn't valid, a command that would make a new task ID now names the file, the line and the way out, instead of "Invalid canonical id". This refusal exits 6, also for a preview that could never be applied.
+- Where the task ID prefix in `workspace.toml` isn't valid, a command that would make a new task ID now names the file, the setting and the way out, instead of "Invalid canonical id". This refusal exits 6, also for a preview that could never be applied.
 - The import from Backlog.md also reads files it refused before: with a text block that holds only spaces, or with a byte-order mark directly after the opening `---`.
+- A record of a newer version is read, but not written. A record is newer when it has a `schemaVersion` other than the number 1, or a `$schema` that is not a path to one of Opum Tasks' own record schemas. A command that would change, move or delete such a record now exits 6, names the file and writes nothing. If the mark appears only while `migration backlog apply` or `rollback` is running, the message says what was already written. Commands that only read it work as before, and so do writes to other records. A newer mark on `planning.json` itself blocks every write to that file, and `cleanup` deletes nothing while one of the entries it would delete is newer (`cleanup --dry-run` lists it under `newer`). In `task edit-batch` only that item fails.
+- `migrate` (also with `--dry-run`) refuses while a record in `.quest/` is newer, and `init --reconfigure` refuses while `workspace.toml` is.
+- `doctor` reports newer records as `record_newer` and a newer `workspace.toml` as `workspace_newer`.
 
 ### Fixed
 
+- `cleanup --confirm` no longer reports success when `planning.json` changed while it ran. It exits 5 and deletes nothing.
 - Opum Tasks keeps fields that it does not know.
 - A write changes only what it must. Linking a milestone to a task rewrites that task and no other, and a failed write puts the files back exactly. `planning.json` keeps the entries you did not change, other top-level keys, indentation and line ends. `init --reconfigure` changes only the lines of the settings you set and, as before, adds the default types and priorities to a file that sets neither, so comments and other settings stay; if it cannot do that, it refuses (exit 6) and writes nothing.
 

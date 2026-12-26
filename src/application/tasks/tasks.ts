@@ -1,6 +1,11 @@
 import { COMMAND_NAME } from "../../domain/command-name.ts";
 import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
-import { RecordValidationError } from "../../domain/records.ts";
+import {
+  assertNoneNewer,
+  RecordNewerError,
+  RecordValidationError,
+} from "../../domain/records.ts";
+import { newerRecordMessage } from "../record-newer.ts";
 import {
   activeBlockers,
   canonicalizeTaskLinks,
@@ -803,6 +808,43 @@ export class TaskService {
   /** The configured lifecycle policy; status-flow reports it, never a hardcoded copy. */
   get lifecycle(): LifecyclePolicy {
     return this.lifecyclePolicy;
+  }
+  /**
+   * OTSK-740: asked before an id is reserved, so a write that would be refused
+   * reserves none. The writes check again under their lock.
+   */
+  async assertNotNewerBeforeId(
+    changing: { readonly draftId?: string; readonly milestoneId?: string } = {},
+  ): Promise<void> {
+    const { draftId, milestoneId } = changing;
+    const repository = this
+      .repository as Partial<MigrationTransactionRepository>;
+    const found = [
+      ...((await repository.newerRecords?.(
+        // Only an id of a draft's own form names a file.
+        draftId !== undefined && /^D-[1-9][0-9]*$/u.test(draftId)
+          ? [
+              { id: draftId, location: "drafts" },
+              { id: draftId, location: "archive/drafts" },
+            ]
+          : [],
+      )) ?? []),
+    ];
+    if (milestoneId !== undefined && this.planning) {
+      const { milestones, decisions } = await this.planning.read();
+      found.push(
+        ...((await this.planning.newerMarks?.({
+          decisions,
+          // Any new member stands for the task still to get its id.
+          milestones: milestones.map((entry) =>
+            entry.id === milestoneId
+              ? { ...entry, taskIds: [...entry.taskIds, "?"] }
+              : entry,
+          ),
+        })) ?? []),
+      );
+    }
+    assertNoneNewer(found);
   }
   private lifecycleRepository(): LifecycleTaskRepository {
     if (!("writeLifecycle" in this.repository))
@@ -1861,9 +1903,11 @@ export class TaskService {
             reference,
             operationId,
             message:
-              error instanceof Error
-                ? error.message
-                : "unknown_batch_item_error",
+              error instanceof RecordNewerError
+                ? newerRecordMessage(error.records)
+                : error instanceof Error
+                  ? error.message
+                  : "unknown_batch_item_error",
           });
         }
         void index;

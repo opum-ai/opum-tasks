@@ -7,7 +7,12 @@ import {
   questionRecordSchema,
 } from "../../domain/questions/questions.ts";
 import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
-import { RecordValidationError } from "../../domain/records.ts";
+import {
+  assertNoneNewer,
+  newerMarksInText,
+  RecordValidationError,
+  shownRecordPath,
+} from "../../domain/records.ts";
 import type {
   QuestionRepository,
   QuestionTransaction,
@@ -78,6 +83,20 @@ export class LocalQuestionRepository implements QuestionRepository {
     return records.sort(
       (left, right) => sequence(left.id) - sequence(right.id),
     );
+  }
+
+  async assertWritable(id: string): Promise<void> {
+    const target = join(this.directory(), `${id}.json`);
+    // Only an id of the store's own names a file here.
+    if (!QUESTION_FILE.test(`${id}.json`)) return;
+    let text: string;
+    try {
+      text = await readFile(target, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw new RecordValidationError("Invalid question storage.");
+    }
+    assertNoneNewer(newerMarksInText(text, shownRecordPath(target), id));
   }
 
   async transact<T>(

@@ -7,7 +7,10 @@ import {
   LEGACY_UNCONFIGURED_MESSAGE,
   NEW_DATA_DIRECTORY,
 } from "../../domain/data-directory.ts";
-import { canonicalIdPrefixPattern } from "../../domain/records.ts";
+import {
+  assertNoneNewer,
+  canonicalIdPrefixPattern,
+} from "../../domain/records.ts";
 import {
   defaultTaskVocabulary,
   type TaskVocabulary,
@@ -62,7 +65,7 @@ export async function taskIdPrefixProblem(
     : LEGACY_DATA_DIRECTORY;
   // Only plain text is shown: anything else could be, or hide, an address with a
   // login in it.
-  const plain = /^[ -~]*$/u.test(prefix) && !/[:/@]/u.test(prefix);
+  const plain = /^[ -~]*$/u.test(prefix) && !/[:/@%]/u.test(prefix);
   const value = plain
     ? `: taskIdPrefix = "${prefix.slice(0, 80)}"`
     : " (its value isn't shown here)";
@@ -242,6 +245,9 @@ export async function reconfigureWorkspace(
       "not_initialized",
       "Workspace is not initialized. Run `opum-tasks init` (or `opum tasks init`, or `quest init`), without --reconfigure, from a Git worktree.",
     );
+  // OTSK-740: a configuration of a newer version is not changed. The mark
+  // blocks nothing else.
+  assertNoneNewer((await port.newerMarks?.(identity.worktreePath)) ?? []);
   const current = configured
     ? await port.readConfiguration(identity.worktreePath)
     : ({ schemaVersion: 1 } as const);

@@ -136,6 +136,13 @@ import {
   taskIdPrefixProblem,
   WorkspaceError,
 } from "../application/workspaces/workspaces.ts";
+import {
+  newerDoctorIssues,
+  newerRecordHint,
+  newerRecordMessage,
+  newerRecordsIn,
+  RecordNewerError,
+} from "../application/record-newer.ts";
 import { QUEST_VERSION } from "../application/version.ts";
 import { cleanRecordForDisplay } from "../application/clean-record.ts";
 import {
@@ -3329,7 +3336,19 @@ async function runQuestInvocation(
           (await taskService()).vocabularyProblem,
         );
         const records = await recordsInGit(await resolvedRoot(), process.cwd());
-        const issues = [...report.issues, ...records.issues];
+        // OTSK-740: an override names a raw store, so no configuration is read.
+        const newer = newerDoctorIssues(
+          await newerRecordsIn(
+            await resolvedRoot(),
+            await resolveActiveDataDirectory(await resolvedRoot()),
+          ),
+          taskStoreOverride() === undefined
+            ? ((await createWorkspacePort().newerMarks?.(
+                await resolvedRoot(),
+              )) ?? [])
+            : [],
+        );
+        const issues = [...report.issues, ...records.issues, ...newer];
         return outputWithRecordsCheck(
           "project.doctor",
           { healthy: issues.length === 0, issues },
@@ -3627,6 +3646,8 @@ async function runQuestInvocation(
             "denied",
             `${group} writes require an explicit actor declaration.`,
           );
+        // OTSK-740: before an id is reserved.
+        await (await planning()).assertFileNotNewer();
         const allocation = await idForCreate(one(parsed, "--id"), async () =>
           nextPlanningId(
             await planning(),
@@ -3957,6 +3978,7 @@ async function runQuestInvocation(
             "denied",
             "Draft writes require an explicit actor declaration.",
           );
+        await (await tasks()).assertNotNewerBeforeId();
         const allocation = await idForCreate(one(parsed, "--id"), async () =>
           nextDraftId(
             await tasks(),
@@ -4005,6 +4027,7 @@ async function runQuestInvocation(
             "denied",
             "Draft writes require an explicit actor declaration.",
           );
+        await (await tasks()).assertNotNewerBeforeId({ draftId: rest[0] });
         const allocation = await idForCreate(
           one(parsed, "--task-id"),
           async () =>
@@ -5048,6 +5071,10 @@ async function runQuestInvocation(
       // `create()` receives an already-resolved id, so the distinction is
       // drawn here rather than in the application layer.
       const explicitId = one(parsed, "--id");
+      // OTSK-740: before an id is reserved.
+      await tasks.assertNotNewerBeforeId({
+        milestoneId: one(parsed, "--milestone"),
+      });
       const allocation = await idForCreate(explicitId, async () =>
         nextTaskId(
           tasks,
@@ -5627,6 +5654,12 @@ async function runQuestInvocation(
     return failure("usage", `Unknown or missing ${COMMAND_NAME} command.`);
   } catch (error) {
     if (error instanceof FlagUsageError) return failure("usage", error.message);
+    // OTSK-740: a write on a record of a newer version.
+    if (error instanceof RecordNewerError)
+      return failure("drift", newerRecordMessage(error.records, error.done), {
+        input: { reason: "record_newer", records: error.records },
+        hint: newerRecordHint(error.records),
+      });
     if (error instanceof LegacyWriteRefusal)
       return failure("drift", error.message);
     // OTSK-739: an undo that failed must never read as "nothing was changed".

@@ -1,7 +1,143 @@
 import { caseFold } from "unicode-case-folding";
 import { z } from "zod";
 
+import { printable } from "./agent-plugins.ts";
+import { cleanAddresses } from "./clean-addresses.ts";
+import { LEGACY_DATA_DIRECTORY, NEW_DATA_DIRECTORY } from "./data-directory.ts";
+
 export const RECORD_SCHEMA_VERSION = 1 as const;
+
+/** One thing wrong with one stored record. */
+export interface RecordProblem {
+  readonly file: string;
+  /** Null for a file as a whole, such as `planning.json` itself. */
+  readonly id: string | null;
+  readonly field: string;
+  /** The stored value as shown: cleaned and cut short. */
+  readonly value: string;
+  readonly problem: string;
+}
+
+/**
+ * OTSK-740: a write would change, move or delete a record that carries a
+ * version mark this version does not know. The message is a stable code; the
+ * sentence shown is built in the application layer, which knows the running
+ * version.
+ */
+export class RecordNewerError extends Error {
+  constructor(
+    readonly records: readonly RecordProblem[],
+    /** What the command had done. A command that wrote before it met the mark
+     * says so here. */
+    readonly done: string = "Nothing was written",
+  ) {
+    super("record_newer");
+  }
+
+  /** The same refusal, met after the command had already written `done`. */
+  after(done: string): RecordNewerError {
+    return new RecordNewerError(this.records, done);
+  }
+}
+
+const KNOWN_SCHEMA_PATH =
+  /(?:^|[\\/])schemas[\\/](?:task|draft|question|planning)\.json$/u;
+
+/** A stored file as messages name it: from the data directory on. */
+export function shownRecordPath(path: string): string {
+  const slashed = path.replaceAll("\\", "/");
+  for (const directory of [NEW_DATA_DIRECTORY, LEGACY_DATA_DIRECTORY]) {
+    const at = `/${slashed}`.lastIndexOf(`/${directory}/`);
+    if (at !== -1) return slashed.slice(at);
+  }
+  return slashed;
+}
+
+function shownValue(value: unknown): string {
+  const clean = (text: string) => cleanAddresses(printable(text)).slice(0, 80);
+  return typeof value === "string"
+    ? JSON.stringify(clean(value))
+    : clean(JSON.stringify(value) ?? String(value));
+}
+
+/** A `$schema` that holds an "@" once percent-decoded, or cannot be decoded,
+ * may carry a login, so none of it is shown. */
+function shownSchema(value: unknown): string {
+  const text =
+    typeof value === "string" ? value : (JSON.stringify(value) ?? "");
+  try {
+    if (!decodeURIComponent(text).includes("@")) return shownValue(value);
+  } catch {
+    // Undecodable: not shown.
+  }
+  return "(its value isn't shown here)";
+}
+
+/**
+ * OTSK-740: the version marks of one stored record that this version does not
+ * know, read from the content as it is, before any check of its shape. Known:
+ * no `schemaVersion` or the number 1, and no `$schema` or a path to one of this
+ * tool's own record schemas.
+ */
+export function newerMarks(
+  raw: unknown,
+  file: string,
+  id: string | null,
+): RecordProblem[] {
+  if (raw === null || typeof raw !== "object") return [];
+  const record = raw as Readonly<Record<string, unknown>>;
+  const found: RecordProblem[] = [];
+  const add = (field: string) =>
+    found.push({
+      file,
+      id,
+      field,
+      value: (field === "$schema" ? shownSchema : shownValue)(record[field]),
+      problem: "newer_version",
+    });
+  if (
+    Object.hasOwn(record, "schemaVersion") &&
+    record.schemaVersion !== RECORD_SCHEMA_VERSION
+  )
+    add("schemaVersion");
+  if (Object.hasOwn(record, "$schema")) {
+    const schema = record.$schema;
+    if (
+      typeof schema !== "string" ||
+      schema.includes("://") ||
+      !KNOWN_SCHEMA_PATH.test(schema)
+    )
+      add("$schema");
+  }
+  return found;
+}
+
+/** A leading byte-order mark, which the question store reads past and
+ * `JSON.parse` does not. */
+export function withoutByteOrderMark(text: string): string {
+  return text.replace(/^\uFEFF/u, "");
+}
+
+/** {@link newerMarks} of a file's text. Text that is not JSON is broken, not
+ * newer. */
+export function newerMarksInText(
+  text: string,
+  file: string,
+  id: string | null,
+): RecordProblem[] {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(withoutByteOrderMark(text));
+  } catch {
+    return [];
+  }
+  return newerMarks(raw, file, id);
+}
+
+/** The one refusal: throws when a write's records hold any newer mark. */
+export function assertNoneNewer(problems: readonly RecordProblem[]): void {
+  if (problems.length > 0) throw new RecordNewerError(problems);
+}
 
 export class RecordConflictError extends Error {
   readonly kind = "conflict" as const;

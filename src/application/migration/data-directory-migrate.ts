@@ -23,6 +23,7 @@ import {
   questSkillMarker,
 } from "../agents/agent-instructions.ts";
 import { cleanAddresses } from "../../domain/clean-addresses.ts";
+import { assertNoneNewer, newerRecordsIn } from "../record-newer.ts";
 import { planStart } from "../../ports/process/start-program.ts";
 
 /**
@@ -1296,6 +1297,11 @@ export async function migrateDataDirectory(
       message: `Already migrated: ${NEW_DATA_DIRECTORY}/ is the data directory and ${LEGACY_DATA_DIRECTORY}/ is absent. Nothing was written.`,
     };
   }
+
+  // OTSK-740: a newer record is moved and rewritten by a newer version only, so
+  // the refusal comes before anything moves, in a dry run too. An already
+  // migrated project got its answer above.
+  assertNoneNewer(await newerRecordsIn(root, LEGACY_DATA_DIRECTORY));
 
   const inWorktree =
     gitEntry !== null &&

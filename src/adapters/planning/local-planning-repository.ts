@@ -7,7 +7,13 @@ import {
   milestone,
 } from "../../domain/planning/planning.ts";
 import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
-import { RecordValidationError } from "../../domain/records.ts";
+import {
+  assertNoneNewer,
+  newerMarks,
+  type RecordProblem,
+  RecordValidationError,
+  shownRecordPath,
+} from "../../domain/records.ts";
 import { backUpFile, replaceFile } from "../../ports/files.ts";
 import type {
   PlanningRepository,
@@ -49,6 +55,31 @@ function mergeEntries<T extends { readonly id: string }>(
     remaining.delete(before.id);
   });
   return [...merged, ...remaining.values()];
+}
+
+interface PlanningDocument {
+  readonly milestones?: unknown[];
+  readonly decisions?: unknown[];
+}
+
+/**
+ * OTSK-740: the newer marks a write of `next` over the file would run into: the
+ * file's own, and those of each stored entry it changes or removes. `stored` is
+ * the checked form of `raw`, position by position.
+ */
+function newerEntries<T extends { readonly id: string }>(
+  raw: readonly unknown[],
+  stored: readonly T[],
+  next: readonly T[],
+  file: string,
+): RecordProblem[] {
+  const after = new Map(next.map((entry) => [entry.id, entry]));
+  return stored.flatMap((before, position) => {
+    const entry = after.get(before.id);
+    return entry && Bun.deepEquals(before, entry)
+      ? []
+      : newerMarks(raw[position], file, before.id);
+  });
 }
 
 /** Keeps the file's indentation, line ends and missing last line end. */
@@ -116,6 +147,72 @@ export class LocalPlanningRepository implements PlanningRepository {
     const value = this.checked(await this.text());
     return { revision: this.revision(value), ...value };
   }
+  /** The document a write of `value` would leave, and whether it differs. */
+  private merged(
+    text: string | undefined,
+    current: StoredPlanning,
+    value: StoredPlanning,
+  ) {
+    const raw = (
+      text === undefined ? {} : JSON.parse(text)
+    ) as PlanningDocument;
+    const document = {
+      ...raw,
+      milestones: mergeEntries(
+        raw.milestones ?? [],
+        current.milestones,
+        value.milestones,
+      ),
+      decisions: mergeEntries(
+        raw.decisions ?? [],
+        current.decisions,
+        value.decisions,
+      ),
+    };
+    return {
+      raw,
+      document,
+      changes:
+        text === undefined || JSON.stringify(document) !== JSON.stringify(raw),
+    };
+  }
+  private newer(
+    raw: PlanningDocument,
+    current: StoredPlanning,
+    value: StoredPlanning,
+  ): RecordProblem[] {
+    const file = shownRecordPath(this.path());
+    return [
+      ...newerMarks(raw, file, null),
+      ...newerEntries(
+        raw.milestones ?? [],
+        current.milestones,
+        value.milestones,
+        file,
+      ),
+      ...newerEntries(
+        raw.decisions ?? [],
+        current.decisions,
+        value.decisions,
+        file,
+      ),
+    ];
+  }
+  /**
+   * OTSK-740: what a write of `next` would be refused for. Empty when it would
+   * change nothing, unless `fileToo`, which asks about the file's own mark
+   * whatever the entries are. Reads only.
+   */
+  async newerMarks(
+    next: Pick<StoredPlanning, "milestones" | "decisions">,
+    fileToo = false,
+  ): Promise<readonly RecordProblem[]> {
+    const text = await this.text();
+    const current = this.checked(text);
+    const value = this.validated(next);
+    const { raw, changes } = this.merged(text, current, value);
+    return changes || fileToo ? this.newer(raw, current, value) : [];
+  }
   /** OTSK-714: throws `WriteLockHeldError` now if the lock cannot be taken. */
   async probeWriteLock(): Promise<void> {
     await mkdir(dirname(this.path()), { recursive: true });
@@ -136,28 +233,11 @@ export class LocalPlanningRepository implements PlanningRepository {
       if (this.revision(current) !== request.expectedRevision)
         return { kind: "conflict" as const };
       const value = this.validated(request);
-      const raw = (text === undefined ? {} : JSON.parse(text)) as {
-        milestones?: unknown[];
-        decisions?: unknown[];
-      };
-      const document = {
-        ...raw,
-        milestones: mergeEntries(
-          raw.milestones ?? [],
-          current.milestones,
-          value.milestones,
-        ),
-        decisions: mergeEntries(
-          raw.decisions ?? [],
-          current.decisions,
-          value.decisions,
-        ),
-      };
+      const { raw, document, changes } = this.merged(text, current, value);
       // Nothing to change: the file keeps its bytes.
-      if (
-        text === undefined ||
-        JSON.stringify(document) !== JSON.stringify(raw)
-      ) {
+      if (changes) {
+        // OTSK-740: the last check, on what is stored, before the first byte.
+        assertNoneNewer(this.newer(raw, current, value));
         const path = this.path();
         const { mode } = await backUpFile(path);
         await replaceFile(path, serialize(document, text), mode);
