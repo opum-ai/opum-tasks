@@ -1,6 +1,11 @@
 import type { z } from "zod";
 
-import { newerMarks, type RecordProblem, type RecordSink } from "./records.ts";
+import {
+  newerMarks,
+  type RecordProblem,
+  type RecordSink,
+  shownRecordPath,
+} from "./records.ts";
 
 /**
  * OTSK-742: what is wrong with one stored record, in texts that are all fixed.
@@ -196,7 +201,9 @@ function joined(faults: readonly Fault[]): Fault {
   const [first, ...rest] = faults as [Fault, ...Fault[]];
   const more = rest
     .slice(0, 2)
-    .map((fault) => `; field "${fault.field}": ${fault.problem}`)
+    .map(({ field, problem }) =>
+      field === null ? `; ${problem}` : `; field "${field}": ${problem}`,
+    )
     .join("");
   const left = rest.length - 2;
   return {
@@ -260,6 +267,17 @@ export function readStoredRecord<T>(
     );
     return undefined;
   }
+}
+
+/** OTSK-745: a file or folder of records that can't be opened, for `doctor`. */
+export function unopened(path: string, id: string | null): RecordProblem {
+  return {
+    file: shownRecordPath(path),
+    id,
+    field: null,
+    value: null,
+    problem: "can't be opened",
+  };
 }
 
 /** The fault of a file whose text is not what a record store can hold. */

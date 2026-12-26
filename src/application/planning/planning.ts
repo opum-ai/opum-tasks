@@ -13,7 +13,9 @@ import {
   RecordValidationError,
 } from "../../domain/records.ts";
 import type { PlanningRepository } from "../../ports/planning.ts";
+import type { Question } from "../../domain/questions/questions.ts";
 import {
+  allTerminalStatuses,
   compareTaskIds,
   defaultLifecyclePolicy,
   isOffFlowStatus,
@@ -29,6 +31,7 @@ import {
   vocabularyDrift,
 } from "../../domain/tasks/vocabulary.ts";
 import { cleanRecordForDisplay } from "../clean-record.ts";
+import { graphDoctorIssues } from "../doctor-graph.ts";
 import type { TaskReader } from "../tasks/tasks.ts";
 
 export type {
@@ -180,6 +183,8 @@ export interface PlanningDoctorReport {
         readonly normalizesTo?: string;
         readonly hint: string;
       }
+    /** OTSK-745: what `task list --ready` refuses; see `doctor-graph.ts`. */
+    | ReturnType<typeof graphDoctorIssues>[number]
   )[];
 }
 
@@ -632,14 +637,8 @@ export class PlanningService {
     return `${lines.join("\n").trimEnd()}\n`;
   }
   /**
-   * QCLI-249: this deliberately checks only milestone-task references, not
-   * the task dependency/parent graph -- it never calls validateTaskGraph, so
-   * a broken parent or dependency edge (e.g. one pointing at an archived
-   * task) can leave `doctor` reporting healthy while `task list --ready`
-   * throws on the exact same workspace. `--ready`/evaluateReadySet is the
-   * actual graph-closure validator; `doctor` and `--ready` are not
-   * reconciled here, since making `doctor` also validate the graph is new
-   * surface, not this bug's fix. See QCLI-249's notes for the reasoning.
+   * OTSK-745: whatever `task list --ready` refuses because of the data is
+   * reported here too (`doctor-graph.ts`); a test holds the two together.
    */
   async doctor(
     tasks: TaskReader,
@@ -648,6 +647,13 @@ export class PlanningService {
     vocabularyProblem?: string,
     /** OTSK-742: asked after the reads, for the broken task files they met. */
     brokenTaskIds: () => readonly string[] = () => [],
+    /** OTSK-745: the file each task was read from. */
+    fileOf: (id: string) => string = (id) => `${id}.json`,
+    /** OTSK-745: asked after the reads, for what the ready list goes by. */
+    readiness: () => Promise<{
+      readonly unlisted: boolean;
+      readonly questions: readonly Question[];
+    }> = async () => ({ unlisted: false, questions: [] }),
   ): Promise<PlanningDoctorReport> {
     const [planning, taskSnapshot] = await Promise.all([
       this.repository.read(),
@@ -655,6 +661,7 @@ export class PlanningService {
     ]);
     const records = taskSnapshot.taskRecords ?? taskSnapshot.tasks;
     const broken = brokenTaskIds();
+    const { unlisted, questions } = await readiness();
     const known = new Set([
       ...broken,
       ...records.map((record) =>
@@ -708,6 +715,21 @@ export class PlanningService {
       }))
       .sort((left, right) => compareTaskIds(left.taskId, right.taskId));
     const issues = [
+      ...graphDoctorIssues(
+        records.map((record) => ("task" in record ? record.task : record)),
+        {
+          now: new Date(),
+          initialStatus: lifecycle.statuses[0] as string,
+          broken,
+          brokenTasks: taskSnapshot.brokenTasks === true,
+          unlisted,
+          finished: allTerminalStatuses(lifecycle),
+          questionStatuses: new Map(
+            questions.map((question) => [question.id, question.status]),
+          ),
+          fileOf,
+        },
+      ),
       ...milestoneIssues,
       ...offFlowIssues,
       ...resolutionIssues(

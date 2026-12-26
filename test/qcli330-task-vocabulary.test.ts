@@ -442,11 +442,12 @@ test("reviewer finding 2: a bad agents.skill_source never fails task reads or wr
   expect(manifestVocabulary(root)).toEqual({ types: null, priorities: null });
   const created = create(root, "a", "--type", "anything");
   expect(created.exitCode).toBe(0);
+  // OTSK-745: `doctor` reports the value; nothing else stops on it.
   expect(
     JSON.parse(quest(root, ["doctor", "--json"]).stdout).data,
   ).toMatchObject({
-    healthy: true,
-    issues: [],
+    healthy: false,
+    issues: [{ code: "skill_source_invalid", value: "bogus" }],
   });
   // The vocabulary fix must not have weakened the agents check's own guard.
   const agents = quest(root, [

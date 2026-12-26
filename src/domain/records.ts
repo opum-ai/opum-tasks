@@ -48,6 +48,14 @@ export function noteOrigin(
  */
 export interface RecordSink {
   add(problem: RecordProblem, broken: boolean): void;
+  /** OTSK-745: only `doctor` has this. It is told what other reads stop at. */
+  readonly doctor?: {
+    /** The file a healthy task or draft was read from. */
+    located(id: string, file: string): void;
+    duplicate(code: string, id: string, files: readonly string[]): void;
+    /** A folder of tasks or drafts that can't be opened. */
+    unlisted(folder: string): void;
+  };
 }
 
 /** The form of an id in `planning.json`. */

@@ -97,6 +97,15 @@ export interface WorkspacePort {
   /** OTSK-741: `[format] minimum` of the `workspace.toml` in use; nothing when
    * it sets none. */
   formatMinimum?(path: string): Promise<MinimumSetting | undefined>;
+  /** OTSK-745: settings of the `workspace.toml` in use, as written. */
+  writtenSettings?(path: string): Promise<
+    | {
+        readonly file: string;
+        readonly taskIdPrefix?: unknown;
+        readonly skillSource?: unknown;
+      }
+    | undefined
+  >;
   /** OTSK-741: the `workspace.toml` in use, when its settings can't be read and
    * nothing in it stops a write: it can't be opened, or it isn't TOML and seems
    * to set no minimum. */

@@ -649,7 +649,7 @@ export const commandHelp: Record<
   },
   doctor: {
     summary:
-      'Check the workspace for consistency problems: broken and newer records (exit 0 with healthy false: read `healthy`, not only the exit code), milestone references to unknown tasks, and active tasks parked at a status on neither the configured ladder nor the paused slot (for example the retired pre-0.7.0 paused literal "Blocked"), and task records that the move from .quest/ left out of Git, each with the command that repairs it where one is known. In --json, recordsInGit says whether that last check ran; a shallow clone cannot run it.',
+      'Check the workspace for consistency problems: broken and newer records (exit 0 with healthy false: read `healthy`, not only the exit code), milestone references to unknown tasks, and active tasks parked at a status on neither the configured ladder nor the paused slot (for example the retired pre-0.7.0 paused literal "Blocked"), and task records that the move from .quest/ left out of Git, each with the command that repairs it where one is known. In --json, recordsInGit says whether that last check ran; a shallow clone cannot run it. It also names what makes `task list --ready` fail (a missing or looping dependency, two files with one id, a bad blocker or claim date) and a setting in workspace.toml that is wrong.',
     usage: `${COMMAND_NAME} doctor`,
     flags: [],
   },

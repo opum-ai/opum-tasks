@@ -10,6 +10,7 @@ import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
 import {
   readStoredRecord,
   type StoredRecordKind,
+  unopened,
 } from "../../domain/record-problems.ts";
 import {
   assertNoneNewer,
@@ -81,7 +82,10 @@ export class LocalQuestionRepository implements QuestionRepository {
       names = await readdir(this.directory());
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw new RecordValidationError("Invalid question storage.");
+      if (!sink?.doctor)
+        throw new RecordValidationError("Invalid question storage.");
+      sink.add(unopened(this.directory(), null), true);
+      return [];
     }
     const records: Question[] = [];
     const broken: RecordProblem[] = [];
@@ -94,7 +98,15 @@ export class LocalQuestionRepository implements QuestionRepository {
       try {
         bytes = new Uint8Array(await readFile(join(this.directory(), name)));
       } catch {
-        throw new RecordValidationError("Invalid question storage.");
+        if (!sink?.doctor)
+          throw new RecordValidationError("Invalid question storage.");
+        broken.push(
+          unopened(
+            join(this.directory(), name),
+            name.slice(0, -".json".length),
+          ),
+        );
+        continue;
       }
       const file = shownRecordPath(join(this.directory(), name));
       const id = name.slice(0, -".json".length);

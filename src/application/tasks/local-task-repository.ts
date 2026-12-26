@@ -14,6 +14,7 @@ import {
   readStoredRecord,
   type StoredRecordKind,
   unreadableFile,
+  unopened,
 } from "../../domain/record-problems.ts";
 import {
   assertNoneNewer,
@@ -672,7 +673,10 @@ export class LocalTaskRepository
       names = await readdir(directory);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw error;
+      if (!sink?.doctor) throw error;
+      broken.set(directory, [unopened(directory, null)]);
+      sink.doctor.unlisted(directory);
+      return [];
     }
     const records = await Promise.all(
       names
@@ -689,7 +693,12 @@ export class LocalTaskRepository
               onVanished();
               return undefined;
             }
-            throw error;
+            if (!sink?.doctor) throw error;
+            const file = join(directory, name);
+            broken.set(file, [
+              unopened(file, shownId(name.slice(0, -".json".length))),
+            ]);
+            return undefined;
           }
           const found: RecordProblem[] = [];
           const path = join(directory, name);
@@ -702,6 +711,8 @@ export class LocalTaskRepository
             sink,
           );
           if (found.length > 0) broken.set(path, found);
+          const id = (record as { readonly id?: string } | undefined)?.id;
+          if (id) sink?.doctor?.located(id, shownRecordPath(path));
           return record;
         }),
     );
@@ -768,7 +779,8 @@ export class LocalTaskRepository
       })),
     );
     if (taskDuplicates.length > 0)
-      throw new RecordDuplicateIdentityError(
+      this.duplicated(
+        sink,
         "task_lifecycle_duplicate_identity",
         taskDuplicates,
       );
@@ -779,13 +791,15 @@ export class LocalTaskRepository
       })),
     );
     if (draftDuplicates.length > 0)
-      throw new RecordDuplicateIdentityError(
+      this.duplicated(
+        sink,
         "draft_lifecycle_duplicate_identity",
         draftDuplicates,
       );
     if (unreadable.length > 0) {
       const paths = unreadable.map(([path]) => path);
       await this.assertBrokenNamesFree(
+        sink,
         paths,
         "task_lifecycle_duplicate_identity",
         taskRecords.map(({ task, location }) => ({
@@ -795,6 +809,7 @@ export class LocalTaskRepository
         })),
       );
       await this.assertBrokenNamesFree(
+        sink,
         paths,
         "draft_lifecycle_duplicate_identity",
         draftRecords.map(({ draft, location }) => ({
@@ -819,6 +834,7 @@ export class LocalTaskRepository
    * id or alias would otherwise stand in for it, so that is refused.
    */
   private async assertBrokenNamesFree(
+    sink: RecordSink | undefined,
     broken: readonly string[],
     message: ConstructorParameters<typeof RecordDuplicateIdentityError>[0],
     records: readonly {
@@ -844,8 +860,19 @@ export class LocalTaskRepository
           ],
         });
     }
-    if (duplicates.length > 0)
+    if (duplicates.length > 0) this.duplicated(sink, message, duplicates);
+  }
+
+  /** OTSK-745: `doctor` reports two files of one id; every other read stops. */
+  private duplicated(
+    sink: RecordSink | undefined,
+    message: ConstructorParameters<typeof RecordDuplicateIdentityError>[0],
+    duplicates: readonly DuplicateIdentityRecord[],
+  ): void {
+    if (!sink?.doctor)
       throw new RecordDuplicateIdentityError(message, duplicates);
+    for (const { id, paths } of duplicates)
+      sink.doctor.duplicate(message, id, paths.map(shownRecordPath));
   }
 
   /**

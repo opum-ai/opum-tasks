@@ -46,6 +46,18 @@ export function isValidTaskIdPrefix(value: string): boolean {
   return canonicalIdPrefixPattern.test(value);
 }
 
+/** A setting's value as messages show it. Only plain text is shown: anything
+ * else could be, or hide, an address with a login in it. */
+export function shownSetting(value: unknown): string | null {
+  if (typeof value !== "string")
+    return typeof value === "number" || typeof value === "boolean"
+      ? String(value)
+      : null;
+  return /^[ -~]*$/u.test(value) && !/[:/@%]/u.test(value)
+    ? value.slice(0, 80)
+    : null;
+}
+
 /**
  * OTSK-739: why no new id can be made from the configured prefix, naming the
  * file it was read from and the way out; undefined when the prefix is valid.
@@ -64,12 +76,11 @@ export async function taskIdPrefixProblem(
   ))
     ? NEW_DATA_DIRECTORY
     : LEGACY_DATA_DIRECTORY;
-  // Only plain text is shown: anything else could be, or hide, an address with a
-  // login in it.
-  const plain = /^[ -~]*$/u.test(prefix) && !/[:/@%]/u.test(prefix);
-  const value = plain
-    ? `: taskIdPrefix = "${prefix.slice(0, 80)}"`
-    : " (its value isn't shown here)";
+  const shown = shownSetting(prefix);
+  const value =
+    shown === null
+      ? " (its value isn't shown here)"
+      : `: taskIdPrefix = "${shown}"`;
   return `The task ID prefix in ${directory}/workspace.toml isn't valid${value}. It must start with a letter and contain only letters and digits. Correct the line, or run \`${command} init --reconfigure --task-id-prefix ABC\`.`;
 }
 

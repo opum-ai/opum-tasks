@@ -10,11 +10,17 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { z } from "zod";
+
 import { commandManifest } from "../src/application/command-contract.ts";
+import { planningEntries } from "../src/application/record-report.ts";
 import { LocalTaskRepository } from "../src/application/tasks/local-task-repository.ts";
+import { TaskService } from "../src/application/tasks/tasks.ts";
 import { runQuest } from "../src/cli/main.ts";
 import { QuestTrackerClient } from "../src/contract/tracker/index.ts";
 import { LEGACY_ALIAS_MARKER } from "../src/domain/command-name.ts";
+import { readStoredRecord } from "../src/domain/record-problems.ts";
+import type { RecordProblem } from "../src/domain/records.ts";
 import type { TaskState } from "../src/domain/tasks/tasks.ts";
 
 /** OTSK-742: one broken record does not hide the healthy ones. */
@@ -85,6 +91,87 @@ const decision = (id: string, extra: Mark = {}) => ({
 });
 
 const at = (root: string, path: string) => join(root, ".opum", "tasks", path);
+
+test("edit-batch never says nothing was written after it wrote", async () => {
+  const root = await mkdtemp(join(tmpdir(), "otsk742-batch-"));
+  try {
+    await put(root, "tasks/T-1.json", task("T-1"));
+    await put(root, "tasks/T-2.json", task("T-2"));
+    const repository = new LocalTaskRepository(at(root, "tasks"));
+    const read = repository.readAll.bind(repository);
+    // T-2 breaks once the run has written T-1.
+    spyOn(repository, "readAll").mockImplementation(async () => {
+      if ((await text(root, "tasks/T-1.json")).includes("batch"))
+        await put(root, "tasks/T-2.json", "{broken");
+      return read();
+    });
+    const service = new TaskService(
+      repository,
+      undefined,
+      undefined,
+      undefined,
+      repository,
+    );
+    await expect(
+      service.editBatch([
+        { reference: "T-1", patch: { addLabels: ["batch"] } },
+      ]),
+    ).rejects.toMatchObject({ done: "The task files were written" });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a planning file in an unknown place counts for both lists", () => {
+  const problem = (file: string) => ({
+    file,
+    id: null,
+    field: null,
+    value: null,
+    problem: "is not JSON",
+  });
+  for (const list of ["milestones", "decisions"] as const) {
+    const reads = planningEntries(list);
+    expect(reads(problem(".opum/tasks/x/.quest/planning.json"))).toBe(true);
+    expect(reads(problem(".opum/tasks/planning.json"))).toBe(true);
+    expect(reads(problem(".opum/tasks/tasks/T-1.json"))).toBe(false);
+  }
+});
+
+test("a later fault without a field is not called null", () => {
+  const schema = z.strictObject({ a: z.string() });
+  const broken: RecordProblem[] = [];
+  readStoredRecord(
+    { raw: { a: 1, b: 2 } },
+    "tasks/T-1.json",
+    "T-1",
+    { schema, check: (raw) => schema.parse(raw) },
+    broken,
+  );
+  expect(broken[0]?.problem).toBe("expected text; is not valid");
+});
+
+test("plain output that starts like an envelope is not read as JSON", async () => {
+  const root = await mkdtemp(join(tmpdir(), "otsk742-plain-"));
+  const previous = process.env.OPUM_TASKS_TASK_STORE;
+  process.env.OPUM_TASKS_TASK_STORE = root;
+  try {
+    const title = '{"schemaVersion"';
+    await put(root, "tasks/T-1.json", task("T-1", { title }));
+    await put(root, "tasks/T-2.json", "{broken");
+    const listed = await runQuest(
+      ["task", "list", "--fields", "title", "--plain"],
+      false,
+    );
+    expect(listed.exitCode).toBe(6);
+    expect(listed.stdout).toStartWith(title);
+    expect(listed.stdout).toContain("Incomplete: 1 record can't be read.");
+  } finally {
+    if (previous === undefined) delete process.env.OPUM_TASKS_TASK_STORE;
+    else process.env.OPUM_TASKS_TASK_STORE = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 /** A string is written as the file's text, anything else as JSON. */
 async function put(root: string, path: string, value: unknown): Promise<void> {
