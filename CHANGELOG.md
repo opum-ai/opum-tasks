@@ -10,6 +10,10 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ## Unreleased
 
+### Changed
+
+- `draft promote` now refuses (exit 6) if the draft file holds a field that only tasks have, such as `status`. Before, it dropped the field silently. Remove the field from the draft file, then retry.
+
 ### Fixed
 
 - Opum Tasks keeps fields that it does not know.

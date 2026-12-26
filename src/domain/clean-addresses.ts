@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { defineField } from "./unknown-fields.ts";
+
 /**
  * Cleans addresses before text is shown or stored: the name and password before
  * an address's host, a query or fragment that carries values, and the value of
@@ -67,12 +69,21 @@ function walk(value: unknown, schema: z.ZodType): unknown {
     const child = Object.hasOwn(shape, key) ? shape[key] : undefined;
     if (child === undefined) {
       // Unknown field: its name, and every string beneath it, are cleaned.
-      result[cleanAddresses(key)] = cleanStrings(entry);
+      defineCleaned(result, key, cleanStrings(entry));
     } else {
-      result[key] = walk(entry, child);
+      defineField(result, key, walk(entry, child));
     }
   }
   return result;
+}
+
+/** Two names can be equal once cleaned; the later one gets a number. */
+function defineCleaned(target: object, key: string, value: unknown): void {
+  const cleaned = cleanAddresses(key);
+  let name = cleaned;
+  for (let number = 2; Object.hasOwn(target, name); number += 1)
+    name = `${cleaned} (${number})`;
+  defineField(target, name, value);
 }
 
 /** Every string in an opaque subtree, keys included (OTSK-738). */
@@ -82,7 +93,7 @@ function cleanStrings(value: unknown): unknown {
   if (value !== null && typeof value === "object") {
     const result: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value as Record<string, unknown>))
-      result[cleanAddresses(key)] = cleanStrings(entry);
+      defineCleaned(result, key, cleanStrings(entry));
     return result;
   }
   return value;

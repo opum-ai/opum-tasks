@@ -5343,6 +5343,8 @@ async function runQuestInvocation(
             // OTSK-738: typed comment keys are not stored; stored extras
             // return through the fold by id.
             patchObject[patchKey] = fieldValue.map((entry) => {
+              // A null stays, so that only its own item fails.
+              if (entry === null) return entry;
               const comment = entry as Record<string, unknown>;
               return {
                 id: comment.id,

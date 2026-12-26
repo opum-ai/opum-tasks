@@ -41,6 +41,7 @@ import {
   type QuestionStatusIndex,
 } from "../../domain/tasks/tasks.ts";
 import { isQuestionId } from "../../domain/questions/questions.ts";
+import { defineField } from "../../domain/unknown-fields.ts";
 import type { QuestionRepository } from "../../ports/questions.ts";
 
 /** QCLI-526 (QCLI-520 round-2 N6) and QCLI-527 (QCLI-519 round-2 NIT): the task
@@ -1194,10 +1195,11 @@ export class TaskService {
     // neither schema knows ride along; the version marks never do.
     const carried: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(current.draft)) {
-      if (key in draftSchema.shape) continue;
+      if (Object.hasOwn(draftSchema.shape, key)) continue;
       if (key === "schemaVersion" || key === "$schema") continue;
-      if (key in taskSchema.shape) throw new DraftPromotionFieldError(key);
-      carried[key] = value;
+      if (Object.hasOwn(taskSchema.shape, key))
+        throw new DraftPromotionFieldError(key);
+      defineField(carried, key, value);
     }
     // Promotion creates a task, so it stamps like `create` does. Without
     // this the record could never acquire a createdAt: nothing backfills.

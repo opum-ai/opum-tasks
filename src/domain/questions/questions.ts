@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { RecordValidationError } from "../records.ts";
+import { restoreProtoKeys } from "../unknown-fields.ts";
 
 /**
  * QCLI-445 / opum-doc seq 179(a): a `question` is the record by which a session
@@ -151,7 +152,7 @@ export function questionRecord(value: Question): Question {
   const parsed = questionRecordSchema.safeParse(value);
   if (!parsed.success)
     throw new RecordValidationError("Invalid question record.");
-  const record = parsed.data as Question;
+  const record = restoreProtoKeys(value, parsed.data) as Question;
   unique(
     record.options.map((option) => option.key),
     "Question option keys",

@@ -15,6 +15,7 @@ import {
   RecordConflictError,
   RecordValidationError,
 } from "../records.ts";
+import { defineField, restoreProtoKeys } from "../unknown-fields.ts";
 
 export const taskStatuses = ["To Do", "In Progress", "Done"] as const;
 export type TaskStatus = string;
@@ -292,7 +293,8 @@ export function unknownGateFields(
   if (gate === undefined) return {};
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(gate))
-    if (!(GATE_FIELDS as readonly string[]).includes(key)) result[key] = value;
+    if (!(GATE_FIELDS as readonly string[]).includes(key))
+      defineField(result, key, value);
   return result;
 }
 
@@ -628,7 +630,7 @@ export function unresolvedAtCompletion(task: {
 export function taskState(value: TaskState): TaskState {
   const parsed = taskSchema.safeParse(value);
   if (!parsed.success) throw new RecordValidationError("Invalid task state.");
-  let state = parsed.data as TaskState;
+  let state = restoreProtoKeys(value, parsed.data) as TaskState;
   state = {
     ...state,
     acceptanceCriteria: normalizeCheckList(state.acceptanceCriteria),
@@ -719,7 +721,7 @@ export function draftId(value: string): DraftId {
 export function draftState(value: DraftState): DraftState {
   const parsed = draftSchema.safeParse(value);
   if (!parsed.success) throw new RecordValidationError("Invalid draft state.");
-  const state = parsed.data as DraftState;
+  const state = restoreProtoKeys(value, parsed.data) as DraftState;
   unique(state.labels, "Draft labels");
   unique(state.documentation, "Draft documentation links");
   return state;

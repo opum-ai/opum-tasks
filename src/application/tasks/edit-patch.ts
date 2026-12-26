@@ -526,32 +526,39 @@ function reindex(
 
 /**
  * OTSK-738: a wholesale checklist replacement keeps each stored element's
- * unknown fields when its text is restated exactly. The match is by exact
- * text, each stored object used once, in order; a reworded element is new and
- * carries only what the caller typed. A bare-string replacement has no place
- * for extras and stays a string.
+ * unknown fields when its text is restated exactly, as an item or as a plain
+ * text. The match is by exact text, each stored element used once, in order; a
+ * reworded element is new. A plain text stays a plain text unless the stored
+ * element it restates has a field to keep, and then it is unchecked, as a
+ * plain text always is.
  */
 function carryCheckListExtras(
   current: readonly (string | TaskCheckItem)[],
   replacement: readonly (string | TaskCheckItem)[],
 ): readonly (string | TaskCheckItem)[] {
-  const unused = current.map((entry) =>
-    typeof entry === "string" ? undefined : entry,
-  );
-  return replacement.map((entry) => {
-    if (typeof entry === "string") return entry;
+  const unused: (string | TaskCheckItem | undefined)[] = [...current];
+  const textOf = (entry: string | TaskCheckItem) =>
+    typeof entry === "string" ? entry : entry.text;
+  return replacement.map((entry, index) => {
+    const text = textOf(entry);
     const match = unused.findIndex(
-      (candidate) => candidate !== undefined && candidate.text === entry.text,
+      (candidate) => candidate !== undefined && textOf(candidate) === text,
     );
     if (match < 0) return entry;
-    const stored = unused[match];
+    const stored = unused[match] as string | TaskCheckItem;
     unused[match] = undefined;
-    return {
-      ...(stored as TaskCheckItem),
-      index: entry.index,
-      text: entry.text,
-      checked: entry.checked,
-    };
+    if (typeof stored === "string") return entry;
+    if (typeof entry !== "string")
+      return {
+        ...stored,
+        index: entry.index,
+        text: entry.text,
+        checked: entry.checked,
+      };
+    const known = new Set(["index", "text", "checked"]);
+    return Object.keys(stored).every((key) => known.has(key))
+      ? entry
+      : { ...stored, index, checked: false };
   });
 }
 

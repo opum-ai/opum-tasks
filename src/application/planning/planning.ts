@@ -26,6 +26,7 @@ import {
   type TaskVocabulary,
   vocabularyDrift,
 } from "../../domain/tasks/vocabulary.ts";
+import { cleanRecordForDisplay } from "../clean-record.ts";
 import type { TaskReader } from "../tasks/tasks.ts";
 
 export type {
@@ -267,7 +268,10 @@ function resolutionIssues(
         status: task.status,
         ...(task.resolution === undefined
           ? {}
-          : { resolution: task.resolution }),
+          : {
+              // OTSK-738: unknown fields in it may hold a login.
+              resolution: cleanRecordForDisplay(task, "task").resolution,
+            }),
         hint:
           `${task.id} ${problem}. ` +
           (task.status === lifecycle.closedStatus

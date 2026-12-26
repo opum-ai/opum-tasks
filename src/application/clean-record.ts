@@ -1,4 +1,4 @@
-import type { z } from "zod";
+import { z } from "zod";
 
 import { cleanUnknownFields } from "../domain/clean-addresses.ts";
 import {
@@ -21,8 +21,41 @@ export type RecordKind =
   | "decision"
   | "question";
 
+// The record check takes a gate event as it comes, so showing one needs its
+// known fields named here.
+const gateEventShape = z.looseObject({
+  eventId: z.string(),
+  operationId: z.string(),
+  taskId: z.string(),
+  kind: z.string(),
+  gateId: z.string().optional(),
+  definition: z
+    .looseObject({
+      id: z.string(),
+      title: z.string(),
+      blocking: z.boolean(),
+      separatedFromActorId: z.string().optional(),
+      requiresHumanJudgement: z.boolean(),
+      requiredRole: z.string().optional(),
+    })
+    .optional(),
+  evidence: z
+    .looseObject({
+      id: z.string(),
+      reference: z.string(),
+      actor: z.looseObject({
+        id: z.string(),
+        kind: z.string(),
+        roles: z.array(z.string()),
+        accountableHumanId: z.string().optional(),
+      }),
+      submittedAt: z.string(),
+    })
+    .optional(),
+});
+
 const RECORD_SCHEMAS: Record<RecordKind, z.ZodType> = {
-  task: taskSchema,
+  task: taskSchema.extend({ gateEvents: z.array(gateEventShape) }),
   draft: draftSchema,
   milestone: milestoneSchema,
   decision: decisionSchema,

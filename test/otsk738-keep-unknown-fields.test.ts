@@ -15,11 +15,10 @@ import { commandManifest } from "../src/application/command-contract.ts";
 import { runQuest } from "../src/cli/main.ts";
 
 /**
- * OTSK-738 (spec 102, pull request 1): the tracker keeps fields it does not
- * know. Loose schemas on every level, gates, criteria and comments, user
- * input, showing, and `draft promote`. Tests 1 to 6 and 11 of the spec's
- * table; the commands that link a milestone or write planning.json join
- * test 1 in pull request 2.
+ * OTSK-738: the tracker keeps fields it does not know. Loose schemas on every
+ * level, gates, criteria and comments, user input, showing, and `draft
+ * promote`. The commands that link a milestone or write planning.json join
+ * test 1 in the next pull request.
  *
  * "Extra" is an unknown field holding a value this version has no name for.
  * Test 1 asserts the extra survives every write command and that untouched
@@ -132,13 +131,15 @@ function pathValue(
  * status refuses while a BLOCKING gate is pending, so the completion cases
  * seed a non-blocking gate and keep the gate extra at the same time.
  */
-function gateEvent(blocking: boolean) {
+function gateEvent(blocking: boolean, extra?: string) {
   return {
     eventId: "e1",
     operationId: "op-1",
     taskId: "T-1",
     kind: "gate-defined",
+    ...(extra === undefined ? {} : { extraEvent: extra }),
     definition: {
+      ...(extra === undefined ? {} : { extraDefinition: extra }),
       id: "g1",
       title: "Review",
       blocking,
@@ -159,6 +160,48 @@ interface TaskExtras {
   readonly claim?: string;
   readonly resolution?: string;
   readonly uac?: string;
+  readonly uacTop?: string;
+  readonly uacDod?: string;
+  readonly event?: string;
+}
+
+/** Names that exist on every plain object, so `in` and assignment mistake them. */
+const ODD_NAMES = [
+  "constructor",
+  "toString",
+  "hasOwnProperty",
+  "__proto__",
+] as const;
+
+function own(target: object, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+/** Adds every odd name to every object, on every level. */
+function withOddNames(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withOddNames);
+  if (value === null || typeof value !== "object") return value;
+  const result = {};
+  for (const [key, entry] of Object.entries(value))
+    own(result, key, withOddNames(entry));
+  for (const name of ODD_NAMES) own(result, name, `odd-${name}`);
+  return result;
+}
+
+function expectOddNames(value: unknown, where: string): void {
+  expect({
+    where,
+    values: ODD_NAMES.map(
+      (name) =>
+        Object.getOwnPropertyDescriptor(value as object, name)
+          ?.value as unknown,
+    ),
+  }).toEqual({ where, values: ODD_NAMES.map((name) => `odd-${name}`) });
 }
 
 function extraTask(
@@ -224,7 +267,7 @@ function extraTask(
         ...(extras.gate === undefined ? {} : { extraGate: extras.gate }),
       },
     ],
-    gateEvents: [gateEvent(gateBlocking)],
+    gateEvents: [gateEvent(gateBlocking, extras.event)],
     ...(extras.source === undefined
       ? {}
       : {
@@ -258,7 +301,10 @@ function extraTask(
       : {
           unresolvedAtCompletion: {
             acceptanceCriteria: [{ index: 0, text: "a", extraUac: extras.uac }],
-            definitionOfDone: [],
+            definitionOfDone: [
+              { index: 0, text: "d", extraUacDod: extras.uacDod },
+            ],
+            extraUacTop: extras.uacTop,
           },
         }),
     ...(extras.top === undefined ? {} : { extraTop: extras.top }),
@@ -383,8 +429,8 @@ async function seedRecordStore(
 ): Promise<void> {
   await writeRecord(store, "tasks/T-1.json", extraTask(taskStatus, {}, false));
   await writeRecord(store, "tasks/T-2.json", NEIGHBOUR_TASK);
-  await writeRecord(store, "drafts/D-1.json", EXTRA_DRAFT);
-  await writeRecord(store, "questions/Q-1.json", OPEN_QUESTION);
+  await writeRecord(store, "drafts/D-1.json", withOddNames(EXTRA_DRAFT));
+  await writeRecord(store, "questions/Q-1.json", withOddNames(OPEN_QUESTION));
   await writeRecord(store, "questions/Q-2.json", ANSWERED_QUESTION);
   await writeRecord(store, "questions/Q-3.json", WITHDRAWN_QUESTION);
   await writeRecord(store, "planning.json", planningDocument());
@@ -403,6 +449,9 @@ const EXTRA_PATHS: Readonly<
   claim: ["claim", "extraClaim"],
   resolution: ["resolution", "extraResolution"],
   uac: ["unresolvedAtCompletion", "acceptanceCriteria", 0, "extraUac"],
+  uacTop: ["unresolvedAtCompletion", "extraUacTop"],
+  uacDod: ["unresolvedAtCompletion", "definitionOfDone", 0, "extraUacDod"],
+  event: ["gateEvents", 0, "extraEvent"],
 };
 
 const EXTRA_VALUES: Record<keyof TaskExtras, string> = {
@@ -415,6 +464,9 @@ const EXTRA_VALUES: Record<keyof TaskExtras, string> = {
   claim: "claim-extra-1",
   resolution: "resolution-extra-1",
   uac: "uac-extra-1",
+  uacTop: "uac-top-extra-1",
+  uacDod: "uac-dod-extra-1",
+  event: "event-extra-1",
 };
 
 const TASK_LOCATION_DIRS = ["tasks", "completed", "archive/tasks"];
@@ -485,6 +537,9 @@ test("test 1: every manifest write command keeps unknown fields on disk", async 
     "claim",
     "resolution",
     "uac",
+    "uacTop",
+    "uacDod",
+    "event",
   ] as const;
 
   const taskCases: readonly TaskWriteCase[] = [
@@ -559,7 +614,7 @@ test("test 1: every manifest write command keeps unknown fields on disk", async 
       gateBlocking: false,
       argv: () => ["task", "complete", "T-1", ...OPERATOR],
       // The completion replaces unresolvedAtCompletion (section 1 says so).
-      surviving: standardExtras.filter((key) => key !== "uac"),
+      surviving: standardExtras.filter((key) => !key.startsWith("uac")),
       touched: [
         "tasks/T-1.json",
         "completed/T-1.json",
@@ -661,11 +716,13 @@ test("test 1: every manifest write command keeps unknown fields on disk", async 
   for (const taskCase of taskCases) {
     testedNames.add(taskCase.name);
     await withStore(async (store, run) => {
-      const seededTask = extraTask(
-        taskCase.status,
-        EXTRA_VALUES,
-        taskCase.withBlocker,
-        taskCase.gateBlocking,
+      const seededTask = withOddNames(
+        extraTask(
+          taskCase.status,
+          EXTRA_VALUES,
+          taskCase.withBlocker,
+          taskCase.gateBlocking,
+        ),
       );
       await writeRecord(store, "tasks/T-1.json", seededTask);
       await writeRecord(store, "tasks/T-2.json", NEIGHBOUR_TASK);
@@ -693,6 +750,10 @@ test("test 1: every manifest write command keeps unknown fields on disk", async 
           extra: key,
           value: EXTRA_VALUES[key],
         });
+        expectOddNames(
+          pathValue(record.value, EXTRA_PATHS[key].slice(0, -1)),
+          `${taskCase.name} ${key}`,
+        );
       }
     });
   }
@@ -781,6 +842,8 @@ test("test 1: every manifest write command keeps unknown fields on disk", async 
       "archive/drafts/D-1.json",
     ]);
     const moved = await readRecord(store, "archive/drafts/D-1.json");
+    expectOddNames(moved, "draft archive");
+    expectOddNames(pathValue(moved, ["source"]), "draft archive source");
     expect(pathValue(moved, ["extraTop"])).toBe("draft-top-extra-1");
     expect(pathValue(moved, ["source", "extraDraftSource"])).toBe(
       "draft-source-extra-1",
@@ -807,6 +870,8 @@ test("test 1: every manifest write command keeps unknown fields on disk", async 
       "tasks/T-3.json",
     ]);
     const task = await readRecord(store, "tasks/T-3.json");
+    expectOddNames(task, "draft promote");
+    expectOddNames(pathValue(task, ["source"]), "draft promote source");
     expect(pathValue(task, ["extraTop"])).toBe("draft-top-extra-1");
     expect(pathValue(task, ["source", "extraDraftSource"])).toBe(
       "draft-source-extra-1",
@@ -843,6 +908,11 @@ test("test 1: every manifest write command keeps unknown fields on disk", async 
         "questions/Q-1.json",
       ]);
       const question = await readRecord(store, "questions/Q-1.json");
+      expectOddNames(question, `question ${action}`);
+      expectOddNames(
+        pathValue(question, ["options", 0]),
+        `question ${action} option`,
+      );
       expect(pathValue(question, ["extraTop"])).toBe("question-top-extra-1");
       expect(pathValue(question, ["options", 0, "extraOption"])).toBe(
         "option-extra-1",
@@ -894,7 +964,75 @@ test("test 2: every command that shows a record cleans unknown fields", async ()
     claim: SECRET,
     resolution: SECRET,
     uac: SECRET,
+    uacTop: SECRET,
+    uacDod: SECRET,
+    event: SECRET,
   };
+
+  // Every command that reads is either run below or excused here, with why.
+  const NO_RECORD_FIELDS: Readonly<Record<string, string>> = {
+    manifest: "prints the command registry",
+    version: "prints the version",
+    help: "prints help text",
+    instructions: "prints a guide",
+    "instructions --list": "prints the guide index",
+    "instructions <guide>": "prints a guide",
+    completion: "prints a shell script",
+    "migration backlog preview": "reads Backlog.md files; names ids only",
+    "migration backlog status": "prints an import receipt",
+    "task status-flow": "prints the configured statuses",
+    "task binding": "answers another program with ids and claim facts",
+    "task list --across-refs":
+      "needs a remote; builds entries from known fields",
+    browser: "starts a server that serves overview and board only",
+  };
+  const SHOWS: Readonly<Record<string, readonly (readonly string[])[]>> = {
+    "task list": [
+      ["task", "list"],
+      ["task", "list", "--json"],
+      ["task", "list", "--fields", "id,title"],
+    ],
+    "task view": [
+      ["task", "view", "T-1"],
+      ["task", "view", "T-1", "--json"],
+      ["task", "view", "T-1", "--fields", "id,title,summary"],
+      ["task", "view", "T-1", "--ref", "HEAD", "--json"],
+    ],
+    search: [["search", "Extra"]],
+    "search --all": [
+      ["search", "Extra", "--all"],
+      ["search", "Extra", "--all", "--json"],
+    ],
+    "draft list": [
+      ["draft", "list"],
+      ["draft", "list", "--json"],
+    ],
+    "draft view": [
+      ["draft", "view", "D-1"],
+      ["draft", "view", "D-1", "--json"],
+    ],
+    "milestone list": [["milestone", "list", "--json"]],
+    "milestone view": [["milestone", "view", "M-1", "--json"]],
+    "decision list": [["decision", "list", "--json"]],
+    "decision view": [["decision", "view", "DEC-1", "--json"]],
+    "question list": [["question", "list", "--json"]],
+    "question view": [
+      ["question", "view", "Q-1", "--json"],
+      ["question", "view", "Q-2", "--json"],
+      ["question", "view", "Q-3", "--json"],
+    ],
+    overview: [["overview"], ["overview", "--json"]],
+    board: [["board"], ["board", "--json"]],
+    "board export": [["board", "export", "board.md", "--force"]],
+    doctor: [["doctor"], ["doctor", "--json"]],
+    check: [["check", "--continuity", "--base", "HEAD", "--json"]],
+  };
+  expect(
+    commandManifest.commands
+      .filter((entry) => !entry.mutates)
+      .map((entry) => entry.name as string)
+      .sort(),
+  ).toEqual([...Object.keys(SHOWS), ...Object.keys(NO_RECORD_FIELDS)].sort());
 
   await withStore(async (store, run) => {
     await writeRecord(
@@ -949,29 +1087,30 @@ test("test 2: every command that shows a record cleans unknown fields", async ()
       ],
     });
 
-    const shows: readonly (readonly string[])[] = [
-      ["task", "list"],
-      ["task", "list", "--json"],
-      ["task", "list", "--fields", "id,title"],
-      ["task", "view", "T-1"],
-      ["task", "view", "T-1", "--json"],
-      ["task", "view", "T-1", "--fields", "id,title,summary"],
-      ["search", "Extra"],
-      ["search", "Extra", "--all"],
-      ["draft", "list"],
-      ["draft", "list", "--json"],
-      ["draft", "view", "D-1"],
-      ["draft", "view", "D-1", "--json"],
-      ["milestone", "list", "--json"],
-      ["milestone", "view", "M-1", "--json"],
-      ["decision", "list", "--json"],
-      ["decision", "view", "DEC-1", "--json"],
-      ["question", "list", "--json"],
-      ["question", "view", "Q-1", "--json"],
-      ["question", "view", "Q-2", "--json"],
-      ["question", "view", "Q-3", "--json"],
-    ];
-    for (const argv of shows) {
+    // `task view --ref` and `check` read the records from Git.
+    for (const args of [
+      ["init", "-q"],
+      ["add", "-A"],
+      [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "records",
+      ],
+    ])
+      expect(Bun.spawnSync(["git", "-C", store, ...args]).exitCode).toBe(0);
+    // A relative export target is resolved against the current directory.
+    const exported = join(store, "board.md");
+
+    for (const listed of Object.values(SHOWS).flat()) {
+      const argv = listed.map((word) =>
+        word === "board.md" ? exported : word,
+      );
       const result = await run(argv);
       expect({ command: argv.join(" "), exitCode: result.exitCode }).toEqual({
         command: argv.join(" "),
@@ -983,6 +1122,21 @@ test("test 2: every command that shows a record cleans unknown fields", async ()
         stderr: result.stderr.includes("secret"),
       }).toEqual({ command: argv.join(" "), stdout: false, stderr: false });
     }
+    expect((await readFile(exported, "utf8")).includes("secret")).toBe(false);
+
+    // doctor names the invalid resolution, and shows it cleaned.
+    const report = JSON.parse((await run(["doctor", "--json"])).stdout)
+      .data as {
+      issues: { code: string; resolution?: Record<string, unknown> }[];
+    };
+    const invalid = report.issues.find(
+      (issue) => issue.code === "task_resolution_invalid",
+    );
+    expect(invalid?.resolution).toEqual({
+      kind: "duplicate",
+      survivor: "T-2",
+      extraResolution: "https://host.example/x",
+    });
 
     // Mutating commands also show the record they wrote.
     const mutations: readonly (readonly string[])[] = [
@@ -1010,6 +1164,7 @@ test("test 2: every command that shows a record cleans unknown fields", async ()
       unknown
     >;
     keyedTask[SECRET] = "keyed-value";
+    keyedTask["https://other:secret@host.example/x"] = "second-value";
     await writeRecord(store, "tasks/T-9.json", {
       ...keyedTask,
       id: "T-9",
@@ -1018,6 +1173,12 @@ test("test 2: every command that shows a record cleans unknown fields", async ()
     const keyed = await run(["task", "view", "T-9", "--json"]);
     expect({ exitCode: keyed.exitCode }).toEqual({ exitCode: 0 });
     expect(keyed.stdout.includes("secret")).toBe(false);
+    // Both names are the same once cleaned; neither value is lost.
+    const shown = JSON.parse(keyed.stdout).data as Record<string, unknown>;
+    expect([
+      shown["https://host.example/x"],
+      shown["https://host.example/x (2)"],
+    ]).toEqual(["keyed-value", "second-value"]);
   });
 }, 60_000);
 
@@ -1043,6 +1204,19 @@ test("test 3: task edit keeps unknown fields on gates", async () => {
     const record = await readRecord(store, "tasks/T-1.json");
     expect(pathValue(record, ["gates", 0, "extraGate"])).toBe("gate-extra-1");
     expect(pathValue(record, ["gates", 0, "title"])).toBe("Review");
+
+    // What is kept is also shown, odd names included.
+    await writeRecord(
+      store,
+      "tasks/T-1.json",
+      withOddNames(extraTask("In Progress", EXTRA_VALUES, false)),
+    );
+    const viewed = await run(["task", "view", "T-1", "--json"]);
+    expect({ exitCode: viewed.exitCode }).toEqual({ exitCode: 0 });
+    const shown = JSON.parse(viewed.stdout).data as Record<string, unknown>;
+    expectOddNames(shown, "view");
+    expectOddNames(pathValue(shown, ["source"]), "view source");
+    expectOddNames(pathValue(shown, ["gates", 0]), "view gate");
   });
 });
 
@@ -1140,10 +1314,9 @@ test("test 5: replacing the whole list keeps stored extras, not typed keys", asy
 /** OTSK-738 test 6: a healthy 1.0.1 record keeps its printed revision. */
 test("test 6: a record without unknown fields keeps its revision", async () => {
   await withStore(async (store, run) => {
-    // The exact bytes 1.0.1 wrote for a created task: the schema's shape order
-    // (the check reorders keys, and `stamped` appends the two stamps last),
-    // newline-terminated. The revision hashes the checked copy, so a record
-    // whose on-disk order is the shape order hashes as its own bytes.
+    // 1.0.1 writes createdAt and updatedAt before blockers; here they are
+    // last, so the file's key order differs from the checked copy's. The
+    // revision hashes the checked copy and must not notice.
     await writeRecord(store, "tasks/T-1.json", {
       id: "T-1",
       aliases: [],
@@ -1235,3 +1408,144 @@ test("test 11: draft promote copies unknown fields and refuses task-only ones", 
     expect(after.has("tasks/T-4.json")).toBe(false);
   });
 });
+
+/** A list replaced by plain texts keeps what is stored under the same texts. */
+test("plain-text replacement keeps the stored items' unknown fields", async () => {
+  const stored = [
+    { index: 0, text: "a", checked: false, extra: "a-1" },
+    { index: 1, text: "a", checked: false, extra: "a-2" },
+    { index: 2, text: "plain", checked: false },
+    { index: 3, text: "ticked", checked: true, extra: "t-1" },
+  ];
+  // "ticked" moves to the front, over an unticked position.
+  const texts = ["ticked", "a", "a", "new"];
+  const expected = [
+    { index: 0, text: "ticked", checked: false, extra: "t-1" },
+    { index: 1, text: "a", checked: false, extra: "a-1" },
+    { index: 2, text: "a", checked: false, extra: "a-2" },
+    { index: 3, text: "new", checked: false },
+  ];
+  const seeded = {
+    ...NEIGHBOUR_TASK,
+    id: "T-1",
+    // The last position is unticked, so the replacement is not refused.
+    acceptanceCriteria: [stored[0], stored[1], stored[2], stored[3]],
+    definitionOfDone: [stored[0], stored[1], stored[2], stored[3]],
+  };
+
+  await withStore(async (store, run) => {
+    await writeRecord(store, "tasks/T-1.json", seeded);
+    // Position 3 is ticked and gets a plain text, so clear its box first.
+    const cleared = await run([
+      "task",
+      "edit",
+      "T-1",
+      "--uncheck-ac",
+      "4",
+      "--uncheck-dod",
+      "4",
+      ...OPERATOR,
+    ]);
+    expect(cleared.exitCode).toBe(0);
+    const edited = await run([
+      "task",
+      "edit",
+      "T-1",
+      "--acceptance-criteria",
+      JSON.stringify(texts),
+      "--definition-of-done",
+      JSON.stringify(texts),
+      ...OPERATOR,
+      "--json",
+    ]);
+    expect({ exitCode: edited.exitCode }).toEqual({ exitCode: 0 });
+    const record = await readRecord(store, "tasks/T-1.json");
+    expect(pathValue(record, ["acceptanceCriteria"])).toEqual(expected);
+    expect(pathValue(record, ["definitionOfDone"])).toEqual(expected);
+  });
+
+  await withStore(async (store, run) => {
+    await writeRecord(store, "tasks/T-1.json", {
+      ...seeded,
+      acceptanceCriteria: stored.map((item) => ({ ...item, checked: false })),
+      definitionOfDone: stored.map((item) => ({ ...item, checked: false })),
+    });
+    const operations = join(store, "ops.jsonl");
+    await writeFile(
+      operations,
+      `${JSON.stringify({
+        reference: "T-1",
+        operationId: "op-1",
+        patch: { acceptanceCriteria: texts, definitionOfDone: texts },
+      })}\n`,
+    );
+    const edited = await run([
+      "task",
+      "edit-batch",
+      "--file",
+      operations,
+      ...OPERATOR,
+      "--json",
+    ]);
+    expect({ exitCode: edited.exitCode }).toEqual({ exitCode: 0 });
+    const record = await readRecord(store, "tasks/T-1.json");
+    expect(pathValue(record, ["acceptanceCriteria"])).toEqual(expected);
+    expect(pathValue(record, ["definitionOfDone"])).toEqual(expected);
+  });
+});
+
+test("a null comment in a batch fails its own item only", async () => {
+  await withStore(async (store, run) => {
+    await writeRecord(store, "tasks/T-1.json", {
+      ...NEIGHBOUR_TASK,
+      id: "T-1",
+    });
+    await writeRecord(store, "tasks/T-2.json", NEIGHBOUR_TASK);
+    const operations = join(store, "ops.jsonl");
+    await writeFile(
+      operations,
+      [
+        { reference: "T-1", operationId: "a", patch: { comments: [null] } },
+        { reference: "T-2", operationId: "b", patch: { summary: "written" } },
+      ]
+        .map((line) => `${JSON.stringify(line)}\n`)
+        .join(""),
+    );
+    const edited = await run([
+      "task",
+      "edit-batch",
+      "--file",
+      operations,
+      ...OPERATOR,
+      "--json",
+    ]);
+    expect(edited.stderr).toBe("");
+    expect(edited.stdout).toMatch(/"kind":"error","reference":"T-1"/);
+    expect(edited.stdout).toMatch(/"kind":"updated","reference":"T-2"/);
+  });
+});
+
+test("an unknown field nested 5,000 levels deep stays", async () => {
+  const depth = 5000;
+  const deep = `${'{"a":'.repeat(depth)}"leaf"${"}".repeat(depth)}`;
+  await withStore(async (store, run) => {
+    const path = join(dataDirectory(store), "tasks", "T-1.json");
+    await mkdir(dirname(path), { recursive: true });
+    const record = JSON.stringify({ ...NEIGHBOUR_TASK, id: "T-1" });
+    await writeFile(path, `${record.slice(0, -1)},"deep":${deep}}\n`);
+    for (const argv of [
+      ["task", "view", "T-1"],
+      ["task", "view", "T-1", "--json"],
+      ["task", "list", "--json"],
+      ["doctor", "--json"],
+      ["task", "edit", "T-1", "--summary", "edited", ...OPERATOR],
+    ]) {
+      const result = await run(argv);
+      expect({
+        command: argv.join(" "),
+        exitCode: result.exitCode,
+      }).toEqual({ command: argv.join(" "), exitCode: 0 });
+    }
+    expect((await readFile(path, "utf8")).includes(deep)).toBe(true);
+  });
+}, 60_000);
