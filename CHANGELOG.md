@@ -13,6 +13,7 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 ### Changed
 
 - `draft promote` now refuses (exit 6) if the draft file holds a field that only tasks have, such as `status`. Before, it dropped the field silently. Remove the field from the draft file, then retry.
+- The import from Backlog.md also reads files it refused before: with an empty text block, or with a byte-order mark after the first line.
 
 ### Fixed
 

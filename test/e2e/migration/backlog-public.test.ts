@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -1273,5 +1273,150 @@ test("a cross-family positional collision names the colliding record's own famil
   } finally {
     for (const dir of [store, resolvable, unresolvable])
       await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("an empty text block imports as an empty milestone with both labels and a complete description (OTSK-744)", async () => {
+  const store = await mkdtemp(join(tmpdir(), "quest-backlog-empty-block-"));
+  const source = await mkdtemp(
+    join(tmpdir(), "quest-backlog-empty-block-src-"),
+  );
+  try {
+    const tasks = join(source, "backlog", "tasks");
+    await mkdir(tasks, { recursive: true });
+    await writeFile(
+      join(tasks, "BLOCK-1.md"),
+      [
+        "---",
+        "id: BLOCK-1",
+        "title: Empty milestone subject",
+        "status: In Progress",
+        "milestone: |",
+        "\x20\x20\x20\x20",
+        "labels: [a, b]",
+        "---",
+        "",
+        "Body that must arrive complete.",
+      ].join("\n"),
+      "utf8",
+    );
+    const preview = await quest(store, [
+      "migration",
+      "backlog",
+      "preview",
+      "--source",
+      source,
+      "--json",
+    ]);
+    expect(preview.exitCode).toBe(0);
+    const envelope = JSON.parse(preview.stdout);
+    expect(envelope.data.mappings).toEqual([
+      expect.objectContaining({
+        sourceIdentifier: "BLOCK-1",
+        targetIdentifier: "T-1",
+      }),
+    ]);
+    const applied = await quest(store, [
+      "migration",
+      "backlog",
+      "apply",
+      "--source",
+      source,
+      "--digest",
+      envelope.data.digest,
+      "--actor",
+      "migration-owner",
+      "--actor-kind",
+      "human",
+      "--json",
+    ]);
+    expect(applied.exitCode).toBe(0);
+    const record = JSON.parse(
+      await readFile(
+        join(store, ".opum", "tasks", "tasks", "T-1.json"),
+        "utf8",
+      ),
+    );
+    // "Empty" in the written record: the task carries no milestoneId key at
+    // all, because the import drops the empty text block before milestones
+    // are linked, so the description after it stays untouched.
+    expect(record.milestoneId).toBeUndefined();
+    expect(Object.hasOwn(record, "milestoneId")).toBe(false);
+    expect(record.labels).toEqual(["a", "b"]);
+    expect(record.description).toContain("Body that must arrive complete.");
+    expect(record.description).toContain("labels: [a, b]");
+  } finally {
+    await rm(store, { recursive: true, force: true });
+    await rm(source, { recursive: true, force: true });
+  }
+});
+
+test("a byte-order mark before the first frontmatter field imports with its own id mapping, title, status and labels (OTSK-744)", async () => {
+  const store = await mkdtemp(join(tmpdir(), "quest-backlog-bom-"));
+  const source = await mkdtemp(join(tmpdir(), "quest-backlog-bom-src-"));
+  try {
+    const tasks = join(source, "backlog", "tasks");
+    await mkdir(tasks, { recursive: true });
+    await writeFile(
+      join(tasks, "BOM-1.md"),
+      [
+        "---",
+        "\uFEFFid: BOM-1",
+        "title: Byte-order mark subject",
+        "status: In Progress",
+        "labels: [marked, order]",
+        "---",
+        "",
+        "Body after the marked frontmatter.",
+      ].join("\n"),
+      "utf8",
+    );
+    const preview = await quest(store, [
+      "migration",
+      "backlog",
+      "preview",
+      "--source",
+      source,
+      "--json",
+    ]);
+    expect(preview.exitCode).toBe(0);
+    const envelope = JSON.parse(preview.stdout);
+    // Its own id mapping: the import mints T-1 rather than reusing the
+    // source id the mark preceded.
+    expect(envelope.data.mappings).toEqual([
+      expect.objectContaining({
+        sourceIdentifier: "BOM-1",
+        targetIdentifier: "T-1",
+      }),
+    ]);
+    const applied = await quest(store, [
+      "migration",
+      "backlog",
+      "apply",
+      "--source",
+      source,
+      "--digest",
+      envelope.data.digest,
+      "--actor",
+      "migration-owner",
+      "--actor-kind",
+      "human",
+      "--json",
+    ]);
+    expect(applied.exitCode).toBe(0);
+    const record = JSON.parse(
+      await readFile(
+        join(store, ".opum", "tasks", "tasks", "T-1.json"),
+        "utf8",
+      ),
+    );
+    expect(record.id).toBe("T-1");
+    expect(record.source).toEqual({ system: "backlog", reference: "BOM-1" });
+    expect(record.title).toBe("Byte-order mark subject");
+    expect(record.status).toBe("In Progress");
+    expect(record.labels).toEqual(["marked", "order"]);
+  } finally {
+    await rm(store, { recursive: true, force: true });
+    await rm(source, { recursive: true, force: true });
   }
 });
