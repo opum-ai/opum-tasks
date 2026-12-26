@@ -7,7 +7,9 @@ import {
 } from "../../domain/planning/planning.ts";
 import {
   aliasKey,
+  assertNoneNewer,
   RecordConflictError,
+  type RecordProblem,
   RecordValidationError,
 } from "../../domain/records.ts";
 import type { PlanningRepository } from "../../ports/planning.ts";
@@ -185,6 +187,8 @@ export interface PlanningCleanupPlan {
   readonly milestoneIds: readonly string[];
   readonly decisionIds: readonly string[];
   readonly dryRun: boolean;
+  /** OTSK-740: in a dry run only, and only when there is something to name. */
+  readonly newer?: readonly RecordProblem[];
 }
 
 function byIdentifier<T extends { readonly id: string }>(
@@ -297,6 +301,14 @@ function resolutionIssues(
 export class PlanningService {
   constructor(private readonly repository: PlanningRepository) {}
 
+  /**
+   * OTSK-740: asked before an id is reserved, so a create that `planning.json`
+   * itself would refuse reserves none. The write checks again under its lock.
+   */
+  async assertFileNotNewer(): Promise<void> {
+    const snapshot = await this.repository.read();
+    assertNoneNewer((await this.repository.newerMarks?.(snapshot, true)) ?? []);
+  }
   async listMilestones(includeArchived = false): Promise<readonly Milestone[]> {
     return [...(await this.repository.read()).milestones]
       .filter((item) => includeArchived || item.archived !== true)
@@ -737,18 +749,29 @@ export class PlanningService {
       decisionIds,
       dryRun: request.dryRun ?? true,
     };
-    if (plan.dryRun) return plan;
-    if (!request.confirmed)
-      throw new RecordValidationError("cleanup_confirmation_required");
-    return this.repository.write({
-      expectedRevision: snapshot.revision,
+    const remaining = {
       milestones: snapshot.milestones.filter(
         (item) => !milestoneIds.includes(item.id),
       ),
       decisions: snapshot.decisions.filter(
         (item) => !decisionIds.includes(item.id),
       ),
+    };
+    if (plan.dryRun) {
+      // OTSK-740: the preview names what would make the confirmed run refuse.
+      const newer = (await this.repository.newerMarks?.(remaining)) ?? [];
+      return newer.length === 0 ? plan : { ...plan, newer };
+    }
+    if (!request.confirmed)
+      throw new RecordValidationError("cleanup_confirmation_required");
+    const result = await this.repository.write({
+      expectedRevision: snapshot.revision,
+      ...remaining,
       operationId,
     });
+    // A conflict is exit 5, as for every other planning write.
+    if (result.kind === "conflict")
+      throw new RecordConflictError("planning_snapshot_conflict");
+    return result;
   }
 }

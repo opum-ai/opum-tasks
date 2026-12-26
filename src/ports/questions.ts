@@ -25,6 +25,11 @@ export interface QuestionRepository {
   /** Every stored question, in ascending id order. */
   readAll(): Promise<readonly Question[]>;
   /**
+   * OTSK-740: refuses if the stored record with this id carries a newer mark.
+   * Called inside `transact`, before the change is worked out.
+   */
+  assertWritable?(id: string): Promise<void>;
+  /**
    * Run one read-modify-write while holding the store lock. The callback is
    * handed the records read WHILE the lock is held; whatever it returns as
    * `write` is persisted before the lock is released. Rejects with

@@ -1,4 +1,5 @@
 import type { DataDirectoryKind } from "../domain/data-directory.ts";
+import type { RecordProblem } from "../domain/records.ts";
 import type { TaskVocabulary } from "../domain/tasks/vocabulary.ts";
 
 /** Stable identity for a checkout. `commonDirectory` identifies the clone;
@@ -90,6 +91,8 @@ export interface WorkspacePort {
     whole: string,
   ): Promise<void>;
   readConfiguration(path: string): Promise<WorkspaceConfiguration>;
+  /** OTSK-740: `workspace.toml`'s newer version mark, if it has one. */
+  newerMarks?(path: string): Promise<readonly RecordProblem[]>;
   /** True if the worktree holds any Quest-owned task/planning record, config
    * file aside -- used to tell a genuinely fresh directory apart from one
    * where only workspace.toml went missing. */

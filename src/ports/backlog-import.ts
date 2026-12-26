@@ -1,4 +1,5 @@
 import type { Decision, Milestone } from "../domain/planning/planning.ts";
+import type { RecordProblem } from "../domain/records.ts";
 import type { TaskLocation, TaskState } from "../domain/tasks/tasks.ts";
 
 export interface BacklogImportRecord {
@@ -127,6 +128,16 @@ export type MigrationTransactionResult =
 export interface MigrationTransactionRepository extends PublicTaskRepository {
   /** OTSK-714: throws now if the write lock cannot be taken. */
   probeWriteLock?(): Promise<void>;
+  /**
+   * OTSK-740: the newer marks of the stored records at these places, and of a
+   * leftover journal. Reads only.
+   */
+  newerRecords?(
+    places: readonly {
+      readonly id: string;
+      readonly location: TaskLocation | "drafts" | "archive/drafts";
+    }[],
+  ): Promise<readonly RecordProblem[]>;
   applyTransaction(
     request: MigrationTransactionRequest,
   ): Promise<MigrationTransactionResult>;
