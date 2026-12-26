@@ -17,6 +17,8 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 ### Fixed
 
 - Opum Tasks keeps fields that it does not know.
+- A write changes only what it must. Linking a milestone to a task rewrites that task and no other, and a failed write puts the files back exactly. `planning.json` keeps the entries you did not change, other top-level keys, indentation and line ends. `init --reconfigure` changes only the lines of the settings you set, so comments and other settings stay; if it cannot do that, it refuses (exit 6) and writes nothing.
+- A name, task ID prefix or skill source in `workspace.toml` is now read when a comment follows it, or when it is written with single quotes or a quoted key.
 
 ## 1.0.1
 

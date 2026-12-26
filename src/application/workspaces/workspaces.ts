@@ -227,29 +227,22 @@ export async function reconfigureWorkspace(
     taskVocabulary:
       input.taskVocabulary ?? current.taskVocabulary ?? defaultTaskVocabulary,
   };
-  // serializeConfiguration rewrites the WHOLE file, dropping comments and
-  // any table Quest does not serialize, so a no-op reconfigure must not
-  // write at all (reviewer finding 3): a reconfigure that changes nothing
-  // is the run that must change nothing, not even the file's comments.
-  const pick = (c: WorkspaceInitializationInput) => ({
-    name: c.name,
-    taskIdPrefix: c.taskIdPrefix,
-    agentSkillSource: c.agentSkillSource,
-    taskVocabulary: c.taskVocabulary,
-  });
-  if (
-    JSON.stringify(pick(next)) !==
-    JSON.stringify({
-      name: current.name,
-      taskIdPrefix: current.taskIdPrefix,
-      agentSkillSource: current.agentSkillSource,
-      taskVocabulary: current.taskVocabulary,
-    })
-  )
-    await port.writeConfiguration(
-      identity.worktreePath,
-      serializeConfiguration(next),
-    );
+  // OTSK-739: an existing file is changed line by line, so only the settings
+  // asked for are passed on. A bare reconfigure of a configured workspace
+  // asks for none and writes nothing. `next` is the content for a workspace
+  // with no file.
+  await port.updateConfiguration(
+    identity.worktreePath,
+    {
+      name: input.name,
+      taskIdPrefix: input.taskIdPrefix,
+      agentSkillSource: input.agentSkillSource,
+      taskVocabulary:
+        input.taskVocabulary ??
+        (current.taskVocabulary ? undefined : defaultTaskVocabulary),
+    },
+    serializeConfiguration(next),
+  );
   return identity;
 }
 

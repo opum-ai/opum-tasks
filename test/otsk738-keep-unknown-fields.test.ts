@@ -23,8 +23,8 @@ import { taskState } from "../src/domain/tasks/tasks.ts";
 /**
  * OTSK-738: the tracker keeps fields it does not know. Loose schemas on every
  * level, gates, criteria and comments, user input, showing, and `draft
- * promote`. The commands that link a milestone or write planning.json join
- * test 1 in the next pull request.
+ * promote`, and (OTSK-739) the commands that link a milestone or write
+ * planning.json.
  *
  * "Extra" is an unknown field holding a value this version has no name for.
  * Test 1 asserts the extra survives every write command and that untouched
@@ -496,20 +496,6 @@ async function assertFileIdentity(
  * the record it writes and leaves every untouched file byte-identical.
  */
 test("test 1: every manifest write command keeps unknown fields on disk", async () => {
-  // Commands that link a milestone or write planning.json join test 1 in
-  // pull request 2; the next writer only has to empty this list.
-  const PLANNING_WRITERS = [
-    "milestone create",
-    "milestone edit",
-    "milestone delete",
-    "milestone archive",
-    "decision create",
-    "decision edit",
-    "decision delete",
-    "migration backlog apply",
-    "migration backlog rollback",
-    "cleanup",
-  ] as const;
   // The write guard's own exemptions: these mutate nothing in the tracker
   // store (its doc comment states why for each).
   const NON_RECORD_WRITERS = new Set([
@@ -944,15 +930,209 @@ test("test 1: every manifest write command keeps unknown fields on disk", async 
     ).toBe("withdrawal-extra-1");
   });
 
-  // The red turn: a mutating manifest command that is neither tested here nor
-  // in the pull-request-2 list fails this test.
+  // Commands that write planning.json, and the task commands that link a
+  // milestone (OTSK-739).
+  const closedMilestone = {
+    id: "M-9",
+    title: "Closed milestone",
+    status: "closed",
+    taskIds: [],
+    extraClosed: "closed-extra-1",
+  };
+  const planningCases: readonly {
+    readonly name: string;
+    readonly argv: readonly string[];
+    /** Entry ids the command changes, adds or removes. */
+    readonly changes: readonly string[];
+    /** Files besides planning.json the command may change. */
+    readonly touched?: readonly string[];
+  }[] = [
+    {
+      name: "milestone create",
+      argv: ["milestone", "create", "New", "--id", "M-2"],
+      changes: ["M-2"],
+    },
+    {
+      name: "milestone edit",
+      argv: ["milestone", "edit", "M-1", "--title", "Edited"],
+      changes: ["M-1"],
+    },
+    {
+      name: "milestone archive",
+      argv: ["milestone", "archive", "M-1"],
+      changes: ["M-1"],
+    },
+    {
+      name: "milestone delete",
+      argv: ["milestone", "delete", "M-1"],
+      changes: ["M-1"],
+    },
+    {
+      name: "decision create",
+      argv: [
+        "decision",
+        "create",
+        "New",
+        "--id",
+        "DEC-2",
+        "--outcome",
+        "Undecided",
+      ],
+      changes: ["DEC-2"],
+    },
+    {
+      name: "decision edit",
+      argv: ["decision", "edit", "DEC-1", "--title", "Edited"],
+      changes: ["DEC-1"],
+    },
+    {
+      name: "decision delete",
+      argv: ["decision", "delete", "DEC-1"],
+      changes: ["DEC-1"],
+    },
+    { name: "cleanup", argv: ["cleanup", "--confirm"], changes: ["M-9"] },
+    {
+      name: "task create",
+      argv: ["task", "create", "Linked", "--id", "T-3", "--milestone", "M-1"],
+      changes: ["M-1"],
+      touched: ["tasks/T-3.json"],
+    },
+    {
+      name: "task edit",
+      argv: ["task", "edit", "T-1", "--milestone", "M-1"],
+      changes: ["M-1"],
+      touched: ["tasks/T-1.json"],
+    },
+  ];
+  const entriesOf = (document: unknown) =>
+    ["milestones", "decisions"].flatMap(
+      (key) => pathValue(document, [key]) as { readonly id: string }[],
+    );
+  /** Unchanged entries and top keys are equal; changed ones keep extras. */
+  const expectPlanningKept = (
+    command: string,
+    before: unknown,
+    after: unknown,
+    changes: readonly string[],
+  ) => {
+    expect(pathValue(after, ["planningTop"])).toBe("planning-top-extra-1");
+    for (const entry of entriesOf(before)) {
+      const kept = entriesOf(after).find((other) => other.id === entry.id);
+      if (!changes.includes(entry.id))
+        expect({ command, entry: kept }).toEqual({ command, entry });
+      else if (kept) {
+        const extras = Object.entries(entry).filter(([name]) =>
+          name.startsWith("extra"),
+        );
+        expect({ command, kept }).toEqual({
+          command,
+          kept: expect.objectContaining(Object.fromEntries(extras)),
+        });
+      }
+    }
+  };
+  for (const planningCase of planningCases) {
+    testedNames.add(planningCase.name);
+    await withStore(async (store, run) => {
+      await seedRecordStore(store, "In Progress");
+      await writeRecord(
+        store,
+        "tasks/T-1.json",
+        extraTask("In Progress", EXTRA_VALUES, false),
+      );
+      const seeded = planningDocument();
+      seeded.milestones.push(closedMilestone as never);
+      await writeRecord(store, "planning.json", seeded);
+      const before = await storeFiles(store);
+      const result = await run([...planningCase.argv, ...OPERATOR, "--json"]);
+      expect({
+        command: planningCase.name,
+        stderr: result.stderr,
+        exitCode: result.exitCode,
+      }).toEqual({ command: planningCase.name, stderr: "", exitCode: 0 });
+      await assertFileIdentity(before, await storeFiles(store), [
+        "planning.json",
+        ...(planningCase.touched ?? []),
+      ]);
+      const after = await readRecord(store, "planning.json");
+      expectPlanningKept(
+        planningCase.name,
+        seeded,
+        after,
+        planningCase.changes,
+      );
+      if (planningCase.name === "task edit") {
+        const written = await readRecord(store, "tasks/T-1.json");
+        expect(pathValue(written, ["extraTop"])).toBe(EXTRA_VALUES.top);
+      }
+    });
+  }
+
+  // migration backlog apply and rollback, reusing the milestone with extras.
+  await withStore(async (store, run) => {
+    Bun.spawnSync(["git", "init", "-q", store]);
+    await seedRecordStore(store, "In Progress");
+    const source = join(store, "source");
+    await mkdir(join(source, "backlog", "tasks"), { recursive: true });
+    await writeFile(
+      join(source, "backlog", "tasks", "OLD-1.md"),
+      "---\nid: OLD-1\ntitle: imported\nstatus: To Do\nmilestone: Extra milestone\n---\n\nText.\n",
+    );
+    const argv = ["migration", "backlog"];
+    const preview = await run([
+      ...argv,
+      "preview",
+      "--source",
+      source,
+      "--json",
+    ]);
+    expect(preview.stderr).toBe("");
+    const digest = (JSON.parse(preview.stdout).data as { digest: string })
+      .digest;
+    for (const step of ["apply", "rollback"] as const) {
+      const seeded = await readRecord(store, "planning.json");
+      const before = await storeFiles(store);
+      const result = await run([
+        ...argv,
+        step,
+        ...(step === "apply" ? ["--source", source] : []),
+        "--digest",
+        digest,
+        ...OPERATOR,
+        "--json",
+      ]);
+      expect({
+        step,
+        stderr: result.stderr,
+        exitCode: result.exitCode,
+      }).toEqual({ step, stderr: "", exitCode: 0 });
+      testedNames.add(`migration backlog ${step}`);
+      const after = await storeFiles(store);
+      // The records that existed before the import keep their bytes.
+      await assertFileIdentity(
+        new Map(
+          [...before].filter(([path]) =>
+            /^(tasks\/T-[12]|drafts\/|questions\/)/u.test(path),
+          ),
+        ),
+        after,
+        [],
+      );
+      expectPlanningKept(
+        step,
+        seeded,
+        await readRecord(store, "planning.json"),
+        ["M-1"],
+      );
+    }
+  });
+
+  // The red turn: a mutating manifest command that is not tested here fails.
   for (const entry of commandManifest.commands) {
     if (!entry.mutates || NON_RECORD_WRITERS.has(entry.name)) continue;
     expect({
       command: entry.name,
-      covered:
-        testedNames.has(entry.name) ||
-        (PLANNING_WRITERS as readonly string[]).includes(entry.name),
+      covered: testedNames.has(entry.name),
     }).toEqual({ command: entry.name, covered: true });
   }
 }, 60_000);

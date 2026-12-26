@@ -96,6 +96,7 @@ import {
   type DuplicateIdentityRecord,
   LocalTaskRepository,
   RecordDuplicateIdentityError,
+  RestoreFailedError,
 } from "../application/tasks/local-task-repository.ts";
 import { RemovalValueNotFoundError } from "../application/tasks/edit-patch.ts";
 import { dataDirectoryAtRevision } from "../application/tasks/data-directory-at-ref.ts";
@@ -5612,6 +5613,12 @@ async function runQuestInvocation(
     if (error instanceof FlagUsageError) return failure("usage", error.message);
     if (error instanceof LegacyWriteRefusal)
       return failure("drift", error.message);
+    // OTSK-739: an undo that failed must never read as "nothing was changed".
+    if (error instanceof RestoreFailedError)
+      return failure("drift", error.message, {
+        input: { reason: "restore_failed", files: error.files },
+        hint: "Compare the named files with Git and repair them, then retry.",
+      });
     const message =
       error instanceof Error
         ? error.message
