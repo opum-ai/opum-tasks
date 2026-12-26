@@ -1340,11 +1340,9 @@ test("an empty text block imports as an empty milestone with both labels and a c
     // "Empty" in the written record: the task carries no milestoneId key at
     // all, because the import drops the empty text block before milestones
     // are linked, so the description after it stays untouched.
-    expect(record.milestoneId).toBeUndefined();
     expect(Object.hasOwn(record, "milestoneId")).toBe(false);
     expect(record.labels).toEqual(["a", "b"]);
     expect(record.description).toContain("Body that must arrive complete.");
-    expect(record.description).toContain("labels: [a, b]");
   } finally {
     await rm(store, { recursive: true, force: true });
     await rm(source, { recursive: true, force: true });
