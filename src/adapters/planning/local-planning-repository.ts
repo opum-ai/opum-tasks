@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   type Decision,
@@ -8,6 +8,7 @@ import {
 } from "../../domain/planning/planning.ts";
 import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
 import { RecordValidationError } from "../../domain/records.ts";
+import { backUpFile, replaceFile } from "../../ports/files.ts";
 import type {
   PlanningRepository,
   PlanningSnapshot,
@@ -26,6 +27,38 @@ function validateUniqueRecords<T extends { readonly id: string }>(
   if (new Set(values.map((value) => value.id)).size !== values.length)
     throw new RecordValidationError(`${name}_duplicate_identity`);
   return values;
+}
+
+/**
+ * OTSK-739: the file's entries with the request applied by `id`. An unchanged
+ * entry stays as stored, a changed one is replaced where it is, a new one goes
+ * at the end, and one the request no longer holds is removed. `stored` is the
+ * checked form of `raw`, position by position.
+ */
+function mergeEntries<T extends { readonly id: string }>(
+  raw: readonly unknown[],
+  stored: readonly T[],
+  next: readonly T[],
+): unknown[] {
+  const remaining = new Map(next.map((entry) => [entry.id, entry]));
+  const merged: unknown[] = [];
+  stored.forEach((before, position) => {
+    const after = remaining.get(before.id);
+    if (!after) return;
+    merged.push(Bun.deepEquals(before, after) ? raw[position] : after);
+    remaining.delete(before.id);
+  });
+  return [...merged, ...remaining.values()];
+}
+
+/** Keeps the file's indentation, line ends and missing last line end. */
+function serialize(document: unknown, previous: string | undefined): string {
+  const indent = /^\s*\{\r?\n([ \t]+)/u.exec(previous ?? "")?.[1];
+  const lineEnd = previous?.includes("\r\n") ? "\r\n" : "\n";
+  const body = JSON.stringify(document, null, indent).replaceAll("\n", lineEnd);
+  return previous === undefined || previous.endsWith("\n")
+    ? `${body}${lineEnd}`
+    : body;
 }
 
 /** A single replace-on-success planning snapshot; unlike task lifecycle it has no cross-file move. */
@@ -49,30 +82,38 @@ export class LocalPlanningRepository implements PlanningRepository {
       .update(JSON.stringify(value))
       .digest("hex");
   }
-  private async stored(): Promise<StoredPlanning> {
+  private async text(): Promise<string | undefined> {
     try {
-      const value = JSON.parse(
-        await readFile(this.path(), "utf8"),
-      ) as StoredPlanning;
-      return {
-        milestones: validateUniqueRecords(
-          value.milestones.map(milestone),
-          "milestone",
-        ),
-        decisions: validateUniqueRecords(
-          value.decisions.map(decision),
-          "decision",
-        ),
-      };
+      return await readFile(this.path(), "utf8");
     } catch (error) {
-      if ((error as { code?: string }).code === "ENOENT")
-        return { milestones: [], decisions: [] };
+      if ((error as { code?: string }).code === "ENOENT") return undefined;
+      throw new RecordValidationError("Invalid planning storage.");
+    }
+  }
+  private validated(value: StoredPlanning): StoredPlanning {
+    return {
+      milestones: validateUniqueRecords(
+        value.milestones.map(milestone),
+        "milestone",
+      ),
+      decisions: validateUniqueRecords(
+        value.decisions.map(decision),
+        "decision",
+      ),
+    };
+  }
+  /** The strict read of one file content; `undefined` is no file. */
+  private checked(text: string | undefined): StoredPlanning {
+    if (text === undefined) return { milestones: [], decisions: [] };
+    try {
+      return this.validated(JSON.parse(text) as StoredPlanning);
+    } catch (error) {
       if (error instanceof RecordValidationError) throw error;
       throw new RecordValidationError("Invalid planning storage.");
     }
   }
   async read(): Promise<PlanningSnapshot> {
-    const value = await this.stored();
+    const value = this.checked(await this.text());
     return { revision: this.revision(value), ...value };
   }
   /** OTSK-714: throws `WriteLockHeldError` now if the lock cannot be taken. */
@@ -88,24 +129,45 @@ export class LocalPlanningRepository implements PlanningRepository {
     const lockPath = this.lockPath();
     await acquireWriteLock(lockPath, 500);
     try {
-      const current = await this.read();
-      if (current.revision !== request.expectedRevision)
+      // OTSK-739: one read serves the strict check and the edit, so what is
+      // edited is what was checked.
+      const text = await this.text();
+      const current = this.checked(text);
+      if (this.revision(current) !== request.expectedRevision)
         return { kind: "conflict" as const };
-      const value: StoredPlanning = {
-        milestones: validateUniqueRecords(
-          request.milestones.map(milestone),
-          "milestone",
+      const value = this.validated(request);
+      const raw = (text === undefined ? {} : JSON.parse(text)) as {
+        milestones?: unknown[];
+        decisions?: unknown[];
+      };
+      const document = {
+        ...raw,
+        milestones: mergeEntries(
+          raw.milestones ?? [],
+          current.milestones,
+          value.milestones,
         ),
-        decisions: validateUniqueRecords(
-          request.decisions.map(decision),
-          "decision",
+        decisions: mergeEntries(
+          raw.decisions ?? [],
+          current.decisions,
+          value.decisions,
         ),
       };
-      const path = this.path();
-      const temporary = `${path}.${crypto.randomUUID()}.tmp`;
-      await writeFile(temporary, `${JSON.stringify(value)}\n`, "utf8");
-      await rename(temporary, path);
-      return { kind: "success" as const, revision: this.revision(value) };
+      // Nothing to change: the file keeps its bytes.
+      if (
+        text === undefined ||
+        JSON.stringify(document) !== JSON.stringify(raw)
+      ) {
+        const path = this.path();
+        const { mode } = await backUpFile(path);
+        await replaceFile(path, serialize(document, text), mode);
+      }
+      return {
+        kind: "success" as const,
+        revision: this.revision(
+          this.validated(document as unknown as StoredPlanning),
+        ),
+      };
     } finally {
       await releaseWriteLock(lockPath);
     }

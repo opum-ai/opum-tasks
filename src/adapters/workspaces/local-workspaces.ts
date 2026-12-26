@@ -23,11 +23,13 @@ import {
   vocabularyListProblem,
 } from "../../domain/tasks/vocabulary.ts";
 import { resolveDataDirectory } from "./data-directory.ts";
+import { editWorkspaceSettings, parseToml } from "./toml-settings.ts";
 import {
   WorkspaceError,
   type WorkspaceConfiguration,
   type WorkspaceIdentity,
   type WorkspacePort,
+  type WorkspaceSettings,
 } from "../../ports/workspaces.ts";
 import { planStart } from "../../ports/process/start-program.ts";
 
@@ -61,6 +63,26 @@ function tomlTableString(
   return tomlString(body, key);
 }
 
+/** The parsed document, or nothing for a file that does not parse. */
+function parsedToml(content: string): unknown {
+  try {
+    return parseToml(content);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The string at `keys` of a parsed TOML document, if there is one. */
+function tomlValue(
+  document: unknown,
+  ...keys: readonly string[]
+): string | undefined {
+  let value = document;
+  for (const key of keys)
+    value = (value as Record<string, unknown> | undefined)?.[key];
+  return typeof value === "string" ? value : undefined;
+}
+
 /**
  * QCLI-330: the `[tasks]` table's `types` and `priorities` arrays. This is
  * the one table Quest reads through a real TOML parser, because the values
@@ -92,7 +114,7 @@ function tomlTaskVocabulary(
 ): TaskVocabulary | undefined {
   let parsed: unknown;
   try {
-    parsed = Bun.TOML.parse(content);
+    parsed = parseToml(content);
   } catch {
     // The file does not parse, so presence is a best-effort line heuristic
     // that must recognise EVERY spelling a parsed file can carry -- a
@@ -268,7 +290,11 @@ export class LocalWorkspacePort implements WorkspacePort {
     await writeFile(target, content, { encoding: "utf8", flag: "wx" });
   }
 
-  async writeConfiguration(path: string, content: string): Promise<void> {
+  async updateConfiguration(
+    path: string,
+    settings: WorkspaceSettings,
+    whole: string,
+  ): Promise<void> {
     const root = await realpath(path);
     // OTSK-601: reconfigure UPDATES the config the workspace already has, so a
     // legacy-only workspace keeps its file in place rather than being moved by
@@ -289,7 +315,20 @@ export class LocalWorkspacePort implements WorkspacePort {
     const parent = dirname(target);
     await mkdir(parent, { recursive: true });
     await assertNoSymlinkEscape(root, target);
-    await writeFile(target, content, "utf8");
+    let previous: Buffer;
+    try {
+      previous = await readFile(target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      await writeFile(target, whole, "utf8");
+      return;
+    }
+    const content = editWorkspaceSettings(
+      previous,
+      settings,
+      relative(root, target),
+    );
+    if (content !== undefined) await writeFile(target, content, "utf8");
   }
 
   async hasOwnedContent(path: string): Promise<boolean> {
@@ -333,17 +372,21 @@ export class LocalWorkspacePort implements WorkspacePort {
     } catch {
       return { schemaVersion: 1 };
     }
-    const name = tomlString(content, "name");
-    const taskIdPrefix = tomlString(content, "taskIdPrefix");
+    // OTSK-739: the parsed value comes first, so a setting reconfigure changed
+    // beside a comment or behind a quoted or dotted key is read back. The line
+    // reads stay for everything they read before.
+    const document = parsedToml(content);
+    const name = tomlValue(document, "name") ?? tomlString(content, "name");
+    const taskIdPrefix =
+      tomlValue(document, "taskIdPrefix") ??
+      tomlString(content, "taskIdPrefix");
     // QCLI-330: the vocabulary is computed BEFORE the skill_source check so
     // an unrelated configuration error can never mask a broken [tasks]
     // table into reading as open (reviewer finding 2, second pass).
     const taskVocabulary = tomlTaskVocabulary(content, file);
-    const agentSkillSourceRaw = tomlTableString(
-      content,
-      "agents",
-      "skill_source",
-    );
+    const agentSkillSourceRaw =
+      tomlValue(document, "agents", "skill_source") ??
+      tomlTableString(content, "agents", "skill_source");
     if (
       agentSkillSourceRaw !== undefined &&
       agentSkillSourceRaw !== "repo" &&
