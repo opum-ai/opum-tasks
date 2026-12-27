@@ -38,6 +38,8 @@ export interface CredentialProfile {
   preflightJobKey: string;
   preflightPins: JobPin;
   outputFeeds: readonly string[];
+  /** OTSK-747: the job that may not set continue-on-error, if there is one. */
+  planJobKey?: string;
   /**
    * OTSK-727: the publish-input expression the credential job condition must
    * carry as one `&&` conjunct, so a dry run never enters the job. Absent on

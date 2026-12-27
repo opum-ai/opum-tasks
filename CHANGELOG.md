@@ -12,6 +12,7 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ### Changed
 
+- A reader that stops early, as in `opum-tasks task list --json | head -1`, now gets no error text. The exit code is still 1, because the output is incomplete.
 - With both `.quest/` and `.opum/tasks/` (usually an old branch merged after the move), a refused write or `migrate` now names what is only in `.quest/` and what differs, and says how to bring it over.
 - A read in that state names what is only in `.quest/`; with `--json` it carries `bothFolders`.
 - `doctor` now reports what makes `task list --ready` fail (loops, missing tasks, bad blockers and claims, two files with one id, files that can't be opened) and an invalid `taskIdPrefix` or `skill_source`. It only reports.

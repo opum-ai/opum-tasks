@@ -265,6 +265,8 @@ export const RELEASE_PROFILE = Object.freeze({
   preflightPins: PREFLIGHT_JOB,
   /** Feeder jobs whose declared outputs the credential job reads. */
   outputFeeds: ["plan"],
+  /** OTSK-747: the feeder whose failure must never count as passed. */
+  planJobKey: "plan",
   /**
    * OTSK-727: a dry run (publish: false) must never enter the credential job,
    * so its job condition must demand the publish input as one `&&` conjunct
@@ -477,6 +479,25 @@ export function parseWorkflow(text) {
   };
   walk(document, "$");
   return { document, problems };
+}
+
+/**
+ * OTSK-747: the credential job runs only when the plan job succeeded, and
+ * `continue-on-error`, on the job or on a step, lets a failed plan count as
+ * one. Any value is refused, as on a preflight step.
+ */
+function planProblems(job) {
+  const problems = [];
+  if (job?.["continue-on-error"] !== undefined)
+    problems.push("the plan job sets continue-on-error");
+  const steps = Array.isArray(job?.steps) ? job.steps : [];
+  steps.forEach((step, index) => {
+    if (step?.["continue-on-error"] !== undefined)
+      problems.push(
+        `plan step ${index + 1} (${step.name ?? step.uses ?? "unnamed"}) sets continue-on-error`,
+      );
+  });
+  return problems;
 }
 
 /**
@@ -888,6 +909,8 @@ export function credentialJobProblems(text, options = {}) {
         );
       problems.push(...preflightProblems(jobs[feeder], preflightPins));
     }
+    if (feeder === profile.planJobKey)
+      problems.push(...planProblems(jobs[feeder]));
     if (
       profile.outputFeeds.includes(feeder) &&
       !isObject(jobs[feeder]?.outputs)

@@ -877,6 +877,29 @@ test("OTSK-630: the preflight is a secret-free job that feeds the credential job
   );
 });
 
+test("OTSK-747 red: the plan job may not set continue-on-error", () => {
+  expect(credentialJobProblems(releaseText)).toEqual([]);
+  for (const [anchor, added, expected] of [
+    ["\n  plan:\n", "    continue-on-error: true\n", "the plan job sets"],
+    [
+      "      - name: Compute the stage plan\n",
+      "        continue-on-error: false\n",
+      "plan step 4 (Compute the stage plan) sets",
+    ],
+    [
+      "      - name: Check the planned tarballs\n",
+      "        continue-on-error: true\n",
+      "plan step 5 (Check the planned tarballs) sets",
+    ],
+  ] as const) {
+    expect(releaseText.split(anchor)).toHaveLength(2);
+    const edited = releaseText.replace(anchor, anchor + added);
+    expect(credentialJobProblems(edited)).toEqual([
+      `${expected} continue-on-error`,
+    ]);
+  }
+});
+
 test("OTSK-630 red: the preflight job is pinned structurally", () => {
   // B3: `|| true`, `continue-on-error` and `if: false` all passed the old
   // substring checks. Each element is pinned now; each red changes one.
