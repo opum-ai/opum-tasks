@@ -12,6 +12,11 @@ import {
   legacyOnlyWriteRefusal,
 } from "../application/legacy-write-guard.ts";
 import {
+  bothFoldersNotice,
+  bothFoldersRefusal,
+  sameFolder,
+} from "../application/both-folders.ts";
+import {
   assertMinimumVersion,
   MinimumVersionError,
   minimumVersionDoctorIssues,
@@ -877,7 +882,15 @@ function withHelp(entries: ReturnType<typeof manifestCommandsFor>) {
 class FlagUsageError extends Error {}
 
 /** OTSK-601: a write the DEC-317 guard refuses; carried to the catch below. */
-class LegacyWriteRefusal extends Error {}
+class LegacyWriteRefusal extends Error {
+  constructor(
+    message: string,
+    /** OTSK-736: with two folders, the hint and what differs. */
+    readonly details?: Parameters<typeof diagnostic>[2],
+  ) {
+    super(message);
+  }
+}
 
 function resolveOutputModes(argv: readonly string[]): {
   readonly arguments: readonly string[];
@@ -2427,7 +2440,14 @@ export async function runQuest(
       input.includes("--json"),
     );
     result = reported;
-    if (quiet) return result;
+    // OTSK-737: the both-folders warning follows a failed read, too.
+    if (quiet && state.bothFolders === undefined) return result;
+  }
+  const json = input.includes("--json");
+  if (state.bothFolders) {
+    if (json) result = withBothFolders(result, state.bothFolders);
+    // With --json, stderr of a failed read stays one JSON object.
+    if (json && result.exitCode !== 0) return result;
   }
   // DEC-317 (a9): the both-present read notice goes to stderr, after anything
   // the command wrote there, and never to stdout.
@@ -2441,7 +2461,24 @@ export async function runQuest(
     : { ...warned, stderr: `${warned.stderr}${state.stderrNotice}\n` };
 }
 
+/** OTSK-737: `bothFolders` in a `--json` envelope, `principal` staying last;
+ * not in an error or in the bare answer of `task binding`. */
+function withBothFolders(
+  result: InvocationResult,
+  bothFolders: object,
+): InvocationResult {
+  if (result.stdout === "") return result;
+  const answer = JSON.parse(result.stdout) as Record<string, unknown>;
+  if (!("contractVersion" in answer && "data" in answer)) return result;
+  const { principal, ...rest } = answer;
+  return {
+    ...result,
+    stdout: `${JSON.stringify({ ...rest, bothFolders, principal })}\n`,
+  };
+}
+
 interface InvocationNotices {
+  bothFolders?: object;
   stderrNotice: string | null;
   stderrWarning: string | null;
   /** OTSK-742: what a read command's partial reads met. */
@@ -2519,8 +2556,23 @@ async function runQuestInvocation(
         if (guardRoot === undefined) return;
         const kind = await resolveDataDirectory(guardRoot);
         const refusal = legacyOnlyWriteRefusal(arguments_, kind);
-        if (refusal !== null) throw new LegacyWriteRefusal(refusal);
+        // OTSK-736: two real folders are compared; one folder under two
+        // names keeps the plain texts.
+        const two = kind === "both" && !(await sameFolder(guardRoot));
+        if (refusal !== null) {
+          if (!two) throw new LegacyWriteRefusal(refusal);
+          const { message, ...details } = await bothFoldersRefusal(
+            guardRoot,
+            "this command writes nothing",
+          );
+          throw new LegacyWriteRefusal(message, details);
+        }
         state.stderrNotice = bothPresentReadNotice(arguments_, kind);
+        if (two && state.stderrNotice !== null) {
+          const { line, key } = await bothFoldersNotice(guardRoot);
+          state.stderrNotice = line;
+          state.bothFolders = key;
+        }
       })());
     const resolvedRoot = async () => {
       const resolved = await unguardedRoot();
@@ -2761,7 +2813,7 @@ async function runQuestInvocation(
           : withLeftovers;
       } catch (error) {
         if (error instanceof MigrationConflict)
-          return failure("conflict", error.message);
+          return failure("conflict", error.message, error.details);
         // Exit 6: the workspace moved and was rewritten and only the index is
         // behind, git ignores the new folder, or git could not be asked. A
         // retry asks again rather than reporting already-migrated.
@@ -5951,7 +6003,7 @@ async function runQuestInvocation(
         hint: minimumVersionHint(error.problem),
       });
     if (error instanceof LegacyWriteRefusal)
-      return failure("drift", error.message);
+      return failure("drift", error.message, error.details);
     // OTSK-739: an undo that failed must never read as "nothing was changed".
     if (error instanceof RestoreFailedError)
       return failure("drift", error.message, {

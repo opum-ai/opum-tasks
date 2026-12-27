@@ -103,6 +103,14 @@ list\` carries \`scope\`, for instance. **\`principal\` is always the last key**
 a caller must tolerate a top-level key it does not recognize rather than
 treating the envelope as malformed.
 
+**With both \`.quest/\` and \`.opum/tasks/\` present** (usually an old branch
+merged after the move), a \`--json\` read answers from \`.opum/tasks/\` and adds
+\`bothFolders: {count, onlyInOld}\`: the records that are only in \`.quest/\`,
+compared by name, plus \`unlisted\` when something could not be looked into. An
+answer without the envelope (\`task binding\`) gets no key. A write is refused (exit \`6\`; \`migrate\` exits \`5\`) with
+\`input: {reason: "both_folders", onlyInOld, different}\`, and its \`hint\` says how
+to bring the records over.
+
 **\`${COMMAND_NAME} manifest --json\` reports the build digest.** A compiled program
 built with a digest carries \`data.buildInputs\` as
 \`opum-tasks-build-inputs.v1.sha256.\` followed by 64 hex digits; a program
