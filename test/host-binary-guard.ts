@@ -41,7 +41,9 @@ const fileSystem = require("node:fs") as unknown as {
   };
   readFileSync: (path: string) => Buffer;
   readlinkSync: (path: string) => string;
-  realpathSync: (path: string) => string;
+  realpathSync: ((path: string) => string) & {
+    native: (path: string) => string;
+  };
   statSync: (path: string) => {
     size: number;
     mtimeMs: number;
@@ -389,24 +391,41 @@ export function linkRefusal(
   target: PathLike,
   link: PathLike,
   style: LinkStyle,
-  temporary: string,
+  temporary: string | readonly string[],
   repository: string,
 ): string | null {
   const targetText = asText(target);
   const linkText = asText(link);
   const resolved = resolvedTarget(targetText, linkText, style);
-  if (containedIn(temporary, resolved) || containedIn(repository, resolved))
+  const spellings = typeof temporary === "string" ? [temporary] : temporary;
+  if ([...spellings, repository].some((root) => containedIn(root, resolved)))
     return null;
-  return `refusing to create the link ${linkText}: its target ${targetText} resolves to ${resolved}, outside ${temporary} and ${repository}; copy a host binary or module tree instead of linking it (2026-12-10 host-toolchain overwrite)`;
+  return `refusing to create the link ${linkText}: its target ${targetText} resolves to ${resolved}, outside ${spellings.join(", ")} and ${repository}; copy a host binary or module tree instead of linking it (2026-12-10 host-toolchain overwrite)`;
 }
 
-/** The two roots a link may point into, resolved once for the preload. */
-export function allowedRoots(moduleUrl: string): {
-  temporary: string;
+/**
+ * The temporary folder in both spellings the system has for it. On win32 the
+ * plain realpath can keep a short name (`RUNNER~1`) where the native call
+ * answers with the long one; elsewhere the two are the same.
+ */
+export function temporaryRoots(
+  plain: (path: string) => string = (path) => fileSystem.realpathSync(path),
+  native: (path: string) => string = (path) =>
+    fileSystem.realpathSync.native(path),
+): readonly string[] {
+  return [...new Set([plain(tmpdir()), native(tmpdir())])];
+}
+
+/** The roots a link may point into, resolved once for the preload. */
+export function allowedRoots(
+  moduleUrl: string,
+  temporary: readonly string[] = temporaryRoots(),
+): {
+  temporary: readonly string[];
   repository: string;
 } {
   return {
-    temporary: fileSystem.realpathSync(tmpdir()),
+    temporary,
     repository: fileSystem.realpathSync(
       resolve(dirname(fileURLToPath(moduleUrl)), ".."),
     ),
