@@ -3783,6 +3783,12 @@ async function runQuestInvocation(
           },
         },
       );
+      // OTSK-747: the open server keeps the process running, so close it when
+      // nobody reads the address any more.
+      process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+        if (error.code !== "EPIPE") throw error;
+        void started.close();
+      });
       return output(
         {
           schemaVersion: 1,

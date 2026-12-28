@@ -877,9 +877,25 @@ test("OTSK-630: the preflight is a secret-free job that feeds the credential job
   );
 });
 
-test("OTSK-747 red: the plan job may not set continue-on-error", () => {
+test("OTSK-747 red: the jobs before publish may not set continue-on-error", () => {
   expect(credentialJobProblems(releaseText)).toEqual([]);
   for (const [anchor, added, expected] of [
+    ["\n  gate:\n", "    continue-on-error: true\n", "the gate job sets"],
+    [
+      "\n  stage-candidate:\n",
+      "    continue-on-error: true\n",
+      "the stage-candidate job sets",
+    ],
+    [
+      "      - name: Gate on the receipt\n",
+      "        continue-on-error: true\n",
+      "gate step 8 (Gate on the receipt) sets",
+    ],
+    [
+      "      - name: Verify the stored candidate against its receipt\n",
+      "        continue-on-error: true\n",
+      "stage-candidate step 7 (Verify the stored candidate against its receipt) sets",
+    ],
     ["\n  plan:\n", "    continue-on-error: true\n", "the plan job sets"],
     [
       "      - name: Compute the stage plan\n",

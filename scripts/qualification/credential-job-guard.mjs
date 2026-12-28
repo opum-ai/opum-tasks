@@ -265,8 +265,8 @@ export const RELEASE_PROFILE = Object.freeze({
   preflightPins: PREFLIGHT_JOB,
   /** Feeder jobs whose declared outputs the credential job reads. */
   outputFeeds: ["plan"],
-  /** OTSK-747: the feeder whose failure must never count as passed. */
-  planJobKey: "plan",
+  /** OTSK-747: the jobs whose failure must never count as passed. */
+  mustFailJobKeys: ["gate", "stage-candidate", "plan"],
   /**
    * OTSK-727: a dry run (publish: false) must never enter the credential job,
    * so its job condition must demand the publish input as one `&&` conjunct
@@ -482,19 +482,19 @@ export function parseWorkflow(text) {
 }
 
 /**
- * OTSK-747: the credential job runs only when the plan job succeeded, and
- * `continue-on-error`, on the job or on a step, lets a failed plan count as
- * one. Any value is refused, as on a preflight step.
+ * OTSK-747: the credential job runs only when the jobs before it succeeded, and
+ * `continue-on-error`, on such a job or on a step of it, lets a failed one
+ * count as succeeded. Any value is refused, as on a preflight step.
  */
-function planProblems(job) {
+function continueOnErrorProblems(key, job) {
   const problems = [];
   if (job?.["continue-on-error"] !== undefined)
-    problems.push("the plan job sets continue-on-error");
+    problems.push(`the ${key} job sets continue-on-error`);
   const steps = Array.isArray(job?.steps) ? job.steps : [];
   steps.forEach((step, index) => {
     if (step?.["continue-on-error"] !== undefined)
       problems.push(
-        `plan step ${index + 1} (${step.name ?? step.uses ?? "unnamed"}) sets continue-on-error`,
+        `${key} step ${index + 1} (${step.name ?? step.uses ?? "unnamed"}) sets continue-on-error`,
       );
   });
   return problems;
@@ -909,14 +909,15 @@ export function credentialJobProblems(text, options = {}) {
         );
       problems.push(...preflightProblems(jobs[feeder], preflightPins));
     }
-    if (feeder === profile.planJobKey)
-      problems.push(...planProblems(jobs[feeder]));
     if (
       profile.outputFeeds.includes(feeder) &&
       !isObject(jobs[feeder]?.outputs)
     )
       problems.push(`${feeder} declares no outputs`);
   }
+
+  for (const key of profile.mustFailJobKeys ?? [])
+    problems.push(...continueOnErrorProblems(key, jobs[key]));
 
   // The dispatch input decides dry run vs real stage. A default of true would
   // run the token-bearing path on any plain dispatch, and the pinned `if:`

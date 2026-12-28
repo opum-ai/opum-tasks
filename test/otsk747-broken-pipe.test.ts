@@ -24,26 +24,29 @@ let id = "";
 /** The shell lines around the CLI, which is `"$@"`: each is a real pipe whose
  * reader leaves early. The shell exits with the CLI's own status. */
 const SHELL = {
-  whole: '"$@"',
   stdout: '"$@" | head -c 1; exit ${PIPESTATUS[0]}',
   stderr: '"$@" 2>&1 >/dev/null | true; exit ${PIPESTATUS[0]}',
 };
 
+/** `exec` makes the shell the CLI itself, so the started process is the CLI:
+ * once with stdout a pipe whose reader has left, once with it not writable. */
+const EXEC = {
+  "has no reader": 'exec 1> >(true); sleep 0.5; exec "$@"',
+  "can't be written": 'exec 1</dev/null; exec "$@"',
+};
+
+const BASH = Bun.which("bash") ?? "bash";
+const NOT_ON_WINDOWS = "(not run on Windows: needs bash and head)";
+const posixTest = test.skipIf(process.platform === "win32");
+
 function run(
   argv: string[],
-  reader: keyof typeof SHELL = "whole",
+  reader?: keyof typeof SHELL,
   store = "OPUM_TASKS_TASK_STORE",
 ) {
+  const cli = [process.execPath, MAIN, ...argv];
   const result = Bun.spawnSync(
-    [
-      Bun.which("bash") ?? "bash",
-      "-c",
-      SHELL[reader],
-      "bash",
-      process.execPath,
-      MAIN,
-      ...argv,
-    ],
+    reader ? [BASH, "-c", SHELL[reader], "bash", ...cli] : cli,
     {
       env: {
         ...process.env,
@@ -83,47 +86,94 @@ beforeAll(async () => {
 afterAll(() => rm(root, { recursive: true, force: true }));
 
 for (const format of ["--json", "--plain"])
-  test(`a ${format} read whose reader stops early says nothing and exits 1`, async () => {
-    const whole = run(["task", "view", id, format]);
-    expect(whole.exitCode).toBe(0);
-    expect(whole.stdout.length).toBeGreaterThan(LARGE);
+  posixTest(
+    `a ${format} read whose reader stops early says nothing and exits 1 ${NOT_ON_WINDOWS}`,
+    () => {
+      const whole = run(["task", "view", id, format]);
+      expect(whole.exitCode).toBe(0);
+      expect(whole.stdout.length).toBeGreaterThan(LARGE);
 
-    const cut = run(["task", "view", id, format], "stdout");
-    expect(cut.stdout).toHaveLength(1);
+      const cut = run(["task", "view", id, format], "stdout");
+      expect(cut.stdout).toHaveLength(1);
+      expect(cut.stderr).toBe("");
+      expect(cut.exitCode).toBe(1);
+    },
+  );
+
+posixTest(
+  `a write whose reader stops early has saved its change once ${NOT_ON_WINDOWS}`,
+  async () => {
+    const cut = run(
+      ["task", "edit", id, "--add-note", "noted-once", ...ACTOR, "--json"],
+      "stdout",
+    );
     expect(cut.stderr).toBe("");
     expect(cut.exitCode).toBe(1);
-  });
 
-test("a write whose reader stops early has saved its change once", async () => {
-  const cut = run(
-    ["task", "edit", id, "--add-note", "noted-once", ...ACTOR, "--json"],
-    "stdout",
-  );
-  expect(cut.stderr).toBe("");
-  expect(cut.exitCode).toBe(1);
+    const after = run(["task", "view", id, "--json"]);
+    expect(after.stderr).toBe("");
+    expect(after.stdout.split("noted-once")).toHaveLength(2);
+    expect(await readdir(join(root, ".opum", "tasks", "tasks"))).toEqual([
+      `${id}.json`,
+    ]);
+  },
+);
 
-  const after = run(["task", "view", id, "--json"]);
-  expect(after.stderr).toBe("");
-  expect(after.stdout.split("noted-once")).toHaveLength(2);
-  expect(await readdir(join(root, ".opum", "tasks", "tasks"))).toEqual([
-    `${id}.json`,
-  ]);
-});
-
-test("a closed stderr leaves the exit code at 1", async () => {
+posixTest(`a closed stderr leaves the exit code at 1 ${NOT_ON_WINDOWS}`, () => {
   const cut = run(["task", "view", "NONE-1", "--json"], "stderr");
   expect(cut.stdout).toBe("");
   expect(cut.exitCode).toBe(1);
 });
 
 // The old variable name makes a command warn on stderr while it still runs.
-test("a stderr that breaks during a successful command still ends in 1", () => {
-  const argv = ["task", "view", id, "--json"];
-  const whole = run(argv, "whole", "QUEST_TASK_STORE");
-  expect(whole.stderr).toContain("QUEST_TASK_STORE is deprecated");
-  expect(whole.exitCode).toBe(0);
-  expect(run(argv, "stderr", "QUEST_TASK_STORE").exitCode).toBe(1);
-});
+posixTest(
+  `a stderr that breaks during a successful command still ends in 1 ${NOT_ON_WINDOWS}`,
+  () => {
+    const argv = ["task", "view", id, "--json"];
+    const whole = run(argv, undefined, "QUEST_TASK_STORE");
+    expect(whole.stderr).toContain("QUEST_TASK_STORE is deprecated");
+    expect(whole.exitCode).toBe(0);
+    expect(run(argv, "stderr", "QUEST_TASK_STORE").exitCode).toBe(1);
+  },
+);
+
+// The old name `quest browser` leaves a server open after its one line.
+for (const [state, expected] of [
+  ["has no reader", ""],
+  ["can't be written", "EBADF"],
+] as const)
+  posixTest(
+    `quest browser ends with 1 when its stdout ${state} ${NOT_ON_WINDOWS}`,
+    async () => {
+      const child = Bun.spawn(
+        [
+          ...[BASH, "-c", EXEC[state], "bash", process.execPath, MAIN],
+          "--opum-tasks-legacy-alias=quest",
+          ...["browser", "--port", "0", "--json"],
+        ],
+        {
+          env: {
+            ...process.env,
+            OPUM_TASKS_TASK_STORE: root,
+            OPUM_TASKS_AGENT_PLUGINS: "off",
+          },
+          stderr: "pipe",
+        },
+      );
+      const limit = setTimeout(() => child.kill("SIGKILL"), 15_000);
+      try {
+        expect(await child.exited).toBe(1);
+        expect(child.signalCode).toBeNull();
+        const stderr = await new Response(child.stderr).text();
+        if (expected) expect(stderr).toContain(expected);
+        else expect(stderr).toBe("");
+        expect(() => process.kill(child.pid, 0)).toThrow();
+      } finally {
+        clearTimeout(limit);
+        child.kill("SIGKILL");
+      }
+    },
+  );
 
 test("any other write error is raised as before", () => {
   const stream = new EventEmitter();
