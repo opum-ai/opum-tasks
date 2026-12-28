@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 // OTSK-571: first, so its launch-parent capture runs before the import graph.
 import { armLifeline } from "./lifeline.ts";
+import { quietBrokenPipe } from "./broken-pipe.ts";
 import { Database } from "bun:sqlite";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -3782,6 +3783,12 @@ async function runQuestInvocation(
           },
         },
       );
+      // OTSK-747: the open server keeps the process running, so close it when
+      // nobody reads the address any more.
+      process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+        if (error.code !== "EPIPE") throw error;
+        void started.close();
+      });
       return output(
         {
           schemaVersion: 1,
@@ -6370,6 +6377,8 @@ async function runQuestInvocation(
 }
 
 if (import.meta.main) {
+  quietBrokenPipe(process.stdout);
+  quietBrokenPipe(process.stderr);
   armLifeline();
   const result = await runQuest(
     process.argv.slice(2),
@@ -6377,5 +6386,6 @@ if (import.meta.main) {
   );
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
-  process.exitCode = result.exitCode;
+  // A pipe that broke while the command ran has already set 1.
+  process.exitCode ||= result.exitCode;
 }
