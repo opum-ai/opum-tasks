@@ -95,6 +95,10 @@ import type {
   DecisionStatus,
   PlanningService,
 } from "../application/planning/planning.ts";
+import {
+  FOLDER_GONE,
+  startFolderGone,
+} from "../application/process/start-program.ts";
 import type { QuestionService } from "../application/questions/questions.ts";
 import type {
   AcrossRefsCoverage,
@@ -6351,6 +6355,7 @@ async function runQuestInvocation(
         hint: `Nothing was written. Re-run \`${COMMAND_NAME} migration backlog preview\` and apply the digest it prints -- a source or allocation change since the earlier preview is what makes the approved digest differ.`,
       });
     if (kind === "conflict") return failure("conflict", message);
+    if (startFolderGone()) return failure("validation", FOLDER_GONE);
     if (message === "task_not_found") return failure("not_found", message);
     if (
       [

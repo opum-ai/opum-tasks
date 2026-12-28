@@ -23,6 +23,7 @@ import {
   questSkillMarker,
 } from "../src/application/agents/agent-instructions.ts";
 import {
+  gitFailureReason,
   migrateDataDirectory,
   rewriteManagedBlock,
   rewriteSchemaPathValue,
@@ -918,6 +919,18 @@ test("core.autocrlf=true: CRLF on disk and LF in the index still make the rewrit
   expect(JSON.parse(again.stdout).data.outcome).toBe("already-migrated");
 });
 
+test("git's reason loses its own full stop, because every message goes on after it", () => {
+  const failed = { code: 128, stdout: "", stderr: "", error: null };
+  const reason = (part: object) => gitFailureReason({ ...failed, ...part });
+  expect(reason({ stderr: "fatal: no such file. v1.2.\n" })).toBe(
+    "fatal: no such file. v1.2",
+  );
+  expect(reason({ error: "install git globally." })).toBe(
+    "install git globally",
+  );
+  expect(reason({})).toBe("git exited with status 128");
+});
+
 test("the old folder is present and git cannot be read: exit 6 and nothing moved", async () => {
   const missing = await legacyRepo();
   const missingBefore = await snapshot(missing);
@@ -1093,6 +1106,7 @@ test("a lock that defeats the index step still names the old folder and the lock
   const error = JSON.parse(result.stderr);
   expect(error.error_type).toBe("drift");
   expect(error.message).toContain("staging them failed");
+  expect(error.message).toMatch(/[^.]\. A git index lock is present/u);
   expect(error.message).toContain(lock);
   expect(error.message).toContain("no git process is running");
   const command = printedCommand(error.message);
