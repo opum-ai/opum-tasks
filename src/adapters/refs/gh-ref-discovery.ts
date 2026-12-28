@@ -5,7 +5,7 @@ import type {
   OriginRemote,
   RefDiscoveryPort,
 } from "../../ports/ref-discovery.ts";
-import { planStart } from "../../ports/process/start-program.ts";
+import { planStart, startRefusal } from "../../ports/process/start-program.ts";
 
 /**
  * QCLI-417 / DEC-40 D1: the production discovery seam for
@@ -91,9 +91,10 @@ async function runGh(
   } catch (error) {
     const code = (error as { code?: unknown }).code;
     throw new DiscoveryError(
-      code === "ENOENT"
-        ? "gh was not found on PATH, so no pull request could be listed."
-        : `gh could not be run: ${error instanceof Error ? error.message : String(error)}`,
+      startRefusal(error) ??
+        (code === "ENOENT"
+          ? "gh was not found on PATH, so no pull request could be listed."
+          : `gh could not be run: ${error instanceof Error ? error.message : String(error)}`),
     );
   }
   if (

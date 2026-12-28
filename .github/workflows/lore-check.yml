@@ -66,12 +66,11 @@ name: lore check
 # DEC-169 (opum-doc, 2026-10-07, opum-ai/opum-doc#809) introduced the source
 # fallback here for the paired 0.13.0 release: install the npm pin, and when npm
 # did not yet carry it, build lore from a pinned Context git commit -- the
-# mirror of Context's own setup-quest action. HISTORY, superseded by the 1.0.1
-# publication: with 0.13.0 published the npm pin WAS the only path once more
-# (QCLI-433 step 5), but for 1.0.1 the source fallback is the LIVE path, because
-# Tasks lands first so npm has no 1.0.1 to install (see LORE_SOURCE_REF below);
-# that was true only until 1.0.1 was published, and npm is the live path again
-# now, the source build only the fallback for when npm does not answer. The
+# mirror of Context's own setup-quest action. HISTORY, superseded: with 0.13.0
+# published the npm pin WAS the only path once more (QCLI-433 step 5). For each
+# pair release since, and for 1.0.2, the source fallback is the LIVE path until
+# npm has the version (see LORE_SOURCE_REF below); after that it is only the
+# fallback for when npm does not answer. The
 # DEC-169 precedent is on QCLI-433 and is the shape to reach for whenever a
 # future pair must go green before one side publishes.
 # Run the new lore with `npx --yes @opum-ai/lore@<version>` rather than upgrading
@@ -135,11 +134,10 @@ jobs:
     name: lore check
     runs-on: ubuntu-24.04
     env:
-      # LORE_SOURCE_REF pins the commit that tag v1.0.1 of opum-ai/opum-context
-      # names, on its main branch, so it outlives hold/1.0.1-pair-source; npm is
-      # the normal path again now that 1.0.1 is published, and the source build
-      # is only the fallback when npm does not answer.
-      LORE_SOURCE_REF: 9f1c4d3f97ff4948fb06c19a6a8ea0928ba0e1c3
+      # LORE_SOURCE_REF pins the 1.0.2 version commit of opum-ai/opum-context on
+      # hold/1.0.2-pair-source, whose package.json reads 1.0.2; the branch stays
+      # until 1.0.2 is on npm, so the source fallback is the LIVE path.
+      LORE_SOURCE_REF: 48776cc8f0f6f338c48ed6bc70662066b8eb90fd
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -191,12 +189,12 @@ jobs:
         id: lore
         run: |
           set -euo pipefail
-          if npm install -g --ignore-scripts @opum-ai/lore@1.0.1; then
+          if npm install -g --ignore-scripts @opum-ai/lore@1.0.2; then
             echo "method=npm" >> "$GITHUB_OUTPUT"
-            echo "::notice::lore 1.0.1 installed from npm, exactly as before DEC-169"
+            echo "::notice::lore 1.0.2 installed from npm, exactly as before DEC-169"
           else
             echo "method=source" >> "$GITHUB_OUTPUT"
-            echo "::notice::lore 1.0.1 is not on npm; building opum-ai/opum-context at $LORE_SOURCE_REF"
+            echo "::notice::lore 1.0.2 is not on npm; building opum-ai/opum-context at $LORE_SOURCE_REF"
           fi
 
       - if: steps.lore.outputs.method == 'source'

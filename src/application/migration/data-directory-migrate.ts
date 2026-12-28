@@ -325,9 +325,10 @@ export function git(
 }
 
 export function gitFailureReason(result: GitResult): string {
-  const stderr = result.stderr.trim();
+  // Every message goes on after the reason, so its own full stop goes.
+  const stderr = result.stderr.trim().replace(/\.$/u, "");
   if (stderr.length > 0) return stderr;
-  if (result.error !== null) return result.error;
+  if (result.error !== null) return result.error.replace(/\.$/u, "");
   return `git exited with status ${result.code}`;
 }
 
@@ -1572,7 +1573,7 @@ export async function migrateDataDirectory(
     if (failure !== null)
       throw new MigrationStagingFailure(
         sentences([
-          `Moved ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrote ${rewrites.length} file(s), but staging them failed: ${failure}`,
+          `Moved ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrote ${rewrites.length} file(s), but staging them failed: ${failure}.`,
           ...(await remedy(root, cwd, old)),
         ]),
       );

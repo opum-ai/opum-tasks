@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -22,7 +23,7 @@ afterEach(() => {
 });
 
 function tempRoot(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const dir = mkdtempSync(join(realpathSync.native(tmpdir()), prefix));
   roots.push(dir);
   return dir;
 }
@@ -65,7 +66,7 @@ describe("findProgram: the PATH lookup", () => {
     expect(findProgram("tool", { path: second }, "win32")).toBe(tool);
   });
 
-  test("the current folder counts only as an absolute PATH entry", () => {
+  test("a dot entry is not read, and the start folder's programs are not looked up", () => {
     const root = tempRoot("start-program-cwd-");
     const tool = join(root, "tool.EXE");
     writeFileSync(tool, "");
@@ -74,6 +75,8 @@ describe("findProgram: the PATH lookup", () => {
     try {
       expect(findProgram("tool", windowsEnv(["."]), "win32")).toBeNull();
       expect(findProgram("tool", windowsEnv([root]), "win32")).toBe(tool);
+      const here = { startFolder: root };
+      expect(findProgram("tool", windowsEnv([root]), "win32", here)).toBeNull();
     } finally {
       process.chdir(previous);
     }
@@ -406,19 +409,20 @@ describe("planStart: Windows command files", () => {
 
   test("sets NoDefaultCurrentDirectoryInExePath and keeps a caller's own environment", () => {
     const command = process.execPath;
-    const env = { PATH: "/only/path", KEEP_ME: "yes" };
+    const folder = realpathSync.native(tempRoot("start-program-env-"));
+    const env = { PATH: folder, KEEP_ME: "yes" };
     const plan = planStart(command, ["x"], env);
     expect(plan.env.KEEP_ME).toBe("yes");
-    expect(plan.env.PATH).toBe("/only/path");
+    expect(plan.env.PATH).toBe(folder);
     expect(plan.env.NoDefaultCurrentDirectoryInExePath).toBe("1");
     expect(plan.env.HOME).toBeUndefined();
-    expect(env).toEqual({ PATH: "/only/path", KEEP_ME: "yes" });
+    expect(env).toEqual({ PATH: folder, KEEP_ME: "yes" });
     expect(plan.argv).toEqual([command, "x"]);
     const defaultPlan = planStart(command, []);
     expect(defaultPlan.env.NoDefaultCurrentDirectoryInExePath).toBe("1");
     // Windows spells it Path; the variable is handed on under the name it has.
     const pathIn = (all: Record<string, string | undefined>) =>
-      Object.entries(all).filter(([name]) => name.toLowerCase() === "path");
+      Object.keys(all).filter((name) => name.toLowerCase() === "path");
     expect(pathIn(defaultPlan.env)).toEqual(pathIn(process.env));
     expect(pathIn(defaultPlan.env)).toHaveLength(1);
   });

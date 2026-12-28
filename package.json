@@ -1,6 +1,6 @@
 {
   "name": "@opum-ai/tasks",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "publishConfig": {
     "access": "public"
   },
@@ -63,20 +63,20 @@
     "publish:release": "node scripts/publish-release.mjs"
   },
   "optionalDependencies": {
-    "@opum-ai/tasks-darwin-arm64": "1.0.1",
-    "@opum-ai/tasks-darwin-x64": "1.0.1",
-    "@opum-ai/tasks-linux-arm64": "1.0.1",
-    "@opum-ai/tasks-linux-x64": "1.0.1",
-    "@opum-ai/tasks-win32-arm64": "1.0.1",
-    "@opum-ai/tasks-win32-x64": "1.0.1"
+    "@opum-ai/tasks-darwin-arm64": "1.0.2",
+    "@opum-ai/tasks-darwin-x64": "1.0.2",
+    "@opum-ai/tasks-linux-arm64": "1.0.2",
+    "@opum-ai/tasks-linux-x64": "1.0.2",
+    "@opum-ai/tasks-win32-arm64": "1.0.2",
+    "@opum-ai/tasks-win32-x64": "1.0.2"
   },
   "taskPlatformPackages": {
-    "@opum-ai/tasks-darwin-arm64": "aa00f206ed630d8ca86ad3d24eb9101a07b4d1bd1c875b1958058a74e7d2c803",
-    "@opum-ai/tasks-darwin-x64": "d5e345b56d3246439a073247e74bead7cce561f588f71e49b0bcaec0d684c2cf",
-    "@opum-ai/tasks-linux-arm64": "b5161b88c1c8bb25cf1b4431101de9a46450e6ee0b6583a423dc3c73e70d92ea",
-    "@opum-ai/tasks-linux-x64": "8c5bcc6eb1c006a17b062155ea232dbde4a12ae2ffd49d207385c0626585734e",
-    "@opum-ai/tasks-win32-arm64": "025e3e583adcadc70aaea5cbff42aba3ded4c25b7dff1cde0b16f5bc6308eb7a",
-    "@opum-ai/tasks-win32-x64": "2e0eb7dc9dcaf2563f6b85865b6fb2666d5315741ee001f602c4d9be16f9ccfd"
+    "@opum-ai/tasks-darwin-arm64": "0a19053bb71f03823fd64a67f2216352bcf3e0001f9bfb2bd348878c3e622e8a",
+    "@opum-ai/tasks-darwin-x64": "2c4e6b03e6007456d444bdff3c9b625b7f6db8681f4bf3a7a5551faa8d1e5a2c",
+    "@opum-ai/tasks-linux-arm64": "e57ace8809b2ba6fc80851d1359539b106799054eb06f594cc25bdf5bb1862ea",
+    "@opum-ai/tasks-linux-x64": "c61dcbadd948b84011fbd1f413c1d7ca1f0979f8a974f7e658e36b95a450c202",
+    "@opum-ai/tasks-win32-arm64": "74cc6660e76f397c4555765ce32bfc66ebc9aabf3a744954869a8eaca58340e4",
+    "@opum-ai/tasks-win32-x64": "386bbdd7e79680072de3ae3d6e11988d07b95c75563eaf7e33350a547111d5f3"
   },
   "dependencies": {
     "@clack/prompts": "^1.8.0",
