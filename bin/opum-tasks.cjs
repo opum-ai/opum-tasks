@@ -122,6 +122,21 @@ function sweepGroup() {
 // left answers ESRCH, which is the normal case.
 process.on("exit", sweepGroup);
 
+/**
+ * The environment the program is started with. The programs send no crash reports: the two settings
+ * that control this are set here, over any value the caller has, on Windows under any spelling.
+ *
+ * @param {Record<string, string>} extra further settings of this launcher
+ */
+function programEnvironment(extra) {
+  const env = { ...process.env };
+  for (const name of Object.keys(env)) {
+    const key = process.platform === "win32" ? name.toUpperCase() : name;
+    if (key === "BUN_ENABLE_CRASH_REPORTING" || key === "BUN_CRASH_REPORT_URL") delete env[name];
+  }
+  return { ...env, BUN_ENABLE_CRASH_REPORTING: "0", ...extra };
+}
+
 function startFailed(error) {
   spawnFailed = true;
   console.error(`Opum Tasks could not start ${packageName}: ${error.message}`);
@@ -134,9 +149,11 @@ try {
   child = spawn(binary, process.argv.slice(2), {
     stdio: lifelineArmed ? ["inherit", "inherit", "inherit", "pipe"] : "inherit",
     detached: ownGroup,
-    env: lifelineArmed
-      ? { ...process.env, OPUM_TASKS_LIFELINE: `${process.pid}:${ownGroup ? "own" : "shared"}` }
-      : process.env,
+    env: programEnvironment(
+      lifelineArmed
+        ? { OPUM_TASKS_LIFELINE: `${process.pid}:${ownGroup ? "own" : "shared"}` }
+        : {},
+    ),
   });
   // Held for the wrapper's lifetime and never closed by it: the native reads EOF
   // on fd 3 only when this process dies, by any signal including SIGKILL.

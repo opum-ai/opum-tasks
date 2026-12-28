@@ -25,4 +25,4 @@ jobs:
         with:
           bun-version: 1.4.2
       - run: bun install --frozen-lockfile --linker=isolated
-      - run: bun test test/program-lookup.test.ts test/start-program.test.ts
+      - run: bun test test/program-lookup.test.ts test/start-program.test.ts test/launcher-crash-reports.test.ts
