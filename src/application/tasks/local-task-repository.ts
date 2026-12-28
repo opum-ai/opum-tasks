@@ -108,6 +108,9 @@ export class RecordDuplicateIdentityError extends RecordConflictError {
   }
 }
 
+/** OTSK-751: the ids of the records in each folder, by the folder's path. */
+type KnownIds = ReadonlyMap<string, ReadonlySet<string>>;
+
 /**
  * Small repository-local storage used by the executable composition root.
  * It intentionally stores only validated public task records beneath .quest.
@@ -156,9 +159,13 @@ export class LocalTaskRepository
   /**
    * OTSK-740: the newer marks of the stored files at these paths, as they are
    * on disk now. A file that is not there, or is only broken, has none.
+   *
+   * OTSK-751: `known` is what the caller read under the lock it still has. It
+   * only saves the search for a file of another name, never the exact path.
    */
   private async newerAt(
     files: readonly { readonly path: string; readonly id: string }[],
+    known?: KnownIds,
   ): Promise<RecordProblem[]> {
     const found: RecordProblem[] = [];
     for (const { path, id } of files) {
@@ -167,6 +174,7 @@ export class LocalTaskRepository
         text = await readFile(path, "utf8");
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        if (known?.get(dirname(path))?.has(id) === false) continue;
         // A file of another name may hold the id: that is the one really read.
         const location = relative(this.root(), dirname(path));
         for (const other of await this.filesMatchingId(
@@ -187,6 +195,38 @@ export class LocalTaskRepository
       found.push(...newerMarksInText(text, shownRecordPath(path), id));
     }
     return found;
+  }
+
+  /**
+   * OTSK-751: the ids each folder held at a complete, strict `readAll`. A
+   * partial or broken read gives nothing. Good only until the first write, and
+   * only while the lock that covered the read is held.
+   */
+  private knownIds(
+    current: Awaited<ReturnType<LocalTaskRepository["readAll"]>>,
+  ): KnownIds | undefined {
+    if (current.revision === "" || current.brokenTasks) return undefined;
+    // The five folders `snapshot` reads, empty ones included.
+    const ids: Record<TaskLocation | DraftLocation, Set<string>> = {
+      tasks: new Set(),
+      completed: new Set(),
+      "archive/tasks": new Set(),
+      drafts: new Set(),
+      "archive/drafts": new Set(),
+    };
+    for (const { task, location } of current.taskRecords)
+      ids[location].add(task.id);
+    for (const { draft, location } of current.drafts)
+      ids[location].add(draft.id);
+    return new Map(
+      Object.entries(ids).map(([location, known]) => [
+        // As `snapshot` and `pathFor` do, and spelled for this system.
+        location === "tasks"
+          ? join(this.directory)
+          : join(this.root(), location),
+        known,
+      ]),
+    );
   }
 
   /** A leftover journal's own records first, then the stored records it would
@@ -1131,7 +1171,10 @@ export class LocalTaskRepository
       }
       const destination = this.pathFor(request.task.id);
       assertNoneNewer(
-        await this.newerAt([{ path: destination, id: request.task.id }]),
+        await this.newerAt(
+          [{ path: destination, id: request.task.id }],
+          this.knownIds(current),
+        ),
       );
       const payload = `${JSON.stringify(request.task)}\n`;
       const temporary = `${destination}.${crypto.randomUUID()}.tmp`;
@@ -1190,6 +1233,7 @@ export class LocalTaskRepository
             path: join(this.root(), key),
             id,
           })),
+          this.knownIds(current),
         ),
       );
       await this.writeLifecycleRecord(this.lifecycleJournalPath(), {
