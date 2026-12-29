@@ -889,7 +889,7 @@ test("OTSK-747 red: the jobs before publish may not set continue-on-error", () =
     [
       "      - name: Gate on the receipt\n",
       "        continue-on-error: true\n",
-      "gate step 8 (Gate on the receipt) sets",
+      "gate step 9 (Gate on the receipt) sets",
     ],
     [
       "      - name: Verify the stored candidate against its receipt\n",

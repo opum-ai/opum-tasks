@@ -1,6 +1,17 @@
 import { expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+import { runCommand } from "./helpers/spawn";
 
 import {
   checkPairBreakingBump,
@@ -25,7 +36,11 @@ import {
  */
 
 const SHA = "c".repeat(40);
+const DEV_SHA = "d".repeat(40);
 const repo = join(import.meta.dir, "..");
+const node = Bun.which("node") ?? "node";
+const PARITY = join(repo, "scripts", "qualification", "version-parity.mjs");
+const BUMP = join(repo, "scripts", "check-breaking-bump.mjs");
 
 test("both gates accept the same once-resolved peer commit from OPUM_CONTEXT_SHA", async () => {
   expect(PEER_SHA_ENV).toBe("OPUM_CONTEXT_SHA");
@@ -144,4 +159,258 @@ test("release.yml resolves opum-ai/opum-context dev once, prints it, and passes 
   const at = (block: string) => workflow.indexOf(block);
   expect(at(resolve)).toBeLessThan(at(parity));
   expect(at(parity)).toBeLessThan(at(bump));
+});
+
+/**
+ * OTSK-686 N1: spawn both CLIs with a stub `gh` first on PATH and
+ * OPUM_CONTEXT_SHA set, so the N2 wiring in main() itself is exercised, not
+ * only the helper functions. The stub answers `dev` with a different commit so
+ * a mutated copy that ignores the environment cannot accidentally pass the
+ * `ref=<sha>` assertion.
+ */
+async function stageStubGh() {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "otsk686-")));
+  const bin = join(dir, "bin");
+  await mkdir(bin, { recursive: true });
+  const log = join(dir, "gh-argv.log");
+  await writeFile(log, "");
+  const changelogFile = join(dir, "peer-changelog.md");
+  const packageVersion = JSON.parse(
+    await readFile(join(repo, "package.json"), "utf8"),
+  ).version;
+  const previous = packageVersion === "0.0.1" ? "0.0.0" : "0.0.1";
+  await writeFile(
+    changelogFile,
+    [
+      "# Changelog",
+      "",
+      "## [Unreleased]",
+      "",
+      `## [${packageVersion}] - 2026-12-11`,
+      "",
+      "### Changed",
+      "",
+      "- A peer note.",
+      "",
+      `## [${previous}] - 2026-01-01`,
+      "",
+      "### Fixed",
+      "",
+      "- Earlier.",
+      "",
+    ].join("\n"),
+  );
+  const gh = join(bin, "gh");
+  await writeFile(
+    gh,
+    `#!/bin/sh
+printf '%s\\n' "$*" >> "$STUB_GH_LOG"
+case "$*" in
+  *"/contents/package.json"*)
+    printf '{"name":"@opum-ai/context","version":"%s"}' "$STUB_VERSION"
+    ;;
+  *"/commits/${SHA}"*)
+    printf '%s\\n' "$STUB_SHA"
+    ;;
+  *"/commits/dev"*)
+    printf '%s\\n' "$STUB_DEV_SHA"
+    ;;
+  *"/contents/CHANGELOG.md"*)
+    cat "$STUB_CHANGELOG_FILE"
+    ;;
+  *)
+    echo "unexpected gh args: $*" >&2
+    exit 1
+    ;;
+esac
+`,
+  );
+  await chmod(gh, 0o755);
+  return { dir, bin, log, changelogFile, packageVersion };
+}
+
+function stubEnv(stub: Awaited<ReturnType<typeof stageStubGh>>, extra = {}) {
+  return {
+    ...process.env,
+    PATH: `${stub.bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+    STUB_GH_LOG: stub.log,
+    STUB_VERSION: stub.packageVersion,
+    STUB_SHA: SHA,
+    STUB_DEV_SHA: DEV_SHA,
+    STUB_CHANGELOG_FILE: stub.changelogFile,
+    ...extra,
+  };
+}
+
+test.skipIf(process.platform === "win32")(
+  "version-parity CLI reads the OPUM_CONTEXT_SHA commit, not dev (OTSK-686 N1)",
+  async () => {
+    const stub = await stageStubGh();
+    try {
+      const result = runCommand([node, PARITY, "--require"], {
+        env: stubEnv(stub, { OPUM_CONTEXT_SHA: SHA }),
+      });
+      expect(result.exitCode, result.stderr).toBe(0);
+      expect(result.stdout).toContain(
+        `opum-context ${stub.packageVersion} (opum-ai/opum-context@${SHA}:package.json)`,
+      );
+      const log = await readFile(stub.log, "utf8");
+      expect(log).toContain(
+        `repos/opum-ai/opum-context/contents/package.json?ref=${SHA}`,
+      );
+      expect(log).not.toContain("ref=dev");
+    } finally {
+      await rm(stub.dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "check-breaking-bump --pair CLI reads the peer CHANGELOG at OPUM_CONTEXT_SHA and names the sha once (OTSK-686 N1, N5)",
+  async () => {
+    const stub = await stageStubGh();
+    try {
+      const result = runCommand([node, BUMP, "--pair"], {
+        env: stubEnv(stub, { OPUM_CONTEXT_SHA: SHA }),
+      });
+      expect(result.exitCode, result.stderr).toBe(0);
+      const log = await readFile(stub.log, "utf8");
+      expect(log).toContain(`repos/opum-ai/opum-context/commits/${SHA}`);
+      expect(log).toContain(
+        `repos/opum-ai/opum-context/contents/CHANGELOG.md?ref=${SHA}`,
+      );
+      expect(log).not.toContain("ref=dev");
+      // N5: the summary names the peer ref once, not "repo@<sha> (<sha>)".
+      expect(result.stdout).toContain(`Read at opum-ai/opum-context@${SHA}.`);
+      expect(result.stdout).not.toContain(`(${SHA})`);
+    } finally {
+      await rm(stub.dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "both CLIs exit 2 on a malformed OPUM_CONTEXT_SHA without calling gh (OTSK-686 N1)",
+  async () => {
+    const stub = await stageStubGh();
+    try {
+      for (const bad of ["dev", "c".repeat(39), "C".repeat(40)]) {
+        const parity = runCommand([node, PARITY, "--require"], {
+          env: stubEnv(stub, { OPUM_CONTEXT_SHA: bad }),
+        });
+        expect(parity.exitCode, bad).toBe(2);
+        expect(parity.stderr).toContain("40-hex commit SHA");
+        const bump = runCommand([node, BUMP, "--pair"], {
+          env: stubEnv(stub, { OPUM_CONTEXT_SHA: bad }),
+        });
+        expect(bump.exitCode, bad).toBe(2);
+        expect(bump.stderr).toContain("40-hex commit SHA");
+      }
+      expect(await readFile(stub.log, "utf8")).toBe("");
+    } finally {
+      await rm(stub.dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "mutation control: a version-parity copy whose main() ignores OPUM_CONTEXT_SHA fails the ref=<sha> assertion (OTSK-686 N1)",
+  async () => {
+    const stub = await stageStubGh();
+    try {
+      const mutantRoot = join(stub.dir, "mutant-parity");
+      const target = join(
+        mutantRoot,
+        "scripts",
+        "qualification",
+        "version-parity.mjs",
+      );
+      await mkdir(join(mutantRoot, "scripts", "qualification"), {
+        recursive: true,
+      });
+      const original = await readFile(PARITY, "utf8");
+      const mutated = original.replace(
+        "const peer = peerFromEnvironment();",
+        "const peer = PEER;",
+      );
+      expect(mutated).not.toBe(original);
+      await writeFile(target, mutated);
+      await writeFile(
+        join(mutantRoot, "package.json"),
+        JSON.stringify({
+          name: "@opum-ai/tasks",
+          version: stub.packageVersion,
+        }),
+      );
+      const result = runCommand([node, target, "--require"], {
+        env: stubEnv(stub, { OPUM_CONTEXT_SHA: SHA }),
+      });
+      // The mutant still answers cleanly, but reads dev instead of the pin.
+      expect(result.exitCode, result.stderr).toBe(0);
+      const log = await readFile(stub.log, "utf8");
+      expect(log).toContain("contents/package.json?ref=dev");
+      expect(log.includes(`ref=${SHA}`)).toBe(false);
+    } finally {
+      await rm(stub.dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "mutation control: a check-breaking-bump copy whose main() ignores OPUM_CONTEXT_SHA fails the ref=<sha> assertion (OTSK-686 N1)",
+  async () => {
+    const stub = await stageStubGh();
+    try {
+      const mutantRoot = join(stub.dir, "mutant-bump");
+      const target = join(mutantRoot, "scripts", "check-breaking-bump.mjs");
+      await mkdir(join(mutantRoot, "scripts"), { recursive: true });
+      const original = await readFile(BUMP, "utf8");
+      const mutated = original.replace(
+        "loreRef = pairLoreRef({ flagRef: refFlag.value });",
+        "loreRef = refFlag.value ?? LORE.ref;",
+      );
+      expect(mutated).not.toBe(original);
+      await writeFile(target, mutated);
+      await writeFile(
+        join(mutantRoot, "package.json"),
+        JSON.stringify({ version: stub.packageVersion }),
+      );
+      await writeFile(
+        join(mutantRoot, "CHANGELOG.md"),
+        [
+          "# Changelog",
+          "",
+          "## Unreleased",
+          "",
+          `## ${stub.packageVersion}`,
+          "",
+          "### Fixed",
+          "",
+          "- A note.",
+          "",
+        ].join("\n"),
+      );
+      const result = runCommand([node, target, "--pair"], {
+        env: stubEnv(stub, { OPUM_CONTEXT_SHA: SHA }),
+      });
+      expect(result.exitCode, result.stderr).toBe(0);
+      const log = await readFile(stub.log, "utf8");
+      expect(log).toContain("commits/dev");
+      expect(log).toContain(`contents/CHANGELOG.md?ref=${DEV_SHA}`);
+      expect(log.includes(`ref=${SHA}`)).toBe(false);
+    } finally {
+      await rm(stub.dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("release.yml's pair-gate comment states the empty-section refusal (OTSK-686 N5)", async () => {
+  const workflow = await readFile(
+    join(repo, ".github", "workflows", "release.yml"),
+    "utf8",
+  );
+  const anchor = workflow.indexOf("an unreadable or sectionless CHANGELOG");
+  expect(anchor).toBeGreaterThan(-1);
+  const comment = workflow.slice(anchor, anchor + 400);
+  expect(comment).toContain("empty Unreleased or version section refuses");
 });

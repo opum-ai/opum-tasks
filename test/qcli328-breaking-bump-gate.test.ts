@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import {
   breakingBumpProblems,
@@ -95,13 +96,160 @@ test("a breaking heading in an OLDER section does not bind the current bump", ()
     "",
     "### Fixed",
     "",
+    "- A patch fix.",
+    "",
     "## 1.5.0 - 2026-09-02",
     "",
     "### Changed (breaking)",
     "",
+    "- A breaking change.",
+    "",
     "## 1.4.0 - 2026-09-01",
+    "",
+    "### Fixed",
+    "",
+    "- Earlier.",
   ].join("\n");
   expect(breakingBumpProblems(history, "1.5.1").problems).toEqual([]);
+});
+
+test("an empty own-version section refuses, naming the empty section; a non-empty one passes (OTSK-686 N2)", () => {
+  const empty = [
+    "# Changelog",
+    "",
+    "## Unreleased",
+    "",
+    "- Pending.",
+    "",
+    "## 1.4.1 - 2026-09-02",
+    "",
+    "### Fixed",
+    "",
+    "## 1.4.0 - 2026-09-01",
+    "",
+    "### Fixed",
+    "",
+    "- Earlier.",
+  ].join("\n");
+  const red = breakingBumpProblems(empty, "1.4.1");
+  expect(red.source).toBe("## 1.4.1 - 2026-09-02");
+  expect(red.problems).toHaveLength(1);
+  expect(red.problems[0]).toContain(
+    'has an empty "## 1.4.1 - 2026-09-02" section',
+  );
+  expect(red.problems[0]).toContain("nothing was read for 1.4.1");
+
+  const green = breakingBumpProblems(
+    empty.replace(
+      "## 1.4.1 - 2026-09-02\n\n### Fixed\n",
+      "## 1.4.1 - 2026-09-02\n\n### Fixed\n\n- A real fix.\n",
+    ),
+    "1.4.1",
+  );
+  expect(green.problems).toEqual([]);
+});
+
+test("notes-free Unreleased text is refused; a real bullet note passes (OTSK-686 N3)", () => {
+  const base = [
+    "# Changelog",
+    "",
+    "## Unreleased",
+    "__BODY__",
+    "## 1.4.0 - 2026-09-01",
+    "",
+    "### Fixed",
+    "",
+    "- Earlier.",
+  ].join("\n");
+  for (const body of [
+    "<!-- notes go here -->",
+    "<!--\nnotes go here\non several lines\n-->",
+    "_Nothing yet._",
+    "-",
+    "*",
+    "+",
+  ]) {
+    const result = breakingBumpProblems(
+      base.replace("__BODY__", `\n${body}\n`),
+      "1.4.1",
+    );
+    expect(result.source).toBe("## Unreleased");
+    expect(result.problems).toHaveLength(1);
+    expect(result.problems[0]).toContain("is empty");
+    expect(result.problems[0]).toContain("nothing was read for 1.4.1");
+  }
+  const green = breakingBumpProblems(
+    base.replace("__BODY__", "\n- A real note.\n"),
+    "1.4.1",
+  );
+  expect(green.problems).toEqual([]);
+});
+
+test("Windows line ends: a CRLF changelog is read like an LF one, dated heading and all (O6)", () => {
+  const finalized = BREAKING_UNRELEASED.replace(
+    "## Unreleased",
+    "## Unreleased\n\n## 1.4.1 - 2026-09-02",
+  );
+  const lf = breakingBumpProblems(finalized, "1.4.1");
+  expect(lf).toMatchObject({
+    source: "## 1.4.1 - 2026-09-02",
+    previous: "1.4.0",
+    breaking: true,
+  });
+  expect(lf.problems).toHaveLength(1);
+  const crlf = breakingBumpProblems(finalized.replace(/\n/g, "\r\n"), "1.4.1");
+  expect(crlf).toMatchObject({
+    source: "## 1.4.1 - 2026-09-02",
+    previous: "1.4.0",
+    breaking: true,
+  });
+  expect(crlf.problems).toEqual(lf.problems);
+});
+
+const repo = join(import.meta.dir, "..");
+const bumpSource = await readFile(
+  join(repo, "scripts", "check-breaking-bump.mjs"),
+  "utf8",
+);
+
+async function importBumpMutant(mutatedSource: string, name: string) {
+  const file = join(
+    repo,
+    "scripts",
+    `.qcli328-mutant-${process.pid}-${name}.mjs`,
+  );
+  await writeFile(file, mutatedSource);
+  try {
+    return (await import(pathToFileURL(file).href)) as {
+      breakingBumpProblems: typeof breakingBumpProblems;
+    };
+  } finally {
+    await rm(file, { force: true });
+  }
+}
+
+test("mutant: without the LF normalisation the CRLF changelog is misread (no version recognised)", async () => {
+  const needle =
+    'const lines = changelog.replace(/\\r\\n/g, "\\n").split("\\n");';
+  expect(bumpSource.split(needle).length - 1).toBe(1);
+  const mutatedSource = bumpSource.replace(
+    needle,
+    'const lines = changelog.split("\\n");',
+  );
+  expect(mutatedSource).not.toBe(bumpSource);
+  const mutant = await importBumpMutant(mutatedSource, "crlf");
+  const finalized = BREAKING_UNRELEASED.replace(
+    "## Unreleased",
+    "## Unreleased\n\n## 1.4.1 - 2026-09-02",
+  ).replace(/\n/g, "\r\n");
+  const original = breakingBumpProblems(finalized, "1.4.1");
+  expect(original).toMatchObject({
+    source: "## 1.4.1 - 2026-09-02",
+    previous: "1.4.0",
+  });
+  const mutantVerdict = mutant.breakingBumpProblems(finalized, "1.4.1");
+  expect(mutantVerdict.source).not.toBe("## 1.4.1 - 2026-09-02");
+  expect(mutantVerdict.previous).toBeNull();
 });
 
 test("the real CHANGELOG: the current version passes, and 0.6.2 -- the motivating case -- is caught", async () => {

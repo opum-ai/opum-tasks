@@ -261,8 +261,8 @@ read at the pull-request head that carries its notes. `release.yml` runs the
 `dev` form right after the version-parity gate and before anything is
 published. It fails closed: a 404, an auth failure, a network error, or a
 CHANGELOG with no version section refuses, and never passes on nothing read
-(OTSK-660 tracks the remaining gap: an empty `## Unreleased` currently
-passes). It stays out of the `breaking_bump` source gate on purpose, because a
+(an empty or template-only `## Unreleased` refuses too; OTSK-660, OTSK-686
+N2-N3). It stays out of the `breaking_bump` source gate on purpose, because a
 network read in the required `source-gates` context would make that context
 flaky. Context runs the mirror check against Tasks.
 
@@ -446,6 +446,37 @@ succeed.
    refuses rather than shipping the older ones. Finalizing and tagging in the
    same step is what makes the notes true, not merely tidy.
 
+   The release path also gates on notes for this release (OTSK-286, opum-doc
+   ruling B) and, at the tag, on the version heading itself (OTSK-514):
+   `release.yml`'s gate job and `scripts/publish-release.mjs` require the
+   newest `v<semver>` tag reachable from HEAD to exist -- the gate checkout
+   fetches tags explicitly (`fetch-depth: 0`, `fetch-tags: true`; run
+   `git fetch --tags` in a local clone) -- and refuse by name when none is
+   reachable (tags were not fetched or have been lost). A non-empty
+   `## Unreleased` section, or a non-empty `## <version>` section, satisfies
+   the NOTES check; empty or template-only sections do not. Under ruling B(4)
+   the baseline tag is proof that tags were fetched and the name in the
+   message; the notes check compares nothing against it. Separately, the
+   release refuses when the commit's CHANGELOG.md carries no `## <version>`
+   section with notes, or more than one: the GitHub Release is cut from that
+   section, so the tag has to carry exactly one, with notes. Notes left under
+   `## Unreleased` beside the filled section draw a warning, not a refusal.
+
+   DEC-343 (6) adds the staleness rule: with the baseline tag resolved, if
+   any commit in `<baseline>..HEAD` touches a shipped path and
+   `git diff --quiet <baseline> HEAD -- CHANGELOG.md` reports no change, the
+   gate refuses by name (CHANGELOG.md unchanged since `<baseline>` while
+   shipped paths changed). The shipped paths are read from HEAD (the opum-doc
+   widening ruling, "in addition to"): `src/`, the root `package.json` `files`
+   paths, `package.json` itself, and each `npm/<pkg>/package.json` with its
+   own `files` paths; an unreadable manifest, a missing or empty root
+   `files` list, no `npm/<pkg>/package.json` manifest at all, or a root
+   `optionalDependencies` package that no `npm/<pkg>/package.json` declares
+   refuses, fail closed. That comparison does compare against a
+   tag, so it uses the newest reachable `v<semver>` tag OTHER than the
+   release's own `v<package.json version>` tag (at a tag dispatch HEAD is that
+   tag); with no earlier tag it refuses. No note content is parsed.
+
    The empty heading is the step, not a courtesy. Every change that lands
    between this tag and the next one needs somewhere to be written down at
    the moment it lands. What was measured after the 0.7.1 tag, which left no
@@ -453,6 +484,21 @@ succeed.
    carries a changelog entry (QCLI-319). Why each author wrote nothing was
    not measured and is not the point -- the heading costs two lines and
    removes the question.
+
+   Before tagging, run the release CHANGELOG gate; it works without the
+   release's own tag and finds every refusal before a tag and a qualification
+   run are spent:
+
+   ```sh
+   node scripts/qualification/release-changelog-baseline.mjs --require
+   ```
+
+   It requires, at the release commit: a reachable `v<semver>` baseline tag,
+   notes for this release, no unchanged CHANGELOG over a shipped-path change
+   since the previous release tag, and exactly one `## <version>` section
+   with notes for the package.json version. The `## Unreleased` successor
+   heading you just added must be empty, or the gate warns that notes are
+   left outside the version section.
 
    Then require the native-execution receipt for this exact commit and
    version, create the release tag, and dispatch the qualification workflow
@@ -863,6 +909,7 @@ rows by hand, or the release ships having silently skipped them.
 | Gate on release provenance | `release-provenance.mjs --pre` -- tag, commit and `package.json` agree, and the commit is reachable from `main` | **Not run -- run it by hand** (below). |
 | Gate on lore/quest version parity | `version-parity.mjs --require` | Covered: `requireVersionParity`. |
 | Gate the pair's bump level on both CHANGELOGs | `check-breaking-bump.mjs --pair` | **Not run -- run it by hand** (below). |
+| Gate the release CHANGELOG baseline | `release-changelog-baseline.mjs --require` -- a reachable `v<semver>` tag exists, CHANGELOG at the commit carries notes, it did not stay unchanged over a shipped-path change since the previous release tag, and exactly one `## <version>` section with notes exists for the package.json version (OTSK-514) | Covered: `requireReleaseChangelogBaseline`, then `requireChangelogHeading`; run `git fetch --tags` in a local clone first. |
 | Preflight the publish credential | `npm whoami` (`continue-on-error`) | Replaced: the local script's `Auth:` line and token shape-check report the credential state instead. |
 | Publish the platform packages | six `npm publish ... --tag release-candidate` | Covered: same staged tarballs, byte-for-byte. |
 | Gate -- all six platform packages must resolve for a consumer | `require-platform-visibility.mjs` | Covered: the script gates the wrapper publish on the same anonymous read. |
