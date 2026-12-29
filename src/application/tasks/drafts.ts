@@ -81,11 +81,16 @@ export class DraftService {
     operationId: string,
     ifRevision?: string,
   ): Promise<DraftWriteResult> {
-    const { snapshot, current } = await this.open(id);
+    const { snapshot, current, settledJournal } = await this.open(id);
     const refused = precondition(current, ifRevision, operationId);
     if (refused) return refused;
-    if (current.location !== "archive/drafts")
+    if (current.location === "drafts") {
+      // A restore stopped between its two file steps has just been finished
+      // by the journal's settle: the idea is already where it belongs.
+      if (settledJournal && ifRevision === undefined)
+        return { kind: "success", draft: current.draft };
       throw new RecordValidationError("draft_not_archived");
+    }
     const result = await this.repository.writeLifecycle({
       expectedRevision: snapshot.revision,
       operationId,
@@ -104,12 +109,15 @@ export class DraftService {
   private async open(id: string) {
     // A command stopped between its two file steps leaves the idea in both
     // folders, which no read accepts. Its journal is settled first.
-    if (await this.repository.hasJournal())
+    let settledJournal = false;
+    if (await this.repository.hasJournal()) {
       await this.repository.probeWriteLock();
+      settledJournal = true;
+    }
     const snapshot = await this.repository.readAll();
     const current = snapshot.drafts?.find((record) => record.draft.id === id);
     if (!current) throw new RecordValidationError("draft_not_found");
-    return { snapshot, current };
+    return { snapshot, current, settledJournal };
   }
 
   private path(location: LocatedDraft["location"], id: string): string {

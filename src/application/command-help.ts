@@ -494,7 +494,7 @@ export const commandHelp: Record<
   },
   "draft edit": {
     summary:
-      "Change an idea, archived or not. --add-label and --remove-label change the labels (removing one that isn't there exits 6); --doc, repeatable, replaces the whole list. Without anything to change it exits 2. --if-revision <revision> from `draft view --json` refuses with exit 5 if the idea has changed since.",
+      "Change an idea, archived or not. --add-label and --remove-label change the labels (removing one that isn't there exits 6); --doc, repeatable, replaces the whole list. Without one of these flags it exits 2. --if-revision <revision> from `draft view --json` refuses with exit 5 if the idea has changed since.",
     usage: `${COMMAND_NAME} draft edit <id> --title "<title>" --actor <name> --actor-kind human`,
     flags: [
       "--title",

@@ -10,6 +10,10 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import {
+  type DraftRepository,
+  DraftService,
+} from "../src/application/tasks/drafts.ts";
 import { runQuest } from "../src/cli/main.ts";
 
 /**
@@ -234,25 +238,31 @@ test("--if-revision takes what draft view shows, and only until the idea changes
   });
 });
 
+// What a stop after the first file step of a restore leaves: the journal, the
+// idea written to drafts/, and the archived copy not yet removed.
+const putStoppedRestore = async (
+  put: (path: string, text: string) => Promise<void>,
+) => {
+  await put("archive/drafts/D-1.json", line(IDEA));
+  await put("drafts/D-1.json", line(IDEA));
+  await put(
+    "tasks/.lifecycle.journal.json",
+    line({
+      expectedRevision: "r",
+      operationId: "stopped",
+      ownedPaths: [],
+      taskChanges: [],
+      draftChanges: [
+        { draftId: "D-1", location: "archive/drafts", remove: true },
+        { draft: IDEA, location: "drafts" },
+      ],
+    }),
+  );
+};
+
 test("a restore stopped between its two file steps is finished by the next command", async () => {
   await withStore(async ({ run, json, put, read, has }) => {
-    // What a stop after the first file step leaves: the journal, the idea
-    // written to drafts/, and the archived copy not yet removed.
-    await put("archive/drafts/D-1.json", line(IDEA));
-    await put("drafts/D-1.json", line(IDEA));
-    await put(
-      "tasks/.lifecycle.journal.json",
-      line({
-        expectedRevision: "r",
-        operationId: "stopped",
-        ownedPaths: [],
-        taskChanges: [],
-        draftChanges: [
-          { draftId: "D-1", location: "archive/drafts", remove: true },
-          { draft: IDEA, location: "drafts" },
-        ],
-      }),
-    );
+    await putStoppedRestore(put);
     // A read can't settle it.
     expect((await run("draft", "view", "D-1")).exitCode).not.toBe(0);
 
@@ -261,6 +271,20 @@ test("a restore stopped between its two file steps is finished by the next comma
     expect(await has("archive/drafts/D-1.json")).toBe(false);
     expect(await has("tasks/.lifecycle.journal.json")).toBe(false);
     expect(JSON.parse(await read("drafts/D-1.json")).title).toBe("After");
+  });
+});
+
+test("a repeated restore finishes the interrupted one and says so", async () => {
+  await withStore(async ({ json, put, has }) => {
+    await putStoppedRestore(put);
+
+    const restored = await json("draft", "restore", "D-1", ...OPERATOR);
+
+    expect(restored.kind).toBe("draft.restored");
+    expect(restored.data.id).toBe("D-1");
+    expect(await has("drafts/D-1.json")).toBe(true);
+    expect(await has("archive/drafts/D-1.json")).toBe(false);
+    expect(await has("tasks/.lifecycle.journal.json")).toBe(false);
   });
 });
 
@@ -277,4 +301,26 @@ test("a location field in the file is not shown in the reply to a write", async 
       undefined,
     ]);
   });
+});
+
+test("edit and restore save against the state they read", async () => {
+  const sent: string[] = [];
+  let reads = 0;
+  const repository = {
+    hasJournal: async () => false,
+    readAll: async () => ({
+      revision: `r${++reads}`,
+      tasks: [],
+      drafts: [{ draft: IDEA, location: "archive/drafts" }],
+    }),
+    writeLifecycle: async (request: { expectedRevision: string }) => {
+      sent.push(request.expectedRevision);
+      return { kind: "success" };
+    },
+  } as unknown as DraftRepository;
+  const drafts = new DraftService(repository, ".opum/tasks");
+  await drafts.edit("D-1", { title: "n" }, "op-1");
+  expect([reads, sent]).toEqual([1, ["r1"]]);
+  await drafts.restore("D-1", "op-2");
+  expect([reads, sent]).toEqual([2, ["r1", "r2"]]);
 });
