@@ -229,13 +229,9 @@ async function importBumpMutant(mutatedSource: string, name: string) {
 }
 
 test("mutant: without the LF normalisation the CRLF changelog is misread (no version recognised)", async () => {
-  const needle =
-    'const lines = changelog.replace(/\\r\\n/g, "\\n").split("\\n");';
+  const needle = 'const text = changelog.replace(/\\r\\n/g, "\\n");';
   expect(bumpSource.split(needle).length - 1).toBe(1);
-  const mutatedSource = bumpSource.replace(
-    needle,
-    'const lines = changelog.split("\\n");',
-  );
+  const mutatedSource = bumpSource.replace(needle, "const text = changelog;");
   expect(mutatedSource).not.toBe(bumpSource);
   const mutant = await importBumpMutant(mutatedSource, "crlf");
   const finalized = BREAKING_UNRELEASED.replace(

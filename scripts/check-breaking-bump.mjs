@@ -16,8 +16,9 @@
 // offers neither a section for the version nor a NON-EMPTY Unreleased
 // section, or carries an empty version section refuses rather than passing on
 // nothing (OTSK-660, OTSK-686 N2). Notes-free template text -- HTML comments,
-// the `_Nothing yet._` placeholder, bare list markers or headings alone -- is
-// not notes either (OTSK-686 N3).
+// the `_Nothing yet._` placeholder, bare list markers, rule lines (`---`,
+// `***`, `___`) or headings alone -- is not notes either (OTSK-686 N3,
+// OTSK-770 AC4).
 // (History: the peer was opum-ai/lore-cli before the 2026-12 rebrand, and that
 // frozen repository ran the mirror of this against quest-cli.)
 //
@@ -129,15 +130,47 @@ export function bumpLevel(previous, next) {
 }
 
 /**
+ * The [start, end) character offsets of the HTML comment spans in `text`, an
+ * unclosed comment running to the end, the same rule hasNotes strips by.
+ */
+function commentSpans(text) {
+  const spans = [];
+  let open = -1;
+  for (const match of text.matchAll(/<!--|-->/g)) {
+    if (match[0] === "<!--" && open === -1) open = match.index;
+    else if (match[0] === "-->" && open !== -1) {
+      spans.push([open, match.index + match[0].length]);
+      open = -1;
+    }
+  }
+  if (open !== -1) spans.push([open, text.length]);
+  return spans;
+}
+
+/**
  * Every `## ` section, in file order, with its heading and body. Line endings
  * are normalised to LF first, so a CRLF CHANGELOG is read like an LF one --
- * without it a dated heading line ends in `\r` and matches no version.
+ * without it a dated heading line ends in `\r` and matches no version. A
+ * heading line that stands inside an HTML comment is not a section (OTSK-770
+ * AC4): a commented-out heading must not hijack the notes of the section
+ * that follows it.
  */
 function sections(changelog) {
-  const lines = changelog.replace(/\r\n/g, "\n").split("\n");
+  const text = changelog.replace(/\r\n/g, "\n");
+  const lines = text.split("\n");
+  const spans = commentSpans(text);
+  const offsets = [];
+  let offset = 0;
+  for (const line of lines) {
+    offsets.push(offset);
+    offset += line.length + 1;
+  }
   const out = [];
   for (const [index, line] of lines.entries()) {
-    if (!line.startsWith("## ")) continue;
+    const commented = spans.some(
+      ([start, end]) => offsets[index] >= start && offsets[index] < end,
+    );
+    if (commented || !line.startsWith("## ")) continue;
     if (out.length) out[out.length - 1].end = index;
     out.push({ heading: line, start: index + 1, end: lines.length });
   }
@@ -150,9 +183,10 @@ function sections(changelog) {
 
 /**
  * True when a section body carries a line that is not blank, a heading, an
- * HTML comment (single-line or a multi-line block), a bare list marker, or
- * the `_Nothing yet._` placeholder (OTSK-686 N3). Hidden comments and empty
- * template scaffolding are not notes.
+ * HTML comment (single-line or a multi-line block), a bare list marker, a
+ * rule line (`---`, `***`, `___`; OTSK-770 AC4), or the `_Nothing yet._`
+ * placeholder (OTSK-686 N3). Hidden comments, rule lines and empty template
+ * scaffolding are not notes. A `TBD` note stays notes.
  */
 export function hasNotes(body) {
   const withoutComments = body.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
@@ -160,6 +194,7 @@ export function hasNotes(body) {
     const text = line.trim();
     if (text === "" || /^#{2,6}\s/.test(text)) return false;
     if (/^[-*+]$/.test(text)) return false;
+    if (/^([-*_])\1{2,}$/.test(text)) return false;
     if (text === "_Nothing yet._") return false;
     return true;
   });

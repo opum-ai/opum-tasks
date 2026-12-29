@@ -75,6 +75,7 @@ import {
   waitForConsumerVisibility,
 } from "./qualification/registry-visibility.mjs";
 import { requireVersionParity } from "./qualification/version-parity.mjs";
+import { requireReleaseChanges } from "./release-changes.mjs";
 
 const execFile = promisify(execFileCallback);
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -1190,6 +1191,17 @@ async function main(argv) {
     process.exit(1);
   }
   console.log(notes.message);
+
+  // OTSK-770: changes/<version>.json must list every task whose change
+  // touches src/ since the previous release, with its changelog line or a
+  // reason it is not for users. The same function the release gate runs.
+  const changes = await requireReleaseChanges({ version, commit });
+  if (!changes.ok) {
+    console.error(`Refusing to publish ${version}: ${changes.problem}`);
+    process.exit(1);
+  }
+  for (const warning of changes.warnings) console.warn(warning);
+  console.log(changes.message);
 
   // Same gate as CI: the receipt must bind THIS commit and version, and every
   // digest is re-derived from the artifact on disk rather than trusted.

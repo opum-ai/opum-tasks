@@ -1,7 +1,7 @@
 // OTSK-286 / OTSK-514: fail-closed release-path CHANGELOG gate (opum-doc
 // rulings 2026-12-20 B and DEC-343 (6)).
 //
-// Two checks, in this order. The baseline (OTSK-286): the newest v<semver>
+// Three checks, in this order. The baseline (OTSK-286): the newest v<semver>
 // tag reachable from HEAD must exist (proof that tags were fetched), the
 // CHANGELOG at HEAD must carry notes for this release -- a non-empty
 // "## Unreleased" section or one for the package.json version, where
@@ -11,7 +11,11 @@
 // widening ruling). Then the heading (OTSK-514): at a v* tag dispatch the
 // release commit must carry exactly one "## <version>" section WITH notes
 // for the package.json version -- the GitHub Release is cut from that
-// section, so the tag has to carry it. Either check refusing exits 1.
+// section, so the tag has to carry it. Then the changes list (OTSK-770):
+// changes/<version>.json must list every task whose change touches src/
+// since the previous release tag, each with its changelog line or a reason
+// it is not for users, and the public changelog stays without task numbers.
+// Any check refusing exits 1.
 //
 // This gate runs in release.yml's credential-free gate job, directly after
 // the checkout (which fetches tags explicitly: fetch-depth: 0, fetch-tags:
@@ -35,6 +39,7 @@ import {
   requireChangelogHeading,
   requireReleaseChangelogBaseline,
 } from "../publish-release.mjs";
+import { requireReleaseChanges } from "../release-changes.mjs";
 
 const execFile = promisify(execFileCallback);
 const root = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
@@ -74,6 +79,21 @@ async function main(argv) {
   }
   if (heading.warning) console.warn(heading.warning);
   console.log(heading.message);
+
+  // OTSK-770: the release is refused unless changes/<version>.json lists
+  // every task whose change touches src/ since the previous release, each
+  // with its changelog line or a reason it is not for users.
+  const changes = await requireReleaseChanges({
+    version,
+    commit,
+    cwd: directory,
+  });
+  if (!changes.ok) {
+    console.error(`Refusing to release ${version}: ${changes.problem}`);
+    process.exit(1);
+  }
+  for (const warning of changes.warnings) console.warn(warning);
+  console.log(changes.message);
 }
 
 if (

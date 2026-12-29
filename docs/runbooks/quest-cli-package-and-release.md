@@ -486,8 +486,9 @@ succeed.
    removes the question.
 
    Before tagging, run the release CHANGELOG gate; it works without the
-   release's own tag and finds every refusal before a tag and a qualification
-   run are spent:
+   release's own tag and finds every refusal about the changelog before a
+   tag and a qualification run are spent; the bump level is a check of its
+   own:
 
    ```sh
    node scripts/qualification/release-changelog-baseline.mjs --require
@@ -499,6 +500,30 @@ succeed.
    with notes for the package.json version. The `## Unreleased` successor
    heading you just added must be empty, or the gate warns that notes are
    left outside the version section.
+
+   The same command also gates the release changes list (OTSK-770): one file
+   `changes/<version>.json`, committed before the tag, lists every task whose
+   change touches `src/` since the previous release tag, each with its
+   changelog line or a reason it is not for users:
+
+   ```json
+   {"version":"1.1.0",
+    "changes":[{"task":"OTSK-760","line":"a part of the changelog entry"},
+               {"task":"OTSK-769","notForUsers":"internal refactor"}],
+    "commits":[{"commit":"<7 hex digits>","task":"OTSK-760"}]}
+   ```
+
+   The gate reads the file at the release commit, never from the working
+   tree, so an uncommitted line cannot satisfy the check for a commit that
+   lacks it. It refuses when the file is missing while a commit touches
+   `src/`, when a task named by such a commit is not in the list (the
+   message names every missing task with a line to paste into the file),
+   when a commit names no task id in its subject (list it in the `commits`
+   field; a landed subject cannot be changed), when a `line` does not stand
+   in the release's changelog section, and when a task id stands in that
+   section itself, so the public changelog stays without task numbers. An
+   entry whose task no commit names is only a warning. A read that fails is
+   refused, never read as "nothing to do".
 
    Then require the native-execution receipt for this exact commit and
    version, create the release tag, and dispatch the qualification workflow
@@ -909,7 +934,8 @@ rows by hand, or the release ships having silently skipped them.
 | Gate on release provenance | `release-provenance.mjs --pre` -- tag, commit and `package.json` agree, and the commit is reachable from `main` | **Not run -- run it by hand** (below). |
 | Gate on lore/quest version parity | `version-parity.mjs --require` | Covered: `requireVersionParity`. |
 | Gate the pair's bump level on both CHANGELOGs | `check-breaking-bump.mjs --pair` | **Not run -- run it by hand** (below). |
-| Gate the release CHANGELOG baseline | `release-changelog-baseline.mjs --require` -- a reachable `v<semver>` tag exists, CHANGELOG at the commit carries notes, it did not stay unchanged over a shipped-path change since the previous release tag, and exactly one `## <version>` section with notes exists for the package.json version (OTSK-514) | Covered: `requireReleaseChangelogBaseline`, then `requireChangelogHeading`; run `git fetch --tags` in a local clone first. |
+| Gate the release CHANGELOG baseline | `release-changelog-baseline.mjs --require` -- a reachable `v<semver>` tag exists, CHANGELOG at the commit carries notes, it did not stay unchanged over a shipped-path change since the previous release tag, and exactly one `## <version>` section with notes exists for the package.json version (OTSK-514) | Covered: `requireChangelogHeading`, then `requireReleaseChangelogBaseline`; run `git fetch --tags` in a local clone first. |
+| Gate the release changes list | Runs inside the same `release-changelog-baseline.mjs --require` step, after the checks above -- `changes/<version>.json` at the commit lists every task whose change touches `src/` since the previous release tag, each with a changelog line or a reason it is not for users; every line stands in the release's changelog section, which itself carries no task id (OTSK-770) | Covered: `requireReleaseChanges`, directly after the two changelog checks. |
 | Preflight the publish credential | `npm whoami` (`continue-on-error`) | Replaced: the local script's `Auth:` line and token shape-check report the credential state instead. |
 | Publish the platform packages | six `npm publish ... --tag release-candidate` | Covered: same staged tarballs, byte-for-byte. |
 | Gate -- all six platform packages must resolve for a consumer | `require-platform-visibility.mjs` | Covered: the script gates the wrapper publish on the same anonymous read. |
