@@ -128,9 +128,13 @@ export function bumpLevel(previous, next) {
   return "patch";
 }
 
-/** Every `## ` section, in file order, with its heading and body. */
+/**
+ * Every `## ` section, in file order, with its heading and body. Line endings
+ * are normalised to LF first, so a CRLF CHANGELOG is read like an LF one --
+ * without it a dated heading line ends in `\r` and matches no version.
+ */
 function sections(changelog) {
-  const lines = changelog.split("\n");
+  const lines = changelog.replace(/\r\n/g, "\n").split("\n");
   const out = [];
   for (const [index, line] of lines.entries()) {
     if (!line.startsWith("## ")) continue;

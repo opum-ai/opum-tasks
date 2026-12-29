@@ -217,7 +217,12 @@ export type ChangelogRead =
   | { readonly ok: false; readonly error: string };
 
 export type ChangelogHeadingVerdict =
-  | { readonly ok: true; readonly problem: null; readonly message: string }
+  | {
+      readonly ok: true;
+      readonly problem: null;
+      readonly message: string;
+      readonly warning: string | null;
+    }
   | { readonly ok: false; readonly problem: string };
 
 export function checkChangelogHeading(facts: {

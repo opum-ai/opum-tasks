@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -57,6 +57,59 @@ const FENCED = [
   "Older.",
 ].join("\n");
 const NEAR_MISS = ["# Changelog", "", "## 1.0.01", "", "Wrong."].join("\n");
+const PLACEHOLDER = [
+  "# Changelog",
+  "",
+  "## Unreleased",
+  "",
+  "- Fixed a thing.",
+  "",
+  "## 1.0.0",
+  "",
+  "_Nothing yet._",
+].join("\n");
+const HEADING_ONLY = ["# Changelog", "", "## 1.0.0", "", "### Fixed"].join(
+  "\n",
+);
+const DOUBLED = [
+  "# Changelog",
+  "",
+  "## 1.0.0 - 2026-12-20",
+  "",
+  "First.",
+  "",
+  "## 1.0.0",
+  "",
+  "Second.",
+].join("\n");
+const LEFTOVER = [
+  "# Changelog",
+  "",
+  "## Unreleased",
+  "",
+  "- Left behind.",
+  "",
+  "## 1.0.0 - 2026-12-20",
+  "",
+  "First.",
+].join("\n");
+const RUNBOOK_FORM = [
+  "# Changelog",
+  "",
+  "## Unreleased",
+  "",
+  "_Nothing yet._",
+  "",
+  "## 1.0.0 - 2026-12-20",
+  "",
+  "- First.",
+].join("\n");
+const GATE_SCRIPT = join(
+  repo,
+  "scripts",
+  "qualification",
+  "release-changelog-baseline.mjs",
+);
 
 const readOf = (text: string) => ({ ok: true as const, text });
 
@@ -91,7 +144,7 @@ test("acceptance: a bracketed `## [<version>]` heading (Keep a Changelog) is acc
   expect(verdict.message).toContain(COMMIT.slice(0, 7));
 });
 
-test("refusal: a missing, empty, fenced or near-miss heading names the missing heading and the commit", () => {
+test("refusal: a missing, empty, fenced or near-miss heading names the missing heading, the commit and the rename remedy", () => {
   const red: Array<[string, string]> = [
     ["missing heading", MISSING],
     ["empty section", EMPTY],
@@ -108,7 +161,81 @@ test("refusal: a missing, empty, fenced or near-miss heading names the missing h
     if (verdict.ok) continue;
     expect(verdict.problem, label).toContain(`"## ${VERSION}"`);
     expect(verdict.problem, label).toContain(COMMIT);
+    expect(verdict.problem, label).toContain(
+      `rename "## Unreleased" to "## ${VERSION}"`,
+    );
   }
+});
+
+test("refusal: a section holding only a placeholder or headings has no notes (OTSK-514 repair)", () => {
+  for (const [label, text] of [
+    ["placeholder", PLACEHOLDER],
+    ["heading only", HEADING_ONLY],
+  ] as const) {
+    const verdict = checkChangelogHeading({
+      version: VERSION,
+      commit: COMMIT,
+      changelogRead: readOf(text),
+    });
+    expect(verdict.ok, label).toBe(false);
+    if (verdict.ok) continue;
+    expect(verdict.problem, label).toContain(`"## ${VERSION}"`);
+    expect(verdict.problem, label).toContain("with no notes");
+    expect(verdict.problem, label).toContain(
+      `rename "## Unreleased" to "## ${VERSION}"`,
+    );
+  }
+});
+
+test("refusal: more than one heading for the version names the count and the merge remedy", () => {
+  const verdict = checkChangelogHeading({
+    version: VERSION,
+    commit: COMMIT,
+    changelogRead: readOf(DOUBLED),
+  });
+  expect(verdict.ok).toBe(false);
+  if (!verdict.ok) {
+    expect(verdict.problem).toContain(`2 "## ${VERSION}" headings`);
+    expect(verdict.problem).toContain("exactly one");
+  }
+  // A fenced duplicate is content, not a heading: accepted.
+  const fenced = [
+    "# Changelog",
+    "",
+    "## 1.0.0 - 2026-12-20",
+    "",
+    "First.",
+    "",
+    "```md",
+    "## 1.0.0",
+    "```",
+  ].join("\n");
+  expect(
+    checkChangelogHeading({
+      version: VERSION,
+      commit: COMMIT,
+      changelogRead: readOf(fenced),
+    }).ok,
+  ).toBe(true);
+});
+
+test("acceptance with a warning: notes left under Unreleased beside the filled version section", () => {
+  const verdict = checkChangelogHeading({
+    version: VERSION,
+    commit: COMMIT,
+    changelogRead: readOf(LEFTOVER),
+  });
+  expect(verdict.ok).toBe(true);
+  if (!verdict.ok) return;
+  expect(verdict.warning).toContain('"## Unreleased"');
+  // The runbook form (fresh empty Unreleased above the version) draws none.
+  const clean = checkChangelogHeading({
+    version: VERSION,
+    commit: COMMIT,
+    changelogRead: readOf(RUNBOOK_FORM),
+  });
+  expect(clean.ok).toBe(true);
+  if (clean.ok) expect(clean.warning).toBeNull();
 });
 
 test("a failed read refuses naming what could not be read, never assumes the heading", () => {
@@ -239,6 +366,128 @@ test("real git both ways: a committed heading is accepted, a missing one refused
   }
 });
 
+const manifest = (version: string) =>
+  JSON.stringify({
+    name: "t",
+    version,
+    files: ["src", "bin/opum-tasks.cjs", "README.md", "LICENSE"],
+  });
+const npmManifest = JSON.stringify({
+  name: "@t/tasks-linux-x64",
+  version: "1.1.0",
+  files: ["bin/opum-tasks"],
+});
+
+/** A tagged v1.0.0 repo whose HEAD is version 1.1.0 with the given CHANGELOG. */
+async function gateRepo(changelog: string): Promise<string> {
+  const work = await mkdtemp(join(tmpdir(), "otsk514-gate-"));
+  git(work, ["init", "--quiet"]);
+  git(work, ["config", "user.email", "otsk514gate@example.invalid"]);
+  git(work, ["config", "user.name", "OTSK-514-gate"]);
+  git(work, ["config", "commit.gpgsign", "false"]);
+  await writeFile(join(work, "package.json"), manifest("1.0.0"));
+  await writeFile(
+    join(work, "CHANGELOG.md"),
+    "# Changelog\n\n## 1.0.0\n\nOld.\n",
+  );
+  await mkdir(join(work, "npm", "tasks-linux-x64"), { recursive: true });
+  await writeFile(
+    join(work, "npm", "tasks-linux-x64", "package.json"),
+    npmManifest,
+  );
+  git(work, ["add", "-A"]);
+  git(work, ["commit", "--quiet", "-m", "1.0.0"]);
+  git(work, ["tag", "v1.0.0"]);
+  await writeFile(join(work, "package.json"), manifest("1.1.0"));
+  await writeFile(join(work, "CHANGELOG.md"), changelog);
+  git(work, ["add", "-A"]);
+  git(work, ["commit", "--quiet", "-m", "1.1.0 changelog"]);
+  return work;
+}
+
+const runGate = (rootDir: string) =>
+  runCommand([process.execPath, GATE_SCRIPT, "--require", "--root", rootDir], {
+    cwd: repo,
+  });
+
+test("the gate script requires the version heading: Unreleased notes without it exit 1, a placeholder-only section exits 1, the runbook form exits 0", async () => {
+  const unheaded = await gateRepo(
+    "# Changelog\n\n## Unreleased\n\n- change\n\n## 1.0.0\n\nOld.\n",
+  );
+  try {
+    const refused = runGate(unheaded);
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr).toContain(`"## 1.1.0"`);
+  } finally {
+    await rm(unheaded, { recursive: true, force: true });
+  }
+
+  const placeholder = await gateRepo(
+    "# Changelog\n\n## Unreleased\n\n- change\n\n## 1.1.0\n\n_Nothing yet._\n\n## 1.0.0\n\nOld.\n",
+  );
+  try {
+    const refused = runGate(placeholder);
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr).toContain("with no notes");
+  } finally {
+    await rm(placeholder, { recursive: true, force: true });
+  }
+
+  const runbook = await gateRepo(
+    "# Changelog\n\n## Unreleased\n\n_Nothing yet._\n\n## 1.1.0 - 2026-12-29\n\n- change\n\n## 1.0.0\n\nOld.\n",
+  );
+  try {
+    const accepted = runGate(runbook);
+    expect(accepted.exitCode).toBe(0);
+    expect(accepted.stdout).toContain(`## 1.1.0`);
+  } finally {
+    await rm(runbook, { recursive: true, force: true });
+  }
+
+  // Notes left under Unreleased beside the filled section: exit 0, warned.
+  const leftover = await gateRepo(
+    "# Changelog\n\n## Unreleased\n\n- left behind\n\n## 1.1.0 - 2026-12-29\n\n- change\n\n## 1.0.0\n\nOld.\n",
+  );
+  try {
+    const warned = runGate(leftover);
+    expect(warned.exitCode).toBe(0);
+    expect(warned.stderr).toContain('"## Unreleased"');
+  } finally {
+    await rm(leftover, { recursive: true, force: true });
+  }
+});
+
+test("mutant: taking the heading requirement out of the gate script lets the Unreleased-only changelog through (exit 0)", async () => {
+  const scriptSource = await readFile(GATE_SCRIPT, "utf8");
+  const needle = "  const heading = await requireChangelogHeading({";
+  expect(scriptSource.split(needle).length - 1).toBe(1);
+  const mutantSource = scriptSource.replace(
+    needle,
+    '  const heading = { ok: true, problem: null, message: "heading check removed", warning: null };\n  await requireChangelogHeading({',
+  );
+  expect(mutantSource).not.toBe(scriptSource);
+  const file = join(
+    repo,
+    "scripts",
+    "qualification",
+    `.otsk514-gate-mutant-${process.pid}.mjs`,
+  );
+  await writeFile(file, mutantSource);
+  const unheaded = await gateRepo(
+    "# Changelog\n\n## Unreleased\n\n- change\n\n## 1.0.0\n\nOld.\n",
+  );
+  try {
+    const green = runCommand(
+      [process.execPath, file, "--require", "--root", unheaded],
+      { cwd: repo },
+    );
+    expect(green.exitCode).toBe(0);
+  } finally {
+    await rm(file, { force: true });
+    await rm(unheaded, { recursive: true, force: true });
+  }
+});
+
 const source = await readFile(
   join(repo, "scripts", "publish-release.mjs"),
   "utf8",
@@ -292,7 +541,11 @@ async function importMutant(mutatedSource: string, name: string) {
 test("mutant: removing the heading check from the source makes exactly the predicted refusal rows flip to accepted", async () => {
   const needle = "  if (!section)\n    return {";
   expect(source.split(needle).length - 1).toBe(1);
-  const mutatedSource = source.replace(needle, "  if (false)\n    return {");
+  // Both halves of the heading check come out: the missing/empty-section
+  // refusal and the no-notes refusal, so a null section cannot crash.
+  const mutatedSource = source
+    .replace(needle, "  if (false)\n    return {")
+    .replace("if (!hasNotes(section.body))", "if (false)");
   expect(mutatedSource).not.toBe(source);
   const mutant = await importMutant(mutatedSource, "heading");
   const cases: Array<
@@ -365,4 +618,96 @@ test("mutant: removing the heading check from the source makes exactly the predi
       })
     ).ok,
   ).toBe(true);
+});
+
+test("mutant: taking the hasNotes requirement out of the heading check makes exactly the placeholder rows flip to accepted", async () => {
+  const needle = "if (!hasNotes(section.body))";
+  expect(source.split(needle).length - 1).toBe(1);
+  const mutatedSource = source.replace(needle, "if (false)");
+  expect(mutatedSource).not.toBe(source);
+  const mutant = await importMutant(mutatedSource, "hasnotes");
+  for (const text of [PLACEHOLDER, HEADING_ONLY]) {
+    expect(
+      checkChangelogHeading({
+        version: VERSION,
+        commit: COMMIT,
+        changelogRead: readOf(text),
+      }).ok,
+    ).toBe(false);
+    expect(
+      mutant.checkChangelogHeading({
+        version: VERSION,
+        commit: COMMIT,
+        changelogRead: readOf(text),
+      }).ok,
+    ).toBe(true);
+  }
+  // The missing-heading refusal and the doubled-heading refusal stay.
+  expect(
+    mutant.checkChangelogHeading({
+      version: VERSION,
+      commit: COMMIT,
+      changelogRead: readOf(MISSING),
+    }).ok,
+  ).toBe(false);
+  expect(
+    mutant.checkChangelogHeading({
+      version: VERSION,
+      commit: COMMIT,
+      changelogRead: readOf(DOUBLED),
+    }).ok,
+  ).toBe(false);
+});
+
+test("mutant: taking the doubled-heading refusal out makes the doubled row flip to accepted", async () => {
+  const needle = "if (headings.length > 1)";
+  expect(source.split(needle).length - 1).toBe(1);
+  const mutatedSource = source.replace(needle, "if (false)");
+  expect(mutatedSource).not.toBe(source);
+  const mutant = await importMutant(mutatedSource, "doubled");
+  expect(
+    checkChangelogHeading({
+      version: VERSION,
+      commit: COMMIT,
+      changelogRead: readOf(DOUBLED),
+    }).ok,
+  ).toBe(false);
+  expect(
+    mutant.checkChangelogHeading({
+      version: VERSION,
+      commit: COMMIT,
+      changelogRead: readOf(DOUBLED),
+    }).ok,
+  ).toBe(true);
+  // The placeholder refusal stays.
+  expect(
+    mutant.checkChangelogHeading({
+      version: VERSION,
+      commit: COMMIT,
+      changelogRead: readOf(PLACEHOLDER),
+    }).ok,
+  ).toBe(false);
+});
+
+test("mutant: taking the leftover-notes warning out makes the warning row go quiet", async () => {
+  const needle =
+    'const leftover = changelogSection(changelogRead.text, "Unreleased");';
+  expect(source.split(needle).length - 1).toBe(1);
+  const mutatedSource = source.replace(needle, "const leftover = null;");
+  expect(mutatedSource).not.toBe(source);
+  const mutant = await importMutant(mutatedSource, "leftover");
+  const original = checkChangelogHeading({
+    version: VERSION,
+    commit: COMMIT,
+    changelogRead: readOf(LEFTOVER),
+  });
+  expect(original.ok).toBe(true);
+  if (original.ok) expect(original.warning).toBeTruthy();
+  const quiet = mutant.checkChangelogHeading({
+    version: VERSION,
+    commit: COMMIT,
+    changelogRead: readOf(LEFTOVER),
+  });
+  expect(quiet.ok).toBe(true);
+  if (quiet.ok) expect(quiet.warning).toBeNull();
 });

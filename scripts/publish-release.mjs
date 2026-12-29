@@ -47,7 +47,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { changelogSection } from "./github-release.mjs";
+import {
+  changelogSection,
+  changelogVersionHeadings,
+} from "./github-release.mjs";
 import { hasNotes } from "./check-breaking-bump.mjs";
 import {
   registryHoldsTarball,
@@ -610,17 +613,19 @@ export async function diagnoseStaged(target, { publish }) {
 }
 
 /**
- * OTSK-514: a release tag must carry `## <version>` in CHANGELOG.md AT THE
- * COMMIT BEING PUBLISHED, or the GitHub Release cut in promote-release.mjs
- * cannot produce its notes (QCLI-499: 0.14.1 was tagged and staged with no
- * 0.14.1 heading, and the refusal came only at promote time). This is the
- * pure verdict; `readChangelogAt` below does the git read.
+ * OTSK-514: the GitHub Release for a version is cut from the `## <version>`
+ * section of CHANGELOG.md at the release commit, so that section must exist
+ * there -- with notes, and exactly once (QCLI-499: 0.14.1 was tagged and
+ * staged with no 0.14.1 heading, and the refusal came only at promote time).
+ * A placeholder or heading-only section is not notes (hasNotes, OTSK-686 N3).
+ * A second heading for the version refuses: only the first reaches the
+ * release. Notes left under "## Unreleased" beside the filled section are a
+ * warning, not a refusal. The full explanation is the package-and-release
+ * runbook, step 5.
  *
  * `changelogRead` is `{ ok: true, text }` or `{ ok: false, error }`. A failed
  * read refuses too -- fail closed, never assume the section is there.
- * `changelogSection` returns null both when the heading is absent (or fenced)
- * and when its section is empty; both are refused and the refusal names the
- * missing `## <version>` heading and the commit.
+ * Refusals name the missing `## <version>` heading and the commit.
  */
 export function checkChangelogHeading({ version, commit, changelogRead }) {
   if (
@@ -634,16 +639,32 @@ export function checkChangelogHeading({ version, commit, changelogRead }) {
       problem: `CHANGELOG.md could not be read at commit ${commit} (${error}); refusing rather than assuming the "## ${version}" section exists`,
     };
   }
+  const headings = changelogVersionHeadings(changelogRead.text, version);
+  if (headings.length > 1)
+    return {
+      ok: false,
+      problem: `CHANGELOG.md at commit ${commit} carries ${headings.length} "## ${version}" headings; only the first reaches the GitHub Release, so merge them and leave exactly one`,
+    };
   const section = changelogSection(changelogRead.text, version);
   if (!section)
     return {
       ok: false,
-      problem: `CHANGELOG.md at commit ${commit} has no "## ${version}" section (the heading is absent or fenced, or the section is empty); the GitHub Release for ${version} is cut from that commit's CHANGELOG.md, so this tag cannot produce its release notes`,
+      problem: `CHANGELOG.md at commit ${commit} has no "## ${version}" section (the heading is absent or fenced, or the section is empty); rename "## Unreleased" to "## ${version}" so it carries the release notes`,
     };
+  if (!hasNotes(section.body))
+    return {
+      ok: false,
+      problem: `CHANGELOG.md at commit ${commit} has a "## ${version}" section with no notes (a placeholder or headings are not notes); add the notes there, or rename "## Unreleased" to "## ${version}" and delete the empty section`,
+    };
+  const leftover = changelogSection(changelogRead.text, "Unreleased");
   return {
     ok: true,
     problem: null,
-    message: `CHANGELOG.md at ${commit.slice(0, 7)} carries the "## ${version}" section.`,
+    message: `CHANGELOG.md at ${commit.slice(0, 7)} carries the "## ${version}" section with notes.`,
+    warning:
+      leftover !== null && hasNotes(leftover.body)
+        ? `notes are also left under "## Unreleased" beside the filled "## ${version}" section; move them into the version section, or they will not reach the release notes`
+        : null,
   };
 }
 
@@ -1027,7 +1048,7 @@ export function checkReleaseChangelogBaseline({
   const baseline = newestReleaseTag(tagsRead.tags);
   if (baseline === null)
     return failed(
-      `no release tag reachable from HEAD at ${commit}: the baseline is the newest v<semver> tag reachable from HEAD, so tags were not fetched or have been lost; refusing`,
+      `no release tag reachable from HEAD at ${commit}: the baseline is the newest v<semver> tag reachable from HEAD, so tags were not fetched or have been lost; refusing -- run \`git fetch --tags\` in the release clone`,
     );
   if (
     !changelogRead ||
@@ -1042,7 +1063,7 @@ export function checkReleaseChangelogBaseline({
   const versioned = changelogHasNotesFor(changelogRead.text, version);
   if (!unreleased && !versioned)
     return failed(
-      `CHANGELOG.md at commit ${commit} has neither a non-empty "## Unreleased" section nor a non-empty "## ${version}" section (release baseline ${baseline.tag}); notes-free template text is not notes`,
+      `CHANGELOG.md at commit ${commit} has neither a non-empty "## Unreleased" section nor a non-empty "## ${version}" section (release baseline ${baseline.tag}); notes-free template text is not notes -- rename "## Unreleased" to "## ${version}" and add the notes`,
       baseline,
     );
   // DEC-343 (6): the staleness comparison runs from the previous release tag,
@@ -1155,6 +1176,7 @@ async function main(argv) {
     console.error(`Refusing to publish ${version}: ${changelog.problem}`);
     process.exit(1);
   }
+  if (changelog.warning) console.warn(changelog.warning);
   console.log(changelog.message);
 
   // OTSK-286 / opum-doc ruling 2026-12-20 B: the release-path CHANGELOG

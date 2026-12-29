@@ -8,6 +8,12 @@ export function changelogSection(
   version: string,
 ): { heading: string; body: string } | null;
 
+/** Every non-fenced `## <version>` heading line, in file order (OTSK-514). */
+export function changelogVersionHeadings(
+  changelog: string,
+  version: string,
+): string[];
+
 export function releaseTitle(version: string, heading?: string): string;
 
 /** QCLI-410: the recorded reason a legacy release's stored body is kept, or undefined. */

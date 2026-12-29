@@ -128,6 +128,20 @@ export function changelogSection(changelog, version) {
 }
 
 /**
+ * Every non-fenced `## <version>` heading line, in file order, normalised to
+ * LF like `changelogSection` (OTSK-514: more than one refuses, because only
+ * the first reaches the GitHub Release).
+ */
+export function changelogVersionHeadings(changelog, version) {
+  const heading = new RegExp(`^## \\[?${escapeRegExp(version)}\\]?(?:\\s.*)?$`);
+  const lines = changelog.replace(/\r\n/g, "\n").split("\n");
+  const fenced = fencedLines(lines);
+  return lines
+    .filter((line, i) => !fenced[i] && heading.test(line))
+    .map((line) => line.trim());
+}
+
+/**
  * "Opum Tasks 1.0.0", as opum-context has "Opum Context <v>". The 0.x releases
  * keep the name they were cut with, "Quest CLI <v>".
  */

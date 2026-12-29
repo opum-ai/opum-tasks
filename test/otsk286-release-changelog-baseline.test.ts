@@ -232,6 +232,9 @@ test("refuses when neither the Unreleased nor the version section carries notes"
     expect(verdict.problem, label).toContain(`"## Unreleased"`);
     expect(verdict.problem, label).toContain(`"## ${VERSION}"`);
     expect(verdict.problem, label).toContain("release baseline v1.0.0");
+    expect(verdict.problem, label).toContain(
+      `rename "## Unreleased" to "## ${VERSION}"`,
+    );
     expect(verdict.problem, label).toContain(COMMIT);
   }
 });
@@ -247,6 +250,7 @@ test("refuses by name when no v<semver> tag is reachable from HEAD (no-tags fixt
   expect(verdict.ok).toBe(false);
   expect(verdict.problem).toContain("no release tag reachable");
   expect(verdict.problem).toContain("tags were not fetched or have been lost");
+  expect(verdict.problem).toContain("git fetch --tags");
   expect(verdict.problem).toContain(COMMIT);
 
   // Only non-semver names do not form a baseline either.
@@ -749,11 +753,13 @@ test("real git both ways: a reachable tag plus Unreleased/version notes passes; 
     });
     git(work, ["tag", "v0.1.0"]);
 
-    // Unreleased notes satisfy the check; the baseline is named in the message.
+    // Unreleased notes satisfy the NOTES check; the baseline is named in the
+    // message. The CLI additionally requires the version heading (OTSK-514),
+    // so this commit carries `## 0.2.0` with notes too.
     const second = await commitFiles(work, "0.2.0 work", {
       "package.json": manifest("0.2.0"),
       "CHANGELOG.md":
-        "# Changelog\n\n## Unreleased\n\n- change\n\n## 0.1.0\n\nNotes.\n",
+        "# Changelog\n\n## Unreleased\n\n- change\n\n## 0.2.0\n\n- change\n\n## 0.1.0\n\nNotes.\n",
     });
     const accepted = await requireReleaseChangelogBaseline({
       version: "0.2.0",
@@ -773,6 +779,7 @@ test("real git both ways: a reachable tag plus Unreleased/version notes passes; 
     );
     expect(cliAccepted.exitCode).toBe(0);
     expect(cliAccepted.stdout).toContain("## Unreleased");
+    expect(cliAccepted.stdout).toContain("## 0.2.0");
 
     // A version section also satisfies it, with no Unreleased heading needed.
     const third = await commitFiles(work, "0.3.0", {
@@ -845,6 +852,7 @@ test("real git no-tags fixture: a repository with no v<semver> tag refuses by na
     );
     expect(cli.exitCode).toBe(1);
     expect(cli.stderr).toContain("no release tag reachable");
+    expect(cli.stderr).toContain("git fetch --tags");
 
     const usage = runCommand([process.execPath, SCRIPT], { cwd: repo });
     expect(usage.exitCode).toBe(2);

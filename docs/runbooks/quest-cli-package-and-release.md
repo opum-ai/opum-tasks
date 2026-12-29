@@ -447,15 +447,20 @@ succeed.
    same step is what makes the notes true, not merely tidy.
 
    The release path also gates on notes for this release (OTSK-286, opum-doc
-   ruling B): `release.yml`'s gate job and `scripts/publish-release.mjs`
-   require the newest `v<semver>` tag reachable from HEAD to exist -- the gate
-   checkout fetches tags explicitly (`fetch-depth: 0`, `fetch-tags: true`; run
+   ruling B) and, at the tag, on the version heading itself (OTSK-514):
+   `release.yml`'s gate job and `scripts/publish-release.mjs` require the
+   newest `v<semver>` tag reachable from HEAD to exist -- the gate checkout
+   fetches tags explicitly (`fetch-depth: 0`, `fetch-tags: true`; run
    `git fetch --tags` in a local clone) -- and refuse by name when none is
    reachable (tags were not fetched or have been lost). A non-empty
    `## Unreleased` section, or a non-empty `## <version>` section, satisfies
-   it; empty or template-only sections do not. Under ruling B(4) the baseline
-   tag is proof that tags were fetched and the name in the message; the notes
-   check compares nothing against it.
+   the NOTES check; empty or template-only sections do not. Under ruling B(4)
+   the baseline tag is proof that tags were fetched and the name in the
+   message; the notes check compares nothing against it. Separately, the
+   release refuses when the commit's CHANGELOG.md carries no `## <version>`
+   section with notes, or more than one: the GitHub Release is cut from that
+   section, so the tag has to carry exactly one, with notes. Notes left under
+   `## Unreleased` beside the filled section draw a warning, not a refusal.
 
    DEC-343 (6) adds the staleness rule: with the baseline tag resolved, if
    any commit in `<baseline>..HEAD` touches a shipped path and
@@ -479,6 +484,21 @@ succeed.
    carries a changelog entry (QCLI-319). Why each author wrote nothing was
    not measured and is not the point -- the heading costs two lines and
    removes the question.
+
+   Before tagging, run the release CHANGELOG gate; it works without the
+   release's own tag and finds every refusal before a tag and a qualification
+   run are spent:
+
+   ```sh
+   node scripts/qualification/release-changelog-baseline.mjs --require
+   ```
+
+   It requires, at the release commit: a reachable `v<semver>` baseline tag,
+   notes for this release, no unchanged CHANGELOG over a shipped-path change
+   since the previous release tag, and exactly one `## <version>` section
+   with notes for the package.json version. The `## Unreleased` successor
+   heading you just added must be empty, or the gate warns that notes are
+   left outside the version section.
 
    Then require the native-execution receipt for this exact commit and
    version, create the release tag, and dispatch the qualification workflow
@@ -889,7 +909,7 @@ rows by hand, or the release ships having silently skipped them.
 | Gate on release provenance | `release-provenance.mjs --pre` -- tag, commit and `package.json` agree, and the commit is reachable from `main` | **Not run -- run it by hand** (below). |
 | Gate on lore/quest version parity | `version-parity.mjs --require` | Covered: `requireVersionParity`. |
 | Gate the pair's bump level on both CHANGELOGs | `check-breaking-bump.mjs --pair` | **Not run -- run it by hand** (below). |
-| Gate the release CHANGELOG baseline | `release-changelog-baseline.mjs --require` -- a reachable `v<semver>` tag exists and CHANGELOG at the commit has a non-empty `## Unreleased` or `## <version>` section | Covered: `requireReleaseChangelogBaseline`, after the OTSK-514 heading check; run `git fetch --tags` in a local clone first. |
+| Gate the release CHANGELOG baseline | `release-changelog-baseline.mjs --require` -- a reachable `v<semver>` tag exists, CHANGELOG at the commit carries notes, it did not stay unchanged over a shipped-path change since the previous release tag, and exactly one `## <version>` section with notes exists for the package.json version (OTSK-514) | Covered: `requireReleaseChangelogBaseline`, then `requireChangelogHeading`; run `git fetch --tags` in a local clone first. |
 | Preflight the publish credential | `npm whoami` (`continue-on-error`) | Replaced: the local script's `Auth:` line and token shape-check report the credential state instead. |
 | Publish the platform packages | six `npm publish ... --tag release-candidate` | Covered: same staged tarballs, byte-for-byte. |
 | Gate -- all six platform packages must resolve for a consumer | `require-platform-visibility.mjs` | Covered: the script gates the wrapper publish on the same anonymous read. |
