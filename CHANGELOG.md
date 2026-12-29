@@ -12,6 +12,9 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ### Added
 
+- `question ask --blocks <task>` (repeatable) asks and blocks the named tasks in
+  one step: all of it is written, or nothing. `doctor` names a task that waits
+  for a question that doesn't exist (`question_missing`).
 - `question answer` and `question withdraw` take `--if-revision`, and
   `question view --json` carries the `revision` to pass. A changed question is
   refused with exit 5 and nothing is written.
