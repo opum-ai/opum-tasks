@@ -3,6 +3,10 @@
  * of every worktree, uncommitted ones included. A copy whose exact content the
  * main branch had before is older and drops out. No other winner is picked.
  * It writes nothing and needs no network.
+ *
+ * OTSK-767: where no read worktree stands at main's commit, main itself is one
+ * more source, read from Git -- one `ls-tree -r` and one `cat-file --batch` --
+ * and takes part under the same rules, with `worktree: null` in `from`.
  */
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -57,7 +61,7 @@ function recordKey(path: string): string | undefined {
 }
 
 export interface CopySource {
-  readonly worktree: string;
+  readonly worktree: string | null;
   readonly branch: string | null;
   readonly commit: string | null;
   readonly uncommitted: boolean;
@@ -86,7 +90,7 @@ export type ViewedRecord =
     };
 
 export interface Unread {
-  readonly worktree: string;
+  readonly worktree: string | null;
   readonly file?: string;
   readonly reason: string;
 }
@@ -192,7 +196,12 @@ export async function overviewWorktrees(request: {
           uncommitted: true,
         });
       });
-      return { source, blobs };
+      // An uncommitted record change means this worktree no longer carries
+      // every record main holds, so it can't stand in for a clean checkout.
+      const recordDirty = changed.some(
+        (path) => recordKey(under(path)) !== undefined,
+      );
+      return { source, blobs, recordDirty };
     } catch (error) {
       unread.push({ worktree: tree.path, reason: (error as Error).message });
       return undefined;
@@ -216,6 +225,52 @@ export async function overviewWorktrees(request: {
       versions.set(oid, copies);
       copies.push({ from: { ...source, uncommitted }, path });
     }
+
+  // OTSK-767: with no read worktree standing at main's commit, main itself is
+  // one more source, read from Git. Equal copies are one (a worktree is
+  // named); a copy whose content no worktree holds takes part like any other.
+  const mainCheckedOut = trees.some(
+    (tree) => tree.source.commit === main && !tree.recordDirty,
+  );
+  let mainTexts = new Map<string, string>();
+  if (main !== null && !mainCheckedOut) {
+    const fullRef = base === undefined ? mainRef : await git.refName(top, base);
+    const wanted: { readonly spec: string; readonly path: string }[] = [];
+    try {
+      for (const { path, oid } of await git.treeBlobs(top, main, paths)) {
+        const key = recordKey(under(path));
+        if (!key) continue;
+        count++;
+        const versions = records.get(key) ?? new Map<string, Copy[]>();
+        records.set(key, versions);
+        if (versions.get(oid)) continue; // Equal copies are one.
+        const copies: Copy[] = [];
+        versions.set(oid, copies);
+        copies.push({
+          from: {
+            worktree: null,
+            branch: branchNameOf(fullRef),
+            commit: main,
+            uncommitted: false,
+          },
+          path,
+        });
+        wanted.push({ spec: `${main}:${path}`, path });
+      }
+    } catch (error) {
+      unread.push({ worktree: null, reason: (error as Error).message });
+    }
+    const texts = await git.blobTexts(
+      top,
+      wanted.map((item) => item.spec),
+    );
+    mainTexts = new Map(
+      wanted.flatMap(({ spec, path }) => {
+        const text = texts.get(spec);
+        return text === undefined ? [] : [[path, text]];
+      }),
+    );
+  }
 
   const past = new Set<string>();
   const now = new Map<string, string>();
@@ -273,16 +328,25 @@ export async function overviewWorktrees(request: {
       const problems: RecordProblem[] = [];
       let reason = "can't be opened";
       try {
-        const value = readStoredRecord(
-          { text: await readFile(join(from.worktree, path), "utf8") },
-          path,
-          null,
-          KINDS[kind],
-          problems,
-        );
-        if (value !== undefined)
-          return { from, record: cleanRecordForDisplay(value, kind) };
-        reason = cleanAddresses(problems[0]?.problem ?? "is broken");
+        let text: string | null;
+        if (from.worktree === null) {
+          text = mainTexts.get(path) ?? null;
+          if (text === null) reason = "can't be read from Git";
+        } else {
+          text = await readFile(join(from.worktree, path), "utf8");
+        }
+        if (text !== null) {
+          const value = readStoredRecord(
+            { text },
+            path,
+            null,
+            KINDS[kind],
+            problems,
+          );
+          if (value !== undefined)
+            return { from, record: cleanRecordForDisplay(value, kind) };
+          reason = cleanAddresses(problems[0]?.problem ?? "is broken");
+        }
       } catch {
         // Gone since it was listed, or not checked out.
       }
@@ -353,6 +417,18 @@ export async function overviewWorktrees(request: {
             : "read",
     },
   };
+}
+
+/** The short name of a branch ref, without the remote; null otherwise. */
+function branchNameOf(fullRef: string | null): string | null {
+  if (fullRef === null) return null;
+  if (fullRef.startsWith("refs/heads/")) return fullRef.slice(11);
+  if (fullRef.startsWith("refs/remotes/")) {
+    const rest = fullRef.slice(13);
+    const remote = rest.indexOf("/");
+    return remote >= 0 ? rest.slice(remote + 1) : null;
+  }
+  return null;
 }
 
 /** Every place a record can have at a commit. */

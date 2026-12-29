@@ -3604,7 +3604,7 @@ async function runQuestInvocation(
         );
         const notes = data.coverage.unread.map((item) =>
           cleanAddresses(
-            `not read: ${item.worktree}${item.file ? `/${item.file}` : ""}: ${item.reason}\n`,
+            `not read: ${item.worktree ?? base ?? "main"}${item.file ? `/${item.file}` : ""}: ${item.reason}\n`,
           ),
         );
         return { ...result, stderr: `${result.stderr}${notes.join("")}` };

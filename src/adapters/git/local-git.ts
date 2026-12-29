@@ -76,6 +76,8 @@ async function git(
   options: {
     readonly env?: Record<string, string>;
     readonly stdin?: string;
+    /** Keep the stdout bytes as they are, instead of trimming. */
+    readonly exact?: boolean;
   } = {},
 ): Promise<CommandResult> {
   const planned = planStart("git", ["-C", repositoryPath, ...args], {
@@ -94,9 +96,10 @@ async function git(
       ? { windowsVerbatimArguments: true }
       : {}),
   });
+  const stdout = await new Response(child.stdout).text();
   return {
     code: await child.exited,
-    stdout: (await new Response(child.stdout).text()).trim(),
+    stdout: options.exact ? stdout : stdout.trim(),
     stderr: cleanAddresses((await new Response(child.stderr).text()).trim()),
     signal: child.signalCode,
   };
@@ -320,6 +323,17 @@ export class LocalGitPort implements GitPort, WorktreeReadPort {
     ]);
     return result.code === 0 ? result.stdout : null;
   }
+  async refName(path: string, ref: string): Promise<string | null> {
+    const result = await git(path, [
+      "rev-parse",
+      "--symbolic-full-name",
+      "--quiet",
+      ref,
+    ]);
+    // A plain commit answers "" with exit 0; a name Git doesn't know exits
+    // non-zero. Both are "no branch" here.
+    return result.code === 0 && result.stdout ? result.stdout : null;
+  }
   async originHead(path: string): Promise<string | null> {
     const result = await git(path, [
       "symbolic-ref",
@@ -412,6 +426,53 @@ export class LocalGitPort implements GitPort, WorktreeReadPort {
         if (!/^0+$/u.test(oid)) found.push({ path: file, oid });
     }
     return found;
+  }
+  async treeBlobs(
+    path: string,
+    revision: string,
+    paths: readonly string[],
+  ): Promise<readonly PathBlob[]> {
+    if (paths.length === 0) return [];
+    const output = await worktreeRead(path, [
+      "ls-tree",
+      "-r",
+      revision,
+      "--",
+      ...paths,
+    ]);
+    return parseBlobListing(output, `git ls-tree -r ${revision}`);
+  }
+  async blobTexts(
+    repositoryPath: string,
+    specs: readonly string[],
+  ): Promise<ReadonlyMap<string, string>> {
+    const answers = new Map<string, string>();
+    if (specs.length === 0) return answers;
+    if (specs.some((spec) => spec.includes("\n") || spec.includes("\r")))
+      return answers;
+    const result = await git(repositoryPath, ["cat-file", "--batch"], {
+      stdin: `${specs.join("\n")}\n`,
+      exact: true,
+    });
+    if (result.code !== 0) return answers;
+    // Each answer is `<oid> blob <size>\n` + that many bytes + one newline.
+    // Anything else (missing, ambiguous, not a blob) answers no content.
+    let at = 0;
+    for (const spec of specs) {
+      const end = result.stdout.indexOf("\n", at);
+      if (end < 0) return answers;
+      const size = /^[0-9a-f]{40} blob (\d+)$/u.exec(
+        result.stdout.slice(at, end),
+      )?.[1];
+      at = end + 1;
+      if (size === undefined) continue;
+      const length = Number(size);
+      if (!Number.isSafeInteger(length) || at + length > result.stdout.length)
+        return answers;
+      answers.set(spec, result.stdout.slice(at, at + length));
+      at += length + 1;
+    }
+    return answers;
   }
   async readRevision(repositoryPath: string, ref: string): Promise<string> {
     return requiredGit(repositoryPath, ["rev-parse", "--verify", ref]);
