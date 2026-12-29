@@ -831,6 +831,13 @@ test("the live manifest is non-empty and matches its result golden", () => {
       ],
     },
     {
+      name: "overview --worktrees",
+      schemaVersion: 1,
+      kind: "project.overview-worktrees",
+      mutates: false,
+      fields: ["coverage", "drafts", "questions", "tasks", "worktrees"],
+    },
+    {
       name: "overview",
       schemaVersion: 1,
       kind: "project.overview",

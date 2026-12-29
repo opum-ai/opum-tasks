@@ -1,0 +1,268 @@
+import { expect, test } from "bun:test";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runCommand } from "./helpers/spawn.ts";
+
+/** OTSK-765: `overview --worktrees`. */
+
+const MAIN = new URL("../src/cli/main.ts", import.meta.url).pathname;
+const HUMAN = ["--actor", "person-1", "--actor-kind", "human"] as const;
+const WF1 = ".opum/tasks/tasks/WF-1.json";
+
+function git(cwd: string, ...args: string[]) {
+  const result = runCommand(
+    ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args],
+    { cwd },
+  );
+  expect({ args, exitCode: result.exitCode }).toEqual({ args, exitCode: 0 });
+  return result.stdout;
+}
+
+function cli(cwd: string, ...args: string[]) {
+  return runCommand([process.execPath, MAIN, ...args], { cwd });
+}
+const write = (cwd: string, ...args: string[]) =>
+  expect(cli(cwd, ...args, ...HUMAN).exitCode).toBe(0);
+
+function overview(cwd: string, base: string | null = "main") {
+  const result = cli(
+    cwd,
+    "overview",
+    "--worktrees",
+    "--json",
+    ...(base ? ["--base", base] : []),
+  );
+  expect(result.exitCode).toBe(0);
+  return { ...JSON.parse(result.stdout).data, stderr: result.stderr };
+}
+
+/** A repository on `main` with one committed task. */
+async function inRepository(
+  body: (root: string, linked: (name: string) => string) => Promise<void>,
+) {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "otsk765-")));
+  const root = join(base, "main");
+  try {
+    git(base, "init", "-q", "-b", "main", "main");
+    expect(cli(root, "init", "--task-id-prefix", "WF").exitCode).toBe(0);
+    write(root, "task", "create", "first");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "base");
+    await body(root, (name) => {
+      const path = join(base, name);
+      git(root, "worktree", "add", "-q", "-b", name, path);
+      return path;
+    });
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+}
+
+const retitle = async (tree: string, title: string, file = WF1) => {
+  const record = JSON.parse(await readFile(join(tree, file), "utf8"));
+  await writeFile(
+    join(tree, file),
+    `${JSON.stringify({ ...record, title })}\n`,
+  );
+};
+const commit = (tree: string) => git(tree, "commit", "-qam", "change");
+type Viewed = {
+  id: string;
+  differs: boolean;
+  from?: { worktree: string; branch: string; uncommitted: boolean };
+  record?: { title: string };
+  copies?: { record: { title: string } }[];
+};
+const task = (data: { tasks: Viewed[] }, id = "WF-1") =>
+  data.tasks.find((item) => item.id === id) as Viewed;
+
+test("AC1: tasks, questions and ideas of every worktree, uncommitted ones included, and nothing is written", () =>
+  inRepository(async (root, linked) => {
+    const tree = linked("feature");
+    write(tree, "task", "create", "new in a worktree");
+    write(tree, "draft", "create", "an idea");
+    write(
+      tree,
+      "question",
+      "ask",
+      "--title",
+      "q",
+      "--option",
+      "A=y:d",
+      "--option",
+      "B=n:d",
+      "--recommend",
+      "A",
+    );
+    const index = join(root, ".git", "worktrees", "feature", "index");
+    const porcelain = () =>
+      git(tree, "--no-optional-locks", "status", "--porcelain");
+    const status = porcelain();
+    // A new time on a tracked file: a plain `git status` would now rewrite the index.
+    await utimes(join(tree, WF1), new Date(), new Date(Date.now() + 60_000));
+    const before = [await readFile(index), status];
+    const data = overview(root);
+    expect([await readFile(index), porcelain()]).toEqual(before);
+    expect(task(data, "WF-2").from).toMatchObject({
+      worktree: tree,
+      branch: "feature",
+      uncommitted: true,
+    });
+    expect(task(data).from).toMatchObject({
+      worktree: root,
+      branch: "main",
+      uncommitted: false,
+    });
+    expect([data.drafts.length, data.questions.length]).toEqual([1, 1]);
+    expect(data.coverage).toEqual({
+      worktrees: { found: 2, read: 2 },
+      records: 5,
+      unread: [],
+      history: "read",
+    });
+  }));
+
+test("AC2: a change on one side wins; on both sides every copy is shown", () =>
+  inRepository(async (root, linked) => {
+    const tree = linked("feature");
+    await retitle(tree, "branch");
+    expect(task(overview(root))).toMatchObject({
+      differs: false,
+      record: { title: "branch" },
+    });
+    await retitle(root, "main side");
+    commit(root);
+    const data = overview(root);
+    expect(task(data).differs).toBe(true);
+    expect(task(data).copies?.map((copy) => copy.record.title)).toEqual([
+      "main side",
+      "branch",
+    ]);
+    // Only main changed: what the branch still holds is older.
+    git(tree, "checkout", "-q", "--", ".");
+    expect(task(overview(root))).toMatchObject({
+      differs: false,
+      record: { title: "main side" },
+    });
+  }));
+
+test("AC3: a leftover branch after a squash loses to main's later edit, also when the task moved", () =>
+  inRepository(async (root, linked) => {
+    const tree = linked("feature");
+    await retitle(tree, "squashed");
+    commit(tree);
+    await retitle(root, "squashed");
+    commit(root);
+    await retitle(root, "later");
+    await mkdir(join(root, ".opum/tasks/completed"), { recursive: true });
+    git(root, "mv", WF1, ".opum/tasks/completed/WF-1.json");
+    commit(root);
+    expect(task(overview(root))).toMatchObject({
+      differs: false,
+      record: { title: "later" },
+    });
+  }));
+
+test("AC4: without a main branch copies that differ are all shown; origin/HEAD is the default", () =>
+  inRepository(async (root, linked) => {
+    const tree = linked("feature");
+    await retitle(root, "moved on");
+    commit(root);
+    const none = overview(root, null);
+    expect(none.coverage.history).toBe("no-main");
+    expect(task(none).differs).toBe(true);
+    git(root, "update-ref", "refs/remotes/origin/main", "main");
+    git(
+      root,
+      "symbolic-ref",
+      "refs/remotes/origin/HEAD",
+      "refs/remotes/origin/main",
+    );
+    expect(task(overview(tree, null))).toMatchObject({
+      differs: false,
+      record: { title: "moved on" },
+    });
+    const bad = cli(root, "overview", "--worktrees", "--base", "nowhere");
+    expect(bad.exitCode).not.toBe(0);
+  }));
+
+test("AC5: what can't be read is named, and the rest is shown", () =>
+  inRepository(async (root, linked) => {
+    const gone = linked("gone");
+    const broken = linked("broken");
+    await rm(gone, { recursive: true, force: true });
+    await writeFile(join(broken, WF1), "{ not json");
+    const data = overview(root);
+    expect(data.coverage.worktrees).toEqual({ found: 3, read: 2 });
+    expect(
+      data.coverage.unread.map((item: { worktree: string; file?: string }) => [
+        item.worktree,
+        item.file,
+      ]),
+    ).toEqual([
+      [gone, undefined],
+      [broken, WF1],
+    ]);
+    expect(data.stderr).toContain("not read:");
+    expect(task(data)).toMatchObject({
+      differs: false,
+      record: { title: "first" },
+    });
+  }));
+
+test("AC6: line endings Git converts don't make copies differ; .quest worktrees are read; a shallow clone says so", () =>
+  inRepository(async (root, linked) => {
+    const tree = linked("feature");
+    git(root, "config", "core.autocrlf", "true");
+    const text = await readFile(join(tree, WF1), "utf8");
+    await writeFile(join(tree, WF1), text.replaceAll("\n", "\r\n"));
+    expect(task(overview(root)).differs).toBe(false);
+    // Main moves on: the converted copy is still the old content, so it drops out.
+    await retitle(root, "moved on");
+    commit(root);
+    expect(task(overview(root))).toMatchObject({
+      differs: false,
+      record: { title: "moved on" },
+    });
+    git(tree, "mv", ".opum/tasks", ".quest");
+    const data = overview(root);
+    expect(task(data).differs).toBe(false);
+    expect(data.coverage.records).toBe(2);
+    const shallow = `${root}-shallow`;
+    git(root, "clone", "-q", "--depth", "1", `file://${root}`, shallow);
+    expect(overview(shallow).coverage.history).toBe("shallow");
+  }));
+
+// The limit of the Spec. Elsewhere than on a quiet machine it measures load.
+test.skipIf(!process.env.OPUM_TASKS_SCALE)(
+  "AC7: 30 worktrees with 1,000 records each take under 3 s",
+  () =>
+    inRepository(async (root, linked) => {
+      const record = await readFile(join(root, WF1), "utf8");
+      for (let number = 2; number <= 1000; number++)
+        await writeFile(
+          join(root, `.opum/tasks/tasks/WF-${number}.json`),
+          record.replaceAll('"WF-1"', `"WF-${number}"`),
+        );
+      git(root, "add", "-A");
+      git(root, "commit", "-qm", "thousand");
+      for (let number = 1; number < 30; number++)
+        await retitle(linked(`w${number}`), `branch ${number}`);
+      const start = performance.now();
+      const data = overview(root);
+      const took = performance.now() - start;
+      console.log(`30 x 1,000: ${Math.round(took)} ms`);
+      expect(data.coverage.records).toBe(30_000);
+      expect(took).toBeLessThan(3000);
+    }),
+  240_000,
+);

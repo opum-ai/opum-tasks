@@ -68,6 +68,7 @@ write is checked against the declared actor at the moment of writing.
 - \`question ask/answer/withdraw/list/view\`   Operator-question lifecycle; asked by a session and answered by the operator in the Opum Tasks pane (opum-doc seq 179(a), DEC-190)
 - \`search [--all]\`              Search tasks, or tasks + milestones + decisions together
 - \`overview\` / \`board\` / \`doctor\`   Project overview, kanban-style board, or consistency check
+- \`overview --worktrees\`      Tasks, questions and ideas of every worktree, uncommitted ones included; reads only
 - \`check\`                      Run a named check; \`--continuity --base <ref>\` fails when a task record id or alias present at the merge base resolves nowhere now
 - \`cleanup\`                     Remove closed, unreferenced milestones and superseded decisions
 - \`migration backlog preview/apply/status/rollback\`   Backlog.md-to-Quest migration lifecycle

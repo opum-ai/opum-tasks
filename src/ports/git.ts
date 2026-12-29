@@ -233,3 +233,59 @@ export interface GitPort {
   synchronize(operation: GitSynchronization): Promise<GitOperationResult>;
   push(operation: GitPush): Promise<GitOperationResult>;
 }
+
+/** One entry of `git worktree list`. */
+export interface ListedWorktree {
+  readonly path: string;
+  readonly head: string | null;
+  readonly branch: string | null;
+  readonly bare: boolean;
+}
+
+/** A file and its content id, as Git names the content. */
+export interface PathBlob {
+  readonly path: string;
+  readonly oid: string;
+}
+
+/**
+ * OTSK-765: the reads of `overview --worktrees`. Paths are relative to the top
+ * of a worktree. Nothing here writes, not even Git's index, and a failed read
+ * rejects.
+ */
+export interface WorktreeReadPort {
+  /** The top of this worktree, and the folder `path` is inside it (`""` or
+   * ending in `/`). Rejects where there is no Git worktree. */
+  locate(path: string): Promise<{ top: string; prefix: string }>;
+  worktreeDetails(path: string): Promise<readonly ListedWorktree[]>;
+  /** The commit a ref names, or null. */
+  commitOf(path: string, ref: string): Promise<string | null>;
+  /** The ref `origin/HEAD` points at, or null. */
+  originHead(path: string): Promise<string | null>;
+  isShallow(path: string): Promise<boolean>;
+  indexBlobs(
+    worktree: string,
+    paths: readonly string[],
+  ): Promise<readonly PathBlob[]>;
+  /** Every path that differs from HEAD or the index, untracked ones included. */
+  dirtyPaths(
+    worktree: string,
+    paths: readonly string[],
+  ): Promise<readonly string[]>;
+  /** The content ids Git would store for these files, filters applied. */
+  hashFiles(
+    worktree: string,
+    paths: readonly string[],
+  ): Promise<readonly string[]>;
+  /** Every content each path ever had in the history of `revision`. */
+  historyBlobs(
+    path: string,
+    revision: string,
+    paths: readonly string[],
+  ): Promise<readonly PathBlob[]>;
+  mergeBase(path: string, a: string, b: string): Promise<string>;
+  batchCheck(
+    path: string,
+    specs: readonly string[],
+  ): Promise<ReadonlyMap<string, string | null>>;
+}

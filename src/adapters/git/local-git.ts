@@ -8,6 +8,9 @@ import type {
   GitPort,
   GitPush,
   GitSynchronization,
+  ListedWorktree,
+  PathBlob,
+  WorktreeReadPort,
 } from "../../ports/git.ts";
 import { cleanAddresses } from "../../domain/clean-addresses.ts";
 import { remoteFailure } from "../../domain/remote-failure.ts";
@@ -252,7 +255,164 @@ function parseOperationCommit(
   return undefined;
 }
 
-export class LocalGitPort implements GitPort {
+/**
+ * OTSK-765: a read in some worktree. The variables a hook sets would answer
+ * about another repository, and `status` would otherwise refresh the index.
+ */
+async function worktreeRead(
+  path: string,
+  args: readonly string[],
+  stdin?: string,
+): Promise<string> {
+  const result = await git(path, ["--no-optional-locks", ...args], {
+    env: {
+      GIT_DIR: undefined,
+      GIT_WORK_TREE: undefined,
+      GIT_INDEX_FILE: undefined,
+    } as unknown as Record<string, string>,
+    ...(stdin === undefined ? {} : { stdin }),
+  });
+  if (result.code !== 0)
+    throw new GitPreparationError(result.stderr || "Git failed.");
+  return result.stdout;
+}
+
+const nulList = (text: string) => text.split("\0").filter(Boolean);
+
+export class LocalGitPort implements GitPort, WorktreeReadPort {
+  async locate(path: string) {
+    const [top = "", prefix = ""] = (
+      await worktreeRead(path, [
+        "rev-parse",
+        "--show-toplevel",
+        "--show-prefix",
+      ])
+    ).split("\n");
+    return { top, prefix };
+  }
+  async worktreeDetails(path: string): Promise<readonly ListedWorktree[]> {
+    const text = await worktreeRead(path, ["worktree", "list", "--porcelain"]);
+    return text
+      .split("\n\n")
+      .filter(Boolean)
+      .map((block) => {
+        const lines = block.split("\n");
+        const value = (key: string) =>
+          lines
+            .find((line) => line.startsWith(`${key} `))
+            ?.slice(key.length + 1);
+        const head = value("HEAD");
+        return {
+          path: value("worktree") ?? "",
+          head: head && !/^0+$/u.test(head) ? head : null,
+          branch: value("branch")?.replace(/^refs\/heads\//u, "") ?? null,
+          bare: lines.includes("bare"),
+        };
+      });
+  }
+  async commitOf(path: string, ref: string): Promise<string | null> {
+    const result = await git(path, [
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      "--end-of-options",
+      `${ref}^{commit}`,
+    ]);
+    return result.code === 0 ? result.stdout : null;
+  }
+  async originHead(path: string): Promise<string | null> {
+    const result = await git(path, [
+      "symbolic-ref",
+      "--quiet",
+      "refs/remotes/origin/HEAD",
+    ]);
+    return result.code === 0 ? result.stdout : null;
+  }
+  async isShallow(path: string): Promise<boolean> {
+    return (
+      (await worktreeRead(path, ["rev-parse", "--is-shallow-repository"])) ===
+      "true"
+    );
+  }
+  async indexBlobs(
+    worktree: string,
+    paths: readonly string[],
+  ): Promise<readonly PathBlob[]> {
+    const text = await worktreeRead(worktree, [
+      "ls-files",
+      "--stage",
+      "-z",
+      "--",
+      ...paths,
+    ]);
+    return nulList(text).map((line) => {
+      const [meta = "", path = ""] = line.split("\t");
+      return { path, oid: meta.split(" ")[1] ?? "" };
+    });
+  }
+  async dirtyPaths(
+    worktree: string,
+    paths: readonly string[],
+  ): Promise<readonly string[]> {
+    const text = await worktreeRead(worktree, [
+      "status",
+      "--porcelain=v2",
+      "-z",
+      "--untracked-files=all",
+      "--no-renames",
+      "--",
+      ...paths,
+    ]);
+    // `?` has one field before the path, `1` has eight and `u` has ten.
+    const fields: Record<string, number> = { "?": 1, "1": 8, u: 10 };
+    return nulList(text).flatMap((line) => {
+      const skip = fields[line[0] ?? ""];
+      return skip ? [line.split(" ").slice(skip).join(" ")] : [];
+    });
+  }
+  async hashFiles(
+    worktree: string,
+    paths: readonly string[],
+  ): Promise<readonly string[]> {
+    if (paths.length === 0) return [];
+    const text = await worktreeRead(
+      worktree,
+      ["hash-object", "--stdin-paths"],
+      paths.map((path) => `${path}\n`).join(""),
+    );
+    return text.split("\n");
+  }
+  async historyBlobs(
+    path: string,
+    revision: string,
+    paths: readonly string[],
+  ): Promise<readonly PathBlob[]> {
+    const text = await worktreeRead(path, [
+      "log",
+      revision,
+      "--full-history",
+      "-m",
+      "--raw",
+      "--no-abbrev",
+      "--no-renames",
+      "-z",
+      "--format=",
+      "--",
+      ...paths,
+    ]);
+    const parts = nulList(text);
+    const found: PathBlob[] = [];
+    for (let index = 0; index + 1 < parts.length; index++) {
+      const change = /^\s*:\d+ \d+ ([0-9a-f]+) ([0-9a-f]+) [A-Z]$/u.exec(
+        parts[index] as string,
+      );
+      if (!change) continue;
+      const file = parts[++index] as string;
+      for (const oid of [change[1], change[2]] as string[])
+        if (!/^0+$/u.test(oid)) found.push({ path: file, oid });
+    }
+    return found;
+  }
   async readRevision(repositoryPath: string, ref: string): Promise<string> {
     return requiredGit(repositoryPath, ["rev-parse", "--verify", ref]);
   }
