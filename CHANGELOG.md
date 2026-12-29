@@ -18,9 +18,14 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
   no longer valid JSON: `opum-tasks task list` then ends with exit code 6, and
   `opum-tasks doctor` names the file. Before it writes anything, `migrate` now
   also compares every JSON file it would change, and stops with exit code 5 if
-  more than a `$schema` path would differ. If an earlier version changed a
-  record, its old text is in Git, in the commit before the migration, under
-  `.quest/` (OTSK-763).
+  more than a `$schema` path would differ (OTSK-763).
+
+  If you moved a project with 1.0.0, 1.0.1 or 1.0.2, look for records whose text
+  held such a line before the move. `git log --oneline -- .quest` shows the
+  commit that moved the records first; with its id in place of `<commit>`,
+  `git grep -l -F '$schema=' '<commit>^' -- '.quest/*.json'` names them, and
+  `git show '<commit>^:.quest/tasks/<file>'` prints the old text. No output from
+  `git grep` means nothing was changed.
 
 ## 1.0.2
 
