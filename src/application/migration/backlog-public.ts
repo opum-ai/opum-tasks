@@ -1,3 +1,4 @@
+import { orderIds } from "../../domain/id-order.ts";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -22,7 +23,6 @@ import {
 } from "../../domain/records.ts";
 import {
   canonicalizeTaskLinks,
-  compareTaskIds,
   type TaskLocation,
   type TaskState,
   taskState,
@@ -1369,12 +1369,12 @@ export class BacklogImportService {
           title: name,
           description: existing?.description,
           status: existing?.status ?? "open",
-          taskIds: Array.from(members).sort(compareTaskIds),
+          taskIds: Array.from(members).sort(orderIds),
         });
       }
       await save(path, {
         ...receipt,
-        survivors: Array.from(survivors).sort(),
+        survivors: Array.from(survivors).sort(orderIds),
         taskFingerprints: fingerprints,
       });
       if (taskChanges.length > 0) {
@@ -1411,7 +1411,7 @@ export class BacklogImportService {
           const failed = {
             ...receipt,
             state: "failed" as const,
-            survivors: Array.from(survivors).sort(),
+            survivors: Array.from(survivors).sort(orderIds),
             taskFingerprints: fingerprints,
           };
           await save(path, failed);
@@ -1424,7 +1424,7 @@ export class BacklogImportService {
         const failed = {
           ...receipt,
           state: "failed" as const,
-          survivors: Array.from(survivors).sort(),
+          survivors: Array.from(survivors).sort(orderIds),
           taskFingerprints: fingerprints,
         };
         await save(path, failed);
@@ -1434,7 +1434,7 @@ export class BacklogImportService {
       const applied = {
         ...receipt,
         state: "applied" as const,
-        survivors: Array.from(survivors).sort(),
+        survivors: Array.from(survivors).sort(orderIds),
         taskFingerprints: fingerprints,
       };
       await save(path, applied);
@@ -1498,7 +1498,7 @@ export class BacklogImportService {
         ...milestone,
         taskIds: Array.from(
           new Set([...milestone.taskIds, ...added.map((e) => e.id)]),
-        ).sort(compareTaskIds),
+        ).sort(orderIds),
       };
     });
     assertNoneNewer([
@@ -1653,10 +1653,18 @@ export class BacklogImportService {
           expectedRevision: planningSnapshot.revision,
           operationId: `backlog-rollback-${digest}`,
           decisions: planningSnapshot.decisions,
-          milestones: planningSnapshot.milestones.map((m) => ({
-            ...m,
-            taskIds: m.taskIds.filter((id) => !goneIds.has(id)),
-          })),
+          // Only a milestone that loses a task is written, so only its list is
+          // put in order.
+          milestones: planningSnapshot.milestones.map((m) =>
+            m.taskIds.some((id) => goneIds.has(id))
+              ? {
+                  ...m,
+                  taskIds: m.taskIds
+                    .filter((id) => !goneIds.has(id))
+                    .sort(orderIds),
+                }
+              : m,
+          ),
         })
         .catch((error: unknown) => {
           throw stopped(error);
@@ -1670,7 +1678,7 @@ export class BacklogImportService {
     const rolled = {
       ...receipt,
       state: "rolled-back" as const,
-      survivors: survivors.sort(),
+      survivors: survivors.sort(orderIds),
     };
     await save(path, rolled);
     return rolled;
