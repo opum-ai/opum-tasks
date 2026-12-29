@@ -195,7 +195,10 @@ import {
 import {
   settleWorkJournal,
   takeWorkNotices,
+  unfinishedQuestion,
+  WORK_JOURNAL,
 } from "../application/work/write-set.ts";
+import { shownRecordPath } from "../domain/records.ts";
 import { cleanRecordForDisplay } from "../application/clean-record.ts";
 import {
   dispatchTrackerTaskCommand,
@@ -3630,17 +3633,42 @@ async function runQuestInvocation(
         const minimum = minimumVersionDoctorIssues(
           await minimumVersionProblem(workspacePort, await resolvedRoot()),
         );
+        const storedQuestions = await (await questionService(met)).list();
+        const workDirectory = join(
+          await resolvedRoot(),
+          await resolveActiveDataDirectory(await resolvedRoot()),
+        );
+        const unfinished = await unfinishedQuestion(workDirectory);
         const issues = [
           ...report.issues,
-          ...(met.unlisted.some((folder) => /questions$/u.test(folder))
+          ...(unfinished === null
+            ? []
+            : [
+                {
+                  code: "work_unfinished",
+                  file: shownRecordPath(join(workDirectory, WORK_JOURNAL)),
+                  ...(unfinished ? { question: unfinished } : {}),
+                  problem: unfinished
+                    ? `the command that asked ${unfinished} was cut off, or still runs`
+                    : "isn't a journal this version can finish, so every write is refused",
+                  hint: unfinished
+                    ? "The next command that writes finishes it. Don't ask it again."
+                    : "Update Opum Tasks if a newer version wrote it; otherwise move the file away.",
+                },
+              ]),
+          ...(met
+            .broken()
+            .some(
+              (problem) =>
+                problem.id === null && /questions$/u.test(problem.file),
+            )
             ? []
             : questionMissingDoctorIssues(
                 (await (await taskReader(met)).readAll()).tasks,
                 // A broken question file is its own issue, not a missing one.
                 new Set([
-                  ...(await (await questionService(met)).list()).map(
-                    (question) => question.id as string,
-                  ),
+                  ...storedQuestions.map((question) => question.id as string),
+                  ...(unfinished ? [unfinished] : []),
                   ...met.broken().flatMap((problem) => problem.id ?? []),
                 ]),
                 (id) => met.files.get(id) ?? `${id}.json`,
