@@ -114,7 +114,10 @@ single component.
 - **`tsc` against the engine's TypeScript declaration** — **machine-local**.
 
 The gate runs `--strict` against the stage rather than against the checkout, so
-it reads exactly the plugin's files and the module's tests.
+it reads exactly the plugin's files and the module's tests. It also runs the
+tools from the stage: measured with Claude Code 2.1.358, `claude plugin test` is
+refused in an untrusted folder that holds both `plugin` and `test`, as the
+repository root now does. A person running it by hand starts it elsewhere.
 
 The typecheck is machine-local by construction, not by preference. The engine
 writes its declaration beside a module only when a **session** loads that module

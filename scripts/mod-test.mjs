@@ -58,8 +58,8 @@ function output(command, args) {
   return { status: result.status ?? 1, stdout: (result.stdout ?? "").trim() };
 }
 
-function run(command, args) {
-  const result = spawnSync(command, args, { cwd: root, stdio: "inherit" });
+function run(command, args, cwd) {
+  const result = spawnSync(command, args, { cwd, stdio: "inherit" });
   if (result.error) {
     throw new Error(`${command} could not run: ${result.error.message}`);
   }
@@ -228,8 +228,11 @@ let failed = false;
 // as one that passed it -- the difference between the two is invisible in an
 // exit code, and an exit code is what CI reads.
 let typecheck = "NOT RUN";
+// Every tool runs from the stage. Claude Code 2.1.358 refuses `claude plugin
+// test` in an untrusted folder that holds both `plugin` and `test`, as the
+// repository root does (OTSK-754).
 const step = (name, command, args) => {
-  const status = run(command, args);
+  const status = run(command, args, staged);
   if (status !== 0) {
     failed = true;
     console.error(`\n${name} failed with exit ${status}.`);
