@@ -577,7 +577,7 @@ export const commandHelp: Record<
   },
   "decision edit": {
     summary:
-      "Edit a decision's fields, including the QCLI-447 set (source, decidedBy, scope, adrs, supersedes) and the rejected/withdrawn statuses. A supplied --adr or --supersedes replaces the stored list. Accepting a decision dates it now if it has no date; --decided-at replaces the date of an accepted or superseded one. Everybody who writes to the project needs Opum Tasks 1.0.2 or newer: older versions delete these dates.",
+      "Edit a decision's fields, including the QCLI-447 set (source, decidedBy, scope, adrs, supersedes) and the rejected/withdrawn statuses. A supplied --adr or --supersedes replaces the stored list. Accepting a decision dates it now if it has no date; one that was superseded and never had a date stays without one, so give --decided-at. Everybody who writes to the project needs Opum Tasks 1.0.2 or newer: older versions delete these dates.",
     usage: `${COMMAND_NAME} decision edit <id> --outcome "..." --actor <name> --actor-kind human`,
     flags: [
       "--title",
