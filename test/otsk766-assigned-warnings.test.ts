@@ -1,9 +1,10 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { commandHelp } from "../src/application/command-help.ts";
+import { TaskService } from "../src/application/tasks/tasks.ts";
 import { runQuest } from "../src/cli/main.ts";
 
 /**
@@ -247,6 +248,176 @@ test("complete and close name the tasks that wait, also through an alias", async
     const closed = await run(
       ...["task", "close", "T-4", "--resolution", "wont-do", ...PERSON],
     );
-    expect(closed.stderr).toContain("Waiting for T-4: T-5.");
+    expect(closed.stderr).toContain("Note: Waiting for T-4: T-5.");
+  });
+});
+
+test("an agent whose id spells an assignee differently is the assignee", async () => {
+  await withStore(async (_run, json) => {
+    await json("task", "create", "A", "--assignee", "kim", ...PERSON);
+    const started = await json("task", "start", "T-1", ...agent("Kim"));
+    expect(Object.keys(started)).toEqual([
+      "schemaVersion",
+      "contractVersion",
+      "kind",
+      "data",
+      "principal",
+    ]);
+  });
+});
+
+test("waiting leaves out dependents that are finished or closed", async () => {
+  await withStore(async (_run, json, root) => {
+    await json("task", "create", "A", ...PERSON);
+    await json("task", "create", "Done dep", "--dependency", "T-1", ...PERSON);
+    await json("task", "start", "T-2", ...PERSON);
+    await json("task", "edit", "T-2", "--status", "Done", ...PERSON);
+    await json(
+      "task",
+      "create",
+      "Closed dep",
+      "--dependency",
+      "T-1",
+      ...PERSON,
+    );
+    // A hand edit leaves a Closed record in the active folder, as an import
+    // or an older store can.
+    const path = join(root, ".opum", "tasks", "tasks", "T-3.json");
+    const stored = JSON.parse(await readFile(path, "utf8"));
+    await writeFile(
+      path,
+      `${JSON.stringify({ ...stored, status: "Closed" })}\n`,
+    );
+    await json(
+      "task",
+      "create",
+      "Waiting dep",
+      "--dependency",
+      "T-1",
+      ...PERSON,
+    );
+    await json("task", "start", "T-1", ...PERSON);
+    const finished = await json("task", "complete", "T-1", ...PERSON);
+    expect(finished.waiting).toEqual(["T-4"]);
+  });
+});
+
+test("an agent among several assignees is not warned, and all names are shown", async () => {
+  await withStore(async (_run, json) => {
+    await json(
+      ...["task", "create", "A", "--assignee", "kim", "--assignee", "lee"],
+      ...PERSON,
+    );
+    const second = await json("task", "start", "T-1", ...agent("lee"));
+    expect(Object.keys(second)).toEqual([
+      "schemaVersion",
+      "contractVersion",
+      "kind",
+      "data",
+      "principal",
+    ]);
+    const outsider = await json(
+      "task",
+      "edit",
+      "T-1",
+      "--title",
+      "B",
+      ...OTHER,
+    );
+    expect(outsider.warnings).toEqual(warned("T-1", "kim", "lee"));
+  });
+});
+
+test("edit-batch: a comment-only item and an item that failed warn nobody", async () => {
+  await withStore(async (_run, json, root) => {
+    await json("task", "create", "A", "--assignee", "kim", ...PERSON);
+    const file = join(root, "ops.jsonl");
+    const operations = [
+      {
+        reference: "T-1",
+        patch: {
+          addComments: [
+            {
+              id: "c1",
+              authorId: "other",
+              body: "hello",
+              createdAt: "2026-12-29T00:00:00Z",
+            },
+          ],
+        },
+      },
+      // Moves the assignment but FAILS on the stale revision, so it must
+      // warn nobody: a failed item did no work.
+      {
+        reference: "T-1",
+        patch: { removeAssignees: ["kim"] },
+        ifRevision: "not-the-stored-revision",
+      },
+    ];
+    await writeFile(
+      file,
+      operations
+        .map((entry, index) =>
+          JSON.stringify({ operationId: `op-${index}`, ...entry }),
+        )
+        .join("\n"),
+    );
+    const reply = await json("task", "edit-batch", "--file", file, ...OTHER);
+    expect(reply.warnings).toBeUndefined();
+    const items = (reply.data as { items: { kind: string }[] }).items;
+    expect(items.map((item) => item.kind)).toEqual(["updated", "error"]);
+  });
+});
+
+test("an edit with a comment and another field still warns", async () => {
+  await withStore(async (_run, json) => {
+    await json("task", "create", "A", "--assignee", "kim", ...PERSON);
+    const reply = await json(
+      ...["task", "edit", "T-1", "--title", "B"],
+      ...[
+        "--add-comment",
+        '[{"id":"c1","authorId":"other","body":"hello","createdAt":"2026-12-29T00:00:00Z"}]',
+      ],
+      ...OTHER,
+    );
+    expect(reply.warnings).toEqual(warned("T-1", "kim"));
+  });
+});
+
+test("pause and archive give no warning", async () => {
+  await withStore(async (_run, json) => {
+    await json("task", "create", "A", "--assignee", "kim", ...PERSON);
+    await json("task", "create", "B", "--assignee", "kim", ...PERSON);
+    await json("task", "start", "T-1", ...KIM);
+    for (const argv of [
+      ["task", "pause", "T-1"],
+      ["task", "archive", "T-2"],
+    ]) {
+      const reply = await json(...argv, ...OTHER);
+      expect({ argv, keys: Object.keys(reply) }).toEqual({
+        argv,
+        keys: ["schemaVersion", "contractVersion", "kind", "data", "principal"],
+      });
+    }
+  });
+});
+
+test("a read that fails after the write leaves exit 0 and a note", async () => {
+  await withStore(async (run, json) => {
+    await json("task", "create", "A", ...PERSON);
+    await json("task", "start", "T-1", ...PERSON);
+    const list = spyOn(TaskService.prototype, "list");
+    list.mockImplementation(() => Promise.reject(new Error("simulated")));
+    try {
+      const finished = await run("task", "complete", "T-1", ...PERSON);
+      expect(finished.exitCode).toBe(0);
+      expect(finished.stderr).toContain(
+        "Note: The tasks that wait for T-1 could not be read.",
+      );
+    } finally {
+      list.mockRestore();
+    }
+    const viewed = await json("task", "view", "T-1");
+    expect((viewed.data as { status: string }).status).toBe("Done");
   });
 });

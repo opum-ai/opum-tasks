@@ -377,8 +377,10 @@ const TASK_LIST_PRIORITY_RANK = new Map([
   ["low", 2],
 ]);
 
-/** Case-folded comparison key for the free-form authored selection fields. */
-function fold(value: string | undefined): string {
+/** Case-folded comparison key for the free-form authored selection fields.
+ * Also the rule OTSK-766's assignee comparison reads (notices.ts), so the
+ * warning and `task list --assignee` never disagree about who is assigned. */
+export function fold(value: string | undefined): string {
   return (value ?? "").trim().toLocaleLowerCase();
 }
 
@@ -1285,6 +1287,26 @@ export class TaskService {
       this.taskRecords(snapshot).map((record) => record.task),
       reference,
     );
+  }
+  /**
+   * OTSK-766: the task of every reference in ONE read, each resolved by the
+   * same rule as {@link view} -- id, alias, or letter case. A reference
+   * that can't be resolved is absent from the result, not an error: the
+   * write that follows decides what a bad reference means.
+   */
+  async viewReferences(
+    references: readonly string[],
+  ): Promise<ReadonlyMap<string, TaskState>> {
+    const tasks = await this.list();
+    const byReference = new Map<string, TaskState>();
+    for (const reference of references) {
+      try {
+        byReference.set(reference, findTask(tasks, reference));
+      } catch {
+        // Absent: no warning; the write says why.
+      }
+    }
+    return byReference;
   }
   /**
    * Presentation-boundary variant of {@link view} for `task view --json`

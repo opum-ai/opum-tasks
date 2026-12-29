@@ -361,6 +361,21 @@ async function assignedBefore(
   }
 }
 
+/** OTSK-766: who the tasks of a batch were assigned to before the items that
+ * move their assignment. ONE read for the whole batch; a reference that
+ * can't be resolved names nobody, and a failed read leaves the refusal to
+ * the write. */
+async function assignedBeforeBatch(
+  tasks: Awaited<ReturnType<typeof createTaskService>>,
+  references: readonly string[],
+): Promise<ReadonlyMap<string, Awaited<ReturnType<typeof assignedBefore>>>> {
+  try {
+    return await tasks.viewReferences(references);
+  } catch {
+    return new Map(references.map((reference) => [reference, undefined]));
+  }
+}
+
 /** OTSK-766: who waits for a task that just ended. The write has happened, so
  * a failed read is said, not thrown. */
 async function waitingOn(
@@ -372,7 +387,7 @@ async function waitingOn(
   } catch {
     return {
       waiting: [],
-      unread: `The tasks that wait for ${finished.id} could not be read.\n`,
+      unread: `Note: The tasks that wait for ${finished.id} could not be read.\n`,
     };
   }
 }
@@ -5884,9 +5899,19 @@ async function runQuestInvocation(
         number,
         Awaited<ReturnType<typeof assignedBefore>>
       >();
-      for (const [index, item] of batch.entries())
-        if (changesAssignees(item.patch ?? {}))
-          before.set(index, await assignedBefore(tasks, item.reference));
+      // OTSK-766: ONE store read for the whole batch, and only when an item
+      // moves an assignment and the actor can be warned at all -- a person
+      // is never warned, so nothing is read for one.
+      const moved = batch.filter((item) => changesAssignees(item.patch ?? {}));
+      if (moved.length > 0 && writeActor.kind !== "human") {
+        const snapshot = await assignedBeforeBatch(
+          tasks,
+          moved.map((item) => item.reference),
+        );
+        for (const [index, item] of batch.entries())
+          if (changesAssignees(item.patch ?? {}))
+            before.set(index, snapshot.get(item.reference));
+      }
       const edited = await dispatchTrackerTaskCommand(tasks, {
         command,
         actor: writeActor,
@@ -6084,9 +6109,12 @@ async function runQuestInvocation(
         },
       };
       const tasks = await taskService();
-      const before = changesAssignees(edit.patch)
-        ? await assignedBefore(tasks, reference)
-        : undefined;
+      // A person is never warned, so the read that names who had the task
+      // before is skipped for one (OTSK-766).
+      const before =
+        changesAssignees(edit.patch) && writeActor.kind !== "human"
+          ? await assignedBefore(tasks, reference)
+          : undefined;
       const edited = await dispatchTrackerTaskCommand(tasks, edit);
       const notices = taskNotices(
         onlyComments(edit.patch)

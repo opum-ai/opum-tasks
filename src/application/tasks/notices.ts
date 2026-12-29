@@ -3,6 +3,9 @@
  * here refuses a write, and nothing is stored.
  */
 
+import { allTerminalStatuses } from "../../domain/tasks/tasks.ts";
+import { fold } from "./tasks.ts";
+
 export interface AssignedWarning {
   readonly code: "assigned_to_others";
   readonly taskId: string;
@@ -22,14 +25,21 @@ interface Dependent {
 }
 
 /** For an agent that is not among the assignees. Never for a person, and not
- * for a task that nobody is assigned to. */
+ * for a task that nobody is assigned to. The actor's id and the assignees
+ * are compared by the same folded rule `task list --assignee` uses, so an
+ * actor whose id spells a stored assignee differently is still the assignee;
+ * the names shown stay as they are stored. */
 export function assignedToOthers(
   task: Assigned,
   actor: { readonly id: string; readonly kind: string },
 ): AssignedWarning | undefined {
   const assignees = task.assignees ?? [];
   if (actor.kind === "human") return undefined;
-  if (assignees.length === 0 || assignees.includes(actor.id)) return undefined;
+  if (
+    assignees.length === 0 ||
+    assignees.some((assignee) => fold(assignee) === fold(actor.id))
+  )
+    return undefined;
   return { code: "assigned_to_others", taskId: task.id, assignees };
 }
 
@@ -53,7 +63,9 @@ export function changesAssignees(patch: object): boolean {
   return given(patch).some((key) => ASSIGNEE_KEYS.includes(key));
 }
 
-/** The unfinished tasks that depend on this one, by its id or an alias. */
+/** The unfinished tasks that depend on this one, by its id or an alias. The
+ * finished test reads `allTerminalStatuses`, the same rule every other "is
+ * this task finished" question uses, never a status literal. */
 export function waitingFor(
   finished: { readonly id: string; readonly aliases?: readonly string[] },
   tasks: readonly Dependent[],
@@ -63,12 +75,12 @@ export function waitingFor(
       name.toLowerCase(),
     ),
   );
+  const terminal = allTerminalStatuses();
   return tasks
     .filter(
       (task) =>
         task.id !== finished.id &&
-        task.status !== "Done" &&
-        task.status !== "Closed" &&
+        !terminal.includes(task.status) &&
         task.dependencies?.some((name) => names.has(name.toLowerCase())),
     )
     .map((task) => task.id);
@@ -82,7 +94,10 @@ export function waitingLine(
   taskId: string,
   waiting: readonly string[],
 ): string {
-  return `Waiting for ${taskId}: ${waiting.join(", ")}.`;
+  // OTSK-766: the shared contract tolerates only lines that begin with
+  // warning, note or hint on an otherwise successful stderr, so this line
+  // and the failed-read line in main.ts begin with "Note: ".
+  return `Note: Waiting for ${taskId}: ${waiting.join(", ")}.`;
 }
 
 export interface TaskNotices {

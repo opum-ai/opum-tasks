@@ -10,6 +10,10 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ## Unreleased
 
+### Changed
+
+- `task start`, `task edit`, `task edit-batch`, `task complete` and `task close` now tell a delegated agent when the task is assigned to someone else (`warnings` in the JSON reply), and `task complete` and `task close` also name the unfinished tasks that wait for the finished one (`waiting`). A person is never told, the actor's id is compared with the assignees ignoring letter case and spaces, a note on stderr carries the waiting list and any read that failed after the write, and `task edit-batch` reads the store once for a whole batch, never once per item.
+
 ## 1.0.2
 
 ### Changed
