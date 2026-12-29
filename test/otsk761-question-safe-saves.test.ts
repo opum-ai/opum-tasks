@@ -154,7 +154,7 @@ test("--answered: answered after the task's last change, until the next edit", a
       "edit",
       one,
       "--add-comment",
-      '{"body":"seen"}',
+      '[{"id":"c1","authorId":"human-1","body":"seen","createdAt":"2026-12-29T10:00:00.000Z"}]',
       ...HUMAN,
     ]);
     expect(answeredIds(root)).toEqual([two]);

@@ -104,7 +104,6 @@ import {
   type QuestionService,
   questionRevision,
 } from "../application/questions/questions.ts";
-import type { Question } from "../domain/questions/questions.ts";
 import { answeredSinceLastChange } from "../application/tasks/answered.ts";
 import type {
   AcrossRefsCoverage,
@@ -1876,7 +1875,9 @@ async function nextDraftId(
 const QUESTION_RECORD_SUBDIRECTORIES = ["questions"];
 
 /** `question view`'s record, with the revision `--if-revision` takes. */
-function questionViewData(record: Question) {
+function questionViewData(
+  record: Awaited<ReturnType<QuestionService["view"]>>,
+) {
   return {
     ...cleanRecordForDisplay(record, "question"),
     revision: questionRevision(record),
