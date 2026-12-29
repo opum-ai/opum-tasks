@@ -36,16 +36,19 @@
 //   4. the same check again, immediately before the publish
 //   5. `npm publish final/<X>.tgz --tag latest`, the one publish in this
 //      pipeline that does not stage (test/qcli385 holds it to exactly one)
-//   6. `latest` reads X on all seven, and npm serves X as the bundle's bytes
+//   6. `latest` reads X on all seven -- a read-back that has not settled
+//      inside its lag window WARNS and the run goes on (OTSK-465) -- and npm
+//      serves X as the bundle's bytes
 // A failure restores every `latest` this run moved by dist-tag, the
 // launcher's included. Nothing is unpublished; retry at the same version.
 //
-// Once `latest` is verified moved, the same run cuts the GitHub Release for
-// v<version> from CHANGELOG.md AT THE COMMIT THE TAG PEELS TO (QCLI-398,
-// scripts/github-release.mjs; QCLI-407, paired with lore-cli LCLI-639): GitHub
-// had stopped at v0.6.0 because no step did. A missing section at that commit
-// refuses before any tag moves, dry runs included. --rollback leaves
-// releases alone.
+// The same run cuts the GitHub Release for v<version> from CHANGELOG.md AT
+// THE COMMIT THE TAG PEELS TO (QCLI-398, scripts/github-release.mjs;
+// QCLI-407, paired with lore-cli LCLI-639): GitHub had stopped at v0.6.0
+// because no step did. The release is cut whether or not the dist-tag
+// read-back settled (OTSK-465): the writes returned success, and a lagging
+// read is a warning, not a failure. A missing section at that commit refuses
+// before any tag moves, dry runs included. --rollback leaves releases alone.
 //
 // Usage:
 //   node scripts/promote-release.mjs --record <path> --qualification-run <id>             # dry run
@@ -759,6 +762,14 @@ export async function readBackReadme({
 }
 
 /**
+ * OTSK-465: the bounded read-back window, as the program runs it. Both are
+ * named in the WARNING text, so the window printed there cannot drift from
+ * the program's own by a second number in the text.
+ */
+export const READ_BACK_ATTEMPTS = 10;
+export const READ_BACK_DELAY_MS = 15_000;
+
+/**
  * Confirms the registry now serves the expected `latest` for every package.
  * A tag write returning success is not the registry serving it, so this
  * re-reads, with a bounded wait for the read to catch up.
@@ -766,15 +777,24 @@ export async function readBackReadme({
 export async function verifyTags({
   expected,
   readTags = readDistTags,
-  attempts = 10,
-  delayMs = 15_000,
+  attempts = READ_BACK_ATTEMPTS,
+  delayMs = READ_BACK_DELAY_MS,
   sleep = (ms) => new Promise((done) => setTimeout(done, ms)),
 }) {
   let wrong = [];
   for (let attempt = 1; attempt <= attempts; attempt++) {
     wrong = [];
     for (const [name, value] of Object.entries(expected)) {
-      const tags = await readTags(name).catch(() => ({}));
+      // OTSK-465: an unreadable tag set is not an empty one -- keep the
+      // error, so the wrong line tells a failed read from a value npm
+      // served. A swallowed read would print "reads null" for both.
+      let tags;
+      try {
+        tags = await readTags(name);
+      } catch (error) {
+        wrong.push(`${name}: dist-tags unreadable (${error.message})`);
+        continue;
+      }
       if (tags[PROMOTE_TAG] !== value)
         wrong.push(
           `${name}: ${PROMOTE_TAG} reads ${JSON.stringify(tags[PROMOTE_TAG] ?? null)}, expected ${value}`,
@@ -802,16 +822,29 @@ export function tagsRecheck(version) {
  * returned success (promote() reports ok only after each tag move and
  * publish), so a still-lagging read is a WARNING, not a failure -- like the
  * README read-back (QCLI-400) -- and the run still cuts the GitHub Release.
- * The message names every read, says the writes returned success, and tells
- * the operator not to re-publish or unpublish.
+ * The message names every read, says the writes returned success, names the
+ * lag window from the program's own constants, and tells the operator what
+ * to do: re-measure after the window, and re-run the same promote command if
+ * the re-check is still wrong -- a tag that never moved is no longer lag.
+ * The printed value of the re-check counts, not its exit code, and Lore's
+ * promotion waits for it, because exit 0 no longer proves `latest` moved.
+ * The ban on a re-run is limited to the lag window; the ban on re-publishing
+ * and unpublishing stays without a limit.
  */
 export function tagReadBackWarning(version, check) {
+  const delaySeconds = READ_BACK_DELAY_MS / 1000;
+  const windowSeconds = check.attempts * delaySeconds;
   return [
     "",
-    `WARNING: the ${PROMOTE_TAG} dist-tag read-back did not settle after ${check.attempts} read(s): the writes returned success, but npm does not yet serve ${PROMOTE_TAG} = ${version} everywhere:`,
+    `WARNING: the ${PROMOTE_TAG} dist-tag read-back could not be confirmed on every package after ${check.attempts} read(s), ${delaySeconds} s apart: the writes returned success, but ${PROMOTE_TAG} = ${version} is not yet confirmed:`,
     ...check.wrong.map((line) => `  - ${line}`),
-    "The writes returned success; do NOT re-publish or unpublish for this, and do NOT roll back or re-run the promote. npm reads lag npm writes (minutes). Re-measure, from the repository root, with the same pinned read and record the result on OTSK-465:",
+    `This is usually lag: npm reads lag npm writes. The lag window is ${check.attempts} read(s) at ${delaySeconds} s each (${windowSeconds} s in all).`,
+    "After the window, re-measure, from the repository root, with the same pinned read and record the result on OTSK-465:",
     `    ${tagsRecheck(version)}`,
+    `The printed value of the re-check counts, not its exit code: the command prints "ok":true only when every package reads ${PROMOTE_TAG} = ${version}.`,
+    `If the re-check still shows a wrong tag after the window, that tag did not move and this is no longer lag. Re-run the same promote command with the same --record and --qualification-run: a rerun moves the tags that did not move and does not re-publish a version already on npm.`,
+    `Lore's promotion waits until the re-check prints "ok":true, because exit 0 no longer proves that Quest's ${PROMOTE_TAG} moved.`,
+    `Do NOT re-publish or unpublish for this, ever, and do NOT roll back. Do NOT re-run the promote while the lag window is open.`,
   ].join("\n");
 }
 
@@ -897,6 +930,16 @@ export function postCutWording(check) {
     readmeLead:
       "The writes returned success, but the dist-tag read-back has not yet settled (see the WARNING above)",
   };
+}
+
+/**
+ * OTSK-465: the one closing line printed at the very end of the run when the
+ * dist-tag read-back never settled, so the run does not end on the good
+ * README result. First what is wrong, then what to do; the do-nots live in
+ * the WARNING it points at.
+ */
+export function unsettledClosingLine() {
+  return `The ${PROMOTE_TAG} dist-tag read-back has not yet settled (see the WARNING above): wait out the lag window, re-measure with the pinned read, and re-run the same promote command if a tag is still wrong.`;
 }
 
 /**
@@ -1390,6 +1433,10 @@ async function main(argv) {
         `Still 0 after that window means the publish of ${record.version} did not populate the packument readme.`,
       ].join("\n"),
     );
+
+  // OTSK-465: one closing line when the read-back never settled, so the run
+  // does not end on the good README result.
+  if (!check.ok) console.warn(unsettledClosingLine());
 
   if (!cut.ok) process.exit(1);
 }

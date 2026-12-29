@@ -1259,10 +1259,11 @@ LCLI-621, and the receipt fields are opum-cli-e2e's (TASK-126,
    the qcli385 test holds it to one call site. It re-reads `latest` on every
    release package for a bounded lag window; if the re-read has not settled
    when the window ends it WARNS, and the run still cuts the GitHub Release
-   and runs the README read-back (OTSK-465, the QCLI-400 shape). That
-   read-back writes `settled=true` on the normal path and `settled=false`
-   when it never settles to `$GITHUB_OUTPUT` when that file is set, and
-   emits a `::warning::` annotation so the run summary shows it. The run
+   and runs the README read-back (OTSK-465, the QCLI-400 shape). The
+   dist-tag read-back writes `settled=true` on the normal path and
+   `settled=false` when it never settles to `$GITHUB_OUTPUT` when that file
+   is set, and emits a `::warning::` annotation so the run summary shows it;
+   the README read-back writes nothing. The run
    passes only when npm serves X with `final/`'s integrity. A rerun after X
    already landed confirms npm holds those exact bytes, then moves the tag
    instead of republishing. The record
@@ -1272,10 +1273,25 @@ LCLI-621, and the receipt fields are opum-cli-e2e's (TASK-126,
    release under this flow, `npm view @opum-ai/quest readme` should be
    non-empty. That is QCLI-399's AC3, and it can only be measured then.
 
-   Once `latest` is verified, the same run cuts the GitHub Release
+   The warning forbids re-running the promote only while the lag window is
+   still open, and names that window from the program's own read-back
+   attempts and delay. After the window, re-measure with the pinned
+   re-check command it prints. If that re-check still shows a wrong tag,
+   the tag did not move and this is no longer lag: re-run the same promote
+   command with the same `--record` and `--qualification-run`. A rerun
+   moves the tags that did not move and never re-publishes a version
+   already on npm. The re-check's printed value counts, not its exit code,
+   and lore's promotion waits until it prints `"ok":true`, because exit 0
+   no longer proves that quest's `latest` moved. Re-publishing and
+   unpublishing stay forbidden without a limit.
+
+   The same run cuts the GitHub Release
    `v<version>`, titled `Quest CLI <version>`, from this version's
    `CHANGELOG.md` section **at the commit the tag peels to**, and marks it
-   latest (QCLI-398; read at the tagged commit since QCLI-407). The section is
+   latest (QCLI-398; read at the tagged commit since QCLI-407). It is cut
+   whether or not the dist-tag read-back settled (OTSK-465): the writes
+   returned success, and a lagging read is a warning, not a failure. The
+   section is
    read through the GitHub API at that commit and never from the working tree,
    so an uncommitted edit -- or a line landed on `dev` after the tag -- cannot
    become the body of a release. That is also why step 5 folds the changelog

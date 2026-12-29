@@ -160,6 +160,10 @@ export function verifyTags(options: {
   sleep?: (ms: number) => Promise<void>;
 }): Promise<{ ok: boolean; attempts: number; wrong: string[] }>;
 
+/** OTSK-465: the bounded read-back window, named in the WARNING text. */
+export const READ_BACK_ATTEMPTS: number;
+export const READ_BACK_DELAY_MS: number;
+
 /** OTSK-465 / QCLI-465: the manual dist-tag re-measure the WARNING prints. */
 export function tagsRecheck(version: string): string;
 
@@ -204,6 +208,9 @@ export function recordDistTagSettlement(
     warn?: (line: string) => void;
   },
 ): "true" | "false";
+
+/** OTSK-465: the closing line at the very end of a run whose read-back never settled. */
+export function unsettledClosingLine(): string;
 
 /** QCLI-515: what to tell the operator when the GitHub Release did not cut. */
 export function repairHint(version: string, notesFrom?: string): string;

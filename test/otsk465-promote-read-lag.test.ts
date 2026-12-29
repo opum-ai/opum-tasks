@@ -5,6 +5,8 @@ import { join } from "node:path";
 
 import {
   PROMOTE_TAG,
+  READ_BACK_ATTEMPTS,
+  READ_BACK_DELAY_MS,
   RELEASE_PACKAGES,
   distTagWarningAnnotation,
   postCutWording,
@@ -12,6 +14,8 @@ import {
   recordDistTagSettlement,
   tagReadBackWarning,
   tagsRecheck,
+  unsettledClosingLine,
+  verifyTags,
 } from "../scripts/promote-release.mjs";
 
 /**
@@ -45,10 +49,12 @@ const promoteSource = readFileSync(
 );
 
 /**
- * Inspect main()'s post-promotion layout: after promote() succeeded, the
- * verifyTags read-back handler itself may not exit or return, and
- * ensureGitHubRelease must still be followed by readBackReadme() and the
- * final exit decision.
+ * Inspect main()'s post-promotion layout: the whole stretch from the
+ * verifyTags read-back to ensureGitHubRelease. Only the two integrity exits
+ * (!bytes.ok, !aliasBytes.ok) may exit there, and both must be there; any
+ * other process.exit, return or throw in the stretch is a fault, because it
+ * would skip the GitHub Release and README read-back. ensureGitHubRelease
+ * must still be followed by readBackReadme() and the final exit decision.
  */
 function continuationProblems(source: string): string[] {
   const mainStart = source.indexOf("async function main(");
@@ -56,35 +62,33 @@ function continuationProblems(source: string): string[] {
   const mainSource = source.slice(mainStart);
   const promoteIndex = mainSource.indexOf("await promote({");
   const readBackIndex = mainSource.lastIndexOf("verifyTags({ expected })");
-  const verifyIndex = mainSource.indexOf(
-    "verifyFinalLauncher({",
-    readBackIndex,
-  );
   const cutIndex = mainSource.indexOf("ensureGitHubRelease(", readBackIndex);
-  if (
-    promoteIndex === -1 ||
-    readBackIndex === -1 ||
-    verifyIndex === -1 ||
-    cutIndex === -1
-  )
+  if (promoteIndex === -1 || readBackIndex === -1 || cutIndex === -1)
     return ["post-promotion layout not found"];
   const problems: string[] = [];
   if (readBackIndex <= promoteIndex)
     problems.push("verifyTags read-back does not follow await promote(");
-  // The dist-tag read-back handler only: the verifyFinalLauncher integrity
-  // gates after it keep their own exits.
-  const readBackHandler = mainSource.slice(readBackIndex, verifyIndex);
-  if (readBackHandler.includes("process.exit"))
+  const stretch = mainSource.slice(readBackIndex, cutIndex);
+  const exits = stretch.split("process.exit(").length - 1;
+  if (exits !== 2)
     problems.push(
-      "the post-promotion read-back can exit before ensureGitHubRelease",
+      `the post-promotion stretch has ${exits} process.exit call(s), expected exactly the two integrity exits`,
     );
-  if (readBackHandler.includes("return;"))
+  if (!stretch.includes("if (!bytes.ok)"))
+    problems.push("the launcher integrity exit (!bytes.ok) is missing");
+  if (!stretch.includes("if (!aliasBytes.ok)"))
+    problems.push("the alias integrity exit (!aliasBytes.ok) is missing");
+  if (/^\s*return\b/m.test(stretch))
     problems.push(
-      "the post-promotion read-back can return before ensureGitHubRelease",
+      "the post-promotion stretch can return before ensureGitHubRelease",
     );
-  if (!readBackHandler.includes("tagReadBackWarning"))
+  if (/^\s*throw\b/m.test(stretch))
+    problems.push(
+      "the post-promotion stretch can throw before ensureGitHubRelease",
+    );
+  if (!stretch.includes("tagReadBackWarning"))
     problems.push("the post-promotion read-back does not warn on !check.ok");
-  if (!readBackHandler.includes("recordDistTagSettlement"))
+  if (!stretch.includes("recordDistTagSettlement"))
     problems.push(
       "the post-promotion read-back does not record settled in $GITHUB_OUTPUT",
     );
@@ -96,28 +100,84 @@ function continuationProblems(source: string): string[] {
   return problems;
 }
 
-test("tagReadBackWarning names the reads, states the writes returned success, and says not to re-publish or unpublish", () => {
+test("tagReadBackWarning names the reads and the window, gives the way out, and limits the re-run ban to the window", () => {
   const wrong = [
     `@opum-ai/tasks-linux-x64: ${PROMOTE_TAG} reads "0.12.0", expected ${VERSION}`,
-    `@opum-ai/quest: ${PROMOTE_TAG} reads null, expected ${VERSION}`,
+    `@opum-ai/quest: dist-tags unreadable (https://registry.npmjs.org/-/package/@opum-ai%2fquest/dist-tags answered 503, not 200)`,
   ];
+  const attempts = READ_BACK_ATTEMPTS;
   const message = tagReadBackWarning(VERSION, {
     ok: false,
-    attempts: 10,
+    attempts,
     wrong,
   });
   // Names every read it made and how many.
-  expect(message).toContain("after 10 read(s)");
+  expect(message).toContain(`after ${attempts} read(s)`);
   for (const line of wrong) expect(message).toContain(line);
-  // States the writes returned success.
+  // States the writes returned success, and the first line stays true for an
+  // unreadable tag: it says the read-back could not be confirmed, not that
+  // npm does not yet serve the version.
   expect(message).toContain("the writes returned success");
-  // Instructs the operator not to re-publish or unpublish, like the README
-  // read-back's "do NOT roll back or unpublish".
-  expect(message).toContain("do NOT re-publish or unpublish");
-  expect(message).toContain("do NOT roll back");
-  expect(message).toContain("re-run the promote");
+  expect(message).toContain("could not be confirmed on every package");
+  expect(message).not.toContain("does not yet serve");
+  // The window comes from the program's own constants, not a second number
+  // in the text: the attempts from the check the program made, the delay
+  // from READ_BACK_DELAY_MS.
+  expect(message).toContain(
+    `after ${attempts} read(s), ${READ_BACK_DELAY_MS / 1000} s apart`,
+  );
+  expect(message).toContain(
+    `${attempts} read(s) at ${READ_BACK_DELAY_MS / 1000} s each (${(attempts * READ_BACK_DELAY_MS) / 1000} s in all)`,
+  );
   // A concrete re-measure, like README_RECHECK.
   expect(message).toContain(tagsRecheck(VERSION));
+  // The printed value of the re-check counts, not its exit code.
+  expect(message).toContain(
+    "The printed value of the re-check counts, not its exit code",
+  );
+  expect(message).toContain(`prints "ok":true`);
+  // A wrong tag after the window is no longer lag: the repair is the same
+  // promote command again with the same record and qualification run, which
+  // moves tags and does not re-publish.
+  expect(message).toContain("that tag did not move and this is no longer lag");
+  expect(message).toContain("Re-run the same promote command");
+  expect(message).toContain("--record");
+  expect(message).toContain("--qualification-run");
+  expect(message).toContain("does not re-publish");
+  // Lore's promotion waits for the printed "ok":true.
+  expect(message).toContain("Lore's promotion waits until the re-check prints");
+  expect(message).toContain("exit 0 no longer proves");
+  // The ban on a re-run is limited to the lag window; the ban on
+  // re-publishing and unpublishing stays without a limit.
+  expect(message).toContain("Do NOT re-run the promote while the lag window");
+  expect(message).toContain("Do NOT re-publish or unpublish for this, ever");
+  expect(message).toContain("do NOT roll back");
+});
+
+test("verifyTags keeps the read error in the wrong line: a 503 and an old value give two different lines, and ok stays false", async () => {
+  const unreadable =
+    "https://registry.npmjs.org/-/package/@opum-ai%2ftasks-linux-x64/dist-tags answered 503, not 200";
+  const check = await verifyTags({
+    expected: {
+      "@opum-ai/tasks-linux-x64": VERSION,
+      "@opum-ai/tasks-linux-arm64": VERSION,
+    },
+    readTags: async (name: string) => {
+      if (name === "@opum-ai/tasks-linux-x64") throw new Error(unreadable);
+      return { [PROMOTE_TAG]: "0.12.0" };
+    },
+    attempts: 2,
+    sleep: async () => {},
+  });
+  expect(check.ok).toBe(false);
+  expect(check.attempts).toBe(2);
+  // Two different lines: the failed read is named as unreadable, not as the
+  // value npm served ("reads null"), and the old value is named as a value.
+  expect(check.wrong).toEqual([
+    `@opum-ai/tasks-linux-x64: dist-tags unreadable (${unreadable})`,
+    `@opum-ai/tasks-linux-arm64: ${PROMOTE_TAG} reads "0.12.0", expected ${VERSION}`,
+  ]);
+  expect(check.wrong[0]).not.toContain("reads null");
 });
 
 test("tagsRecheck is a one-shot pinned verifyTags read for this version, safely shell-quoted", () => {
@@ -328,7 +388,138 @@ test("mutation control: restoring the fail-fast exit is caught by the layout ins
   );
   expect(mutated).not.toBe(promoteSource);
   expect(continuationProblems(mutated)).toEqual([
-    "the post-promotion read-back can exit before ensureGitHubRelease",
+    "the post-promotion stretch has 3 process.exit call(s), expected exactly the two integrity exits",
     "the post-promotion read-back does not warn on !check.ok",
   ]);
+});
+
+test("the layout inspection catches the reviewer's three fault injections", () => {
+  // 1. An exit directly before the post-cut wording.
+  const postCutLine = "const postCut = postCutWording(check);";
+  expect(promoteSource).toContain(postCutLine);
+  const exitBeforePostCut = promoteSource.replace(
+    postCutLine,
+    `if (!check.ok) process.exit(1);\n  ${postCutLine}`,
+  );
+  expect(exitBeforePostCut).not.toBe(promoteSource);
+  expect(continuationProblems(exitBeforePostCut)).toContain(
+    "the post-promotion stretch has 3 process.exit call(s), expected exactly the two integrity exits",
+  );
+
+  // 2. An exit directly before the "Promoted:" summary.
+  const summaryLine =
+    "      promotedSummary({ record, final, aliasFinal, check, recordPath }),";
+  expect(promoteSource).toContain(summaryLine);
+  const exitBeforeSummary = promoteSource.replace(
+    summaryLine,
+    `if (!check.ok) process.exit(1);\n      ${summaryLine}`,
+  );
+  expect(exitBeforeSummary).not.toBe(promoteSource);
+  expect(continuationProblems(exitBeforeSummary)).toContain(
+    "the post-promotion stretch has 3 process.exit call(s), expected exactly the two integrity exits",
+  );
+
+  // 3. A throw directly after recordDistTagSettlement.
+  const settlementLine = "recordDistTagSettlement(record.version, check);";
+  expect(promoteSource).toContain(settlementLine);
+  const throwAfterSettlement = promoteSource.replace(
+    settlementLine,
+    `${settlementLine}\n    throw new Error("stop");`,
+  );
+  expect(throwAfterSettlement).not.toBe(promoteSource);
+  expect(continuationProblems(throwAfterSettlement)).toContain(
+    "the post-promotion stretch can throw before ensureGitHubRelease",
+  );
+});
+
+test("main takes the post-cut wording from the live check, never a literal ok", () => {
+  const mainStart = promoteSource.indexOf("async function main(");
+  const mainSource = promoteSource.slice(mainStart);
+  expect(mainSource).toContain("const postCut = postCutWording(check);");
+  // Control: the reviewer's copy replaced the live check with a literal ok
+  // and the tests stayed green; this one goes red on that mutation.
+  const mutated = mainSource.replace(
+    "const postCut = postCutWording(check);",
+    "const postCut = postCutWording({ ok: true });",
+  );
+  expect(mutated).not.toBe(mainSource);
+  expect(mutated).not.toContain("const postCut = postCutWording(check);");
+});
+
+test("main passes the live check into the promoted summary and the dist-tag note", () => {
+  const mainStart = promoteSource.indexOf("async function main(");
+  const mainSource = promoteSource.slice(mainStart);
+  expect(mainSource).toContain(
+    "promotedSummary({ record, final, aliasFinal, check, recordPath }),",
+  );
+  expect(mainSource).toContain("const distTagNote = check.ok");
+  // Controls: a summary that is always settled, and a distTagNote that is
+  // always settled, both go red.
+  const settledSummary = mainSource.replace(
+    "promotedSummary({ record, final, aliasFinal, check, recordPath }),",
+    "promotedSummary({ record, final, aliasFinal, check: { ok: true }, recordPath }),",
+  );
+  expect(settledSummary).not.toBe(mainSource);
+  expect(settledSummary).not.toContain(
+    "promotedSummary({ record, final, aliasFinal, check, recordPath }),",
+  );
+  const settledNote = mainSource.replace(
+    "const distTagNote = check.ok",
+    "const distTagNote = true",
+  );
+  expect(settledNote).not.toBe(mainSource);
+  expect(settledNote).not.toContain("const distTagNote = check.ok");
+});
+
+test("one closing line at the very end of the run when the tags are not confirmed", () => {
+  const line = unsettledClosingLine();
+  // First what is wrong, then what to do; it points at the WARNING for the
+  // do-nots.
+  expect(line).toContain("has not yet settled");
+  expect(line.indexOf("has not yet settled")).toBeLessThan(
+    line.indexOf("wait out the lag window"),
+  );
+  expect(line).toContain("re-measure with the pinned read");
+  expect(line).toContain("re-run the same promote command");
+  // It prints only when the read-back did not settle, after the README
+  // read-back and before the final exit decision: the very end of the run.
+  const mainStart = promoteSource.indexOf("async function main(");
+  const mainSource = promoteSource.slice(mainStart);
+  const readmeCall = mainSource.indexOf(
+    "const readme = await readBackReadme();",
+  );
+  const finalExit = mainSource.indexOf(
+    "if (!cut.ok) process.exit(1)",
+    readmeCall,
+  );
+  expect(readmeCall).toBeGreaterThan(-1);
+  expect(finalExit).toBeGreaterThan(readmeCall);
+  const tail = mainSource.slice(readmeCall, finalExit);
+  expect(tail).toContain(
+    "if (!check.ok) console.warn(unsettledClosingLine());",
+  );
+  // Control: with the closing warn removed, the run would end on the good
+  // README result after an unsettled read.
+  const removed = mainSource.replace(
+    "if (!check.ok) console.warn(unsettledClosingLine());",
+    "",
+  );
+  expect(removed).not.toBe(mainSource);
+  expect(removed).not.toContain("unsettledClosingLine()");
+});
+
+test("the program header does not claim the release is cut only after latest is verified", () => {
+  const header = promoteSource.slice(0, promoteSource.indexOf("import {"));
+  expect(header).not.toContain("Once `latest` is verified moved");
+  expect(header).toContain("cut whether or not the dist-tag");
+  expect(header).toContain("read-back settled");
+  expect(header).toContain("read is a warning, not a failure");
+  // Control: restoring the old claim goes red.
+  const mutated = header.replace(
+    "The release is cut whether or not the dist-tag\n// read-back settled",
+    "Once `latest` is verified moved, the release is cut",
+  );
+  expect(mutated).not.toBe(header);
+  expect(mutated).toContain("Once `latest` is verified moved");
+  expect(mutated).not.toContain("cut whether or not the dist-tag");
 });
