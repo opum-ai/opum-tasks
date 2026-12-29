@@ -47,7 +47,7 @@ export function graphDoctorIssues(
     }`,
     hint: passes
       ? "Repair this in the task's file."
-      : "`task list --ready` and `task list --answered` are refused until this is repaired in the task's file.",
+      : "`task list --ready` is refused until this is repaired in the task's file.",
   }));
 }
 
