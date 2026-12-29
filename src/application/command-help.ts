@@ -487,9 +487,24 @@ export const commandHelp: Record<
     flags: ["--include-archived"],
   },
   "draft view": {
-    summary: "View one draft by id.",
+    summary:
+      "View one draft by id. The result carries a `revision` field: `draft edit` and `draft restore` take it as --if-revision.",
     usage: `${COMMAND_NAME} draft view <id>`,
     flags: [],
+  },
+  "draft edit": {
+    summary:
+      "Change an idea, archived or not. --add-label and --remove-label change the labels (removing one that isn't there exits 6); --doc, repeatable, replaces the whole list. Without anything to change it exits 2. --if-revision <revision> from `draft view --json` refuses with exit 5 if the idea has changed since.",
+    usage: `${COMMAND_NAME} draft edit <id> --title "<title>" --actor <name> --actor-kind human`,
+    flags: [
+      "--title",
+      "--description",
+      "--add-label",
+      "--remove-label",
+      "--doc",
+      "--if-revision",
+      ...ACTOR_FLAGS,
+    ],
   },
   "draft promote": {
     summary: "Promote a draft into a task.",
@@ -500,6 +515,12 @@ export const commandHelp: Record<
     summary: "Archive a draft.",
     usage: `${COMMAND_NAME} draft archive <id> --actor <name> --actor-kind human`,
     flags: [...ACTOR_FLAGS],
+  },
+  "draft restore": {
+    summary:
+      "Bring an archived idea back. One that isn't archived exits 6. --if-revision <revision> from `draft view --json` refuses with exit 5 if the idea has changed since.",
+    usage: `${COMMAND_NAME} draft restore <id> --actor <name> --actor-kind human`,
+    flags: ["--if-revision", ...ACTOR_FLAGS],
   },
   "milestone list": {
     summary: `List milestones, excluding archived ones by default.${INCOMPLETE}`,

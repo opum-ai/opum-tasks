@@ -758,6 +758,8 @@ test("draft promote, draft archive, question answer and question withdraw refuse
       ["draft", "promote", "D-1"],
       ["draft", "promote", "D-1", "--task-id", "T-9"],
       ["draft", "archive", "D-1"],
+      ["draft", "edit", "D-1", "--title", "x"],
+      ["draft", "restore", "D-1"],
     ])
       await refused(store, run, [...argv, ...OPERATOR], "drafts/D-1.json");
     for (const argv of [
@@ -810,8 +812,10 @@ const BESIDE: Readonly<Record<string, readonly string[]>> = {
   ],
   "task archive": ["task", "archive", "T-1"],
   "draft create": ["draft", "create", "New"],
+  "draft edit": ["draft", "edit", "D-2", "--title", "n"],
   "draft promote": ["draft", "promote", "D-2"],
   "draft archive": ["draft", "archive", "D-3"],
+  "draft restore": ["draft", "restore", "D-3"],
   "milestone create": ["milestone", "create", "New"],
   "milestone edit": ["milestone", "edit", "M-2", "--title", "n"],
   "milestone archive": ["milestone", "archive", "M-2"],
