@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { commandHelp } from "../src/application/command-help.ts";
 import { runQuest } from "../src/cli/main.ts";
 
 /**
@@ -146,6 +147,75 @@ test("edit-batch warns once for each task of another that it changed", async () 
       ...warned("T-3", "lee"),
     ]);
   });
+});
+
+test("a broken question file does not change what start, edit, complete and close answer", async () => {
+  await withStore(async (_run, json, root) => {
+    await json("task", "create", "A", "--assignee", "kim", ...PERSON);
+    await json("task", "create", "Waits", "--dependency", "T-1", ...PERSON);
+    await json("task", "create", "Second", "--assignee", "kim", ...PERSON);
+    await json(
+      "task",
+      "create",
+      "Waits for it",
+      "--dependency",
+      "T-3",
+      ...PERSON,
+    );
+    // ONE broken question file, at the path the question store reads: a
+    // `question list` on this store exits 6 naming it, so the store really is
+    // broken where questions live.
+    await mkdir(join(root, ".opum", "tasks", "questions"), { recursive: true });
+    await writeFile(
+      join(root, ".opum", "tasks", "questions", "Q-1.json"),
+      "{not json",
+    );
+    // Measured 2026-12-29: none of these four writes reads the question
+    // store, so each one does its work -- exit 0, and the write really
+    // happened -- and its answer is complete: the warnings and waiting
+    // entries are all there. Hold that: a command that silently stopped
+    // answering them, or started refusing the write, would fail this test.
+    const started = await json("task", "start", "T-1", ...OTHER);
+    expect(started.data).toMatchObject({ status: "In Progress" });
+    expect(started.warnings).toEqual(warned("T-1", "kim"));
+
+    const edited = await json("task", "edit", "T-1", "--title", "B", ...OTHER);
+    expect(edited.data).toMatchObject({ title: "B" });
+    expect(edited.warnings).toEqual(warned("T-1", "kim"));
+
+    const completed = await json("task", "complete", "T-1", ...OTHER);
+    expect(completed.data).toMatchObject({ status: "Done" });
+    expect(completed.warnings).toEqual(warned("T-1", "kim"));
+    expect(completed.waiting).toEqual(["T-2"]);
+
+    const closed = await json(
+      ...["task", "close", "T-3", "--resolution", "wont-do", ...OTHER],
+    );
+    expect(closed.data).toMatchObject({ status: "Closed" });
+    expect(closed.warnings).toEqual(warned("T-3", "kim"));
+    expect(closed.waiting).toEqual(["T-4"]);
+  });
+});
+
+test("the five write helps name the keys their replies carry", () => {
+  for (const name of [
+    "task start",
+    "task edit",
+    "task edit-batch",
+    "task complete",
+    "task close",
+  ] as const) {
+    const summary = commandHelp[name]?.summary ?? "";
+    expect({ name, mentionsWarnings: summary.includes("`warnings`") }).toEqual({
+      name,
+      mentionsWarnings: true,
+    });
+    const wantsWaiting = name === "task complete" || name === "task close";
+    expect({ name, mentionsWaiting: summary.includes("`waiting`") }).toEqual({
+      name,
+      mentionsWaiting: wantsWaiting,
+    });
+  }
 });
 
 test("complete and close name the tasks that wait, also through an alias", async () => {
