@@ -12,6 +12,8 @@ import type {
   AgentRuntime,
   ListedAgentPlugin,
 } from "../../ports/agent-plugins.ts";
+import { cleanAddresses } from "../../domain/clean-addresses.ts";
+import { planStart, startRefusal } from "../../ports/process/start-program.ts";
 
 /** Listing is a local read (measured 0.14s claude, 0.44s codex); a hung
  * runtime must not hang init or --check. */
@@ -76,20 +78,25 @@ async function run(
   const posix = process.platform !== "win32";
   let child: ReturnType<typeof Bun.spawn>;
   try {
-    child = Bun.spawn([...argv], {
+    const planned = planStart(argv[0] ?? "", argv.slice(1), env);
+    child = Bun.spawn(planned.argv, {
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
       ...(posix ? { detached: true } : {}),
-      ...(env ? { env } : {}),
+      env: planned.env,
+      ...(planned.windowsVerbatimArguments
+        ? { windowsVerbatimArguments: true }
+        : {}),
     });
   } catch (error) {
     const code = (error as { code?: unknown }).code;
     return {
       failure:
-        code === "ENOENT"
+        startRefusal(error) ??
+        (code === "ENOENT"
           ? `${argv[0]} was not found on PATH.`
-          : `${argv[0]} could not be started (${String(code ?? error)}).`,
+          : `${argv[0]} could not be started (${String(code ?? error)}).`),
     };
   }
   if (
@@ -329,7 +336,7 @@ export class CliAgentPluginPort implements AgentPluginPort {
     if (result.exitCode !== 0)
       return {
         kind: "unavailable",
-        reason: `${runtime} plugin list exited ${result.exitCode}: ${result.stderr.trim().slice(0, 200)}`,
+        reason: `${runtime} plugin list exited ${result.exitCode}: ${cleanAddresses(result.stderr.trim()).slice(0, 200)}`,
       };
     let parsed: unknown;
     try {
@@ -384,7 +391,7 @@ export class CliAgentPluginPort implements AgentPluginPort {
       if (result.exitCode !== 0)
         return {
           ok: false,
-          detail: `${argv.join(" ")} exited ${result.exitCode}: ${(result.stderr || result.stdout).trim().slice(0, 300)}`,
+          detail: `${argv.join(" ")} exited ${result.exitCode}: ${cleanAddresses((result.stderr || result.stdout).trim()).slice(0, 300)}`,
           completed,
         };
       completed += 1;

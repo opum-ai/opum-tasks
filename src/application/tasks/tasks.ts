@@ -1,5 +1,13 @@
+import { COMMAND_NAME } from "../../domain/command-name.ts";
 import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
-import { RecordValidationError } from "../../domain/records.ts";
+import {
+  assertNoneNewer,
+  RecordNewerError,
+  RecordUnreadableError,
+  RecordValidationError,
+  TASK_FILES_WRITTEN,
+} from "../../domain/records.ts";
+import { newerRecordMessage } from "../record-newer.ts";
 import {
   activeBlockers,
   canonicalizeTaskLinks,
@@ -15,6 +23,7 @@ import {
   type DraftLocation,
   type DraftState,
   defaultLifecyclePolicy,
+  draftSchema,
   evaluateReadySet,
   findDuplicateAliasClaim,
   findTask,
@@ -32,6 +41,7 @@ import {
   type TaskStatus,
   taskIdSortKey,
   taskResolutionKinds,
+  taskSchema,
   taskState,
   transitionTask,
   unresolvedAtCompletion,
@@ -46,6 +56,10 @@ import type { QuestionRepository } from "../../ports/questions.ts";
  * application). Before this, the migration kept its own copy of this list and
  * the CLI's id scanner held another, so either could drift from the domain. */
 export { TASK_LOCATIONS } from "../../domain/tasks/tasks.ts";
+export {
+  WriteLockHeldError,
+  writeLockHeldHint,
+} from "../../ports/write-lock.ts";
 import type { MigrationTransactionRepository } from "../../ports/backlog-import.ts";
 import type { PlanningRepository } from "../../ports/planning.ts";
 import {
@@ -124,6 +138,8 @@ export interface TaskReadSnapshot {
   /** All task records, including retention locations. Omitted by legacy readers. */
   readonly taskRecords?: readonly LocatedTask[];
   readonly drafts?: readonly LocatedDraft[];
+  /** OTSK-742: a partial read left a broken task file out. */
+  readonly brokenTasks?: boolean;
 }
 export interface LocatedTask {
   readonly task: TaskState;
@@ -220,7 +236,6 @@ export interface BatchTaskRepository extends LifecycleTaskRepository {
         readonly expectedRevision: string;
         readonly actualRevision: string;
       }
-    | { readonly kind: "unrecoverable_lock"; readonly message: string }
   >;
 }
 export type TaskMutationResult =
@@ -413,6 +428,22 @@ function sortTasksBy(
     // Ties always break by ascending id, independent of sort direction.
     return compareTaskIds(a.id, b.id);
   });
+}
+
+/**
+ * OTSK-738: `draft promote` refuses a draft that holds a field only tasks
+ * know -- promoting would drop it, which is exactly the silent loss this
+ * work exists to stop. The field is named in the message; nothing is written.
+ */
+export class DraftPromotionFieldError extends RecordValidationError<{
+  readonly field: string;
+}> {
+  constructor(readonly field: string) {
+    super(
+      `The draft carries ${JSON.stringify(field)}, a field only tasks know. Nothing was written.`,
+      { field },
+    );
+  }
 }
 
 export class TaskService {
@@ -714,6 +745,7 @@ export class TaskService {
             // them is the same benign point-in-time skew every readiness
             // answer has, never a second task write.
             await this.questionStatuses(),
+            snapshot.brokenTasks,
           ).ready,
         )
       : undefined;
@@ -781,6 +813,43 @@ export class TaskService {
   /** The configured lifecycle policy; status-flow reports it, never a hardcoded copy. */
   get lifecycle(): LifecyclePolicy {
     return this.lifecyclePolicy;
+  }
+  /**
+   * OTSK-740: asked before an id is reserved, so a write that would be refused
+   * reserves none. The writes check again under their lock.
+   */
+  async assertNotNewerBeforeId(
+    changing: { readonly draftId?: string; readonly milestoneId?: string } = {},
+  ): Promise<void> {
+    const { draftId, milestoneId } = changing;
+    const repository = this
+      .repository as Partial<MigrationTransactionRepository>;
+    const found = [
+      ...((await repository.newerRecords?.(
+        // Only an id of a draft's own form names a file.
+        draftId !== undefined && /^D-[1-9][0-9]*$/u.test(draftId)
+          ? [
+              { id: draftId, location: "drafts" },
+              { id: draftId, location: "archive/drafts" },
+            ]
+          : [],
+      )) ?? []),
+    ];
+    if (milestoneId !== undefined && this.planning) {
+      const { milestones, decisions } = await this.planning.read();
+      found.push(
+        ...((await this.planning.newerMarks?.({
+          decisions,
+          // Any new member stands for the task still to get its id.
+          milestones: milestones.map((entry) =>
+            entry.id === milestoneId
+              ? { ...entry, taskIds: [...entry.taskIds, "?"] }
+              : entry,
+          ),
+        })) ?? []),
+      );
+    }
+    assertNoneNewer(found);
   }
   private lifecycleRepository(): LifecycleTaskRepository {
     if (!("writeLifecycle" in this.repository))
@@ -1167,6 +1236,18 @@ export class TaskService {
     const allTasks = this.taskRecords(snapshot);
     if (allTasks.some((record) => record.task.id === taskId))
       throw new RecordValidationError("task_already_exists");
+    // OTSK-738: a draft field only tasks know would be dropped by the mapping
+    // below, so promoting it is refused before anything is written. Fields
+    // neither schema knows ride along; the version marks never do.
+    const carried = Object.entries(current.draft).filter(
+      ([key]) =>
+        !Object.hasOwn(draftSchema.shape, key) &&
+        key !== "schemaVersion" &&
+        key !== "$schema",
+    );
+    for (const [key] of carried)
+      if (Object.hasOwn(taskSchema.shape, key))
+        throw new DraftPromotionFieldError(key);
     // Promotion creates a task, so it stamps like `create` does. Without
     // this the record could never acquire a createdAt: nothing backfills.
     const task = this.stamped(
@@ -1178,6 +1259,7 @@ export class TaskService {
           labels: current.draft.labels,
           documentation: current.draft.documentation,
           source: current.draft.source,
+          ...Object.fromEntries(carried),
         },
         this.lifecycle,
       ),
@@ -1696,19 +1778,11 @@ export class TaskService {
         ownedPaths: [],
       };
     // Blocker #3: bounded error receipt instead of recursion.
-    if (opened.kind === "unrecoverable_lock")
-      return {
-        kind: "conflict",
-        expectedRevision: initial.revision,
-        actualRevision: initial.revision,
-        operationId: "task-edit-batch",
-        ownedPaths: [],
-      };
     const session = opened.session;
     try {
       if (opened.recovered?.appliedOperationIds.length)
         console.error(
-          `[quest] recovered ${opened.recovered.appliedOperationIds.length} journaled operations from crashed batch ${opened.recovered.sessionId}`,
+          `[${COMMAND_NAME}] recovered ${opened.recovered.appliedOperationIds.length} journaled operations from crashed batch ${opened.recovered.sessionId}`,
         );
       // CAS proved the store unchanged since the entry snapshot; everything
       // below evolves from that exact state (blocker #4: repeated edits to
@@ -1834,18 +1908,24 @@ export class TaskService {
             reference,
             operationId,
             message:
-              error instanceof Error
-                ? error.message
-                : "unknown_batch_item_error",
+              error instanceof RecordNewerError
+                ? newerRecordMessage(error.records)
+                : error instanceof Error
+                  ? error.message
+                  : "unknown_batch_item_error",
           });
         }
         void index;
-        void appliedCount;
       }
 
       await session.finish();
       // Terminal revision ONLY after every durable write completed.
-      const terminal = await this.repository.readAll();
+      // OTSK-742: a file broken during the run stops it after the writes.
+      const terminal = await this.repository.readAll().catch((error) => {
+        throw error instanceof RecordUnreadableError && appliedCount > 0
+          ? error.after(TASK_FILES_WRITTEN)
+          : error;
+      });
       return { kind: "success", items: results, revision: terminal.revision };
     } finally {
       await session.finish();

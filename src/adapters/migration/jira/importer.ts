@@ -5,6 +5,7 @@ import {
   RecordConflictError,
   RecordValidationError,
 } from "../../../domain/records.ts";
+import { planStart } from "../../../ports/process/start-program.ts";
 
 const unsupportedFields = [
   "attachments",
@@ -185,7 +186,15 @@ function classify(result: JiraCliResult, issueKey?: string): JiraImportError {
 
 class BunJiraCliRunner implements JiraCliRunner {
   async run(argv: readonly string[]): Promise<JiraCliResult> {
-    const process = Bun.spawn([...argv], { stdout: "pipe", stderr: "pipe" });
+    const planned = planStart(argv[0] ?? "", argv.slice(1));
+    const process = Bun.spawn(planned.argv, {
+      stdout: "pipe",
+      stderr: "pipe",
+      env: planned.env,
+      ...(planned.windowsVerbatimArguments
+        ? { windowsVerbatimArguments: true }
+        : {}),
+    });
     await process.exited;
     return {
       exitCode: process.exitCode ?? 1,

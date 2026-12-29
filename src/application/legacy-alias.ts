@@ -22,7 +22,8 @@
  * OTSK-592 removes this file, the gate in main.ts and the alias at the end of
  * the alias window.
  */
-export const LEGACY_ALIAS_MARKER = "--opum-tasks-legacy-alias=quest";
+import { COMMAND_NAME, LEGACY_ALIAS_MARKER } from "../domain/command-name.ts";
+export { COMMAND_NAME, LEGACY_ALIAS_MARKER };
 
 /** Commands that exist only under the marker (Q8-ii conditions 1 and 2). */
 export const LEGACY_ONLY_COMMANDS: readonly string[] = ["browser"];

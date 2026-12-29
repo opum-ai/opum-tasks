@@ -1,3 +1,4 @@
+import { COMMAND_NAME } from "../../domain/command-name.ts";
 import type {
   AgentPluginOverride,
   AgentPluginPort,
@@ -90,7 +91,7 @@ function claudeScopeUnnamable(
 /** The remedy, as prose rather than a runnable command, for a Claude plugin
  * whose scope cannot be named. lore-cli's UNNAMABLE_SCOPE_REMEDY at 46133fc0
  * with the plugin id and the CLI's own name swapped (ADR ruling (d)). */
-export const unnamableScopeRemedy = `the Claude scope that decided this state cannot be named safely in a command, so quest prints none: run \`claude plugin list --json\`, find the ${questPluginId} row that applies to this project, and act on it with that row's own --scope`;
+export const unnamableScopeRemedy = `the Claude scope that decided this state cannot be named safely in a command, so ${COMMAND_NAME} prints none: run \`claude plugin list --json\`, find the ${questPluginId} row that applies to this project, and act on it with that row's own --scope`;
 
 /** The remedy for a Claude plugin whose deciding row is managed (QCLI-381,
  * ruling 28): administrator policy, so no command the user could run. One
@@ -172,12 +173,12 @@ function notRunDetail(check: AgentPluginCheck, runtimeNamed: boolean): string {
     return managedScopeUpdateDetail;
   if (!runtimeNamed)
     // Rulings 25 and 27: a call naming no runtime is not consent to updating one.
-    return `this call named no runtime, so it updates none; \`quest agents --update-instructions --target ${check.runtime}\` updates this one`;
+    return `this call named no runtime, so it updates none; \`${COMMAND_NAME} agents --update-instructions --target ${check.runtime}\` updates this one`;
   switch (check.state) {
     case "disabled":
-      return "quest agents never enables a disabled plugin; enable it with the remedy, then update";
+      return `${COMMAND_NAME} agents never enables a disabled plugin; enable it with the remedy, then update`;
     case "not-installed":
-      return "quest agents never installs a plugin; install it with the remedy";
+      return `${COMMAND_NAME} agents never installs a plugin; install it with the remedy`;
     default:
       return "the plugin state could not be read, so nothing was run";
   }

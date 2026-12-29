@@ -60,7 +60,9 @@ export interface Decision {
 
 const decisionScopeSchema = z.string().regex(/^(?:cross-repo|component:.+)$/);
 
-const milestoneSchema = z.object({
+// OTSK-738: loose, like every record schema, so a field this version has no
+// name for parses, round-trips and is written back instead of being dropped.
+export const milestoneSchema = z.looseObject({
   id: z.string().regex(/^M-[1-9][0-9]*$/),
   title: z.string().min(1),
   description: z.string().optional(),
@@ -68,7 +70,7 @@ const milestoneSchema = z.object({
   taskIds: z.array(z.string().min(1)),
   archived: z.boolean().optional(),
 });
-const decisionSchema = z.object({
+export const decisionSchema = z.looseObject({
   id: z.string().regex(/^DEC-[1-9][0-9]*$/),
   title: z.string().min(1),
   context: z.string().optional(),

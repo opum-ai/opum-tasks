@@ -64,7 +64,7 @@ function run(command) {
 
 try {
   await Promise.all(
-    ["src", "test", "scripts", "hooks", "types", "tests"].map((directory) =>
+    ["src", "test", "scripts", "plugin", "tests"].map((directory) =>
       cp(join(root, directory), join(fixture, directory), { recursive: true }),
     ),
   );

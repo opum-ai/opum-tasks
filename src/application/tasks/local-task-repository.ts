@@ -5,22 +5,42 @@ import {
   readFile,
   rename,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { decision, milestone } from "../../domain/planning/planning.ts";
 import {
+  readStoredRecord,
+  type StoredRecordKind,
+  unreadableFile,
+  unopened,
+} from "../../domain/record-problems.ts";
+import {
+  assertNoneNewer,
   canonicalId,
+  newerMarks,
+  newerMarksInText,
+  type RecordProblem,
   RecordConflictError,
+  RecordNewerError,
+  type RecordSink,
+  RecordUnreadableError,
   RecordValidationError,
+  reportBroken,
+  shownId,
+  shownRecordPath,
+  TASK_FILES_WRITTEN,
 } from "../../domain/records.ts";
 import {
   type DraftLocation,
   type DraftState,
   draftId,
+  draftSchema,
   draftState,
   type TaskLocation,
   type TaskState,
+  taskSchema,
   taskState,
   validateMilestoneClosure,
 } from "../../domain/tasks/tasks.ts";
@@ -28,7 +48,19 @@ import type {
   MigrationTransactionRepository,
   MigrationTransactionRequest,
 } from "../../ports/backlog-import.ts";
+import {
+  backUpFile,
+  type FileBackup,
+  replaceFile,
+  RestoreFailedError,
+  restoreFiles,
+} from "../../ports/files.ts";
 import type { PlanningRepository } from "../../ports/planning.ts";
+import {
+  acquireWriteLock,
+  releaseWriteLock,
+  WriteLockHeldError,
+} from "../../ports/write-lock.ts";
 import type {
   LifecycleTaskRepository,
   LifecycleWriteRequest,
@@ -36,6 +68,17 @@ import type {
 } from "./tasks.ts";
 
 const LOCK_WAIT_MS = 500;
+
+const TASK_RECORD: StoredRecordKind<TaskState> = {
+  schema: taskSchema,
+  check: taskState,
+};
+const DRAFT_RECORD: StoredRecordKind<DraftState> = {
+  schema: draftSchema,
+  check: draftState,
+};
+
+export { RestoreFailedError } from "../../ports/files.ts";
 
 export interface DuplicateIdentityRecord {
   readonly id: string;
@@ -65,6 +108,9 @@ export class RecordDuplicateIdentityError extends RecordConflictError {
   }
 }
 
+/** OTSK-751: the ids of the records in each folder, by the folder's path. */
+type KnownIds = ReadonlyMap<string, ReadonlySet<string>>;
+
 /**
  * Small repository-local storage used by the executable composition root.
  * It intentionally stores only validated public task records beneath .quest.
@@ -75,11 +121,176 @@ export class LocalTaskRepository
   constructor(
     private readonly directory: string,
     private readonly planningRepository?: PlanningRepository,
+    /** OTSK-742: given only by a read command. It makes `readAll` partial, and
+     * a repository that holds one writes nothing. */
+    private readonly partial?: RecordSink,
   ) {}
+
+  /** OTSK-742: a dead command's journal was settled, which wrote. */
+  private settled = false;
+
+  /** A refusal after that no longer says that nothing was written. */
+  private surfaced(error: unknown): unknown {
+    return this.settled &&
+      (error instanceof RecordNewerError ||
+        error instanceof RecordUnreadableError) &&
+      error.done === "Nothing was written"
+      ? error.after(
+          "Apart from settling an interrupted command, nothing was written",
+        )
+      : error;
+  }
+
+  /** The read that follows a command's own write. */
+  private async readAfterWrite() {
+    try {
+      return await this.readAll();
+    } catch (error) {
+      throw error instanceof RecordUnreadableError
+        ? error.after(TASK_FILES_WRITTEN)
+        : error;
+    }
+  }
+
+  private assertStrict(): void {
+    if (this.partial) throw new Error("partial_reader_cannot_write");
+  }
+
+  /**
+   * OTSK-740: the newer marks of the stored files at these paths, as they are
+   * on disk now. A file that is not there, or is only broken, has none.
+   *
+   * OTSK-751: `known` is what the caller read under the lock it still has. It
+   * only saves the search for a file of another name, never the exact path.
+   */
+  private async newerAt(
+    files: readonly { readonly path: string; readonly id: string }[],
+    known?: KnownIds,
+  ): Promise<RecordProblem[]> {
+    const found: RecordProblem[] = [];
+    for (const { path, id } of files) {
+      let text: string;
+      try {
+        text = await readFile(path, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        if (known?.get(dirname(path))?.has(id) === false) continue;
+        // A file of another name may hold the id: that is the one really read.
+        const location = relative(this.root(), dirname(path));
+        for (const other of await this.filesMatchingId(
+          id,
+          location as TaskLocation,
+        )) {
+          let held: string;
+          try {
+            held = await readFile(other, "utf8");
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+            throw error;
+          }
+          found.push(...newerMarksInText(held, shownRecordPath(other), id));
+        }
+        continue;
+      }
+      found.push(...newerMarksInText(text, shownRecordPath(path), id));
+    }
+    return found;
+  }
+
+  /**
+   * OTSK-751: the ids each folder held at a complete, strict `readAll`. A
+   * partial or broken read gives nothing. Good only until the first write, and
+   * only while the lock that covered the read is held.
+   */
+  private knownIds(
+    current: Awaited<ReturnType<LocalTaskRepository["readAll"]>>,
+  ): KnownIds | undefined {
+    if (current.revision === "" || current.brokenTasks) return undefined;
+    // The five folders `snapshot` reads, empty ones included.
+    const ids: Record<TaskLocation | DraftLocation, Set<string>> = {
+      tasks: new Set(),
+      completed: new Set(),
+      "archive/tasks": new Set(),
+      drafts: new Set(),
+      "archive/drafts": new Set(),
+    };
+    for (const { task, location } of current.taskRecords)
+      ids[location].add(task.id);
+    for (const { draft, location } of current.drafts)
+      ids[location].add(draft.id);
+    return new Map(
+      Object.entries(ids).map(([location, known]) => [
+        // As `snapshot` and `pathFor` do, and spelled for this system.
+        location === "tasks"
+          ? join(this.directory)
+          : join(this.root(), location),
+        known,
+      ]),
+    );
+  }
+
+  /** A leftover journal's own records first, then the stored records it would
+   * touch. Empty when there is no journal. */
+  private async newerInJournal(): Promise<RecordProblem[]> {
+    let text: string;
+    try {
+      text = await readFile(this.lifecycleJournalPath(), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+    const journal = this.parsedJournal(text);
+    const file = shownRecordPath(this.lifecycleJournalPath());
+    // A journal of any other shape is for the validation below to refuse.
+    const changes = journal as {
+      taskChanges?: { task?: { id?: unknown } }[];
+      draftChanges?: { draft?: { id?: unknown } }[];
+    } | null;
+    const listed = <T>(value: T[] | undefined): T[] =>
+      Array.isArray(value) ? value : [];
+    const contained = [
+      ...listed(changes?.taskChanges).map((change) => change?.task),
+      ...listed(changes?.draftChanges).map((change) => change?.draft),
+    ].flatMap((record) => newerMarks(record, file, shownId(record?.id)));
+    if (contained.length > 0) return contained;
+    const request = this.journalRequest(journal);
+    const { writes, removals } = this.journalTargets(request);
+    return this.newerAt(
+      [...writes, ...removals].map(({ key, id }) => ({
+        path: join(this.root(), key),
+        id,
+      })),
+    );
+  }
+
+  async hasJournal(): Promise<boolean> {
+    return stat(this.lifecycleJournalPath()).then(
+      () => true,
+      () => false,
+    );
+  }
+
+  async newerRecords(
+    places: readonly {
+      readonly id: string;
+      readonly location: TaskLocation | DraftLocation;
+    }[],
+  ): Promise<readonly RecordProblem[]> {
+    return [
+      ...(await this.newerInJournal()),
+      ...(await this.newerAt(
+        places.map(({ id, location }) => ({
+          path: join(this.root(), location, `${id}.json`),
+          id,
+        })),
+      )),
+    ];
+  }
 
   /** Typed active-record persistence shared by single writes and sessions. */
   async writeActiveRecord(task: TaskState): Promise<void> {
     const destination = this.pathFor(task.id);
+    assertNoneNewer(await this.newerAt([{ path: destination, id: task.id }]));
     const temporary = `${destination}.${crypto.randomUUID()}.tmp`;
     await writeFile(temporary, `${JSON.stringify(task)}\n`, "utf8");
     await rename(temporary, destination);
@@ -95,7 +306,9 @@ export class LocalTaskRepository
     task: TaskState,
     location: TaskLocation,
   ): Promise<void> {
-    await this.writeLifecycleRecord(this.taskPath(task.id, location), task);
+    const path = this.taskPath(task.id, location);
+    assertNoneNewer(await this.newerAt([{ path, id: task.id }]));
+    await this.writeLifecycleRecord(path, task);
   }
 
   private pathFor(id: string): string {
@@ -107,11 +320,15 @@ export class LocalTaskRepository
   }
 
   /**
-   * Reads a leftover batch journal and verifies it really belongs to a dead
-   * process on this host. Anything ambiguous returns null so callers treat
-   * the lock as live.
+   * Reads a leftover batch journal and verifies it really owns THIS lock and
+   * that its process on this host is dead. Anything ambiguous returns
+   * undefined so callers treat the lock as live.
+   *
+   * OTSK-714: a journal can outlive its lock (the folder removed by hand), so
+   * the owner is the LAST header, and it must not be older than the lock
+   * folder. An old journal never condemns a lock another process took later.
    */
-  private async readOrphanJournal(): Promise<
+  private async readOrphanJournal(lock: string): Promise<
     | undefined
     | {
         readonly sessionId: string;
@@ -124,15 +341,17 @@ export class LocalTaskRepository
         .filter((line) => line.trim().length > 0);
       if (lines.length === 0) return undefined;
       const parsed = lines.map((line) => JSON.parse(line));
-      const sessionId =
-        typeof parsed[0]?.sessionId === "string"
-          ? (parsed[0].sessionId as string)
-          : undefined;
-      const pid =
-        typeof parsed[0]?.pid === "number"
-          ? (parsed[0].pid as number)
-          : undefined;
+      // Every line carries the header fields of the session that wrote it.
+      const header = parsed.findLast(
+        (entry) =>
+          typeof entry.sessionId === "string" && typeof entry.pid === "number",
+      );
+      const sessionId = header?.sessionId as string | undefined;
+      const pid = header?.pid as number | undefined;
       if (!sessionId || !pid) return undefined;
+      // The lock folder's mtime is its creation: nothing is written inside it.
+      const lockSince = Math.floor((await stat(lock)).mtimeMs);
+      if (!(Date.parse(header.at) >= lockSince)) return undefined;
       // Local liveness proof: the recorded pid must be ours-or-dead on the
       // same host to qualify as an orphan.
       if (pid === process.pid) return undefined;
@@ -173,6 +392,30 @@ export class LocalTaskRepository
    * complete shape before replaying any change so a corrupt journal cannot
    * partially apply a deletion or escape the repository's lifecycle folders.
    */
+  /** OTSK-742: the journal's text is content, so a fault names only a place;
+   * the parser's and a check's own messages repeat what the file holds. */
+  private parsedJournal(text: string): { readonly base?: unknown } {
+    try {
+      return JSON.parse(text);
+    } catch {
+      const file = shownRecordPath(this.lifecycleJournalPath());
+      throw new RecordUnreadableError([
+        unreadableFile(file, text, "is not a journal"),
+      ]);
+    }
+  }
+
+  private journalRequest(journal: unknown): LifecycleWriteRequest {
+    try {
+      return this.validateLifecycleRequest(journal);
+    } catch {
+      const file = shownRecordPath(this.lifecycleJournalPath());
+      throw new RecordValidationError(
+        `invalid_lifecycle_journal: ${file} isn't a journal this version can finish. Nothing was written.`,
+      );
+    }
+  }
+
   private validateLifecycleRequest(value: unknown): LifecycleWriteRequest {
     if (!value || typeof value !== "object")
       throw new RecordValidationError("invalid_lifecycle_journal");
@@ -270,17 +513,174 @@ export class LocalTaskRepository
     }
     for (const path of removals) await rm(path, { force: true });
   }
-  private async recoverLifecycle(): Promise<void> {
+  /** The records a journal writes and removes, keyed by path under the root. */
+  private journalTargets(request: LifecycleWriteRequest) {
+    const writes: {
+      readonly key: string;
+      readonly id: string;
+      readonly record: object;
+      /** Drafts carry no timestamp. */
+      readonly updatedAt?: string;
+    }[] = [];
+    const removals: { readonly key: string; readonly id: string }[] = [];
+    const key = (location: string, id: string) => `${location}/${id}.json`;
+    for (const change of request.taskChanges) {
+      if ("remove" in change)
+        removals.push({
+          key: key(change.location, change.taskId),
+          id: change.taskId,
+        });
+      else
+        writes.push({
+          key: key(change.location, change.task.id),
+          id: change.task.id,
+          record: change.task,
+          updatedAt: change.task.updatedAt,
+        });
+    }
+    for (const change of request.draftChanges) {
+      if ("remove" in change)
+        removals.push({
+          key: key(change.location, change.draftId),
+          id: change.draftId,
+        });
+      else
+        writes.push({
+          key: key(change.location, change.draft.id),
+          id: change.draft.id,
+          record: change.draft,
+        });
+    }
+    return { writes, removals };
+  }
+
+  private recordHash(value: unknown): string {
+    return new Bun.CryptoHasher("sha256")
+      .update(JSON.stringify(value))
+      .digest("hex");
+  }
+
+  private async storedRecord(
+    key: string,
+  ): Promise<{ revision: string; updatedAt?: unknown } | undefined> {
+    let text: string;
     try {
-      const request = this.validateLifecycleRequest(
-        JSON.parse(await readFile(this.lifecycleJournalPath(), "utf8")),
-      );
-      await this.applyLifecycle(request);
-      await rm(this.lifecycleJournalPath(), { force: true });
+      text = await readFile(join(this.root(), key), "utf8");
     } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+    const value = JSON.parse(text);
+    return { revision: this.recordHash(value), updatedAt: value.updatedAt };
+  }
+
+  /** The revision of every record a journal is about to touch, before it does. */
+  private async journalBase(
+    request: LifecycleWriteRequest,
+  ): Promise<Record<string, string | null>> {
+    const { writes, removals } = this.journalTargets(request);
+    const base: Record<string, string | null> = {};
+    for (const { key } of [...writes, ...removals])
+      base[key] = (await this.storedRecord(key))?.revision ?? null;
+    return base;
+  }
+
+  /**
+   * OTSK-714: true when a record the journal touches has changed since the
+   * journal was written, so replaying it would overwrite newer data. A record
+   * is current when it still has its `base` revision, or already has what the
+   * journal writes. A journal from 0.15.1 has no `base`: there the record's
+   * `updatedAt` decides.
+   */
+  private async journalIsStale(
+    request: LifecycleWriteRequest,
+    base: Record<string, string | null> | undefined,
+  ): Promise<boolean> {
+    const { writes, removals } = this.journalTargets(request);
+    const newer = (updatedAt: unknown, than: string | undefined) =>
+      typeof updatedAt === "string" && (than === undefined || updatedAt > than);
+    let written = true;
+    for (const write of writes) {
+      const stored = await this.storedRecord(write.key);
+      if (stored?.revision === this.recordHash(write.record)) continue;
+      written = false;
+      if (base) {
+        if ((stored?.revision ?? null) !== base[write.key]) return true;
+      } else if (stored && newer(stored.updatedAt, write.updatedAt))
+        return true;
+    }
+    for (const removal of removals) {
+      const stored = await this.storedRecord(removal.key);
+      if (base) {
+        if (stored) {
+          if (stored.revision !== base[removal.key]) return true;
+        } else if (base[removal.key] !== null && !written) return true;
+      } else if (stored) {
+        const stamp = (
+          writes.find((write) => write.id === removal.id) ?? writes[0]
+        )?.updatedAt;
+        if (stamp !== undefined) {
+          if (newer(stored.updatedAt, stamp)) return true;
+        } else if (
+          writes.length === 0 &&
+          (await this.readAll()).revision !== request.expectedRevision
+        )
+          return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Settles a journal left by a dead command: replayed, or dropped when the
+   * store has newer data. Only call while holding the write lock.
+   */
+  private async recoverLifecycle(): Promise<void> {
+    let text: string;
+    try {
+      text = await readFile(this.lifecycleJournalPath(), "utf8");
+    } catch (error) {
+      // Only the journal's own absence means there is none.
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       throw error;
     }
+    const journal = this.parsedJournal(text);
+    // OTSK-740: a journal that holds or touches a newer record is kept.
+    assertNoneNewer(await this.newerInJournal());
+    const request = this.journalRequest(journal);
+    await this.assertTargetsReadable(request);
+    if (
+      !(await this.journalIsStale(
+        request,
+        journal.base as Parameters<LocalTaskRepository["journalIsStale"]>[1],
+      ))
+    )
+      await this.applyLifecycle(request);
+    await rm(this.lifecycleJournalPath(), { force: true });
+    this.settled = true;
+  }
+
+  /** OTSK-742: a replay never writes over or removes a broken record. */
+  private async assertTargetsReadable(
+    request: LifecycleWriteRequest,
+  ): Promise<void> {
+    const { writes, removals } = this.journalTargets(request);
+    const broken: RecordProblem[] = [];
+    for (const { key, id } of [...writes, ...removals]) {
+      const path = join(this.root(), key);
+      let text: string;
+      try {
+        text = await readFile(path, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw error;
+      }
+      const kind: StoredRecordKind<unknown> = /(?:^|\/)drafts\//u.test(key)
+        ? DRAFT_RECORD
+        : TASK_RECORD;
+      readStoredRecord({ text }, shownRecordPath(path), id, kind, broken);
+    }
+    if (broken.length > 0) throw new RecordUnreadableError(broken, true);
   }
 
   /**
@@ -303,15 +703,20 @@ export class LocalTaskRepository
    */
   private async recordsAt<T>(
     directory: string,
-    decode: (value: unknown) => T,
+    kind: StoredRecordKind<T>,
     onVanished: () => void,
+    broken: Map<string, RecordProblem[]>,
+    sink: RecordSink | undefined,
   ): Promise<readonly T[]> {
     let names: string[];
     try {
       names = await readdir(directory);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw error;
+      if (!sink?.doctor) throw error;
+      broken.set(directory, [unopened(directory, null)]);
+      sink.doctor.unlisted(directory);
+      return [];
     }
     const records = await Promise.all(
       names
@@ -328,9 +733,27 @@ export class LocalTaskRepository
               onVanished();
               return undefined;
             }
-            throw error;
+            if (!sink?.doctor) throw error;
+            const file = join(directory, name);
+            broken.set(file, [
+              unopened(file, shownId(name.slice(0, -".json".length))),
+            ]);
+            return undefined;
           }
-          return decode(JSON.parse(text));
+          const found: RecordProblem[] = [];
+          const path = join(directory, name);
+          const record = readStoredRecord(
+            { text },
+            shownRecordPath(path),
+            name.slice(0, -".json".length),
+            kind,
+            found,
+            sink,
+          );
+          if (found.length > 0) broken.set(path, found);
+          const id = (record as { readonly id?: string } | undefined)?.id;
+          if (id) sink?.doctor?.located(id, shownRecordPath(path));
+          return record;
         }),
     );
     return records.filter(
@@ -339,8 +762,10 @@ export class LocalTaskRepository
   }
 
   /** Protected (not private) so tests can instrument scan counts on a subclass. */
-  protected async snapshot() {
+  protected async snapshot(sink: RecordSink | undefined = this.partial) {
     const root = this.root();
+    // By path, so the repeated scan below counts a broken file once.
+    const broken = new Map<string, RecordProblem[]>();
     // QCLI-583: one record vanishing mid-scan may be a move between two of the
     // directories below (written to the new one, removed from the old), which a
     // single pass can miss in BOTH. So a scan that skipped a vanished file is
@@ -350,36 +775,27 @@ export class LocalTaskRepository
     const onVanished = () => {
       vanished += 1;
     };
+    const tasksAt = (directory: string) =>
+      this.recordsAt(directory, TASK_RECORD, onVanished, broken, sink);
+    const draftsAt = (directory: string) =>
+      this.recordsAt(directory, DRAFT_RECORD, onVanished, broken, sink);
     const scan = () =>
       Promise.all([
-        this.recordsAt(
-          this.directory,
-          (value) => taskState(value as TaskState),
-          onVanished,
-        ),
-        this.recordsAt(
-          join(root, "completed"),
-          (value) => taskState(value as TaskState),
-          onVanished,
-        ),
-        this.recordsAt(
-          join(root, "archive", "tasks"),
-          (value) => taskState(value as TaskState),
-          onVanished,
-        ),
-        this.recordsAt(
-          join(root, "drafts"),
-          (value) => draftState(value as DraftState),
-          onVanished,
-        ),
-        this.recordsAt(
-          join(root, "archive", "drafts"),
-          (value) => draftState(value as DraftState),
-          onVanished,
-        ),
+        tasksAt(this.directory),
+        tasksAt(join(root, "completed")),
+        tasksAt(join(root, "archive", "tasks")),
+        draftsAt(join(root, "drafts")),
+        draftsAt(join(root, "archive", "drafts")),
       ]);
     let scanned = await scan();
     if (vanished > 0) scanned = await scan();
+    const unreadable = [...broken.entries()].sort(([left], [right]) =>
+      left < right ? -1 : 1,
+    );
+    reportBroken(
+      unreadable.flatMap(([, problems]) => problems),
+      sink,
+    );
     const [active, completed, archived, drafts, archivedDrafts] = scanned;
     const taskRecords = [
       ...active.map((task) => ({ task, location: "tasks" as const })),
@@ -403,7 +819,8 @@ export class LocalTaskRepository
       })),
     );
     if (taskDuplicates.length > 0)
-      throw new RecordDuplicateIdentityError(
+      this.duplicated(
+        sink,
         "task_lifecycle_duplicate_identity",
         taskDuplicates,
       );
@@ -414,14 +831,88 @@ export class LocalTaskRepository
       })),
     );
     if (draftDuplicates.length > 0)
-      throw new RecordDuplicateIdentityError(
+      this.duplicated(
+        sink,
         "draft_lifecycle_duplicate_identity",
         draftDuplicates,
       );
+    if (unreadable.length > 0) {
+      const paths = unreadable.map(([path]) => path);
+      await this.assertBrokenNamesFree(
+        sink,
+        paths,
+        "task_lifecycle_duplicate_identity",
+        taskRecords.map(({ task, location }) => ({
+          names: [task.id, ...task.aliases],
+          id: task.id,
+          location,
+        })),
+      );
+      await this.assertBrokenNamesFree(
+        sink,
+        paths,
+        "draft_lifecycle_duplicate_identity",
+        draftRecords.map(({ draft, location }) => ({
+          names: [draft.id],
+          id: draft.id,
+          location,
+        })),
+      );
+    }
     return {
       taskRecords,
       drafts: draftRecords,
+      // Absent otherwise, so a healthy store keeps its revision.
+      ...(unreadable.some(([path]) => !/[\\/]drafts[\\/][^\\/]*$/u.test(path))
+        ? { brokenTasks: true }
+        : {}),
     };
+  }
+
+  /**
+   * OTSK-742: a broken file counts by its file name. A healthy record of that
+   * id or alias would otherwise stand in for it, so that is refused.
+   */
+  private async assertBrokenNamesFree(
+    sink: RecordSink | undefined,
+    broken: readonly string[],
+    message: ConstructorParameters<typeof RecordDuplicateIdentityError>[0],
+    records: readonly {
+      readonly names: readonly string[];
+      readonly id: string;
+      readonly location: TaskLocation | DraftLocation;
+    }[],
+  ): Promise<void> {
+    const byName = new Map(
+      records.flatMap((record) =>
+        record.names.map((name) => [name.toLowerCase(), record] as const),
+      ),
+    );
+    const duplicates: DuplicateIdentityRecord[] = [];
+    for (const path of broken) {
+      const holder = byName.get(basename(path, ".json").toLowerCase());
+      if (holder)
+        duplicates.push({
+          id: basename(path, ".json"),
+          paths: [
+            path,
+            ...(await this.filesMatchingId(holder.id, holder.location)),
+          ],
+        });
+    }
+    if (duplicates.length > 0) this.duplicated(sink, message, duplicates);
+  }
+
+  /** OTSK-745: `doctor` reports two files of one id; every other read stops. */
+  private duplicated(
+    sink: RecordSink | undefined,
+    message: ConstructorParameters<typeof RecordDuplicateIdentityError>[0],
+    duplicates: readonly DuplicateIdentityRecord[],
+  ): void {
+    if (!sink?.doctor)
+      throw new RecordDuplicateIdentityError(message, duplicates);
+    for (const { id, paths } of duplicates)
+      sink.doctor.duplicate(message, id, paths.map(shownRecordPath));
   }
 
   /**
@@ -540,29 +1031,18 @@ export class LocalTaskRepository
     };
   }
 
-  private async acquireLock(lock: string): Promise<boolean> {
-    const deadline = Date.now() + LOCK_WAIT_MS;
-    while (Date.now() < deadline) {
-      try {
-        await mkdir(lock);
-        return true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-      await Bun.sleep(5);
-    }
-    return false;
-  }
-
-  async readAll() {
-    const snapshot = await this.snapshot();
+  /** OTSK-742: strict unless this repository was built for a read command. A
+   * partial read has no revision, so no write can start from it. */
+  async readAll(sink: RecordSink | undefined = this.partial) {
+    const snapshot = await this.snapshot(sink);
     return {
-      revision: this.revision(snapshot),
+      revision: sink ? "" : this.revision(snapshot),
       tasks: snapshot.taskRecords
         .filter((record) => record.location === "tasks")
         .map((record) => record.task),
       taskRecords: snapshot.taskRecords,
       drafts: snapshot.drafts,
+      ...(snapshot.brokenTasks ? { brokenTasks: true } : {}),
     };
   }
 
@@ -589,95 +1069,55 @@ export class LocalTaskRepository
         readonly expectedRevision: string;
         readonly actualRevision: string;
       }
-    | {
-        readonly kind: "unrecoverable_lock";
-        readonly message: string;
-      }
   > {
+    this.assertStrict();
     await mkdir(this.directory, { recursive: true });
     const lock = join(this.directory, ".write.lock");
-    const lockAcquired = await this.acquireLock(lock);
-    if (!lockAcquired) {
+    let recoveredReceipt:
+      | {
+          readonly sessionId: string;
+          readonly appliedOperationIds: readonly string[];
+        }
+      | undefined;
+    try {
+      await acquireWriteLock(lock, LOCK_WAIT_MS);
+    } catch (error) {
+      if (!(error instanceof WriteLockHeldError)) throw error;
       // Real stale-lock recovery: an orphaned journal proves the previous
       // holder crashed before finishing. Bounded single retry — never
-      // recursion — and the recovered receipt travels to the caller.
-      const orphan = await this.readOrphanJournal();
-      if (!orphan)
-        return {
-          kind: "unrecoverable_lock",
-          message:
-            "Another writer holds .write.lock and no crash evidence exists.",
-        };
+      // recursion — and the recovered receipt travels to the caller. Without
+      // that proof the typed busy-lock error is what the caller receives.
+      const orphan = await this.readOrphanJournal(lock);
+      if (!orphan) throw error;
       // Window A (crash before any marked write) still carries the session
       // id with an EMPTY operation receipt; windows B/C list what was
       // durably marked before death.
-      const recoveredReceipt = {
+      recoveredReceipt = {
         sessionId: orphan.sessionId,
         appliedOperationIds: orphan.appliedOperationIds,
       };
       await rm(lock, { recursive: true, force: true });
-      const retried = await this.acquireLock(lock);
-      if (!retried)
-        return {
-          kind: "unrecoverable_lock",
-          message: "Recovered journal but failed to reclaim the freed lock.",
-        };
-      // Blocker #2 (fourth pass): the REACQUIRED lock belongs to this call
-      // — every non-transfer exit (stale-revision conflict, read failure)
-      // releases it through one bounded cleanup, matching main-path rules.
-      let reacquisitionReleased = false;
-      const releaseReacquired = async (): Promise<void> => {
-        if (!reacquisitionReleased) {
-          reacquisitionReleased = true;
-          await rm(lock, { recursive: true, force: true });
-        }
-      };
-      try {
-        let current: Awaited<ReturnType<LocalTaskRepository["readAll"]>>;
-        try {
-          current = await this.readAll();
-        } catch (error) {
-          await releaseReacquired();
-          throw error;
-        }
-        if (current.revision !== expectedRevision) {
-          await releaseReacquired();
-          return {
-            kind: "conflict",
-            expectedRevision,
-            actualRevision: current.revision,
-          };
-        }
-        const session = new LocalTaskBatchSession(
-          this,
-          lock,
-          crypto.randomUUID(),
-        );
-        await session.journalReady();
-        return { kind: "locked", session, recovered: recoveredReceipt };
-      } catch (error) {
-        await releaseReacquired();
-        throw error;
-      }
+      await acquireWriteLock(lock, LOCK_WAIT_MS);
     }
-    // From here on this process owns the freshly-created lock: EVERY exit
-    // path that does not hand ownership to a returned session must remove
-    // it exactly once. released tracks whether an early return cleaned up;
-    // a throw falls through to the same cleanup before rethrowing.
+    // From here on this process owns the newly-created lock: EVERY exit path
+    // that does not hand ownership to a returned session must release it
+    // exactly once. released tracks whether an early return cleaned up; a
+    // throw falls through to the same cleanup before rethrowing.
     let released = false;
     const releaseOwnedLock = async (): Promise<void> => {
       if (!released) {
         released = true;
-        await rm(lock, { recursive: true, force: true });
+        await releaseWriteLock(lock);
       }
     };
     try {
       let current: Awaited<ReturnType<LocalTaskRepository["readAll"]>>;
       try {
+        await this.recoverLifecycle();
         current = await this.readAll();
       } catch (error) {
         await releaseOwnedLock();
-        throw error;
+        throw this.surfaced(error);
       }
       if (current.revision !== expectedRevision) {
         await releaseOwnedLock();
@@ -697,7 +1137,13 @@ export class LocalTaskRepository
         },
       );
       await session.journalReady();
-      return { kind: "locked", session };
+      return {
+        kind: "locked",
+        session,
+        ...(recoveredReceipt === undefined
+          ? {}
+          : { recovered: recoveredReceipt }),
+      };
     } catch (error) {
       await releaseOwnedLock();
       throw error;
@@ -705,21 +1151,14 @@ export class LocalTaskRepository
   }
 
   async write(request: TaskWriteRequest) {
+    this.assertStrict();
     await mkdir(this.directory, { recursive: true });
     const lock = join(this.directory, ".write.lock");
-    if (!(await this.acquireLock(lock))) {
-      const current = await this.readAll();
-      return {
-        kind: "conflict" as const,
-        expectedRevision: request.expectedRevision,
-        actualRevision: current.revision,
-        operationId: request.operationId,
-        ownedPaths: request.ownedPaths,
-      };
-    }
+    await acquireWriteLock(lock, LOCK_WAIT_MS);
     try {
       // The revision check occurs while holding an inter-process lock, so a
       // stale read can only become a structured conflict, never a lost write.
+      await this.recoverLifecycle();
       const current = await this.readAll();
       if (current.revision !== request.expectedRevision) {
         return {
@@ -731,6 +1170,12 @@ export class LocalTaskRepository
         };
       }
       const destination = this.pathFor(request.task.id);
+      assertNoneNewer(
+        await this.newerAt(
+          [{ path: destination, id: request.task.id }],
+          this.knownIds(current),
+        ),
+      );
       const payload = `${JSON.stringify(request.task)}\n`;
       const temporary = `${destination}.${crypto.randomUUID()}.tmp`;
       await writeFile(temporary, payload, "utf8");
@@ -748,7 +1193,7 @@ export class LocalTaskRepository
           error instanceof RecordValidationError &&
           (error as Error).message === "task_upsert_target_absent"
         ) {
-          revision = (await this.readAll()).revision;
+          revision = (await this.readAfterWrite()).revision;
         } else {
           throw error;
         }
@@ -757,24 +1202,18 @@ export class LocalTaskRepository
         kind: "success" as const,
         revision,
       };
+    } catch (error) {
+      throw this.surfaced(error);
     } finally {
-      await rm(lock, { recursive: true, force: true });
+      await releaseWriteLock(lock);
     }
   }
 
   async writeLifecycle(request: LifecycleWriteRequest) {
+    this.assertStrict();
     await mkdir(this.directory, { recursive: true });
     const lock = join(this.directory, ".write.lock");
-    if (!(await this.acquireLock(lock))) {
-      const current = await this.readAll();
-      return {
-        kind: "conflict" as const,
-        expectedRevision: request.expectedRevision,
-        actualRevision: current.revision,
-        operationId: request.operationId,
-        ownedPaths: request.ownedPaths,
-      };
-    }
+    await acquireWriteLock(lock, LOCK_WAIT_MS);
     try {
       request = this.validateLifecycleRequest(request);
       await this.recoverLifecycle();
@@ -787,33 +1226,56 @@ export class LocalTaskRepository
           operationId: request.operationId,
           ownedPaths: request.ownedPaths,
         };
-      await this.writeLifecycleRecord(this.lifecycleJournalPath(), request);
+      const { writes, removals } = this.journalTargets(request);
+      assertNoneNewer(
+        await this.newerAt(
+          [...writes, ...removals].map(({ key, id }) => ({
+            path: join(this.root(), key),
+            id,
+          })),
+          this.knownIds(current),
+        ),
+      );
+      await this.writeLifecycleRecord(this.lifecycleJournalPath(), {
+        ...request,
+        base: await this.journalBase(request),
+      });
       await this.applyLifecycle(request);
       await rm(this.lifecycleJournalPath(), { force: true });
       return {
         kind: "success" as const,
-        revision: (await this.readAll()).revision,
+        revision: (await this.readAfterWrite()).revision,
       };
+    } catch (error) {
+      throw this.surfaced(error);
     } finally {
-      await rm(lock, { recursive: true, force: true });
+      await releaseWriteLock(lock);
+    }
+  }
+
+  /**
+   * OTSK-714: throws `WriteLockHeldError` now if the lock cannot be taken, and
+   * settles a dead command's journal so that the caller reads settled records.
+   */
+  async probeWriteLock(): Promise<void> {
+    this.assertStrict();
+    await mkdir(this.directory, { recursive: true });
+    const lock = join(this.directory, ".write.lock");
+    await acquireWriteLock(lock, LOCK_WAIT_MS);
+    try {
+      await this.recoverLifecycle();
+    } finally {
+      await releaseWriteLock(lock);
     }
   }
 
   async applyTransaction(request: MigrationTransactionRequest) {
+    this.assertStrict();
     if (!request.operationId.trim())
       throw new RecordValidationError("operation_id_required");
     await mkdir(this.directory, { recursive: true });
     const lock = join(this.directory, ".write.lock");
-    if (!(await this.acquireLock(lock))) {
-      const current = await this.readAll();
-      return {
-        kind: "conflict" as const,
-        expectedRevision: request.expectedTaskRevision,
-        actualRevision: current.revision,
-        operationId: request.operationId,
-        ownedPaths: request.ownedPaths,
-      };
-    }
+    await acquireWriteLock(lock, LOCK_WAIT_MS);
     try {
       await this.recoverLifecycle();
       const current = await this.readAll();
@@ -899,51 +1361,92 @@ export class LocalTaskRepository
           .map((record) => record.task.id),
       );
 
-      for (const record of nextRecordsArray) {
-        await this.writeLifecycleRecord(
-          this.taskPath(record.task.id, record.location),
-          record.task,
-        );
-      }
-      for (const record of Array.from(byId.values())) {
-        if (!nextRecords.has(record.task.id)) {
-          await rm(this.taskPath(record.task.id, record.location), {
-            force: true,
+      // OTSK-739: only the tasks this request names are touched. Their bytes
+      // are kept before the first write, so a failure puts exactly them back.
+      const changedIds = new Set(
+        request.taskChanges.map((change) =>
+          "remove" in change ? change.taskId : change.task.id,
+        ),
+      );
+      const writes: { readonly path: string; readonly task: TaskState }[] = [];
+      const removals: string[] = [];
+      for (const id of changedIds) {
+        const next = nextRecords.get(id);
+        const previous = byId.get(id);
+        if (next)
+          writes.push({
+            path: this.taskPath(id, next.location),
+            task: next.task,
           });
-        }
+        else if (previous) removals.push(this.taskPath(id, previous.location));
       }
-      {
-        const planningResult = await planning.write({
+      // OTSK-740: every task and planning entry this would write, on what is
+      // stored, before the first byte. planning.write checks again.
+      assertNoneNewer([
+        ...(await this.newerAt(
+          [...changedIds].flatMap((id) => {
+            const next = nextRecords.get(id);
+            const location = next?.location ?? byId.get(id)?.location;
+            return location ? [{ path: this.taskPath(id, location), id }] : [];
+          }),
+        )),
+        ...((await planning.newerMarks?.({
+          milestones: nextMilestones,
+          decisions: nextDecisions,
+        })) ?? []),
+      ]);
+      const backups = new Map<string, FileBackup>();
+      for (const path of [...writes.map((write) => write.path), ...removals])
+        backups.set(path, await backUpFile(path));
+
+      const restoreTasks = async (cause: unknown): Promise<void> => {
+        const failures = await restoreFiles([...backups.values()]);
+        if (failures.length > 0)
+          throw new RestoreFailedError(
+            failures.map((failure) => failure.path),
+            // A held lock says "Nothing was changed", which is now untrue.
+            cause instanceof WriteLockHeldError
+              ? cause.after("The task files were being written")
+              : cause,
+          );
+      };
+
+      // A busy planning lock throws `WriteLockHeldError`; that path restores
+      // the tasks like any other and rethrows the typed error unchanged.
+      let planningResult: Awaited<ReturnType<PlanningRepository["write"]>>;
+      try {
+        for (const { path, task } of writes) {
+          const backup = backups.get(path);
+          const lineEnd = backup?.bytes?.toString("utf8").endsWith("\r\n")
+            ? "\r\n"
+            : "\n";
+          await mkdir(dirname(path), { recursive: true });
+          await replaceFile(
+            path,
+            `${JSON.stringify(task)}${lineEnd}`,
+            backup?.mode,
+          );
+        }
+        for (const path of removals) await rm(path, { force: true });
+        planningResult = await planning.write({
           expectedRevision: request.expectedPlanningRevision,
           milestones: nextMilestones,
           decisions: nextDecisions,
           operationId: request.operationId,
         });
-        if (planningResult.kind === "conflict") {
-          // Compensate every touched record, not only removals: updated
-          // in-place tasks must return to their pre-transaction content so a
-          // failed planning write never leaves half-mutated task state.
-          for (const record of Array.from(byId.values())) {
-            await this.writeLifecycleRecord(
-              this.taskPath(record.task.id, record.location),
-              record.task,
-            );
-          }
-          for (const record of nextRecordsArray) {
-            if (!byId.has(record.task.id)) {
-              await rm(this.taskPath(record.task.id, record.location), {
-                force: true,
-              });
-            }
-          }
-          return {
-            kind: "conflict" as const,
-            expectedRevision: request.expectedPlanningRevision,
-            actualRevision: planningSnapshot.revision,
-            operationId: request.operationId,
-            ownedPaths: request.ownedPaths,
-          };
-        }
+      } catch (error) {
+        await restoreTasks(error);
+        throw error;
+      }
+      if (planningResult.kind === "conflict") {
+        await restoreTasks(new Error("planning changed concurrently"));
+        return {
+          kind: "conflict" as const,
+          expectedRevision: request.expectedPlanningRevision,
+          actualRevision: planningSnapshot.revision,
+          operationId: request.operationId,
+          ownedPaths: request.ownedPaths,
+        };
       }
 
       return {
@@ -954,8 +1457,10 @@ export class LocalTaskRepository
         removedTaskIds: Array.from(removedTaskIds),
         milestoneIds: nextMilestones.map((m) => m.id),
       };
+    } catch (error) {
+      throw this.surfaced(error);
     } finally {
-      await rm(lock, { recursive: true, force: true });
+      await releaseWriteLock(lock);
     }
   }
 }
@@ -1041,8 +1546,14 @@ class LocalTaskBatchSession implements TaskBatchSession {
     this.finished = true;
     // Journal first: once gone, a lingering lock can only be foreign work in
     // flight, never our own crashed session.
-    await rm(this.repository.batchJournalPath(), { force: true });
-    await rm(this.lock, { recursive: true, force: true });
-    await this.onReleased?.();
+    try {
+      await rm(this.repository.batchJournalPath(), { force: true });
+    } finally {
+      try {
+        await releaseWriteLock(this.lock);
+      } finally {
+        await this.onReleased?.();
+      }
+    }
   }
 }

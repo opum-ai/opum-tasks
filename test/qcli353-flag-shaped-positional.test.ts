@@ -50,7 +50,7 @@ test("the exact repro: task create --title names --title, and writes nothing", a
   expect(error.error_type).toBe("usage");
   expect(error.message).not.toBe("task create received invalid arguments.");
   expect(error.message).toContain('"--title"');
-  expect(error.message).toContain("quest task create <title>");
+  expect(error.message).toContain("opum-tasks task create <title>");
   const listed = JSON.parse(quest(root, ["task", "list", "--json"]).stdout);
   expect(listed.data).toEqual([]);
 });
@@ -98,7 +98,7 @@ test("every positional command names a flag-shaped first argument", async () => 
     }).toEqual({
       command,
       exit: 2,
-      named: expect.stringContaining(`quest ${command.join(" ")} takes`),
+      named: expect.stringContaining(`opum-tasks ${command.join(" ")} takes`),
     });
     expect(error.message).toContain('"--bogus"');
   }

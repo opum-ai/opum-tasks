@@ -1,4 +1,6 @@
 import type { DataDirectoryKind } from "../domain/data-directory.ts";
+import type { MinimumSetting, TomlCause } from "../domain/minimum-version.ts";
+import type { RecordProblem } from "../domain/records.ts";
 import type { TaskVocabulary } from "../domain/tasks/vocabulary.ts";
 
 /** Stable identity for a checkout. `commonDirectory` identifies the clone;
@@ -68,15 +70,52 @@ export interface WorkspaceConfiguration {
   readonly taskVocabulary?: TaskVocabulary;
 }
 
+/** The settings one reconfigure sets. An absent one is left as it is. */
+export interface WorkspaceSettings {
+  readonly name?: string;
+  readonly taskIdPrefix?: string;
+  readonly agentSkillSource?: AgentSkillSource;
+  readonly taskVocabulary?: TaskVocabulary;
+}
+
 export interface WorkspacePort {
   inspect(path: string): Promise<WorkspaceIdentity>;
   writeInitialization(path: string, content: string): Promise<void>;
-  /** Unconditional create-or-overwrite of workspace.toml, for reconfiguring
-   * an existing workspace (or adopting one whose config file alone was
-   * removed while its task records survived). Unlike writeInitialization,
-   * this never refuses because the file already exists. */
-  writeConfiguration(path: string, content: string): Promise<void>;
+  /** Reconfigures an existing workspace (or adopts one whose config file alone
+   * was removed while its task records survived). Without a file, `whole` is
+   * written. With one, only the lines of `settings` change (OTSK-739); a change
+   * that would alter anything else throws `invalid_configuration` and writes
+   * nothing. */
+  updateConfiguration(
+    path: string,
+    settings: WorkspaceSettings,
+    whole: string,
+  ): Promise<void>;
   readConfiguration(path: string): Promise<WorkspaceConfiguration>;
+  /** OTSK-740: `workspace.toml`'s newer version mark, if it has one. */
+  newerMarks?(path: string): Promise<readonly RecordProblem[]>;
+  /** OTSK-741: `[format] minimum` of the `workspace.toml` in use; nothing when
+   * it sets none. */
+  formatMinimum?(path: string): Promise<MinimumSetting | undefined>;
+  /** OTSK-745: settings of the `workspace.toml` in use, as written. */
+  writtenSettings?(path: string): Promise<
+    | {
+        readonly file: string;
+        readonly taskIdPrefix?: unknown;
+        readonly skillSource?: unknown;
+      }
+    | undefined
+  >;
+  /** OTSK-741: the `workspace.toml` in use, when its settings can't be read and
+   * nothing in it stops a write: it can't be opened, or it isn't TOML and seems
+   * to set no minimum. */
+  unreadConfiguration?(path: string): Promise<
+    | {
+        readonly file: string;
+        readonly cause: "unopened" | TomlCause;
+      }
+    | undefined
+  >;
   /** True if the worktree holds any Quest-owned task/planning record, config
    * file aside -- used to tell a genuinely fresh directory apart from one
    * where only workspace.toml went missing. */
