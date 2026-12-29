@@ -1290,14 +1290,16 @@ export class TaskService {
   }
   /**
    * OTSK-766: the task of every reference in ONE read, each resolved by the
-   * same rule as {@link view} -- id, alias, or letter case. A reference
+   * same rule as {@link view} -- id, alias, or letter case, over the same
+   * records as `view` (finished and archived ones too). A reference
    * that can't be resolved is absent from the result, not an error: the
    * write that follows decides what a bad reference means.
    */
   async viewReferences(
     references: readonly string[],
   ): Promise<ReadonlyMap<string, TaskState>> {
-    const tasks = await this.list();
+    const snapshot = await this.repository.readAll();
+    const tasks = this.taskRecords(snapshot).map((record) => record.task);
     const byReference = new Map<string, TaskState>();
     for (const reference of references) {
       try {

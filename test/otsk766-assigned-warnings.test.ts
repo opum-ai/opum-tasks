@@ -150,6 +150,43 @@ test("edit-batch warns once for each task of another that it changed", async () 
   });
 });
 
+test("edit-batch names who had a finished task when it moves the assignment", async () => {
+  await withStore(async (_run, json, root) => {
+    await json("task", "create", "A", "--assignee", "kim", ...PERSON);
+    await json("task", "start", "T-1", ...PERSON);
+    await json("task", "complete", "T-1", ...PERSON);
+    const file = join(root, "ops.jsonl");
+    await writeFile(
+      file,
+      `${JSON.stringify({
+        operationId: "1",
+        reference: "T-1",
+        patch: { addAssignees: ["x"] },
+      })}\n`,
+    );
+    const reply = await json("task", "edit-batch", "--file", file, ...OTHER);
+    expect(reply.warnings).toEqual(warned("T-1", "kim"));
+  });
+});
+
+test("edit-batch names who had an archived task when it moves the assignment", async () => {
+  await withStore(async (_run, json, root) => {
+    await json("task", "create", "A", "--assignee", "kim", ...PERSON);
+    await json("task", "archive", "T-1", ...PERSON);
+    const file = join(root, "ops.jsonl");
+    await writeFile(
+      file,
+      `${JSON.stringify({
+        operationId: "1",
+        reference: "T-1",
+        patch: { addAssignees: ["x"] },
+      })}\n`,
+    );
+    const reply = await json("task", "edit-batch", "--file", file, ...OTHER);
+    expect(reply.warnings).toEqual(warned("T-1", "kim"));
+  });
+});
+
 test("a broken question file does not change what start, edit, complete and close answer", async () => {
   await withStore(async (_run, json, root) => {
     await json("task", "create", "A", "--assignee", "kim", ...PERSON);
