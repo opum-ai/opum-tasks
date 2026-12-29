@@ -332,3 +332,18 @@ test(
     }),
   60_000,
 );
+
+test("AC6: the help of both write commands says who needs 1.0.2 or newer", () => {
+  for (const command of ["create", "edit"]) {
+    const help = runCommand([
+      process.execPath,
+      MAIN,
+      "help",
+      "decision",
+      command,
+    ]);
+    expect(help.stdout).toContain(
+      "Everybody who writes to the project needs Opum Tasks 1.0.2 or newer",
+    );
+  }
+});
