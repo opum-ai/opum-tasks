@@ -146,7 +146,7 @@ test("tagReadBackWarning separates the program's finished wait from the 30-minut
   );
   // In those minutes: repeat the printed re-check; do not re-run the promote.
   expect(message).toContain(
-    `In those ${RERUN_WAIT_MINUTES} minutes, repeat the printed re-check now and then; do NOT re-run the promote`,
+    `In those ${RERUN_WAIT_MINUTES} minutes, repeat the printed re-check now and then, from the repository root; do NOT re-run the promote`,
   );
   // A concrete re-measure, like README_RECHECK.
   expect(message).toContain(tagsRecheck(VERSION));

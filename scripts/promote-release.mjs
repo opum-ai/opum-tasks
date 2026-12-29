@@ -774,8 +774,9 @@ export const READ_BACK_DELAY_MS = 15_000;
  * bounded wait is over, before re-running the promotion. The WARNING and
  * the closing line take this number from here, and the release runbook
  * writes it out: 30 minutes, the same allowance the publish route gives
- * its own read-back. A rerun before these minutes are up can double-publish
- * when npm's delayed read hides the launcher.
+ * its own read-back. In a rerun before these minutes are up, npm's delayed
+ * read can hide the launcher: npm then refuses the second publish, and
+ * promote() puts the tags back.
  */
 export const RERUN_WAIT_MINUTES = 30;
 
@@ -857,7 +858,7 @@ export function tagReadBackWarning(version, check) {
     ...check.wrong.map((line) => `  - ${line}`),
     `This is usually lag: npm reads lag npm writes. The program's own wait is over: it made ${check.attempts} read(s) over ${waitSeconds} s (${pauseCount} pause${pauseCount === 1 ? "" : "s"} of ${delaySeconds} s each).`,
     `npm's lag can outlast that: allow ${RERUN_WAIT_MINUTES} minutes from now before running the promotion again.`,
-    `In those ${RERUN_WAIT_MINUTES} minutes, repeat the printed re-check now and then; do NOT re-run the promote:`,
+    `In those ${RERUN_WAIT_MINUTES} minutes, repeat the printed re-check now and then, from the repository root; do NOT re-run the promote:`,
     `    ${tagsRecheck(version)}`,
     `The printed value of the re-check counts, not its exit code: the command prints "ok":true only when every package reads ${PROMOTE_TAG} = ${version}.`,
     `After the ${RERUN_WAIT_MINUTES} minutes: if the re-check still shows an old or missing value, re-run the same promote command with the same --record and --qualification-run. A rerun moves the tags that did not move and does not re-publish a version already on npm. If the re-check says "dist-tags unreadable", nothing is known about that tag: repeat the re-check first.`,
@@ -958,7 +959,7 @@ export function postCutWording(check) {
  * live in the WARNING it points at.
  */
 export function unsettledClosingLine() {
-  return `The ${PROMOTE_TAG} dist-tag read-back has not yet settled (see the WARNING above): allow ${RERUN_WAIT_MINUTES} minutes from now, re-measure with the pinned read meanwhile, and re-run the same promote command if a tag is still wrong after that.`;
+  return `The ${PROMOTE_TAG} dist-tag read-back has not yet settled (see the WARNING above): allow ${RERUN_WAIT_MINUTES} minutes from now, re-measure with the pinned read meanwhile, and re-run the same promote command if a tag still shows an old or missing value after that.`;
 }
 
 /**
