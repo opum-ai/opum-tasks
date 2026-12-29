@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync } from "node:fs";
@@ -13,6 +13,9 @@ import {
 import { promisify } from "node:util";
 
 const execFile = promisify(execFileCallback);
+// Every case here runs real `npm pack` over candidate fixtures; under a slow
+// sandbox the default 5000ms cap trips before the packing work finishes.
+setDefaultTimeout(60_000);
 
 /**
  * Fleet finding 9: buildCandidateBundle runs a real host `npm pack`, which
@@ -44,13 +47,18 @@ async function run(
 }
 
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import {
   buildCandidateBundle,
   executableFor,
   REQUIRED_PLATFORMS,
 } from "../../../scripts/build-candidate-bundle.mjs";
+import {
+  buildInputMarker,
+  INPUT_FILES,
+  MARKER_PREFIX,
+} from "../../../scripts/build-input-digest.mjs";
 
 /**
  * QCLI-135 follow-through. The bundle is how downstream qualification
@@ -82,11 +90,18 @@ async function fixture(
     "#!/usr/bin/env node\n",
   );
   await writeFile(join(directory, "LICENSE"), "MIT\n");
+  await mkdir(join(directory, "src", "cli"), { recursive: true });
+  await writeFile(join(directory, "src", "cli", "main.ts"), "// entry\n");
+  for (const path of INPUT_FILES) {
+    await mkdir(dirname(join(directory, path)), { recursive: true });
+    await writeFile(join(directory, path), "// input\n");
+  }
   await writeFile(
     join(directory, "package.json"),
     JSON.stringify({
       name: "@opum-ai/tasks",
       version,
+      packageManager: "bun@1.4.2",
       bin: { "opum-tasks": "./bin/opum-tasks.cjs" },
       files: ["bin/opum-tasks.cjs", "LICENSE"],
       taskPlatformPackages: { stale: "values" },
@@ -140,6 +155,12 @@ async function fixture(
   return directory;
 }
 
+async function commitAll(directory: string, message: string): Promise<string> {
+  await run("git", ["add", "-A"], directory);
+  await run("git", ["commit", "-qm", message], directory);
+  return (await run("git", ["rev-parse", "HEAD"], directory)).trim();
+}
+
 /**
  * A fixture that is also a Git repository with everything committed, so the
  * comparison against the committed blobs (QCLI-419) has a repository to run
@@ -150,9 +171,76 @@ async function commitFixture(directory: string): Promise<string> {
   await run("git", ["init", "-q"], directory);
   await run("git", ["config", "user.email", "t@example.com"], directory);
   await run("git", ["config", "user.name", "t"], directory);
+  await run("git", ["add", "src", "package.json", ...INPUT_FILES], directory);
+  await run("git", ["commit", "-qm", "fixture inputs"], directory);
+  const inputsCommit = (
+    await run("git", ["rev-parse", "HEAD"], directory)
+  ).trim();
+  const marker = buildInputMarker({
+    directory,
+    commit: inputsCommit,
+  });
+  const rootPackagePath = join(directory, "package.json");
+  const rootPackage = JSON.parse(await readFile(rootPackagePath, "utf8"));
+  const checksums: Record<string, string> = {};
+  for (const platform of REQUIRED_PLATFORMS) {
+    const packageDirectory = join(directory, "npm", `tasks-${platform}`);
+    const bytes = `binary for ${platform}\n${marker}\n`;
+    await writeFile(
+      join(packageDirectory, "bin", executableFor(platform)),
+      bytes,
+    );
+    const manifestPath = join(packageDirectory, "package.json");
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+    await writeFile(
+      manifestPath,
+      JSON.stringify({ ...manifest, taskBinarySha256: sha256(bytes) }),
+    );
+    checksums[`@opum-ai/tasks-${platform}`] = sha256(bytes);
+  }
+  rootPackage.taskPlatformPackages = checksums;
+  await writeFile(rootPackagePath, `${JSON.stringify(rootPackage, null, 2)}\n`);
   await run("git", ["add", "-A"], directory);
-  await run("git", ["commit", "-qm", "fixture"], directory);
+  await run("git", ["commit", "-qm", "fixture programs"], directory);
   return (await run("git", ["rev-parse", "HEAD"], directory)).trim();
+}
+
+async function writeProgram(
+  directory: string,
+  platform: string,
+  bytes: string,
+): Promise<void> {
+  await writeFile(
+    join(directory, "npm", `tasks-${platform}`, "bin", executableFor(platform)),
+    bytes,
+  );
+  const manifestPath = join(
+    directory,
+    "npm",
+    `tasks-${platform}`,
+    "package.json",
+  );
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  await writeFile(
+    manifestPath,
+    JSON.stringify({ ...manifest, taskBinarySha256: sha256(bytes) }),
+  );
+  const rootPackagePath = join(directory, "package.json");
+  const rootPackage = JSON.parse(await readFile(rootPackagePath, "utf8"));
+  await writeFile(
+    rootPackagePath,
+    `${JSON.stringify(
+      {
+        ...rootPackage,
+        taskPlatformPackages: {
+          ...rootPackage.taskPlatformPackages,
+          [`@opum-ai/tasks-${platform}`]: sha256(bytes),
+        },
+      },
+      null,
+      2,
+    )}\n`,
+  );
 }
 
 test("the bundle matches the consumer's contract exactly", async () => {
@@ -309,10 +397,10 @@ test("the packed root carries re-derived digests, and the working tree is left u
   const directory = await fixture();
   const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
   try {
-    const before = await readFile(join(directory, "package.json"), "utf8");
     // A repository plus releaseRef for the same reasons as the contract test
     // above (QCLI-419).
     const commit = await commitFixture(directory);
+    const before = await readFile(join(directory, "package.json"), "utf8");
     await buildCandidateBundle({
       commit,
       out,
@@ -337,7 +425,17 @@ test("the packed root carries re-derived digests, and the working tree is left u
       expect(shipped.version).toBe(version);
       for (const platform of REQUIRED_PLATFORMS) {
         expect(shipped.taskPlatformPackages[`@opum-ai/tasks-${platform}`]).toBe(
-          sha256(`binary for ${platform}`),
+          sha256(
+            await readFile(
+              join(
+                directory,
+                "npm",
+                `tasks-${platform}`,
+                "bin",
+                executableFor(platform),
+              ),
+            ),
+          ),
         );
         // The rc launcher pins the platforms at exactly X, not at the rc.
         expect(shipped.optionalDependencies[`@opum-ai/tasks-${platform}`]).toBe(
@@ -359,6 +457,78 @@ test("the packed root carries re-derived digests, and the working tree is left u
     await rm(out, { recursive: true, force: true });
   }
 });
+
+/**
+ * OTSK-707 review N1: in rebuild mode the committed checksum map may describe
+ * earlier bytes, so packing must re-derive it from the programs actually
+ * present. This fixture rebuilds linux-x64 in the working tree (its manifest
+ * digest updated, the committed root map left stale), which is exactly the
+ * branch-dispatch shape.
+ */
+async function staleMapRebuild(directory: string): Promise<{
+  commit: string;
+  rebuiltDigest: string;
+}> {
+  const commit = await commitFixture(directory);
+  const marker = buildInputMarker({ directory, commit });
+  const rebuilt = `binary for linux-x64 rebuilt\n${marker}\n`;
+  const packageDirectory = join(directory, "npm", "tasks-linux-x64");
+  await writeFile(join(packageDirectory, "bin", "opum-tasks"), rebuilt);
+  const manifestPath = join(packageDirectory, "package.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  await writeFile(
+    manifestPath,
+    JSON.stringify({ ...manifest, taskBinarySha256: sha256(rebuilt) }),
+  );
+  return { commit, rebuiltDigest: sha256(rebuilt) };
+}
+
+test("rebuild mode re-derives a stale committed checksum map into the packed root", async () => {
+  const directory = await fixture();
+  const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+  try {
+    const { commit, rebuiltDigest } = await staleMapRebuild(directory);
+    const committed = JSON.parse(
+      await readFile(join(directory, "package.json"), "utf8"),
+    ).taskPlatformPackages["@opum-ai/tasks-linux-x64"];
+    expect(committed).not.toBe(rebuiltDigest);
+    const built = await buildCandidateBundle({ commit, out, directory });
+    expect(built.artifactProvenance).toBe("rebuilt");
+    const extracted = join(out, "root-rebuild");
+    await mkdir(extracted, { recursive: true });
+    await execFile("tar", [
+      "xzf",
+      join(out, "tarballs", "opum-ai-tasks-9.9.9-rc.1.tgz"),
+      "-C",
+      extracted,
+    ]);
+    const shipped = JSON.parse(
+      await readFile(join(extracted, "package", "package.json"), "utf8"),
+    );
+    expect(shipped.taskPlatformPackages["@opum-ai/tasks-linux-x64"]).toBe(
+      rebuiltDigest,
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await rm(out, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("a successful rebuild-mode pack restores the stale committed package.json", async () => {
+  const directory = await fixture();
+  const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+  try {
+    const { commit, rebuiltDigest } = await staleMapRebuild(directory);
+    const packagePath = join(directory, "package.json");
+    const before = await readFile(packagePath, "utf8");
+    expect(before).not.toContain(rebuiltDigest);
+    await buildCandidateBundle({ commit, out, directory });
+    expect(await readFile(packagePath, "utf8")).toBe(before);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await rm(out, { recursive: true, force: true });
+  }
+}, 60_000);
 
 test("DEC-317 (a13) Q1: candidate mode packs the launcher and alias at exactly X", async () => {
   // The qualifying candidate's bytes must be the bytes that ship, so N never
@@ -500,13 +670,13 @@ test("a tarball-name mismatch during bundle assembly leaves the root package.jso
   const directory = await fixture();
   const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
   try {
-    const commit = await commitFixture(directory);
     const packagePath = join(directory, "package.json");
     const manifest = JSON.parse(await readFile(packagePath, "utf8"));
     await writeFile(
       packagePath,
       JSON.stringify({ ...manifest, name: "@opum-ai/tasks-demo" }),
     );
+    const commit = await commitFixture(directory);
     // Captured after the mutation, so it is the pre-run state the function must
     // restore to.
     const before = await readFile(packagePath, "utf8");
@@ -602,7 +772,10 @@ test("a bundle refuses committed platform artifacts off a release ref, and refus
 
     // A real rebuild regenerates the manifest too, so the manifest check
     // cannot catch it. Only the comparison against the committed blob can.
-    const bytes = "a genuinely rebuilt binary";
+    const bytes = `a genuinely rebuilt binary\n${buildInputMarker({
+      directory,
+      commit: "HEAD",
+    })}\n`;
     await writeFile(
       join(directory, "npm", "tasks-linux-arm64", "bin", "opum-tasks"),
       bytes,
@@ -736,3 +909,242 @@ for (const [label, options, expected] of [
     }
   });
 }
+
+test("packing refuses one changed source line without a rebuild, and writes nothing", async () => {
+  const directory = await fixture();
+  const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+  try {
+    await commitFixture(directory);
+    await writeFile(
+      join(directory, "src", "cli", "main.ts"),
+      "// entry changed\n",
+    );
+    const commit = await commitAll(directory, "changed source");
+    await expect(
+      buildCandidateBundle({ commit, out, directory, releaseRef: true }),
+    ).rejects.toThrow(
+      /refusing to pack: 6 of 6 platform programs do not report the build digest/,
+    );
+    expect(await readdir(out)).toEqual([]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await rm(out, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("packing refuses one old program among six, and names only that one", async () => {
+  const directory = await fixture();
+  const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+  try {
+    await commitFixture(directory);
+    const otherMarker = `${MARKER_PREFIX}${"0".repeat(64)}`;
+    await writeProgram(
+      directory,
+      "win32-x64",
+      `binary for win32-x64 built from other inputs\n${otherMarker}\n`,
+    );
+    const commit = await commitAll(directory, "one old program");
+    let message = "";
+    try {
+      await buildCandidateBundle({ commit, out, directory, releaseRef: true });
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toContain("refusing to pack: 1 of 6 platform programs");
+    expect(message).toContain("win32-x64: was built from other inputs");
+    for (const platform of REQUIRED_PLATFORMS)
+      if (platform !== "win32-x64")
+        expect(message).not.toContain(`${platform}:`);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await rm(out, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("packing refuses a program that reports no build digest", async () => {
+  const directory = await fixture();
+  const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+  try {
+    await commitFixture(directory);
+    await writeProgram(
+      directory,
+      "darwin-x64",
+      "a program with no digest at all\n",
+    );
+    const commit = await commitAll(directory, "program without a digest");
+    await expect(
+      buildCandidateBundle({ commit, out, directory, releaseRef: true }),
+    ).rejects.toThrow(/darwin-x64: reports no build digest/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await rm(out, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("packing accepts an unchanged tree, also after the commit that adds the checksums", async () => {
+  const directory = await fixture();
+  const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+  const rebuildOut = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+  try {
+    const commit = await commitFixture(directory);
+    const committed = await buildCandidateBundle({
+      commit,
+      out,
+      directory,
+      fromCommitted: true,
+      candidate: true,
+    });
+    expect(committed.artifactProvenance).toBe("committed");
+
+    // A rebuild off a branch carries different program bytes from the commit,
+    // but the same digest of the inputs, and is accepted.
+    const marker = buildInputMarker({ directory, commit });
+    await writeProgram(
+      directory,
+      "linux-x64",
+      `binary for linux-x64 rebuilt\n${marker}\n`,
+    );
+    const rebuilt = await buildCandidateBundle({
+      commit,
+      out: rebuildOut,
+      directory,
+    });
+    expect(rebuilt.artifactProvenance).toBe("rebuilt");
+    expect(
+      JSON.parse(
+        await readFile(
+          join(rebuildOut, "evidence", "package-metadata.json"),
+          "utf8",
+        ),
+      ).rebuiltPlatforms,
+    ).toEqual(["linux-x64"]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await rm(out, { recursive: true, force: true });
+    await rm(rebuildOut, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("packing committed programs refuses a changed checksum in the map, and names it", async () => {
+  const directory = await fixture();
+  const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+  try {
+    await commitFixture(directory);
+    const packagePath = join(directory, "package.json");
+    const original = JSON.parse(await readFile(packagePath, "utf8"));
+
+    await writeFile(
+      packagePath,
+      `${JSON.stringify(
+        {
+          ...original,
+          taskPlatformPackages: {
+            ...original.taskPlatformPackages,
+            "@opum-ai/tasks-linux-x64": "0".repeat(64),
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const changed = await commitAll(directory, "changed checksum");
+    await expect(
+      buildCandidateBundle({
+        commit: changed,
+        out,
+        directory,
+        fromCommitted: true,
+        candidate: true,
+      }),
+    ).rejects.toThrow(
+      /refusing to pack: the checksums in package\.json at [0-9a-f]{7} do not match the programs: @opum-ai\/tasks-linux-x64/,
+    );
+
+    const missingMap = { ...original.taskPlatformPackages };
+    delete missingMap["@opum-ai/tasks-win32-x64"];
+    await writeFile(
+      packagePath,
+      `${JSON.stringify(
+        { ...original, taskPlatformPackages: missingMap },
+        null,
+        2,
+      )}\n`,
+    );
+    const missing = await commitAll(directory, "missing checksum");
+    await expect(
+      buildCandidateBundle({
+        commit: missing,
+        out,
+        directory,
+        fromCommitted: true,
+        candidate: true,
+      }),
+    ).rejects.toThrow(
+      /refusing to pack: the checksums in package\.json at [0-9a-f]{7} do not match the programs: @opum-ai\/tasks-win32-x64/,
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await rm(out, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("packing refuses any other changed package.json field without a rebuild", async () => {
+  const directory = await fixture();
+  const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+  try {
+    await commitFixture(directory);
+    const packagePath = join(directory, "package.json");
+    const manifest = JSON.parse(await readFile(packagePath, "utf8"));
+    await writeFile(
+      packagePath,
+      `${JSON.stringify(
+        { ...manifest, description: "changed after the build" },
+        null,
+        2,
+      )}\n`,
+    );
+    const commit = await commitAll(directory, "changed description");
+    await expect(
+      buildCandidateBundle({
+        commit,
+        out,
+        directory,
+        fromCommitted: true,
+        candidate: true,
+      }),
+    ).rejects.toThrow(
+      /refusing to pack: 6 of 6 platform programs do not report the build digest/,
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await rm(out, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("packing committed programs refuses a package.json that differs from the commit", async () => {
+  const directory = await fixture();
+  const out = await mkdtemp(join(tmpdir(), "quest-candidate-out-"));
+  try {
+    const commit = await commitFixture(directory);
+    const packagePath = join(directory, "package.json");
+    const manifest = JSON.parse(await readFile(packagePath, "utf8"));
+    await writeFile(
+      packagePath,
+      `${JSON.stringify({ ...manifest, description: "uncommitted" }, null, 2)}\n`,
+    );
+    await expect(
+      buildCandidateBundle({
+        commit,
+        out,
+        directory,
+        fromCommitted: true,
+        candidate: true,
+      }),
+    ).rejects.toThrow(
+      /refusing to pack: package\.json on disk is not the one committed at [0-9a-f]{7}/,
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+    await rm(out, { recursive: true, force: true });
+  }
+}, 60_000);

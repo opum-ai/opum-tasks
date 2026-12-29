@@ -1,9 +1,11 @@
+import { remoteFailure } from "../../domain/remote-failure.ts";
 import type { GitPort } from "../../ports/git.ts";
 import type {
   DiscoveredPullRequest,
   OriginRemote,
   RefDiscoveryPort,
 } from "../../ports/ref-discovery.ts";
+import { planStart, startRefusal } from "../../ports/process/start-program.ts";
 
 /**
  * QCLI-417 / DEC-40 D1: the production discovery seam for
@@ -72,22 +74,27 @@ async function runGh(
   repositoryPath: string,
   args: readonly string[],
 ): Promise<CommandOutcome> {
-  const argv = ["gh", ...args];
   let child: ReturnType<typeof Bun.spawn>;
   try {
-    child = Bun.spawn(argv, {
+    const planned = planStart("gh", args);
+    child = Bun.spawn(planned.argv, {
       cwd: repositoryPath,
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
       ...(process.platform === "win32" ? {} : { detached: true }),
+      env: planned.env,
+      ...(planned.windowsVerbatimArguments
+        ? { windowsVerbatimArguments: true }
+        : {}),
     });
   } catch (error) {
     const code = (error as { code?: unknown }).code;
     throw new DiscoveryError(
-      code === "ENOENT"
-        ? "gh was not found on PATH, so no pull request could be listed."
-        : `gh could not be run: ${error instanceof Error ? error.message : String(error)}`,
+      startRefusal(error) ??
+        (code === "ENOENT"
+          ? "gh was not found on PATH, so no pull request could be listed."
+          : `gh could not be run: ${error instanceof Error ? error.message : String(error)}`),
     );
   }
   if (
@@ -149,47 +156,22 @@ async function runGh(
   const [exitCode, stdout, stderr] = outcome;
   if (exitCode !== 0)
     throw new DiscoveryError(
-      `gh pr list failed (exit ${exitCode})${firstLine(stderr) === "" ? "" : `: ${firstLine(stderr)}`}`,
+      ghFailure("gh pr list failed", exitCode, child.signalCode, stderr),
     );
   return { exitCode, stdout, stderr };
 }
 
-function firstLine(text: string): string {
-  const line = text
-    .split("\n")
-    .map((value) => value.trim())
-    .find((value) => value.length > 0);
-  return line ?? "";
-}
-
-/**
- * `owner/repo` from a GitHub remote URL, or null for any other host. Handles
- * the three shapes Git writes: `git@github.com:owner/repo.git` (scp-like),
- * `https://github.com/owner/repo.git`, and `ssh://git@github.com/owner/repo.git`.
- * A non-GitHub remote is NOT null here -- the caller distinguishes "no origin"
- * from "an origin we cannot ask" by which shape this returns.
- */
-export function githubSlug(url: string): string | null {
-  const trimmed = url.trim();
-  const scp = /^(?:[^@/@]+@)?github\.com:(?<path>.+)$/u.exec(trimmed);
-  if (scp?.groups?.path) return normalizeRepoPath(scp.groups.path);
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return null;
-  }
-  if (parsed.hostname.toLowerCase() !== "github.com") return null;
-  return normalizeRepoPath(parsed.pathname);
-}
-
-function normalizeRepoPath(path: string): string | null {
-  const parts = path
-    .replace(/^\/+/u, "")
-    .replace(/\.git$/u, "")
-    .split("/")
-    .filter((part) => part.length > 0);
-  return parts.length === 2 ? `${parts[0]}/${parts[1]}` : null;
+/** gh's text is dropped here: only its kind is told. */
+function ghFailure(
+  what: string,
+  exitCode: number,
+  signal: string | null,
+  stderr: string,
+): string {
+  return remoteFailure(what, { exitCode, signal }, stderr, {
+    command: "gh pr list",
+    whose: "gh's",
+  });
 }
 
 /** `owner/repo#N` from a pull request's html url, or null when it is not one. */
@@ -307,12 +289,7 @@ export class GhRefDiscovery implements RefDiscoveryPort {
   constructor(private readonly git: GitPort) {}
 
   async origin(repositoryPath: string): Promise<OriginRemote> {
-    const url = await this.git.remoteUrl(repositoryPath, "origin");
-    if (url === null) return { kind: "absent" };
-    const slug = githubSlug(url);
-    return slug === null
-      ? { kind: "unsupported", url }
-      : { kind: "github", slug };
+    return this.git.remoteForge(repositoryPath, "origin");
   }
 
   async listOpenPullRequests(
@@ -324,23 +301,16 @@ export class GhRefDiscovery implements RefDiscoveryPort {
       repositoryPath,
       ghPullRequestArguments(slug, base),
     );
-    let rows: readonly DiscoveredPullRequest[];
-    try {
-      rows = parseOpenPullRequests(outcome.stdout);
-    } catch (error) {
-      // `gh` writes its own diagnostics to stderr; a parse failure with
-      // something on stderr is more useful with that attached, and a bare
-      // "did not return JSON" without it looks like a bug in this adapter.
-      const detail = firstLine(outcome.stderr);
-      throw detail === "" || !(error instanceof DiscoveryError)
-        ? error
-        : new DiscoveryError(`${error.message} (gh stderr: ${detail})`);
-    }
-    // `slug` is the origin's own owner/repo; naming it in the error keeps a
-    // "no open PRs" answer attributable to the repository it was asked about.
-    if (rows.length === 0 && firstLine(outcome.stderr).length > 0)
+    const rows = parseOpenPullRequests(outcome.stdout);
+    // An empty listing with a message is not "no open pull requests".
+    if (rows.length === 0 && outcome.stderr.trim() !== "")
       throw new DiscoveryError(
-        `gh pr list reported no usable rows for ${slug}: ${firstLine(outcome.stderr)}`,
+        ghFailure(
+          "gh pr list reported no usable rows and printed a message",
+          outcome.exitCode,
+          null,
+          outcome.stderr,
+        ),
       );
     return rows;
   }

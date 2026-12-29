@@ -9,6 +9,7 @@ import {
   RecordConflictError,
   RecordValidationError,
 } from "../../../domain/records.ts";
+import { planStart } from "../../../ports/process/start-program.ts";
 
 export type BacklogLifecycleFolder =
   | "active"
@@ -197,11 +198,17 @@ async function git(
   root: string,
   sourcePath: string,
 ): Promise<BacklogGitProvenance> {
-  const run = (directory: string, args: readonly string[]) =>
-    Bun.spawn(["git", "-C", directory, ...args], {
+  const run = (directory: string, args: readonly string[]) => {
+    const planned = planStart("git", ["-C", directory, ...args]);
+    return Bun.spawn(planned.argv, {
       stdout: "pipe",
       stderr: "pipe",
+      env: planned.env,
+      ...(planned.windowsVerbatimArguments
+        ? { windowsVerbatimArguments: true }
+        : {}),
     });
+  };
   const topLevel = run(root, ["rev-parse", "--show-toplevel"]);
   await topLevel.exited;
   if (topLevel.exitCode !== 0) return {};

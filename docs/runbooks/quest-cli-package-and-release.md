@@ -40,22 +40,21 @@ release does not complete.
   exact pin.
 - Package checks that prove root/platform version and SHA-256 agreement,
   platform constraints, license, repository identity, and published-file
-  contents. This is why platform binaries get built **locally, before any
-  commit**, not via a CI dispatch on the branch: `check:packages` runs as
-  part of `source-gates`, and `immutable-candidates` (the job that actually
-  rebuilds the six platforms) `needs: source-gates` — so a commit whose
-  platform packages don't yet match the bumped root version fails the very
-  gate that would let CI fix it. That is expected, not a runbook gap: build
-  locally with the matched Bun version first (previous bullet), commit
-  root and platform changes together as one reviewed commit, and only then
-  let CI validate it.
+  contents. The six platform programs come from the CI build only:
+  `immutable-candidates` builds them with the build digest carried, and
+  `install:platform-candidates` installs its artifacts. An ordinary local
+  build carries no digest and packing refuses it. `check:packages` runs as
+  part of `source-gates`, and `immutable-candidates` `needs: source-gates`,
+  so the version strings move in an earlier commit (see "Why strings first,
+  then bytes" below): a commit whose platform packages don't yet match the
+  bumped root version fails the very gate that would let CI fix it.
 
   **Qualified by "Why strings first, then bytes" below (QCLI-294).** The
-  dependency this bullet describes is real, but "not via a CI dispatch" is
-  too strong: a CI dispatch *can* produce the binaries, provided the version
-  strings are synced in an earlier commit so `source-gates` stays green. On a
-  host that cannot cross-compile all six targets, that is the only available
-  route.
+  dependency this bullet describes is real: a CI dispatch produces the
+  binaries only when the version strings are synced in an earlier commit so
+  `source-gates` stays green. A local build is not a route: its `node_modules`
+  is not checked against `bun.lock`, and packing refuses a program without a
+  digest.
 - A native-execution receipt emitted by the tagged CI run, binding that exact
   commit and version. A receipt made by hand after the fact is not acceptable
   evidence: the one that existed before QCLI-135 outlived the release it
@@ -135,16 +134,16 @@ below, which also reconciles this section with the Prerequisites bullet above.
 - `src/contract/tracker/index.ts`'s `QUEST_ADAPTER_PINNED_VERSION` constant.
   Has its own pinning test, same failure mode as above if skipped.
 - `fixtures/tracker/v1/conformance.json`'s `questVersion` golden value.
-- `.claude-plugin/plugin.json`'s `.version`. **The audit that produced the
+- `plugin/.claude-plugin/plugin.json`'s `.version`. **The audit that produced the
   first version of this list missed this file, and it had already been wrong
   for two releases** -- it read `0.6.0` from the 2026-09-10 repository
   recreation until QCLI-294 moved it, so it was stale through the abortive
   0.6.1 and through the 0.6.2 that actually shipped. QCLI-258 (the 0.6.0
   release) listed it as a hand-edited site, and that knowledge was simply
-  lost. Nothing generates it and no test compares it to `package.json`, which
-  is exactly why it drifted silently; treat its presence on this list as the
-  only thing currently preventing a third occurrence.
-- Root `package.json`'s six `optionalDependencies` pins (`@opum-ai/quest-<platform>`),
+  lost. Nothing generates it. Since OTSK-754,
+  `test/otsk754-plugin-folder.test.ts` fails when it differs from
+  `package.json`.
+- Root `package.json`'s six `optionalDependencies` pins (`@opum-ai/tasks-<platform>`),
   which `check:packages` requires to equal the root version exactly.
 
 **The dev-checkout version suffix is build-derived, and adds no hand-edited
@@ -169,10 +168,10 @@ hand-edited version site is added.**
 **Generated, not hand-edited -- `scripts/build-platform-packages.mjs` is the
 generator:**
 
-- `npm/quest-<platform>/package.json` for all six platforms (`darwin-arm64`,
+- `npm/tasks-<platform>/package.json` for all six platforms (`darwin-arm64`,
   `darwin-x64`, `linux-arm64`, `linux-x64`, `win32-arm64`, `win32-x64`).
-- `npm/quest-<platform>/bin/quest`(`.exe`) for all six.
-- Root `package.json`'s `questPlatformPackages` checksum map.
+- `npm/tasks-<platform>/bin/opum-tasks`(`.exe`) for all six.
+- Root `package.json`'s `taskPlatformPackages` checksum map.
 
 The script reads `version` from root `package.json` -- confirming root as the
 one real source of truth above -- then, in the *same pass*, both writes each
@@ -190,8 +189,8 @@ published") is the normal, correct procedure, not an exception to this rule.
 
 - CLAUDE.md's managed Quest block (the "Quest CLI `<version>`" sentence), via
   `quest agents --update-instructions --target claude`. Run it against the
-  **freshly built local binary** for this machine's own architecture (e.g.
-  `./npm/quest-darwin-arm64/bin/quest agents --update-instructions --target
+  **CI-built binary** for this machine's own architecture (e.g.
+  `./npm/tasks-darwin-arm64/bin/opum-tasks agents --update-instructions --target
   claude`), never the globally installed CLI on `PATH` -- it reads its own
   running version, not `package.json`. Regenerating against a stale global
   install silently reports `state: current` against itself; this exact
@@ -199,7 +198,7 @@ published") is the normal, correct procedure, not an exception to this rule.
 
 **Regenerated by running `bun install`, in the strings commit, on every bump:**
 
-- `bun.lock`'s six `@opum-ai/quest-<platform>` pins, in the root workspace's
+- `bun.lock`'s six `@opum-ai/tasks-<platform>` pins, in the root workspace's
   `optionalDependencies` block (and any resolved `packages` entry bun has
   written for them). Nothing else updates these. Run `bun install` after
   editing `package.json` and commit the lockfile with the strings. It works
@@ -269,18 +268,19 @@ flaky. Context runs the mirror check against Tasks.
 
 ### Why strings first, then bytes
 
-The Prerequisites bullet above says platform binaries are built "locally,
-before any commit, not via a CI dispatch on the branch," and the first
+The Prerequisites bullet above used to say platform binaries are built
+"locally, before any commit, not via a CI dispatch on the branch," and the first
 version of this section said a CI dispatch was simply the normal procedure.
-**Both were incomplete, and the disagreement was real rather than a wording
-difference** -- recorded here rather than silently resolved, because the
-mechanism underneath is what a bump actually has to obey.
+**The local-build procedure was retired, and the CI dispatch is now the only
+route; the disagreement was real rather than a wording difference** -- recorded
+here rather than silently resolved, because the mechanism underneath is what a
+bump actually has to obey.
 
 `check-package-artifacts.mjs` tests three things *independently*: that every
 version string agrees (root `.version`, each `optionalDependencies` pin, each
 platform manifest's `.version`); that every checksum agrees with the bytes it
-describes (each manifest's `questBinarySha256` and root's
-`questPlatformPackages` entry, both against the actual binary on disk); and,
+describes (each manifest's `taskBinarySha256` and root's
+`taskPlatformPackages` entry, both against the actual binary on disk); and,
 in a release-context run, that the committed host-platform binary actually
 answers commands this source tree implements. A commit can therefore satisfy
 the second while moving only the first, and the second alone cannot see a
@@ -317,8 +317,8 @@ it is correct as far as it goes.
 The way through is two commits:
 
 1. **Strings.** Move every hand-edited site above *and* each platform
-   manifest's `.version` field. Leave the binaries, the `questBinarySha256`
-   fields and the `questPlatformPackages` map untouched -- each still matches
+   manifest's `.version` field. Leave the binaries, the `taskBinarySha256`
+   fields and the `taskPlatformPackages` map untouched -- each still matches
    its own (now-previous-version) bytes, so the checksum half still passes
    while the version half now reads the new number. `check:packages` exits 0
    in this state; verified at the 0.7.0 bump.
@@ -334,11 +334,11 @@ The way through is two commits:
    That script (`scripts/install-platform-candidates.mjs`, QCLI-305) downloads
    the six `quest-package-<target>` artifacts from that run, recomputes each
    binary's sha256 and **refuses, writing nothing, unless it matches that
-   artifact's own `questBinarySha256`** -- the digest check runs over every
+   artifact's own `taskBinarySha256`** -- the digest check runs over every
    artifact before anything is copied. It then writes each manifest, LICENSE
-   and binary into `npm/quest-<target>/`, chmods the binary, and rewrites root
-   `package.json`'s `questPlatformPackages` map to the recomputed digests.
-   `npm/quest-darwin-arm64/bin/quest` is the last thing it writes, and it never
+   and binary into `npm/tasks-<target>/`, chmods the binary, and rewrites root
+   `package.json`'s `taskPlatformPackages` map to the recomputed digests.
+   `npm/tasks-darwin-arm64/bin/opum-tasks` is the last thing it writes, and it never
    executes a downloaded binary (see "A locally-rebuilt darwin-arm64 binary can
    SIGKILL git on this host"). Add `--dry-run` to download and verify a run id
    and write nothing:
@@ -347,25 +347,63 @@ The way through is two commits:
    bun run install:platform-candidates -- --run <qualification-run-id> --dry-run
    ```
 
-   Then commit the real binaries, manifests and checksums.
+   Then commit the real binaries, manifests and checksums, only when
+   `check:packages` reports 6 of 6 platform programs carrying this commit's
+   inputs.
 
-A local `build:packages` run is a legitimate substitute for step 2 on a host
-that can cross-compile all six targets; run it with `QUEST_RELEASE_BUILD=1`, the
-same release signal the candidate build sets, so it embeds the bare version
-rather than a `-dev.<N>.g<sha>` suffix the candidate-version gate would reject.
-It is not available on a host that cannot cross-compile, and on macOS it
-additionally risks the code-signing hazard documented below. Neither route
-changes step 1, which is required either way.
+A local `build:packages` run is no longer a substitute for step 2, because the
+digest hashes `bun.lock` while the bundler compiles whatever is in
+`node_modules`, so a local build cannot prove its inputs match the lockfile.
+The same gap applies to `QUEST_BUN_TARGETS_DIR`, whose foreign Bun runtime also
+cannot be packed; `--carry-build-digest` refuses to run with it. On macOS a
+local build additionally risks the code-signing hazard documented below. The CI
+dispatch does not change step 1, which is required either way.
+
+### The build digest
+
+A release program embeds a SHA-256 `buildInputs` marker computed from
+git objects: `src/**`, `bun.lock`, `scripts/build-platform-packages.mjs`,
+`scripts/derive-build-version.ts`, `scripts/build-input-digest.mjs`,
+`tsconfig.json`, `bunfig.toml`, `package.json` without its
+`taskPlatformPackages` map, and the Bun version (at build time the running
+`Bun.version`; `--carry-build-digest` refuses when `npm_execpath` names
+another program than the running Bun; at packing time the pin in
+`packageManager`). Committed files are read from git objects, never from
+working-tree copies, so a CRLF checkout gives the same digest.
+`manifest --json` reports the marker as `data.buildInputs`, or `null` when run
+from source or built without carrying a digest.
+
+The marker is put into a program only when the build is given the explicit
+`--carry-build-digest` option together with `QUEST_RELEASE_BUILD=1`; the option
+without the release variable is an error. A build without the option prints
+that the program carries no digest and cannot be packed. `deliver:packages`
+and every package script build without the option. **Never pass
+`--carry-build-digest` on your own machine**: a local build with an old
+`node_modules` can still carry a valid digest, and only the CI candidate build
+should carry one.
+
+Packing refuses unless all six platform programs report the digest of the
+commit being packed. When packing committed bytes (`releaseRef` or
+`fromCommitted`), packing also refuses if the committed `taskPlatformPackages`
+checksums disagree with the programs, or if `package.json` on disk differs
+from the committed one. `check:packages` prints one informational line saying
+how many of the six programs report this commit's inputs; in `source-gates` it
+fails if the digest cannot be computed at all. Any change to an input listed
+above requires rebuilding all six platform programs before packing can
+succeed.
 
 ## Steps
 
-1. Build candidates from the reviewed commit. Record the source SHA, Bun
-   version, root checksum, each platform checksum, and every compiler fallback
-   used. A local compiler cache is build infrastructure, never a package
-   payload. Before committing a rebuilt `npm/quest-darwin-arm64/bin/quest`,
-   see "A locally-rebuilt darwin-arm64 binary can SIGKILL git on this host"
-   below -- executing it before the final delete-and-recreate, not after,
-   avoids a real host-level hazard.
+1. Build candidates from the reviewed commit through the qualification
+   workflow's `immutable-candidates` job -- the CI build is the only way --
+   and install its artifacts with `install:platform-candidates` (see "Why
+   strings first, then bytes"). Record the source SHA, Bun version, root
+   checksum, each platform checksum, and every compiler fallback used. A
+   compiler cache is build infrastructure, never a package payload. Before
+   committing the installed `npm/tasks-darwin-arm64/bin/opum-tasks`, see "A
+   locally-rebuilt darwin-arm64 binary can SIGKILL git on this host" below --
+   executing it before the final delete-and-recreate, not after, avoids a
+   real host-level hazard.
 
 2. Run the artifact and packed-tarball gates:
 
@@ -441,14 +479,28 @@ changes step 1, which is required either way.
    `native-execution-receipt` artifact. Download it and run the gate:
 
    ```sh
-   bun run receipt:require -- --receipt native-execution-receipt.json
+   bun run receipt:require -- --receipt native-execution-receipt.json --ref "refs/tags/v<version>"
    ```
 
    The gate re-derives every digest from the artifacts on disk rather than
-   trusting the document, and refuses a receipt bound to any other commit or
-   version. A failure here is publication-blocking: without it the run proves
-   only that a binary built from this source executes on each target, not that
-   the bytes about to be published do.
+   trusting the document, and refuses a receipt bound to any other commit,
+   version or ref. A failure here is publication-blocking: without it the run
+   proves only that a binary built from this source executes on each target,
+   not that the bytes about to be published do.
+
+   Before the tag exists, a dispatch on `dev` at the candidate's exact commit
+   with `gh workflow run prepublication-qualification.yml --ref dev -f committed_programs=true`
+   skips the rebuild, attests and executes the committed programs, and emits
+   its own `native-execution-receipt` artifact. After the tag has moved, the
+   tag run makes its own receipt. Compare the two:
+
+   ```sh
+   node scripts/qualification/native-execution-receipt.mjs --compare <dev-receipt.json> <tag-receipt.json>
+   ```
+
+   It prints both runs and refs and exits 0 only when the two receipts name the
+   same source commit and the same six executable digests; a difference means
+   nothing is staged.
 
 6. Immediately before a separately authorized publish, recheck the registry
    name and conflicts, the repository identity, current Lore release gate, and
@@ -474,6 +526,25 @@ changes step 1, which is required either way.
    gh workflow run release.yml --ref v<version> -f publish=false
    gh workflow run release.yml --ref v<version> -f publish=true
    ```
+
+   Since OTSK-727 a dry run (`publish=false`) never enters the `publish` job:
+   it runs the gate, the preflight and the plan, which checks the qualified
+   bundle's binding and every planned tarball (members, manifest, digests) with
+   the runner's own tools, and then stops. A dry run therefore holds no npm
+   token, no OIDC identity, and no `npm-release` environment -- it needs no
+   deployment approval -- while still failing on the tarball defects those
+   token-free checks can see: a malformed tarball, a wrong manifest, a digest
+   mismatch and a plan that disagrees with the producer. What a dry run does
+   NOT check: the credential job's pinned node and npm, and the reading of each
+   tarball with npm's own libraries (pacote/tar, which needs no token but runs
+   only in `publish`). It also no longer runs `npm stage publish --dry-run`.
+   `preflight` does check the policy of the `npm-release` environment, but not
+   its approval and its secret. A fault in what is not checked first appears in
+   the real run, after the tag. The login and the right to upload are proved
+   only in the real run. A refused login stops before the first upload. If a
+   later package is refused, earlier ones are staged but not public: stop,
+   change nothing, and ask. The real run (`publish=true`) is the one that
+   stages, and `record` runs only after its `publish` succeeded.
 
    The workflow fetches the receipt from the qualification run for that exact
    commit rather than accepting one as input, and refuses to publish without
@@ -508,6 +579,18 @@ changes step 1, which is required either way.
    to the receipt. Publish the receipt to the consuming harness only after it
    passes; a receipt that describes a build nobody published is the exact
    failure this step exists to prevent.
+
+## The marketplace entry for the plugin
+
+The plugin lives in `plugin/` (OTSK-754), so the `opum-marketplace` entry names
+that folder. For the first release tagged after the move, once its tag exists:
+
+1. Set the entry to a `git-subdir` source with `path: "plugin"` and
+   `ref: "v<new>"`, without `sha`.
+2. Give the baseline the new folder tree, `git rev-parse v<new>:plugin`.
+
+Never use the older form (`url` plus a tag) for a tag made after the move: the
+repository root holds no plugin there.
 
 ## Promoting dev to main
 
@@ -553,7 +636,7 @@ never checks `main` out.
 ## A locally-rebuilt darwin-arm64 binary can SIGKILL git on this host
 
 Host-specific, not a code defect, confirmed via live kernel log capture
-(QCLI-271): once a freshly built `npm/quest-darwin-arm64/bin/quest` has been
+(QCLI-271): once a freshly built `npm/tasks-darwin-arm64/bin/opum-tasks` has been
 **executed** on a machine that code-signs and validates Mach-O binaries at
 mmap time, any subsequent git operation that reads that exact file --
 `status`, `diff`, `add`, `hash-object`, `commit`, even an unscoped `git
@@ -598,7 +681,7 @@ build step -- see opum-doc's fleet-wide reference,
 `npm/*/bin/` packaging on a build-in-CI, never-commit shape) would remove
 this repository's exposure to it as a side effect, but is not a substitute
 for the execution-ordering discipline above wherever a native binary is
-still built and committed locally.
+still built and committed.
 
 ## Publishing locally when CI cannot
 

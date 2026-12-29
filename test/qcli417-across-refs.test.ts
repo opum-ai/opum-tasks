@@ -1091,10 +1091,7 @@ test("an origin with no dev branch is a not-found (QCLI-417 exit 3)", async () =
 
 test("the real discovery adapter classifies GitHub and non-GitHub remotes (QCLI-417)", async () => {
   const port = new GhRefDiscovery(new LocalGitPort());
-  expect(await port.origin(fixture.work)).toEqual({
-    kind: "unsupported",
-    url: fixture.origin,
-  });
+  expect(await port.origin(fixture.work)).toEqual({ kind: "unsupported" });
   const root = await mkdtemp(join(tmpdir(), "qcli417-remotes-"));
   try {
     git(root, "init", "-q", "-b", "dev", ".");
@@ -1111,10 +1108,7 @@ test("the real discovery adapter classifies GitHub and non-GitHub remotes (QCLI-
         "ssh://git@github.com/opum-ai/opum-tasks.git",
         { kind: "github", slug: "opum-ai/opum-tasks" },
       ],
-      [
-        "/tmp/somewhere/else.git",
-        { kind: "unsupported", url: "/tmp/somewhere/else.git" },
-      ],
+      ["/tmp/somewhere/else.git", { kind: "unsupported" }],
     ] as const) {
       await setOriginUrl(root, url);
       expect({ url, origin: await port.origin(root) }).toEqual({

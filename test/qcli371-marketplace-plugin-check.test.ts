@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { realpathSync } from "node:fs";
 import {
   chmod,
   mkdir,
@@ -52,13 +53,14 @@ let log: string;
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "qcli371-"));
-  bin = join(root, ".fake-bin");
+  // Outside the project: programs are not looked up inside it.
+  bin = await mkdtemp(join(realpathSync.native(tmpdir()), "qcli371-bin-"));
   log = join(root, ".fake-calls.log");
-  await mkdir(bin);
   const git = Bun.spawn(["git", "init", "-q"], { cwd: root });
   expect(await git.exited).toBe(0);
 });
 afterEach(async () => {
+  await rm(bin, { recursive: true, force: true });
   await rm(root, { recursive: true, force: true });
 });
 

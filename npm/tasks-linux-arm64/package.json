@@ -1,6 +1,6 @@
 {
   "name": "@opum-ai/tasks-linux-arm64",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "publishConfig": {
     "access": "public"
   },
@@ -20,5 +20,5 @@
   "files": [
     "bin/opum-tasks"
   ],
-  "taskBinarySha256": "9ecbeaf448370c3393103bcba22587c3a5d1883126b27781b48d8539c04531a5"
+  "taskBinarySha256": "537318b1422e2cdeb125234bb5ffbde56f08c5203a1e033381407542a0364513"
 }

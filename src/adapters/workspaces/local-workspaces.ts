@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
+import { COMMAND_NAME } from "../../domain/command-name.ts";
 import {
   DATA_DIRECTORIES,
   type DataDirectoryKind,
@@ -21,13 +22,29 @@ import {
   type TaskVocabulary,
   vocabularyListProblem,
 } from "../../domain/tasks/vocabulary.ts";
+import {
+  newerMarks,
+  type RecordProblem,
+  shownRecordPath,
+} from "../../domain/records.ts";
+import type {
+  MinimumSetting,
+  TomlCause,
+} from "../../domain/minimum-version.ts";
 import { resolveDataDirectory } from "./data-directory.ts";
+import {
+  editWorkspaceSettings,
+  parseToml,
+  withoutMultilineTexts,
+} from "./toml-settings.ts";
 import {
   WorkspaceError,
   type WorkspaceConfiguration,
   type WorkspaceIdentity,
   type WorkspacePort,
+  type WorkspaceSettings,
 } from "../../ports/workspaces.ts";
+import { planStart } from "../../ports/process/start-program.ts";
 
 /** Reads one `key = "value"` line from the small, self-authored TOML subset
  * Quest writes; undefined when the key is absent, quoteless, or malformed. */
@@ -57,6 +74,26 @@ function tomlTableString(
       ? rest.slice(0, nextHeader.index)
       : rest;
   return tomlString(body, key);
+}
+
+/** The parsed document, or nothing for a file that does not parse. */
+function parsedToml(content: string): unknown {
+  try {
+    return parseToml(content);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The string at `keys` of a parsed TOML document, if there is one. */
+function tomlValue(
+  document: unknown,
+  ...keys: readonly string[]
+): string | undefined {
+  let value = document;
+  for (const key of keys)
+    value = (value as Record<string, unknown> | undefined)?.[key];
+  return typeof value === "string" ? value : undefined;
 }
 
 /**
@@ -90,7 +127,7 @@ function tomlTaskVocabulary(
 ): TaskVocabulary | undefined {
   let parsed: unknown;
   try {
-    parsed = Bun.TOML.parse(content);
+    parsed = parseToml(content);
   } catch {
     // The file does not parse, so presence is a best-effort line heuristic
     // that must recognise EVERY spelling a parsed file can carry -- a
@@ -115,7 +152,7 @@ function tomlTaskVocabulary(
   if (entries.types === undefined && entries.priorities === undefined)
     throw new WorkspaceError(
       "invalid_task_vocabulary",
-      `${file}: [tasks] declares neither "types" nor "priorities"; a table that configures nothing cannot be read as open, or \`quest init --reconfigure\` would overwrite it. Remove the table to leave the fields open.`,
+      `${file}: [tasks] declares neither "types" nor "priorities"; a table that configures nothing cannot be read as open, or \`${COMMAND_NAME} init --reconfigure\` would overwrite it. Remove the table to leave the fields open.`,
     );
   const vocabulary: {
     types?: readonly string[];
@@ -136,9 +173,14 @@ function tomlTaskVocabulary(
 }
 
 async function git(path: string, args: readonly string[]): Promise<string> {
-  const process = Bun.spawn(["git", "-C", path, ...args], {
+  const planned = planStart("git", ["-C", path, ...args]);
+  const process = Bun.spawn(planned.argv, {
     stdout: "pipe",
     stderr: "pipe",
+    env: planned.env,
+    ...(planned.windowsVerbatimArguments
+      ? { windowsVerbatimArguments: true }
+      : {}),
   });
   const exitCode = await process.exited;
   if (exitCode !== 0)
@@ -197,7 +239,76 @@ async function nativeRealpath(path: string): Promise<string> {
   return realpathSync.native(path);
 }
 
+const FORMAT = `(?:format|"format"|'format')`;
+/** `[format]`, also without its closing bracket. */
+const FORMAT_HEADER = new RegExp(`^\\s*\\[\\s*${FORMAT}\\s*(?:\\]|#|$)`, "u");
+/** `format.minimum` or `format = {`. */
+const FORMAT_KEY = new RegExp(
+  `^\\s*${FORMAT}\\s*(?:\\.\\s*(?:minimum|"minimum"|'minimum')(?![A-Za-z0-9_-])|=\\s*\\{)`,
+  "u",
+);
+const KEY = `(?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*')`;
+/** A line that opens any table. */
+const HEADER = new RegExp(
+  `^\\s*\\[\\[?\\s*${KEY}(?:\\s*\\.\\s*${KEY})*\\s*(?:\\]\\]?)?\\s*(?:#.*)?$`,
+  "u",
+);
+
+/** Whether a file that does not parse seems to set a minimum version. */
+function seemsToSetMinimum(content: string): boolean {
+  let beforeTables = true;
+  for (const line of withoutMultilineTexts(content).split(/\r?\n/u)) {
+    if (FORMAT_HEADER.test(line)) return true;
+    if (HEADER.test(line)) beforeTables = false;
+    else if (beforeTables && FORMAT_KEY.test(line)) return true;
+  }
+  return false;
+}
+
+/** An unquoted whole number of 16 digits or more, where a value can stand. */
+const LONG_NUMBER = /(?<=[=[,]\s*)[+-]?\d(?:_?\d){15,}(?=\s*(?:[,\]}#]|$))/gmu;
+
+/** Why a file that does not parse doesn't: whether it does once every whole
+ * number beyond 2^53 is quoted. */
+function tomlCause(content: string): TomlCause {
+  const quoted = content.replace(LONG_NUMBER, (number) =>
+    Number.isSafeInteger(Number(number.replaceAll("_", "")))
+      ? number
+      : `"${number}"`,
+  );
+  return quoted !== content && parsedToml(quoted) !== undefined
+    ? "number"
+    : "toml";
+}
+
+/** A configuration that is simply not there. */
+function isAbsent(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
 export class LocalWorkspacePort implements WorkspacePort {
+  /** OTSK-741: the configuration is read once, however many questions are
+   * asked of it. Both writers forget it. */
+  readonly #texts = new Map<string, Promise<string>>();
+
+  #text(path: string): Promise<string> {
+    let text = this.#texts.get(path);
+    if (!text) {
+      text = readFile(path, "utf8");
+      this.#texts.set(path, text);
+    }
+    return text;
+  }
+
+  /** The configuration file in use: the new layout wins. */
+  async #configurationFile(root: string): Promise<string> {
+    const newTarget = resolve(root, NEW_DATA_DIRECTORY, "workspace.toml");
+    return (await this.exists(newTarget))
+      ? newTarget
+      : resolve(root, LEGACY_DATA_DIRECTORY, "workspace.toml");
+  }
+
   async inspect(path: string): Promise<WorkspaceIdentity> {
     const suppliedPath = await nativeRealpath(path);
     if (
@@ -258,10 +369,15 @@ export class LocalWorkspacePort implements WorkspacePort {
     const parent = dirname(target);
     await mkdir(parent, { recursive: true });
     await assertNoSymlinkEscape(root, target);
+    this.#texts.clear();
     await writeFile(target, content, { encoding: "utf8", flag: "wx" });
   }
 
-  async writeConfiguration(path: string, content: string): Promise<void> {
+  async updateConfiguration(
+    path: string,
+    settings: WorkspaceSettings,
+    whole: string,
+  ): Promise<void> {
     const root = await realpath(path);
     // OTSK-601: reconfigure UPDATES the config the workspace already has, so a
     // legacy-only workspace keeps its file in place rather than being moved by
@@ -282,7 +398,21 @@ export class LocalWorkspacePort implements WorkspacePort {
     const parent = dirname(target);
     await mkdir(parent, { recursive: true });
     await assertNoSymlinkEscape(root, target);
-    await writeFile(target, content, "utf8");
+    this.#texts.clear();
+    let previous: Buffer;
+    try {
+      previous = await readFile(target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      await writeFile(target, whole, "utf8");
+      return;
+    }
+    const content = editWorkspaceSettings(
+      previous,
+      settings,
+      relative(root, target),
+    );
+    if (content !== undefined) await writeFile(target, content, "utf8");
   }
 
   async hasOwnedContent(path: string): Promise<boolean> {
@@ -312,31 +442,128 @@ export class LocalWorkspacePort implements WorkspacePort {
     return false;
   }
 
+  async newerMarks(path: string): Promise<readonly RecordProblem[]> {
+    const root = await realpath(path);
+    const target = await this.#configurationFile(root);
+    let content: string;
+    try {
+      content = await this.#text(target);
+    } catch {
+      // A file that can't be opened has no mark to read; see
+      // unreadConfiguration.
+      return [];
+    }
+    const document = parsedToml(content.replace(/^\uFEFF/u, "")) as
+      | Readonly<Record<string, unknown>>
+      | undefined;
+    // Only the version: a `$schema` line here is not a record's mark.
+    return document && Object.hasOwn(document, "schemaVersion")
+      ? newerMarks(
+          { schemaVersion: document.schemaVersion },
+          shownRecordPath(target),
+          null,
+        )
+      : [];
+  }
+
+  async formatMinimum(path: string): Promise<MinimumSetting | undefined> {
+    // A store that does not exist yet sets nothing.
+    const root = await realpath(path).catch(() => path);
+    const target = await this.#configurationFile(root);
+    const file = shownRecordPath(target);
+    const unreadable = { file, minimum: null };
+    let content: string;
+    try {
+      content = await this.#text(target);
+    } catch {
+      // Settings that can't be opened stop nothing.
+      return undefined;
+    }
+    const document = parsedToml(content) as
+      | Readonly<Record<string, unknown>>
+      | undefined;
+    if (document === undefined) {
+      const text = content.replace(/^\uFEFF/u, "");
+      return seemsToSetMinimum(text)
+        ? { ...unreadable, cause: tomlCause(text) }
+        : undefined;
+    }
+    const format = document.format;
+    // A `format` that isn't a table is the project's own key.
+    if (format === null || typeof format !== "object" || Array.isArray(format))
+      return undefined;
+    if (!Object.hasOwn(format, "minimum")) return undefined;
+    const minimum = (format as { minimum?: unknown }).minimum;
+    return { file, minimum: typeof minimum === "string" ? minimum : null };
+  }
+
+  async writtenSettings(path: string) {
+    const root = await realpath(path).catch(() => path);
+    const target = await this.#configurationFile(root);
+    let content: string;
+    try {
+      content = await this.#text(target);
+    } catch {
+      return undefined;
+    }
+    // The same reads as readConfiguration, without its refusals.
+    const document = parsedToml(content) as
+      | { taskIdPrefix?: unknown; agents?: { skill_source?: unknown } }
+      | undefined;
+    return {
+      file: shownRecordPath(target),
+      taskIdPrefix:
+        document?.taskIdPrefix ?? tomlString(content, "taskIdPrefix"),
+      skillSource:
+        document?.agents?.skill_source ??
+        tomlTableString(content, "agents", "skill_source"),
+    };
+  }
+
+  async unreadConfiguration(path: string) {
+    const root = await realpath(path).catch(() => path);
+    const target = await this.#configurationFile(root);
+    const file = shownRecordPath(target);
+    let content: string;
+    try {
+      content = await this.#text(target);
+    } catch (error) {
+      return isAbsent(error) ? undefined : { file, cause: "unopened" as const };
+    }
+    const text = content.replace(/^\uFEFF/u, "");
+    // One that seems to set a minimum is formatMinimum's: it stops writing.
+    return parsedToml(text) === undefined && !seemsToSetMinimum(text)
+      ? { file, cause: tomlCause(text) }
+      : undefined;
+  }
+
   async readConfiguration(path: string): Promise<WorkspaceConfiguration> {
     const root = await realpath(path);
     // OTSK-601: prefer the new layout, fall back to the legacy one. A workspace
     // migrated in place keeps its config readable either way.
-    const newTarget = resolve(root, NEW_DATA_DIRECTORY, "workspace.toml");
-    const legacyTarget = resolve(root, LEGACY_DATA_DIRECTORY, "workspace.toml");
-    const target = (await this.exists(newTarget)) ? newTarget : legacyTarget;
+    const target = await this.#configurationFile(root);
     const file = relative(root, target);
     let content: string;
     try {
-      content = await readFile(target, "utf8");
+      content = await this.#text(target);
     } catch {
       return { schemaVersion: 1 };
     }
-    const name = tomlString(content, "name");
-    const taskIdPrefix = tomlString(content, "taskIdPrefix");
+    // OTSK-739: the parsed value comes first, so a setting reconfigure changed
+    // beside a comment or behind a quoted or dotted key is read back. The line
+    // reads stay for everything they read before.
+    const document = parsedToml(content);
+    const name = tomlValue(document, "name") ?? tomlString(content, "name");
+    const taskIdPrefix =
+      tomlValue(document, "taskIdPrefix") ??
+      tomlString(content, "taskIdPrefix");
     // QCLI-330: the vocabulary is computed BEFORE the skill_source check so
     // an unrelated configuration error can never mask a broken [tasks]
     // table into reading as open (reviewer finding 2, second pass).
     const taskVocabulary = tomlTaskVocabulary(content, file);
-    const agentSkillSourceRaw = tomlTableString(
-      content,
-      "agents",
-      "skill_source",
-    );
+    const agentSkillSourceRaw =
+      tomlValue(document, "agents", "skill_source") ??
+      tomlTableString(content, "agents", "skill_source");
     if (
       agentSkillSourceRaw !== undefined &&
       agentSkillSourceRaw !== "repo" &&

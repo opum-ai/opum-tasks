@@ -1,3 +1,5 @@
+import type { OriginRemote } from "./ref-discovery.ts";
+
 /** A complete, predeclared authored file effect. `null` removes the path. */
 export interface OwnedFileChange {
   readonly path: string;
@@ -223,12 +225,10 @@ export interface GitPort {
    */
   hasRevision(repositoryPath: string, revision: string): Promise<boolean>;
   /**
-   * QCLI-417: the configured URL of one remote, or null when no such remote
-   * exists. Read-only, and deliberately the URL rather than a parsed slug:
-   * which hosts count as a forge is a question for the adapter that asks the
-   * forge, not for the Git port.
+   * QCLI-417: where one remote lives. Read-only. The configured address is not
+   * returned, so no caller can show or store it.
    */
-  remoteUrl(repositoryPath: string, remote: string): Promise<string | null>;
+  remoteForge(repositoryPath: string, remote: string): Promise<OriginRemote>;
   commit(operation: GitOperation): Promise<GitOperationResult>;
   synchronize(operation: GitSynchronization): Promise<GitOperationResult>;
   push(operation: GitPush): Promise<GitOperationResult>;

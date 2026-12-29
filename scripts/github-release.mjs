@@ -120,11 +120,15 @@ export function changelogSection(changelog, version) {
   return body === "" ? null : { heading: lines[start], body };
 }
 
-/** "Quest CLI 0.11.0", matching lore-cli's "Lore CLI <v>". */
+/**
+ * "Opum Tasks 1.0.0", as opum-context has "Opum Context <v>". The 0.x releases
+ * keep the name they were cut with, "Quest CLI <v>".
+ */
 export function releaseTitle(version, heading = "") {
+  const name = version.startsWith("0.") ? "Quest CLI" : "Opum Tasks";
   return /never published/i.test(heading)
-    ? `Quest CLI ${version} (tagged, never published)`
-    : `Quest CLI ${version}`;
+    ? `${name} ${version} (tagged, never published)`
+    : `${name} ${version}`;
 }
 
 /** Notes compared as GitHub may store them: CRLF line ends, outer whitespace. */

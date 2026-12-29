@@ -1,3 +1,4 @@
+import { cleanRecordForDisplay } from "../../../application/clean-record.ts";
 import {
   foldEditPatch,
   type EditPatchVocabulary as TrackerEditPatch,
@@ -69,20 +70,40 @@ export type WithCheckPositions<T extends Checklisted> = Omit<
 };
 
 /**
+ * OTSK-738: `path`, `revision` and `notesOmitted` are computed for an answer
+ * and never stored, so a task field of the same name from the file is left out
+ * of what is shown. A caller that computes one adds it to the result.
+ */
+export function withoutComputedFields<T extends object>(task: T): T {
+  const shown = { ...task } as Record<string, unknown>;
+  delete shown.path;
+  delete shown.revision;
+  delete shown.notesOmitted;
+  return shown as T;
+}
+
+/**
  * Applies {@link withPositions} to both checklists of any task-shaped record.
  * Exported so `src/cli/main.ts`'s five direct lifecycle commands
  * (complete/archive/pause/start/demote) -- which build their envelopes
  * without going through {@link dispatchTrackerTaskCommand} -- can carry the
  * same `position` field instead of silently omitting it (QCLI-252's
  * cross-reference).
+ *
+ * OTSK-738: every task shown to a caller passes through
+ * {@link cleanRecordForDisplay} first, so an unknown field holding a login
+ * never reaches stdout or stderr. The cleaning is display-only: the disk and
+ * every revision keep the original value, and it runs before `--fields`
+ * picks columns.
  */
 export function withCheckPositions<T extends Checklisted>(
   task: T,
 ): WithCheckPositions<T> {
+  const cleaned = cleanRecordForDisplay(withoutComputedFields(task), "task");
   return {
-    ...task,
-    acceptanceCriteria: withPositions(task.acceptanceCriteria),
-    definitionOfDone: withPositions(task.definitionOfDone),
+    ...cleaned,
+    acceptanceCriteria: withPositions(cleaned.acceptanceCriteria),
+    definitionOfDone: withPositions(cleaned.definitionOfDone),
   };
 }
 
@@ -392,7 +413,10 @@ export async function dispatchTrackerTaskCommand(
       return {
         schemaVersion: 1,
         kind: "task.list",
-        data: (await tasks.listFilteredWithPath(query)).map(withCheckPositions),
+        data: (await tasks.listFilteredWithPath(query)).map((task) => ({
+          ...withCheckPositions(task),
+          path: task.path,
+        })),
       };
     }
     case "view": {
@@ -407,7 +431,11 @@ export async function dispatchTrackerTaskCommand(
       const { task, revision } = await tasks.viewWithRevision(
         request.reference,
       );
-      const full = { ...withCheckPositions(task), revision };
+      const full = {
+        ...withCheckPositions(task),
+        path: task.path,
+        revision,
+      };
       // QCLI-276 / DEC-3 cap, QCLI-519: shared with the `--ref` read so the
       // zero-cap rule has one implementation (see {@link withNoteCap}).
       const recorded = withNoteCap(full, request.maxNotes);

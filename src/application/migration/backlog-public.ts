@@ -8,6 +8,9 @@ import {
   alias,
   type AliasCollision,
   type AliasOccupant,
+  assertNoneNewer,
+  RecordNewerError,
+  RecordUnreadableError,
   canonicalIdPrefixPattern,
   type CanonicalId,
   collectAliasCollisions,
@@ -15,10 +18,12 @@ import {
   occupantClause,
   RecordConflictError,
   RecordValidationError,
+  TASK_FILES_WRITTEN,
 } from "../../domain/records.ts";
 import {
   canonicalizeTaskLinks,
   compareTaskIds,
+  type TaskLocation,
   type TaskState,
   taskState,
   TASK_LOCATIONS,
@@ -31,6 +36,7 @@ import type {
 } from "../../ports/backlog-import.ts";
 import type { GitPort } from "../../ports/git.ts";
 import type { PlanningRepository } from "../../ports/planning.ts";
+import { WriteLockHeldError } from "../../ports/write-lock.ts";
 import {
   type IdBlockRequest,
   type IdReservation,
@@ -799,6 +805,8 @@ async function previewInternal(
     visibleIds: readonly string[],
     marker?: string,
   ) => Promise<readonly string[]>,
+  /** OTSK-739: set when the configured prefix cannot make an id. */
+  taskIdPrefixProblem?: string,
 ): Promise<{
   preview: BacklogPreview;
   records: readonly BacklogImportRecord[];
@@ -839,6 +847,8 @@ async function previewInternal(
   // Targets the destination workspace's own configured taskIdPrefix (QCLI-157)
   // instead of a hardcoded "T-": a migration must land in the same id family
   // native `quest task create` already uses there, not a disconnected island.
+  if (taskIdPrefixProblem !== undefined && snapshot.records.length > 0)
+    throw new RecordValidationError(taskIdPrefixProblem);
   const marker = `${taskIdPrefix}-`;
   const highest = existing.taskRecords.reduce((maximum, entry) => {
     if (!entry.task.id.startsWith(marker)) return maximum;
@@ -982,6 +992,7 @@ export class BacklogImportService {
     /** OTSK-601: the active data directory (DEC-305 (11)). Receipts and the
      * declared owned paths live under it. */
     private readonly dataDirectory: string = LEGACY_DATA_DIRECTORY,
+    private readonly taskIdPrefixProblem?: string,
   ) {}
 
   /**
@@ -1082,6 +1093,7 @@ export class BacklogImportService {
         this.taskIdPrefix,
         preserveSourceIds,
         this.taskIdSource(),
+        this.taskIdPrefixProblem,
       )
     ).preview;
   }
@@ -1142,9 +1154,12 @@ export class BacklogImportService {
       taskIdPrefix,
       preserveSourceIds,
       peekTaskIds,
+      this.taskIdPrefixProblem,
     );
     if (preview.digest !== digest)
       throw new Error("migration_approval_digest_mismatch");
+    // OTSK-740: before an id is reserved and before the receipt.
+    await this.assertImportWritable(records, preview.mappings, previous);
     // QCLI-520: the approved mappings are now the contract. Reserve exactly
     // the block they carry; a reservation that comes back different means a
     // concurrent allocator (another worktree's create or migration) took an
@@ -1216,6 +1231,7 @@ export class BacklogImportService {
       }
       reservedTask = reserved;
     }
+    let unchanged = "No task or milestone was changed";
     try {
       const receipt: Receipt = previous ?? {
         schemaVersion: 1,
@@ -1228,6 +1244,11 @@ export class BacklogImportService {
         taskFingerprints: {},
       };
       await save(path, receipt);
+      // OTSK-742: a journal is settled by the writes below, so they no longer
+      // leave every task as it was.
+      if (await repository.hasJournal?.())
+        unchanged =
+          "Apart from settling an interrupted command, no task or milestone was changed";
       const survivors = new Set(receipt.survivors);
       const fingerprints = { ...receipt.taskFingerprints };
       // Milestone names map deterministically: sorted distinct source names,
@@ -1358,23 +1379,34 @@ export class BacklogImportService {
       });
       if (taskChanges.length > 0) {
         const current = await repository.readAll();
-        const result = await repository.applyTransaction({
-          expectedTaskRevision: current.revision,
-          expectedPlanningRevision: planningSnapshot.revision,
-          operationId: `backlog-import-${digest}`,
-          ownedPaths: [
-            `${this.dataDirectory}/migrations/backlog`,
-            ...taskChanges.map(
-              ({ task }) => `${this.dataDirectory}/tasks/${task.id}.json`,
-            ),
-          ],
-          taskChanges,
-          milestones: [
-            ...planningSnapshot.milestones.filter((m) => !milestones.has(m.id)),
-            ...Array.from(milestones.values()),
-          ],
-          decisions: planningSnapshot.decisions,
-        });
+        const result = await repository
+          .applyTransaction({
+            expectedTaskRevision: current.revision,
+            expectedPlanningRevision: planningSnapshot.revision,
+            operationId: `backlog-import-${digest}`,
+            ownedPaths: [
+              `${this.dataDirectory}/migrations/backlog`,
+              ...taskChanges.map(
+                ({ task }) => `${this.dataDirectory}/tasks/${task.id}.json`,
+              ),
+            ],
+            taskChanges,
+            milestones: [
+              ...planningSnapshot.milestones.filter(
+                (m) => !milestones.has(m.id),
+              ),
+              ...Array.from(milestones.values()),
+            ],
+            decisions: planningSnapshot.decisions,
+          })
+          .catch((error: unknown) => {
+            // The receipt was saved above, so something did change.
+            throw error instanceof WriteLockHeldError
+              ? error.after(
+                  `${unchanged}, only the migration receipt records the attempt, and running the same apply again finishes it`,
+                )
+              : error;
+          });
         if (result.kind === "conflict") {
           const failed = {
             ...receipt,
@@ -1414,8 +1446,72 @@ export class BacklogImportService {
       // was reserved but never used -- hands this run's blocks back.
       // QCLI-526 (QCLI-520 round-2 N1): the ORIGINAL error is what surfaces;
       // a release failure rides along as its cause rather than replacing it.
-      throw attachReleaseFailures(error, await releaseReservations());
+      // OTSK-740: a newer mark met here comes after the receipt was saved.
+      const surfaced =
+        error instanceof RecordNewerError ||
+        error instanceof RecordUnreadableError
+          ? error.after(
+              `${unchanged}, only the migration receipt records the attempt, and running the same apply again finishes it`,
+            )
+          : error;
+      throw attachReleaseFailures(surfaced, await releaseReservations());
     }
+  }
+
+  /**
+   * OTSK-740: refuses an apply that would change a newer task or planning
+   * entry, on a strict read of `planning.json`.
+   */
+  private async assertImportWritable(
+    records: readonly { readonly milestone?: string }[],
+    mappings: readonly { readonly targetIdentifier: string }[],
+    previous: Receipt | undefined,
+  ): Promise<void> {
+    const planning = await this.planning.read();
+    const stored = new Map(
+      (await this.repository.readAll()).taskRecords.map((entry) => [
+        entry.task.id,
+        entry,
+      ]),
+    );
+    // Position by position, the tasks this run writes and their milestones.
+    const written = mappings.flatMap((mapping, index) => {
+      const existing = stored.get(mapping.targetIdentifier);
+      return existing &&
+        fingerprint(existing.task) ===
+          previous?.taskFingerprints[mapping.targetIdentifier]
+        ? []
+        : [
+            {
+              id: mapping.targetIdentifier,
+              location: existing?.location,
+              milestone: records[index]?.milestone?.trim(),
+            },
+          ];
+    });
+    const byTitle = new Map(planning.milestones.map((m) => [m.title, m]));
+    const milestones = planning.milestones.map((milestone) => {
+      if (byTitle.get(milestone.title) !== milestone) return milestone;
+      const added = written.filter((e) => e.milestone === milestone.title);
+      if (added.length === 0) return milestone;
+      return {
+        ...milestone,
+        taskIds: Array.from(
+          new Set([...milestone.taskIds, ...added.map((e) => e.id)]),
+        ).sort(compareTaskIds),
+      };
+    });
+    assertNoneNewer([
+      ...((await this.repository.newerRecords?.(
+        written.flatMap(({ id, location }) =>
+          location ? [{ id, location }] : [],
+        ),
+      )) ?? []),
+      ...((await this.planning.newerMarks?.(
+        { milestones, decisions: planning.decisions },
+        true,
+      )) ?? []),
+    ]);
   }
 
   async status(digest: string): Promise<Receipt> {
@@ -1431,14 +1527,81 @@ export class BacklogImportService {
     const path = receiptPath(root, dataDirectory, digest);
     const receipt = await this.status(digest);
     if (receipt.state === "rolled-back") return receipt;
-    const survivors: string[] = [];
+    // OTSK-714: ask for both locks before the first task is removed. Planning
+    // first: the task probe may settle a journal, after which "Nothing was
+    // changed" would not hold.
+    await this.planning.probeWriteLock?.();
+    const interrupted = await repository.hasJournal?.();
+    await repository.probeWriteLock?.();
     const removedIds = new Set<string>();
+    // A lock taken or a newer or broken record met midway stops the run; the
+    // receipt stays as it was, so the same command finishes the work. OTSK-742:
+    // a refusal says what had been written by then.
+    const stopped = (error: unknown): unknown => {
+      const refusal =
+        error instanceof RecordNewerError ||
+        error instanceof RecordUnreadableError;
+      if (!refusal && !(error instanceof WriteLockHeldError)) return error;
+      if (removedIds.size > 0)
+        return error.after(
+          `The rollback stopped partway: it removed ${[...removedIds].join(", ")}, their milestone links are still there, and running the same rollback again finishes it`,
+        );
+      return refusal && interrupted && error.done === "Nothing was written"
+        ? error.after(
+            "Apart from settling an interrupted command, nothing was written",
+          )
+        : error;
+    };
+    const orStop = <T>(work: Promise<T>): Promise<T> =>
+      work.catch((error: unknown) => {
+        throw stopped(error);
+      });
+    // OTSK-740: after both probes, before the first removal. A task edited since
+    // the import stays, so only the others are changed.
+    const stored = (await orStop(repository.readAll())).taskRecords;
+    const removing: { id: string; location: TaskLocation }[] = [];
+    const leaving = new Set<string>();
+    for (const { targetIdentifier: id } of receipt.mappings) {
+      const found = stored.find((entry) => entry.task.id === id);
+      if (!found) leaving.add(id);
+      else if (fingerprint(found.task) === receipt.taskFingerprints[id]) {
+        leaving.add(id);
+        removing.push({ id, location: found.location });
+      }
+    }
+    const planned = await orStop(this.planning.read());
+    const newer = [
+      ...((await orStop(
+        Promise.resolve(repository.newerRecords?.(removing)),
+      )) ?? []),
+      ...((await orStop(
+        Promise.resolve(
+          this.planning.newerMarks?.(
+            {
+              milestones: planned.milestones.map((m) => ({
+                ...m,
+                taskIds: m.taskIds.filter((id) => !leaving.has(id)),
+              })),
+              decisions: planned.decisions,
+            },
+            true,
+          ),
+        ),
+      )) ?? []),
+    ];
+    if (newer.length > 0) throw stopped(new RecordNewerError(newer));
+    const survivors: string[] = [];
+    // Removed now or by an earlier run that stopped: none may stay linked.
+    const goneIds = new Set<string>();
     for (const mapping of receipt.mappings) {
-      const snapshot = await repository.readAll();
+      const snapshot = await orStop(repository.readAll());
       const located = snapshot.taskRecords.find(
         (entry) => entry.task.id === mapping.targetIdentifier,
       );
-      if (!located) continue;
+      if (!located) {
+        goneIds.add(mapping.targetIdentifier);
+        continue;
+      }
       if (
         fingerprint(located.task) !==
         receipt.taskFingerprints[mapping.targetIdentifier]
@@ -1446,36 +1609,63 @@ export class BacklogImportService {
         survivors.push(mapping.targetIdentifier);
         continue;
       }
-      const result = await repository.writeLifecycle({
-        expectedRevision: snapshot.revision,
-        operationId: `backlog-rollback-${digest}`,
-        ownedPaths: [
-          `${dataDirectory}/${located.location}/${located.task.id}.json`,
-        ],
-        taskChanges: [
-          { taskId: located.task.id, location: located.location, remove: true },
-        ],
-        draftChanges: [],
-      });
+      const result = await repository
+        .writeLifecycle({
+          expectedRevision: snapshot.revision,
+          operationId: `backlog-rollback-${digest}`,
+          ownedPaths: [
+            `${dataDirectory}/${located.location}/${located.task.id}.json`,
+          ],
+          taskChanges: [
+            {
+              taskId: located.task.id,
+              location: located.location,
+              remove: true,
+            },
+          ],
+          draftChanges: [],
+        })
+        .catch((error: unknown) => {
+          // OTSK-742: the read after the removal failed, so the task is gone.
+          if (
+            error instanceof RecordUnreadableError &&
+            error.done === TASK_FILES_WRITTEN
+          )
+            removedIds.add(mapping.targetIdentifier);
+          throw stopped(error);
+        });
       if (result.kind === "conflict") survivors.push(mapping.targetIdentifier);
-      else removedIds.add(mapping.targetIdentifier);
+      else {
+        removedIds.add(mapping.targetIdentifier);
+        goneIds.add(mapping.targetIdentifier);
+      }
     }
     // Keep forward/back closure: strip removed task ids from milestone
     // membership instead of leaving dangling milestone back-references.
-    if (removedIds.size > 0) {
-      const planningSnapshot = await this.planning.read();
-      const result = await this.planning.write({
-        expectedRevision: planningSnapshot.revision,
-        operationId: `backlog-rollback-${digest}`,
-        decisions: planningSnapshot.decisions,
-        milestones: planningSnapshot.milestones.map((m) => ({
-          ...m,
-          taskIds: m.taskIds.filter((id) => !removedIds.has(id)),
-        })),
-      });
+    const planningSnapshot = await orStop(this.planning.read());
+    if (
+      planningSnapshot.milestones.some((m) =>
+        m.taskIds.some((id) => goneIds.has(id)),
+      )
+    ) {
+      const result = await this.planning
+        .write({
+          expectedRevision: planningSnapshot.revision,
+          operationId: `backlog-rollback-${digest}`,
+          decisions: planningSnapshot.decisions,
+          milestones: planningSnapshot.milestones.map((m) => ({
+            ...m,
+            taskIds: m.taskIds.filter((id) => !goneIds.has(id)),
+          })),
+        })
+        .catch((error: unknown) => {
+          throw stopped(error);
+        });
+      // Never `rolled-back` with links left behind.
       if (result.kind === "conflict")
-        for (const mapping of receipt.mappings)
-          survivors.push(mapping.targetIdentifier);
+        throw new RecordConflictError(
+          "migration_rollback_planning_conflict: the tasks were removed but their milestone links were not, because planning changed meanwhile. Run the same rollback again to finish.",
+        );
     }
     const rolled = {
       ...receipt,
