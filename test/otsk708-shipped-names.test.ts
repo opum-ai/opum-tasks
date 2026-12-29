@@ -96,7 +96,7 @@ const packageDirectories = [
     })),
 ];
 
-const pluginFiles = [".claude-plugin", "hooks", "types", "tests", "skills"];
+const pluginFiles = ["plugin", "tests"];
 
 const sources: { name: string; files: string[] }[] = [
   ...packageDirectories.map((directory) => ({
@@ -149,7 +149,7 @@ test("shipped files name no maintainer", () => {
 
 test("the actor option has no default", () => {
   const manifest = JSON.parse(
-    readFileSync(join(root, ".claude-plugin/plugin.json"), "utf8"),
+    readFileSync(join(root, "plugin/.claude-plugin/plugin.json"), "utf8"),
   ) as { userConfig: { actor: Record<string, unknown> } };
   expect("default" in manifest.userConfig.actor).toBe(false);
 });

@@ -28,7 +28,10 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // What the opum-tasks plugin ships. Everything here is staged; nothing the CLI
 // owns is, which is the whole point of the stage.
-const SHIPPED = ["hooks", "types", "tests", "skills"];
+// The plugin's folder, whose contents become the root of the stage, and the
+// mod's tests, which live outside it and are staged beside them.
+const PLUGIN = "plugin";
+const SHIPPED = [PLUGIN, "tests"];
 const MINIMUM_CLAUDE = [2, 1, 287];
 // The tsconfig the engine's declaration carries for a hooks module, from its
 // own header: `jsxFactory: h` is what a mod's JSX compiles against, and `lib`
@@ -209,12 +212,8 @@ if (absent.length > 0) {
 // The stage is realpath'd: on macOS the temp root is a symlink (/tmp), and a
 // path through it is a path the tools may treat as a different directory.
 const staged = await realpath(await mkdtemp(join(tmpdir(), "quest-mod-")));
-await cp(join(root, ".claude-plugin"), join(staged, ".claude-plugin"), {
-  recursive: true,
-});
-for (const entry of SHIPPED) {
-  await cp(join(root, entry), join(staged, entry), { recursive: true });
-}
+await cp(join(root, PLUGIN), staged, { recursive: true });
+await cp(join(root, "tests"), join(staged, "tests"), { recursive: true });
 if (!existsSync(join(staged, "hooks", "register.tsx"))) {
   // A stage that did not copy is a run that tested nothing, and it would
   // otherwise pass.

@@ -437,13 +437,16 @@ function installedTasksDirectory(arm) {
 async function fixedSources(arm) {
   return [
     {
-      source: "skills/tasks/SKILL.md",
-      text: await readFile(join(root, "skills", "tasks", "SKILL.md"), "utf8"),
+      source: "plugin/skills/tasks/SKILL.md",
+      text: await readFile(
+        join(root, "plugin", "skills", "tasks", "SKILL.md"),
+        "utf8",
+      ),
     },
     {
-      source: "skills/migrate-from-backlog/SKILL.md",
+      source: "plugin/skills/migrate-from-backlog/SKILL.md",
       text: await readFile(
-        join(root, "skills", "migrate-from-backlog", "SKILL.md"),
+        join(root, "plugin", "skills", "migrate-from-backlog", "SKILL.md"),
         "utf8",
       ),
     },

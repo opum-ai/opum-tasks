@@ -38,9 +38,9 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "lint": "biome lint src test scripts hooks types tests biome.json package.json tsconfig.json",
-    "format": "biome format --write src test scripts hooks types tests biome.json package.json tsconfig.json",
-    "format:check": "biome ci --linter-enabled=false --assist-enabled=false src test scripts hooks types tests biome.json package.json tsconfig.json",
+    "lint": "biome lint src test scripts plugin tests biome.json package.json tsconfig.json",
+    "format": "biome format --write src test scripts plugin tests biome.json package.json tsconfig.json",
+    "format:check": "biome ci --linter-enabled=false --assist-enabled=false src test scripts plugin tests biome.json package.json tsconfig.json",
     "layer:check": "node scripts/check-layers.mjs",
     "build:packages": "\"$npm_execpath\" run scripts/build-platform-packages.mjs",
     "check:packages": "\"$npm_execpath\" run scripts/check-package-artifacts.mjs",

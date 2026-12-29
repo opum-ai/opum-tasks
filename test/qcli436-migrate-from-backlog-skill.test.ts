@@ -32,10 +32,10 @@ import { runCommand } from "./helpers/spawn.ts";
 
 const MAIN = new URL("../src/cli/main.ts", import.meta.url).pathname;
 const SKILL = new URL(
-  "../skills/migrate-from-backlog/SKILL.md",
+  "../plugin/skills/migrate-from-backlog/SKILL.md",
   import.meta.url,
 ).pathname;
-const QUEST_SKILL = new URL("../skills/tasks/SKILL.md", import.meta.url)
+const QUEST_SKILL = new URL("../plugin/skills/tasks/SKILL.md", import.meta.url)
   .pathname;
 const PERSON = ["--actor", "person-1", "--actor-kind", "human"] as const;
 /** `--source` names the project directory, not a project name; the fixture is the repo. */
