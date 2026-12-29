@@ -1,11 +1,22 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 
+import { TASK_FOLDERS } from "../record-report.ts";
 import { COMMAND_NAME } from "../../domain/command-name.ts";
 import {
   assertNoneNewer,
   newerMarksInText,
+  type RecordProblem,
   RecordValidationError,
   shownRecordPath,
 } from "../../domain/records.ts";
@@ -14,7 +25,11 @@ import {
   type Question,
   questionRecord,
 } from "../../domain/questions/questions.ts";
-import { type TaskState, taskState } from "../../domain/tasks/tasks.ts";
+import {
+  activeBlockers,
+  type TaskState,
+  taskState,
+} from "../../domain/tasks/tasks.ts";
 import { acquireWriteLock, releaseWriteLock } from "../../ports/write-lock.ts";
 
 /**
@@ -76,6 +91,60 @@ async function textAt(path: string): Promise<string | null> {
   }
 }
 
+/** Whether the path is a link; a missing path is not. */
+async function isLink(path: string): Promise<boolean> {
+  try {
+    return (await lstat(path)).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a file is there: a dangling link is not. */
+async function fileExists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+function linkedFolder(journal: string, folder: string): RecordValidationError {
+  return new RecordValidationError(
+    `invalid_work_journal: ${shownRecordPath(journal)} can't be written, because the ${folder} folder in the data directory is a link to another folder, not the project's own. Nothing was written. Make ${folder} the data directory's own folder again, then retry.`,
+  );
+}
+
+/**
+ * The folders a write set reaches must be the data directory's own: a link
+ * would take the write outside the project. A missing folder is fine, and the
+ * data directory itself may lie below a link, so real paths are compared with
+ * real paths.
+ */
+async function assertOwnFolders(
+  directory: string,
+  journal: string,
+): Promise<void> {
+  const realDirectory = await realpath(directory);
+  for (const name of ["tasks", "questions"] as const) {
+    const folder = join(directory, name);
+    let real: string;
+    try {
+      real = await realpath(folder);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        // Missing is fine; a link to nowhere is not the project's own.
+        if (await isLink(folder)) throw linkedFolder(journal, name);
+        continue;
+      }
+      throw error;
+    }
+    if (real !== join(realDirectory, name)) throw linkedFolder(journal, name);
+  }
+}
+
 /** Writes the journal, then the files, then removes the journal. The caller
  * holds both locks. */
 export async function writeAll(
@@ -84,6 +153,9 @@ export async function writeAll(
   step: WriteFileStep = writeWhole,
 ): Promise<void> {
   const journal = join(directory, WORK_JOURNAL);
+  // A linked folder would take the write outside the project, and a cut-off
+  // write into it could never be finished.
+  await assertOwnFolders(directory, journal);
   await step(journal, `${JSON.stringify({ schemaVersion: 1, ...work })}\n`);
   try {
     for (const write of work.writes)
@@ -102,13 +174,19 @@ export async function unfinishedQuestion(
   directory: string,
 ): Promise<string | null> {
   const journal = join(directory, WORK_JOURNAL);
-  const text = await textAt(journal);
+  let text: string | null;
+  try {
+    text = await readFile(journal, "utf8");
+  } catch (error) {
+    // A journal that can't be opened is one no write can finish: doctor
+    // reports the journal, not the read error.
+    text = (error as NodeJS.ErrnoException).code === "ENOENT" ? null : "";
+  }
+  if (text === "") return "";
   if (text === null) return null;
   try {
-    const work = parsedJournal(text, journal);
-    return work.writes.every((write) => isItsRecord(write, work))
-      ? work.question
-      : "";
+    const { work, newer } = await checkedWork(directory, text);
+    return newer.length === 0 ? work.question : "";
   } catch {
     return "";
   }
@@ -120,20 +198,35 @@ function invalidJournal(path: string): RecordValidationError {
   );
 }
 
-/** A journal can come from a cloned repository: it writes the records its
- * file names say, and nothing else. */
-function isItsRecord(write: PlannedWrite, work: WorkWrite): boolean {
+/** The journal's text: `null` without a journal. One that exists but can't be
+ * opened is the invalid_work_journal refusal, except a permission refusal,
+ * which keeps the denied refusal that names the file. */
+async function journalText(journal: string): Promise<string | null> {
+  try {
+    return await readFile(journal, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return null;
+    if (code === "EACCES" || code === "EPERM") throw error;
+    throw invalidJournal(journal);
+  }
+}
+
+/** The record id a write's content carries, when the write names its own
+ * file: a task in `tasks/`, or the work's own question in `questions/`.
+ * Anything else is no journal this program wrote. */
+function itsRecordId(write: PlannedWrite, work: WorkWrite): string | null {
   try {
     const value = JSON.parse(write.content);
     const id = write.path.startsWith("tasks/")
       ? taskState(value as TaskState).id
       : questionRecord(value as Question).id;
-    return (
-      write.path.endsWith(`/${id}.json`) &&
+    return write.path.endsWith(`/${id}.json`) &&
       (write.path.startsWith("tasks/") || id === work.question)
-    );
+      ? id
+      : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -162,14 +255,76 @@ function parsedJournal(text: string, path: string): WorkWrite {
   return value as WorkWrite;
 }
 
-/** True when a task already holds the block this write adds: an edit made
- * after it has nothing to lose, as nothing more is written there. */
+/** The one check of a journal before a write finishes it and before doctor
+ * reports it: only a write set `askAndBlock` of this program could have
+ * written, and only into the data directory's own folders. Throws the
+ * invalid_work_journal refusal; the newer marks of the planned contents and
+ * of the stored files are for the caller to refuse (a write) or report
+ * (doctor). */
+async function checkedWork(
+  directory: string,
+  text: string,
+): Promise<{
+  readonly work: WorkWrite;
+  /** Each write's file as it is on disk now, in the writes' order. */
+  readonly current: readonly (string | null)[];
+  /** Newer marks: the planned contents are named by the journal, the stored
+   * files by themselves. */
+  readonly newer: readonly RecordProblem[];
+}> {
+  const journal = join(directory, WORK_JOURNAL);
+  const work = parsedJournal(text, journal);
+  await assertOwnFolders(directory, journal);
+  // The exact form `askAndBlock` writes: the tasks first, each with the hash
+  // of what was there, then exactly one question, with none.
+  const last = work.writes.length - 1;
+  if (
+    last < 0 ||
+    work.writes[last].before !== null ||
+    !work.writes[last].path.startsWith("questions/")
+  )
+    throw invalidJournal(journal);
+  const seen = new Set<string>();
+  const current: (string | null)[] = [];
+  const newer: RecordProblem[] = [];
+  for (const [index, write] of work.writes.entries()) {
+    const isQuestion = index === last;
+    if (
+      seen.has(write.path) ||
+      write.path.startsWith("questions/") !== isQuestion
+    )
+      throw invalidJournal(journal);
+    seen.add(write.path);
+    if (!isQuestion && write.before === null) throw invalidJournal(journal);
+    const id = itsRecordId(write, work);
+    if (id === null) throw invalidJournal(journal);
+    if (!isQuestion) {
+      // A task that lives in another folder of the store (completed or
+      // archived) must not be written back into `tasks`: two files would
+      // hold its identity.
+      for (const folder of TASK_FOLDERS.slice(1))
+        if (await fileExists(join(directory, folder, `${id}.json`)))
+          throw invalidJournal(journal);
+    }
+    const path = join(directory, write.path);
+    const stored = await textAt(path);
+    current.push(stored);
+    newer.push(
+      ...newerMarksInText(write.content, shownRecordPath(journal), null),
+    );
+    if (stored !== null)
+      newer.push(...newerMarksInText(stored, shownRecordPath(path), null));
+  }
+  return { work, current, newer };
+}
+
+/** True when the stored task still holds the block this write adds, actively:
+ * a block cleared since no longer waits. */
 function holdsBlock(text: string, work: WorkWrite): boolean {
   try {
-    const { blockers } = JSON.parse(text) as {
-      blockers?: { kind?: string; blockId?: string; at?: string }[];
-    };
-    return !!blockers?.some(
+    return activeBlockers(
+      taskState(JSON.parse(text) as TaskState).blockers,
+    ).some(
       (event) =>
         event.kind === "opened" &&
         event.blockId === work.question &&
@@ -182,28 +337,22 @@ function holdsBlock(text: string, work: WorkWrite): boolean {
 
 async function finish(directory: string, step: WriteFileStep): Promise<void> {
   const journal = join(directory, WORK_JOURNAL);
-  const text = await textAt(journal);
+  const text = await journalText(journal);
   if (text === null) return;
-  const work = parsedJournal(text, journal);
+  const { work, current, newer } = await checkedWork(directory, text);
+  // A newer version's planned file or stored file is kept for that version.
+  assertNoneNewer(newer);
   const pending: PlannedWrite[] = [];
   const changed: string[] = [];
   const waiting: string[] = [];
-  for (const write of work.writes) {
-    const path = join(directory, write.path);
-    const current = await textAt(path);
-    const shown = shownRecordPath(path);
-    // A newer version's file or journal is kept for that version.
-    assertNoneNewer([
-      ...newerMarksInText(write.content, shown, null),
-      ...(current === null ? [] : newerMarksInText(current, shown, null)),
-    ]);
-    if (!isItsRecord(write, work)) throw invalidJournal(journal);
-    if (current !== null && holdsBlock(current, work))
+  for (const [index, write] of work.writes.entries()) {
+    const stored = current[index];
+    if (stored !== null && holdsBlock(stored, work))
       waiting.push(write.path.slice("tasks/".length, -".json".length));
-    if (current === write.content) continue;
-    if ((current === null ? null : contentHash(current)) === write.before)
+    if (stored === write.content) continue;
+    if ((stored === null ? null : contentHash(stored)) === write.before)
       pending.push(write);
-    else if (current === null || !holdsBlock(current, work))
+    else if (stored === null || !holdsBlock(stored, work))
       changed.push(write.path);
   }
   if (changed.length === 0) {
@@ -214,7 +363,7 @@ async function finish(directory: string, step: WriteFileStep): Promise<void> {
     );
   } else
     notices.push(
-      `Warning: an unfinished write for question ${work.question} was dropped, because ${changed.join(", ")} changed since.${waiting.map((id) => ` ${id} waits for ${work.question} already: run \`${COMMAND_NAME} task unblock ${id} --question ${work.question} --reason <text>\`.`).join("")}`,
+      `Warning: an unfinished write for question ${work.question} was dropped, because ${changed.join(", ")} changed since.${waiting.map((id) => ` ${id} waits for ${work.question} already: run \`${COMMAND_NAME} task unblock ${id} --question ${work.question} --reason <text> --actor <name> --actor-kind human\`.`).join("")}`,
     );
   await rm(journal, { force: true });
 }
@@ -244,7 +393,7 @@ export async function settleWorkJournal(
     readonly step?: WriteFileStep;
   } = {},
 ): Promise<void> {
-  if ((await textAt(join(directory, WORK_JOURNAL))) === null) return;
+  if ((await journalText(join(directory, WORK_JOURNAL))) === null) return;
   const withQuestions = () =>
     locked(join(directory, "questions", ".write.lock"), () =>
       finish(directory, options.step ?? writeWhole),

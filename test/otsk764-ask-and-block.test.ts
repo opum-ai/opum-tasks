@@ -85,6 +85,47 @@ const questionFile = (root: string, id = "Q-1") =>
 const journalLeft = (root: string) =>
   existsSync(join(data(root), WORK_JOURNAL));
 
+/** A valid question record for a planted journal. */
+function question(id: string) {
+  const at = "2026-12-29T00:00:00.000Z";
+  return {
+    id,
+    title: "Which?",
+    options: [
+      { key: "a", label: "One", description: "first" },
+      { key: "b", label: "Two", description: "second" },
+    ],
+    recommended: "a",
+    status: "open",
+    createdAt: at,
+    updatedAt: at,
+  };
+}
+
+/** Replaces `folder` with a link to `outside`: `false` when the platform
+ * won't make the link (a Windows junction), and the test skips itself. */
+async function linkFolder(folder: string, outside: string): Promise<boolean> {
+  await rm(folder, { recursive: true, force: true });
+  try {
+    await symlink(
+      outside,
+      folder,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Every file of a folder and its bytes, for a byte-for-byte comparison. */
+async function outsideBytes(folder: string): Promise<Record<string, string>> {
+  const bytes: Record<string, string> = {};
+  for (const name of await readdir(folder))
+    bytes[name] = await readFile(join(folder, name), "utf8");
+  return bytes;
+}
+
 async function blocksOf(root: string, id: string): Promise<string[]> {
   const task = JSON.parse(await readFile(taskFile(root, id), "utf8"));
   return (task.blockers ?? []).map(
@@ -395,8 +436,13 @@ test("a journal that names a non-record file is refused, and nothing is written"
     await plantedJournal(root, [
       {
         path: "tasks/T-8.json",
-        before: null,
+        before: contentHash("no task"),
         content: `${JSON.stringify({ title: "no task" })}\n`,
+      },
+      {
+        path: "questions/Q-1.json",
+        before: null,
+        content: `${JSON.stringify(question("Q-1"))}\n`,
       },
     ]);
     const noTask = run(root, ["task", "create", "x", ...HUMAN]);
@@ -408,39 +454,290 @@ test("a journal that names a non-record file is refused, and nothing is written"
 }, 60_000);
 
 test("a journal through a linked tasks folder leaves the outside folder unchanged", async () => {
-  await workspace(async (root) => {
+  await workspace(async (root, [one]) => {
     const outside = await mkdtemp(join(tmpdir(), "otsk764-outside-"));
     try {
-      const file = join(outside, "T-8.json");
-      const text = JSON.stringify({
-        id: "T-8",
-        title: "outside",
-        status: "To Do",
-        createdAt: "2026-12-29T00:00:00.000Z",
-        updatedAt: "2026-12-29T00:00:00.000Z",
-      });
-      await writeFile(file, text);
-      const tasks = join(data(root), "tasks");
-      await rm(tasks, { recursive: true, force: true });
-      await symlink(
-        outside,
-        tasks,
-        process.platform === "win32" ? "junction" : "dir",
-      );
+      // Both writes are valid records in the form an ask writes, so the link
+      // is what is refused: a new file would land outside, and a replaced one
+      // would change there.
+      const base = JSON.parse(await readFile(taskFile(root, one), "utf8"));
+      const planted = JSON.stringify({ ...base, id: "T-8", title: "planted" });
+      const replaced = JSON.stringify({ ...base, id: "T-9", title: "outside" });
+      await writeFile(join(outside, "T-9.json"), replaced);
+      if (!(await linkFolder(join(data(root), "tasks"), outside))) return;
+      const before = await outsideBytes(outside);
       await plantedJournal(root, [
         {
           path: "tasks/T-8.json",
-          before: contentHash(text),
-          content: `${JSON.stringify({ title: "no task" })}\n`,
+          before: contentHash("not there"),
+          content: `${planted}\n`,
+        },
+        {
+          path: "tasks/T-9.json",
+          before: contentHash(replaced),
+          content: `${JSON.stringify({ ...base, id: "T-9", title: "retitled" })}\n`,
+        },
+        {
+          path: "questions/Q-1.json",
+          before: null,
+          content: `${JSON.stringify(question("Q-1"))}\n`,
         },
       ]);
       const result = run(root, ["task", "create", "x", ...HUMAN]);
       expect(result.exitCode).toBe(6);
-      expect(await readFile(file, "utf8")).toBe(text);
+      expect(result.stderr).toContain("invalid_work_journal");
+      expect(result.stderr).toContain("tasks folder");
+      expect(await outsideBytes(outside)).toEqual(before);
       expect(journalLeft(root)).toBe(true);
     } finally {
       await rm(outside, { recursive: true, force: true });
     }
+  });
+}, 60_000);
+
+test("a journal through a linked questions folder leaves the outside folder unchanged", async () => {
+  await workspace(async (root, [one]) => {
+    const outside = await mkdtemp(join(tmpdir(), "otsk764-questions-outside-"));
+    try {
+      const current = await readFile(taskFile(root, one), "utf8");
+      const task = JSON.parse(current);
+      if (!(await linkFolder(join(data(root), "questions"), outside))) return;
+      await plantedJournal(
+        root,
+        [
+          {
+            path: `tasks/${one}.json`,
+            before: contentHash(current),
+            content: `${JSON.stringify({ ...task, title: "retitled" })}\n`,
+          },
+          {
+            path: "questions/Q-7.json",
+            before: null,
+            content: `${JSON.stringify(question("Q-7"))}\n`,
+          },
+        ],
+        "Q-7",
+      );
+      const result = run(root, ["task", "create", "x", ...HUMAN]);
+      expect(result.exitCode).toBe(6);
+      expect(result.stderr).toContain("invalid_work_journal");
+      expect(result.stderr).toContain("questions folder");
+      expect(await outsideBytes(outside)).toEqual({});
+      expect(await readFile(taskFile(root, one), "utf8")).toBe(current);
+      expect(journalLeft(root)).toBe(true);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+}, 60_000);
+
+test("an ask into a linked folder refuses before it writes its journal", async () => {
+  await workspace(async (root, [one]) => {
+    const outside = await mkdtemp(join(tmpdir(), "otsk764-ask-outside-"));
+    try {
+      // The linked tasks folder holds the task the ask blocks, so the ask
+      // reaches the write; the folder check refuses it there.
+      await writeFile(
+        join(outside, `${one}.json`),
+        await readFile(taskFile(root, one), "utf8"),
+      );
+      if (!(await linkFolder(join(data(root), "tasks"), outside))) return;
+      const before = await outsideBytes(outside);
+      const result = ask(root, one);
+      expect(result.exitCode).toBe(6);
+      expect(result.stderr).toContain("invalid_work_journal");
+      expect(result.stderr).toContain("tasks folder");
+      expect(await outsideBytes(outside)).toEqual(before);
+      expect(journalLeft(root)).toBe(false);
+      expect(existsSync(questionFile(root))).toBe(false);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+  // The questions folder is the same refusal.
+  await workspace(async (root, [one]) => {
+    const outside = await mkdtemp(
+      join(tmpdir(), "otsk764-ask-questions-outside-"),
+    );
+    try {
+      if (!(await linkFolder(join(data(root), "questions"), outside))) return;
+      const result = ask(root, one);
+      expect(result.exitCode).toBe(6);
+      expect(result.stderr).toContain("invalid_work_journal");
+      expect(result.stderr).toContain("questions folder");
+      expect(await outsideBytes(outside)).toEqual({});
+      expect(journalLeft(root)).toBe(false);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+}, 60_000);
+
+test("a journal whose writes are not the form an ask writes is refused", async () => {
+  await workspace(async (root, [one]) => {
+    const text = await readFile(taskFile(root, one), "utf8");
+    const current = JSON.parse(text);
+    const taskWrite = {
+      path: `tasks/${one}.json`,
+      before: contentHash(text),
+      content: `${JSON.stringify({ ...current, title: "retitled" })}\n`,
+    };
+    const questionWrite = {
+      path: "questions/Q-1.json",
+      before: null,
+      content: `${JSON.stringify(question("Q-1"))}\n`,
+    };
+    const refused = async (stderr: string) => {
+      expect(stderr).toContain("invalid_work_journal");
+      expect(await readFile(taskFile(root, one), "utf8")).toBe(text);
+      expect(existsSync(questionFile(root))).toBe(false);
+      expect(existsSync(taskFile(root, "T-3"))).toBe(false);
+      expect(journalLeft(root)).toBe(true);
+    };
+    // No writes at all.
+    await plantedJournal(root, []);
+    await refused(run(root, ["task", "create", "x", ...HUMAN]).stderr);
+    // Tasks without the question.
+    await plantedJournal(root, [taskWrite]);
+    await refused(run(root, ["task", "create", "x", ...HUMAN]).stderr);
+    // The same path twice.
+    await plantedJournal(root, [taskWrite, taskWrite, questionWrite]);
+    await refused(run(root, ["task", "create", "x", ...HUMAN]).stderr);
+    // A task write without the hash of what was there.
+    await plantedJournal(root, [{ ...taskWrite, before: null }, questionWrite]);
+    await refused(run(root, ["task", "create", "x", ...HUMAN]).stderr);
+    // A task write that names another task's file.
+    await plantedJournal(root, [
+      { ...taskWrite, path: "tasks/T-8.json" },
+      questionWrite,
+    ]);
+    await refused(run(root, ["task", "create", "x", ...HUMAN]).stderr);
+    expect(existsSync(join(data(root), "tasks", "T-8.json"))).toBe(false);
+    // A question write that is not the journal's question.
+    await plantedJournal(root, [
+      {
+        path: "questions/Q-2.json",
+        before: null,
+        content: `${JSON.stringify(question("Q-2"))}\n`,
+      },
+    ]);
+    await refused(run(root, ["task", "create", "x", ...HUMAN]).stderr);
+    expect(existsSync(questionFile(root, "Q-2"))).toBe(false);
+  });
+}, 60_000);
+
+test("a journal for an archived or completed task is refused, before any write", async () => {
+  await workspace(async (root, [one, two]) => {
+    const text = await readFile(taskFile(root, two), "utf8");
+    const current = JSON.parse(text);
+    // Archived: the file lives in another folder of the store.
+    await mkdir(join(data(root), "archive", "tasks"), { recursive: true });
+    await rename(
+      taskFile(root, two),
+      join(data(root), "archive", "tasks", `${two}.json`),
+    );
+    await plantedJournal(root, [
+      {
+        path: `tasks/${two}.json`,
+        before: contentHash(text),
+        content: `${JSON.stringify({ ...current, title: "back" })}\n`,
+      },
+      {
+        path: "questions/Q-1.json",
+        before: null,
+        content: `${JSON.stringify(question("Q-1"))}\n`,
+      },
+    ]);
+    const refused = run(root, ["task", "create", "x", ...HUMAN]);
+    expect(refused.exitCode).toBe(6);
+    expect(refused.stderr).toContain("invalid_work_journal");
+    expect(
+      await readFile(
+        join(data(root), "archive", "tasks", `${two}.json`),
+        "utf8",
+      ),
+    ).toBe(text);
+    expect(existsSync(taskFile(root, two))).toBe(false);
+    expect(journalLeft(root)).toBe(true);
+    await rm(join(data(root), WORK_JOURNAL));
+    // The store still reads: the duplicate identity never happened.
+    ok(root, ["task", "list"]);
+    // Completed: a closed task lives in `completed`.
+    const closed = ok(root, ["task", "create", "closed", ...HUMAN]).data.id;
+    ok(root, ["task", "close", closed, "--resolution", "wont-do", ...HUMAN]);
+    const closedText = await readFile(
+      join(data(root), "completed", `${closed}.json`),
+      "utf8",
+    );
+    const closedTask = JSON.parse(closedText);
+    await plantedJournal(root, [
+      {
+        path: `tasks/${closed}.json`,
+        before: contentHash(closedText),
+        content: `${JSON.stringify({ ...closedTask, title: "back" })}\n`,
+      },
+      {
+        path: "questions/Q-1.json",
+        before: null,
+        content: `${JSON.stringify(question("Q-1"))}\n`,
+      },
+    ]);
+    const also = run(root, ["task", "create", "x", ...HUMAN]);
+    expect(also.exitCode).toBe(6);
+    expect(also.stderr).toContain("invalid_work_journal");
+    expect(existsSync(taskFile(root, closed))).toBe(false);
+    expect(journalLeft(root)).toBe(true);
+  });
+}, 60_000);
+
+test("a journal that is a folder refuses every write and names the journal", async () => {
+  await workspace(async (root) => {
+    await mkdir(join(data(root), WORK_JOURNAL));
+    const result = run(root, ["task", "create", "x", ...HUMAN]);
+    expect(result.exitCode).toBe(6);
+    expect(result.stderr).toContain("invalid_work_journal");
+    expect(result.stderr).toContain(WORK_JOURNAL);
+    expect(existsSync(taskFile(root, "T-3"))).toBe(false);
+    // doctor reports the journal as an issue, never the read error.
+    const doctor = ok(root, ["doctor"]).data;
+    expect(doctor.healthy).toBe(false);
+    expect(doctor.issues).toMatchObject([
+      {
+        code: "work_unfinished",
+        file: expect.stringContaining(WORK_JOURNAL),
+      },
+    ]);
+    expect(doctor.issues[0].question).toBeUndefined();
+  });
+}, 60_000);
+
+test("a block cleared since is not said to wait", async () => {
+  await workspace(async (root, [one, two]) => {
+    await stopped(root, [one, two], 2);
+    // The block on the first task is cleared, by hand, so no write settles
+    // the journal first.
+    const cleared = JSON.parse(await readFile(taskFile(root, one), "utf8"));
+    await writeFile(
+      taskFile(root, one),
+      `${JSON.stringify({
+        ...cleared,
+        blockers: [
+          ...cleared.blockers,
+          {
+            kind: "cleared",
+            blockId: "Q-1",
+            actorId: "human-1",
+            at: "2026-12-29T00:00:00.000Z",
+            reason: "no longer waits",
+          },
+        ],
+      })}\n`,
+    );
+    const next = run(root, ["task", "create", "third", ...HUMAN]);
+    expect(next.exitCode).toBe(0);
+    expect(next.stderr).toContain("Q-1 was dropped");
+    expect(next.stderr).not.toContain("waits for Q-1 already");
+    expect(journalLeft(root)).toBe(false);
   });
 }, 60_000);
 
@@ -604,6 +901,11 @@ test("a question file that changed is dropped, and the warning names each task t
     expect(next.stderr).toContain(
       `${COMMAND_NAME} task unblock ${two} --question Q-1 --reason <text>`,
     );
+    // The printed commands carry the actor the write requires, like the
+    // other hints of this program.
+    expect(next.stderr).toContain(
+      `${COMMAND_NAME} task unblock ${one} --question Q-1 --reason <text> --actor <name> --actor-kind human`,
+    );
     // The other text stays, and the dropped question write leaves the blocks
     // both tasks already had.
     expect(await readFile(questionFile(root), "utf8")).toContain(
@@ -615,21 +917,60 @@ test("a question file that changed is dropped, and the warning names each task t
   });
 }, 60_000);
 
-test("a journal that writes a newer record is refused as drift", async () => {
+test("a journal whose planned record is newer is refused as drift, naming the journal", async () => {
   await workspace(async (root, [one, two]) => {
-    const current = JSON.parse(await readFile(taskFile(root, one), "utf8"));
+    const text = await readFile(taskFile(root, one), "utf8");
+    const current = JSON.parse(text);
     await plantedJournal(root, [
       {
         path: `tasks/${one}.json`,
-        before: null,
+        before: contentHash(text),
         content: `${JSON.stringify({ ...current, schemaVersion: 99 })}\n`,
+      },
+      {
+        path: "questions/Q-1.json",
+        before: null,
+        content: `${JSON.stringify(question("Q-1"))}\n`,
       },
     ]);
     const result = run(root, ["task", "create", "x", ...HUMAN]);
     expect(result.exitCode).toBe(6);
     expect(result.stderr).toContain("drift");
     expect(result.stderr).toContain("schemaVersion 99");
+    // The mark is in the journal's text, so the journal is named, not the
+    // task file that is fine.
+    expect(result.stderr).toContain(WORK_JOURNAL);
+    expect(result.stderr).not.toContain(`${one}.json has schemaVersion`);
     expect(existsSync(taskFile(root, "T-3"))).toBe(false);
+    expect(journalLeft(root)).toBe(true);
+    // doctor agrees: every write is refused, and says what to do.
+    const doctor = ok(root, ["doctor"]).data;
+    expect(doctor.issues).toMatchObject([
+      {
+        code: "work_unfinished",
+        file: expect.stringContaining(WORK_JOURNAL),
+        problem:
+          "isn't a journal this version can finish, so every write is refused",
+      },
+    ]);
+    expect(doctor.issues[0].question).toBeUndefined();
+  });
+}, 60_000);
+
+test("a file a stopped write still has to reach, newer on disk: refused as drift", async () => {
+  await workspace(async (root, [one, two]) => {
+    await stopped(root, [one, two], 2);
+    const stored = JSON.parse(await readFile(taskFile(root, two), "utf8"));
+    await writeFile(
+      taskFile(root, two),
+      `${JSON.stringify({ ...stored, schemaVersion: 99 })}\n`,
+    );
+    const next = run(root, ["task", "create", "third", ...HUMAN]);
+    expect(next.exitCode).toBe(6);
+    expect(next.stderr).toContain("drift");
+    expect(next.stderr).toContain("schemaVersion 99");
+    expect(next.stderr).toContain(`tasks/${two}.json`);
+    expect(existsSync(questionFile(root))).toBe(false);
     expect(journalLeft(root)).toBe(true);
   });
 }, 60_000);

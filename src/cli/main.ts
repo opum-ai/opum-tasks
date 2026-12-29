@@ -3633,12 +3633,15 @@ async function runQuestInvocation(
         const minimum = minimumVersionDoctorIssues(
           await minimumVersionProblem(workspacePort, await resolvedRoot()),
         );
-        const storedQuestions = await (await questionService(met)).list();
         const workDirectory = join(
           await resolvedRoot(),
           await resolveActiveDataDirectory(await resolvedRoot()),
         );
+        // OTSK-764: the tasks are read first and the questions last, so an
+        // ask that runs wholly in between cannot read as a question missing.
+        const tasks = (await (await taskReader(met)).readAll()).tasks;
         const unfinished = await unfinishedQuestion(workDirectory);
+        const storedQuestions = await (await questionService(met)).list();
         const issues = [
           ...report.issues,
           ...(unfinished === null
@@ -3664,7 +3667,7 @@ async function runQuestInvocation(
             )
             ? []
             : questionMissingDoctorIssues(
-                (await (await taskReader(met)).readAll()).tasks,
+                tasks,
                 // A broken question file is its own issue, not a missing one.
                 new Set([
                   ...storedQuestions.map((question) => question.id as string),
