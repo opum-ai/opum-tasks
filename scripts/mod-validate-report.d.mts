@@ -18,3 +18,7 @@ export function modValidateGateProblems(input?: {
   report?: unknown;
   probeReport?: unknown;
 }): string[];
+export function noDeclarationTypecheckLine(
+  claudeVersion: string,
+  validationProblems: number,
+): string;

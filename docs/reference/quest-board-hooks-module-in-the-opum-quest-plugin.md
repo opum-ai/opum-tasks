@@ -140,10 +140,12 @@ directly: after `claude plugin test` ran against a stage, the stage's
 `.claude-plugin/` held `plugin.json` and nothing else. The runner therefore uses
 the copy the `plugin-authoring` skill leaves in the machine's temp directory,
 preferring one whose own first line names the running Claude Code version, and
-when neither exists it prints `NOT TYPECHECKED` and **says so in its closing
-line** rather than printing the same sentence it prints on success — the
-difference between the two is invisible in an exit code, and an exit code is
-what CI reads.
+when neither exists only that extra step is skipped: the closing line says
+`Typecheck: checked by "claude plugin validate" <version>; the extra local tsc
+step did not run (no declaration on this machine)`, naming the check that did
+run and the version whose own declaration it used, rather than printing the
+same sentence it prints on success. The difference between the states is
+invisible in an exit code, and an exit code is what CI reads.
 
 **What would change this: the engine writing its declaration under
 `claude plugin test`.** Then the `tsc` arm becomes gateable in CI with no

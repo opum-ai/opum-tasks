@@ -19,6 +19,22 @@
 //   .ts files, fails the gate instead of passing by absence.
 
 /**
+ * The closing line's `Typecheck:` suffix when no declaration for the running
+ * Claude Code exists on this machine, so the extra local tsc step cannot
+ * run.
+ *
+ * In a run whose validate report was judged clean, the validator's own
+ * typecheck is the check that did run, and the line names it with the
+ * version of the Claude Code whose own declaration it used. "NOT
+ * TYPECHECKED" is reserved for a run in which validation problems mean
+ * neither of the two checks came back clean.
+ */
+export function noDeclarationTypecheckLine(claudeVersion, validationProblems) {
+  if (validationProblems > 0) return "NOT TYPECHECKED";
+  return `checked by "claude plugin validate" ${claudeVersion}; the extra local tsc step did not run (no declaration on this machine)`;
+}
+
+/**
  * Q2 B (opum-doc ruling 2026-12-20, recorded in DEC-343): allow ICON_MISSING by
  * that exact code only. Every other strict finding still fails. A separate
  * low task adds the Opum Tasks icon; the allowance goes when it does.

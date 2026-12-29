@@ -9,14 +9,16 @@
 // `claude` is required rather than optional, and a missing one fails here
 // instead of skipping -- the mod's tests are the only thing that runs them.
 //
-// The typecheck is a second, softer step, and the script says which of the
-// three states it is in rather than passing quietly: the engine writes its
-// TypeScript declaration beside a mod only when a session loads that mod from
-// a folder the person owns, and `claude plugin test` does not write one. So
-// the module is typechecked against the repository's own laid declaration when
-// one is there, then against the copy the plugin-authoring skill leaves in the
-// machine's temp directory, and when neither exists the run reports that the
-// module was NOT typechecked rather than implying it was.
+// The local tsc step against an engine declaration is an EXTRA check on top
+// of the validator's typecheck, and the script says which state it is in
+// rather than passing quietly: the engine writes its TypeScript declaration
+// beside a mod only when a session loads that mod from a folder the person
+// owns, and `claude plugin test` does not write one. So the module is
+// typechecked against the repository's own laid declaration when one is
+// there, then against the copy the plugin-authoring skill leaves in the
+// machine's temp directory, and when neither exists the closing line names
+// the validator's own typecheck as the check that did run rather than
+// reporting the module NOT typechecked.
 //
 // OTSK-451 (opum-doc rulings 2026-12-20 Q1 A / Q2 B, recorded in DEC-343):
 // `claude plugin validate --strict` typechecks the hooks module and the mod's
@@ -40,6 +42,7 @@ import {
   TYPECHECK_PROBE_TEST_FILE,
   TYPECHECK_PROBE_TEST_SOURCE,
   modValidateGateProblems,
+  noDeclarationTypecheckLine,
 } from "./mod-validate-report.mjs";
 import { MOD_CLAUDE_VERSION } from "./mod-claude-version.mjs";
 
@@ -187,7 +190,7 @@ if (claude?.status !== 0) {
 const claudeVersion = versionIn(claude.stdout);
 if (claudeVersion === null || !versionAtLeast(claudeVersion)) {
   console.error(
-    `Mods need Claude Code ${MINIMUM_CLAUDE.join(".")} or later; this is ${claude.stdout}.`,
+    `This gate needs Claude Code ${MINIMUM_CLAUDE.join(".")} or later; this is ${claude.stdout}.`,
   );
   process.exit(1);
 }
@@ -372,7 +375,15 @@ if (existsSync(laid)) {
     typecheck = `clean, against the plugin-authoring skill's ${bundled.version} declaration at ${bundled.path}`;
   }
 } else {
-  typecheck = `NOT TYPECHECKED -- no declaration for Claude Code ${claudeVersion} on this machine`;
+  // The validator's own typecheck is what stands when no declaration for the
+  // running Claude Code is on this machine, so the closing line names it,
+  // with the version whose own declaration it used. "NOT TYPECHECKED" is
+  // reserved for a run in which validation problems mean neither of the two
+  // checks came back clean.
+  typecheck = noDeclarationTypecheckLine(
+    claudeVersion,
+    validationProblems.length,
+  );
   // What was seen, not just what was missing: an empty machine and a machine
   // carrying three other versions' declarations are different states, and
   // "none found" reads as the first whichever one it is.
@@ -386,11 +397,19 @@ if (existsSync(laid)) {
               .replace(/\.$/u, ""),
           )
           .join(", ")}`;
-  console.log(
-    `\nNOT TYPECHECKED: ${saw}. Load the plugin in a session (a --plugin-dir or the\n` +
-      "mods folder) to have a declaration laid beside it, or run the plugin-authoring\n" +
-      "skill once, which writes the same declaration into the temp directory.",
-  );
+  if (validationProblems.length > 0) {
+    console.log(
+      `\nNOT TYPECHECKED: ${saw}. Load the plugin in a session (a --plugin-dir or the\n` +
+        "mods folder) to have a declaration laid beside it, or run the plugin-authoring\n" +
+        "skill once, which writes the same declaration into the temp directory.",
+    );
+  } else {
+    console.log(
+      `\n${typecheck}. ${saw}. Load the plugin in a session (a --plugin-dir or the\n` +
+        "mods folder) to have a declaration laid beside it, or run the plugin-authoring\n" +
+        "skill once, which writes the same declaration into the temp directory.",
+    );
+  }
 }
 
 if (failed) {

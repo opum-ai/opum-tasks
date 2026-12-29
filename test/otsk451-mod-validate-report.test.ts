@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import {
+  chmod,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 
 import {
   ICON_MISSING_CODE,
@@ -8,8 +17,13 @@ import {
   TYPECHECK_PROBE_TEST_FILE,
   modValidateGateProblems,
   modValidateProblems,
+  noDeclarationTypecheckLine,
   typecheckProbeFinding,
 } from "../scripts/mod-validate-report.mjs";
+import {
+  MOD_CLAUDE_LINUX_X64_SHA256,
+  MOD_CLAUDE_VERSION,
+} from "../scripts/mod-claude-version.mjs";
 
 /**
  * OTSK-451 (opum-doc rulings 2026-12-20 Q1 A / Q2 B, recorded in DEC-343):
@@ -84,6 +98,28 @@ const PROBE_ZERO_TS = {
   directory: { findings: [] },
 };
 
+// A probe run that names BOTH probes but with no `error TS####` diagnostic:
+// a warning is not a TypeScript error, so it cannot prove the typecheck ran.
+const PROBE_NO_TS_ERROR = {
+  ...PROBE_OK,
+  contents: [
+    entry(`/stage/hooks/${TYPECHECK_PROBE_FILE}`, [
+      {
+        path: "line 1, column 7",
+        message:
+          "warning TS6133: 'probe' is declared but its value is never read.",
+      },
+    ]),
+    entry(`/stage/tests/${TYPECHECK_PROBE_TEST_FILE}`, [
+      {
+        path: "line 1, column 7",
+        message:
+          "warning TS6133: 'probe' is declared but its value is never read.",
+      },
+    ]),
+  ],
+};
+
 test("Q2 B: a clean report passes, and ICON_MISSING is the one directory finding allowed, by exact code only", () => {
   expect(ICON_MISSING_CODE).toBe("ICON_MISSING");
   expect(modValidateProblems(CLEAN_MAIN)).toEqual([]);
@@ -135,6 +171,18 @@ test("any manifest or content finding fails, and an unexplained success=false fa
     "bad manifest field",
   );
 
+  // One fixture per finding kind: a manifest WARNING fails like an error.
+  const manifestWarning = {
+    ...CLEAN_MAIN,
+    manifest: {
+      errors: [],
+      warnings: [{ path: "file", message: "an advisory about the manifest" }],
+    },
+  };
+  expect(modValidateProblems(manifestWarning).join("\n")).toContain(
+    "manifest warning",
+  );
+
   const typed = {
     ...CLEAN_MAIN,
     success: false,
@@ -145,6 +193,22 @@ test("any manifest or content finding fails, and an unexplained success=false fa
     ],
   };
   expect(modValidateProblems(typed).join("\n")).toContain("error TS2322");
+
+  // ... and a content WARNING fails too.
+  const typedWarning = {
+    ...CLEAN_MAIN,
+    contents: [
+      entry("/stage/hooks/register.tsx", [
+        {
+          path: "line 1, column 1",
+          message: "warning TS6133: 'unused' is declared but never read",
+        },
+      ]),
+    ],
+  };
+  expect(modValidateProblems(typedWarning).join("\n")).toContain(
+    "register.tsx warning",
+  );
 
   const unexplained = { ...CLEAN_MAIN, success: false };
   expect(modValidateProblems(unexplained).join("\n")).toContain(
@@ -186,6 +250,15 @@ test("Q1 (3): the planted-probe finding proves the typecheck ran only when BOTH 
     diagnostics: 1,
     probeDiagnostics: 1,
     missing: [TYPECHECK_PROBE_FILE],
+  });
+
+  // Both probes named but with warnings, not `error TS` diagnostics: the
+  // proof does not fire on a message that is not a TypeScript error.
+  expect(typecheckProbeFinding(PROBE_NO_TS_ERROR)).toEqual({
+    ran: false,
+    diagnostics: 0,
+    probeDiagnostics: 0,
+    missing: both,
   });
 
   // A TS diagnostic for a different file does not prove the probes were checked.
@@ -245,6 +318,14 @@ test("the gate passes both ways: clean report plus both live probes passes; zero
   });
   expect(testsOnly).toHaveLength(1);
   expect(testsOnly[0]).toContain(TYPECHECK_PROBE_FILE);
+
+  // Probes reported with no `error TS` diagnostic fail like zero TS files.
+  const noTsError = modValidateGateProblems({
+    report: CLEAN_MAIN,
+    probeReport: PROBE_NO_TS_ERROR,
+  });
+  expect(noTsError).toHaveLength(1);
+  expect(noTsError[0]).toContain("zero TypeScript files checked");
 });
 
 test("mod-test stages README.md, judges validate --strict --json and plants both probes before claude plugin test", async () => {
@@ -267,6 +348,13 @@ test("mod-test stages README.md, judges validate --strict --json and plants both
   expect(
     modTest.indexOf('join(staged, "tests", TYPECHECK_PROBE_TEST_FILE)'),
   ).toBeGreaterThan(-1);
+  // The floor message is about this gate, not about every mod's users.
+  expect(modTest).toContain("This gate needs Claude Code");
+  expect(modTest).not.toContain("Mods need Claude Code");
+  // The closing line's no-declaration wording comes from the ONE function the
+  // script and this suite share, feeding the variable the closing line names.
+  expect(modTest).toContain("typecheck = noDeclarationTypecheckLine(");
+  expect(modTest).toContain("The mod validates and its tests pass. Typecheck:");
 });
 
 test("Q1 A: the CI pin is Claude Code 2.1.358, written in ONE place (scripts/mod-claude-version.mjs) with the recorded linux-x64 sha256 beside it, and the workflow installs from it and refuses an unrecorded pin before prepublish", async () => {
@@ -303,6 +391,14 @@ test("Q1 A: the CI pin is Claude Code 2.1.358, written in ONE place (scripts/mod
   expect(workflow).toContain(
     "installed claude binary ${binary} sha256 ${actual} does not match the recorded pin ${expected}; refusing",
   );
+  // The mismatch step fails the job: `exit 1` right after the refusal line,
+  // before the step's own success echo -- never a skip to the next step.
+  const mismatch = workflow.indexOf("does not match the recorded pin");
+  const mismatchExit = workflow.indexOf("exit 1", mismatch);
+  const matchEcho = workflow.indexOf("matches the recorded pin");
+  expect(mismatch).toBeGreaterThan(-1);
+  expect(mismatchExit).toBeGreaterThan(mismatch);
+  expect(mismatchExit).toBeLessThan(matchEcho);
   // Review note 4: no self-update during the job.
   expect(workflow).toContain('DISABLE_AUTOUPDATER: "1"');
   // Review note 5: the sha256 proof precedes prepublish (and so the mod gate).
@@ -321,3 +417,91 @@ test("Q1 A: the CI pin is Claude Code 2.1.358, written in ONE place (scripts/mod
   );
   expect(prepublish).toContain('command("mod", BUN, ["run", "test:mod"])');
 });
+
+test("the closing line with no declaration names the validator and the version whose declaration it used; NOT TYPECHECKED only when neither check came back clean", () => {
+  // The exact closing line scripts/mod-test.mjs prints when no declaration
+  // for the running Claude Code exists on the machine.
+  expect(noDeclarationTypecheckLine("2.1.358", 0)).toBe(
+    'checked by "claude plugin validate" 2.1.358; the extra local tsc step did not run (no declaration on this machine)',
+  );
+  expect(
+    `The mod validates and its tests pass. Typecheck: ${noDeclarationTypecheckLine("2.1.358", 0)}.`,
+  ).toBe(
+    'The mod validates and its tests pass. Typecheck: checked by "claude plugin validate" 2.1.358; the extra local tsc step did not run (no declaration on this machine).',
+  );
+  // The version is interpolated, not hardcoded to the pin.
+  expect(noDeclarationTypecheckLine("2.1.353", 0)).toContain("2.1.353");
+  // "NOT TYPECHECKED" is reserved for validation problems: the validator did
+  // not come back clean, and the local tsc could not run either.
+  expect(noDeclarationTypecheckLine("2.1.358", 1)).toBe("NOT TYPECHECKED");
+  expect(noDeclarationTypecheckLine("2.1.358", 2)).toBe("NOT TYPECHECKED");
+});
+
+test("the pinned Claude Code has a recorded linux-x64 fingerprint of 64 hex digits", () => {
+  const pinned = MOD_CLAUDE_VERSION.join(".");
+  const recorded = Object.entries(MOD_CLAUDE_LINUX_X64_SHA256).find(
+    ([version]) => version === pinned,
+  )?.[1];
+  expect(
+    recorded,
+    `the pinned version ${pinned} has no recorded fingerprint in scripts/mod-claude-version.mjs`,
+  ).toBeDefined();
+  expect(recorded).toMatch(/^[0-9a-f]{64}$/);
+});
+
+// The fake claude is a POSIX shell script; on Windows the real gate is
+// exercised by the workflow's own linux job instead.
+const NODE = Bun.which("node") ?? "node";
+const posix = process.platform !== "win32";
+
+test.skipIf(!posix)(
+  "a run of scripts/mod-test.mjs with a fake claude whose validate prints no JSON exits 1",
+  async () => {
+    const dir = await realpath(
+      await mkdtemp(join(tmpdir(), "otsk451-fake-claude-")),
+    );
+    try {
+      const fake = join(dir, "claude");
+      await writeFile(
+        fake,
+        `#!/bin/sh
+# The right version answers --version, a validator prints no parseable JSON
+# (the report the gate must judge and fail on), and the plugin test passes --
+# so an exit 1 here is the report's failing, not the tools'.
+case "$1" in
+  --version) echo "2.1.358 (Claude Code)"; exit 0 ;;
+  plugin)
+    if [ "$2" = "validate" ]; then
+      echo "not JSON at all"
+      exit 0
+    fi
+    exit 0
+    ;;
+esac
+exit 0
+`,
+      );
+      await chmod(fake, 0o755);
+      const result = spawnSync(NODE, [join(repo, "scripts", "mod-test.mjs")], {
+        cwd: repo,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${dir}${delimiter}${process.env.PATH ?? ""}`,
+        },
+        timeout: 120_000,
+      });
+      const out = (result.stdout ?? "") + (result.stderr ?? "");
+      expect(result.error, out).toBeUndefined();
+      expect(result.status, out).toBe(1);
+      // The run reached the fake claude and judged its report.
+      expect(out).toContain("Claude Code: 2.1.358 (Claude Code)");
+      expect(out).toContain(
+        "claude plugin validate --json printed no parseable JSON",
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  120_000,
+);

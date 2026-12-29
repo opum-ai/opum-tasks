@@ -1204,6 +1204,66 @@ test("the full input lands in the size the tool opens", async ($, on) => {
   await inline.unmount();
 });
 
+test("a widget seat draws the glance form: Expand and no Collapse, although isCollapsed is false", async ($, on) => {
+  const opens: Open[] = [];
+  mockBoard(on, opens);
+  await $.session.start({ ...START });
+
+  const ui = await $.ui.mount({
+    plugin: "opum-tasks",
+    surface: "desktop",
+    component: "Pane",
+    requestId: "quest-board",
+    props: { ...PANE, placement: "widget" as const },
+  });
+  // The view's stored isCollapsed starts false, so this compact draw is the
+  // SEAT's own doing (the engine's glance form), not the person's collapse:
+  // Expand is offered, and the stored state is left untouched either way.
+  expect(await ui.find({ key: "expand" })).toBeDefined();
+  expect(await ui.find({ key: "collapse" })).toBeUndefined();
+  // The glance form is the compact list, not the whole board.
+  expect(await ui.find({ key: "tab-list" })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("a full seat draws the whole board and the tool's line reads columns", async ($, on) => {
+  const opens: Open[] = [];
+  mockBoard(on, opens);
+  await $.session.start({ ...START });
+
+  const ui = await $.ui.mount({
+    plugin: "opum-tasks",
+    surface: "terminal",
+    component: "Pane",
+    requestId: "quest-board",
+    props: { ...PANE, placement: "full" as const },
+    viewport: { columns: 200, rows: 60, isFullscreen: true },
+  });
+  // The whole board, not the glance form: the tabs, the collapse and the
+  // summary all draw for a full seat.
+  expect(await ui.find({ key: "tab-list" })).toBeDefined();
+  expect(await ui.find({ key: "collapse" })).toBeDefined();
+  expect(await ui.find({ key: "expand" })).toBeUndefined();
+  expect(
+    await ui.find({ type: "Text", text: /1 in progress task in opum-cli/ }),
+  ).toBeDefined();
+
+  // A full seat reads across like the dock, so the tool's line names columns
+  // -- not the rows an inline block is sized down in. The fake surface grants
+  // the mounted body (64 columns) where full asks for 176 (200 less the
+  // engine's margin), so the line also says the width is kept.
+  if (await ui.find({ type: "Button", text: "Full · z for normal" })) {
+    await ui.press({ key: "full" });
+  }
+  await $.tool.call({ tool: TOOL, full: true });
+  await ui.press({ key: "tab-list" });
+  const line = await $.tool.call({ tool: TOOL, full: true });
+  expect(line).toEqual({
+    result: "Opened the Quest at 65 columns; the width is kept.",
+  });
+  await ui.unmount();
+});
+
 test("a dock the surface keeps is asked for the terminal's width and named plainly (seq 223)", async ($, on) => {
   // The operator's measured shape (QCLI-454): a 200-column terminal and a dock
   // the surface holds at 80 columns -- 79 of body plus the frame, with 120 of
