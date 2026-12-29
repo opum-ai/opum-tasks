@@ -16,7 +16,6 @@ import {
   LEGACY_DATA_DIRECTORY,
   NEW_DATA_DIRECTORY,
 } from "../../domain/data-directory.ts";
-import { compareTaskIds } from "../../domain/tasks/tasks.ts";
 import type { GitPort } from "../../ports/git.ts";
 
 /**
@@ -287,26 +286,17 @@ function sequenceOfId(id: string, marker: string): number | null {
   return Number.isSafeInteger(sequence) ? sequence : null;
 }
 
-/**
- * QCLI-495 AC 8, and DEC-181's ordering: this is the ONE comparison the
- * allocator uses to decide which of two ids is higher, and it is #604's
- * `compareTaskIds` -- numeric on the id's sequence, never on its characters,
- * so `P-10` outranks `P-9` and `P-100` outranks `P-99`. A second comparator
- * here would be a second place for the digit-boundary defect to live; the
- * test for this criterion mutates the CALL below into a bare `.sort()`, which
- * is the string sort the criterion names.
- */
-function highestId(ids: readonly string[], marker: string): string | null {
-  const family = ids.filter((id) => sequenceOfId(id, marker) !== null);
-  if (family.length === 0) return null;
-  return [...family].sort(compareTaskIds).at(-1) ?? null;
+/** The highest sequence among this family's ids, or 0 where it has none. */
+function highestSequence(ids: readonly string[], marker: string): number {
+  return ids.reduce(
+    (highest, id) => Math.max(highest, sequenceOfId(id, marker) ?? 0),
+    0,
+  );
 }
 
 /** One above the highest id visible anywhere, or the family's first id. */
 function candidateId(ids: readonly string[], marker: string): string {
-  const highest = highestId(ids, marker);
-  const sequence = highest === null ? 0 : (sequenceOfId(highest, marker) ?? 0);
-  return `${marker}${sequence + 1}`;
+  return `${marker}${highestSequence(ids, marker) + 1}`;
 }
 
 /** Whether a pid names a process this machine can still see. `EPERM` means it
@@ -771,8 +761,7 @@ function blockIds(
   marker: string,
   count: number,
 ): readonly string[] {
-  const highest = highestId(ids, marker);
-  const base = highest === null ? 0 : (sequenceOfId(highest, marker) ?? 0);
+  const base = highestSequence(ids, marker);
   return Array.from(
     { length: count },
     (_, index) => `${marker}${base + index + 1}`,

@@ -7,6 +7,7 @@ import {
   questionRecordSchema,
 } from "../../domain/questions/questions.ts";
 import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
+import { orderIds } from "../../domain/id-order.ts";
 import {
   readStoredRecord,
   type StoredRecordKind,
@@ -34,10 +35,6 @@ const QUESTION_RECORD: StoredRecordKind<Question> = {
   schema: questionRecordSchema,
   check: questionRecord,
 };
-
-function sequence(id: string): number {
-  return Number(id.slice("Q-".length));
-}
 
 /**
  * One JSON file per question under `<root>/.quest/questions/`, matching the
@@ -137,9 +134,7 @@ export class LocalQuestionRepository implements QuestionRepository {
       records.push(record);
     }
     reportBroken(broken, sink);
-    return records.sort(
-      (left, right) => sequence(left.id) - sequence(right.id),
-    );
+    return records.sort((left, right) => orderIds(left.id, right.id));
   }
 
   async assertWritable(id: string): Promise<void> {
