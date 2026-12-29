@@ -341,7 +341,15 @@ test("(OE2E-316) fail 1 with the recorded Tracker row FAIL passes; every other f
         counts: { ...COUNTS, fail: 1 },
         nonGatingTracker: { ...TRACKER_FAIL, verdict: "PASS" },
       }),
-      /records 1 failed row.*only the recorded Tracker row may fail.*Repeat the run/,
+      /records 1 failed row.*but 0 is permitted.*verdict "PASS"\).*Repeat the run/,
+    ],
+    [
+      "fail 1 with a record whose actual is not text",
+      storedReceipt({
+        counts: { ...COUNTS, fail: 1 },
+        nonGatingTracker: { ...TRACKER_FAIL, actual: null },
+      }),
+      /records 1 failed row.*but 0 is permitted.*Repeat the run/,
     ],
     [
       "fail 2 with the record",
@@ -912,4 +920,11 @@ test("mutant M9 (drop the Tracker row name check): only the other-name row flips
     )
     .map(([label]) => label);
   expect(flipped).toEqual(["fail 1 with another row name"]);
+});
+
+test("OE2E-316: the Tracker row's name is the one opum-e2e writes", () => {
+  // Written out on purpose: every other test takes the name from the reader.
+  expect(TRACKER_QUALIFICATION_ROW_NAME).toBe(
+    "tracker :: R32 Opum Tracker reads a fixture tasks store through `opum-tracker --json --root <store>`: issues[].id and issues[].status equal `opum tasks task list --json` data[].id and data[].status, and the store tree is unchanged",
+  );
 });

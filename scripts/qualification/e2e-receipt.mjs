@@ -529,7 +529,7 @@ export function storedCandidateAccountabilityProblems(doc, what = "receipt") {
       );
     else
       problems.push(
-        `${what} records ${counts.fail} failed row(s); only the recorded Tracker row may fail, ${trackerRecordOk ? "and nonGatingTracker records it as FAIL" : "and no nonGatingTracker row for it is recorded"}. Repeat the run.`,
+        `${what} records ${counts.fail} failed row(s), but ${trackerRecordOk ? 1 : 0} is permitted: only the recorded Tracker row may fail, and only when nonGatingTracker records it as FAIL (found: name ${shortText(trackerRecord?.name)}, verdict ${shortText(trackerRecord?.verdict)}). Repeat the run.`,
       );
   }
 
