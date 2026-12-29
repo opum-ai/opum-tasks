@@ -11,7 +11,10 @@ on:
       - "src/application/work/**"
       - "src/application/tasks/local-task-repository.ts"
       - "src/adapters/questions/**"
+      - "src/application/overview/**"
+      - "src/adapters/git/**"
       - "test/otsk764-ask-and-block.test.ts"
+      - "test/otsk765-overview-worktrees.test.ts"
 
 permissions:
   contents: read
@@ -29,6 +32,12 @@ jobs:
           bun-version: 1.4.2
       - run: bun install --frozen-lockfile --linker=isolated
       - run: bun test test/otsk764-ask-and-block.test.ts
+        env:
+          OPUM_TASKS_AGENT_PLUGINS: "off"
+      # OTSK-765 adds its file; until then there is nothing to run.
+      - name: Overview over worktrees
+        if: hashFiles('test/otsk765-overview-worktrees.test.ts') != ''
+        run: bun test test/otsk765-overview-worktrees.test.ts
         env:
           OPUM_TASKS_AGENT_PLUGINS: "off"
 
@@ -55,6 +64,12 @@ jobs:
       - run: git --version | grep -Fx 'git version 2.39.0'
       - run: bun install --frozen-lockfile --linker=isolated
       - run: bun test test/otsk764-ask-and-block.test.ts
+        env:
+          OPUM_TASKS_AGENT_PLUGINS: "off"
+      # OTSK-765 adds its file; until then there is nothing to run.
+      - name: Overview over worktrees
+        if: hashFiles('test/otsk765-overview-worktrees.test.ts') != ''
+        run: bun test test/otsk765-overview-worktrees.test.ts
         env:
           OPUM_TASKS_AGENT_PLUGINS: "off"
 
