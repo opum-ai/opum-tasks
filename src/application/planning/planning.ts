@@ -417,9 +417,7 @@ export class PlanningService {
       throw new RecordValidationError(
         "milestone_lifecycle_already_at_destination",
       );
-    const record = withOrderedTasks(
-      milestone({ ...existing, archived: true }),
-    );
+    const record = withOrderedTasks(milestone({ ...existing, archived: true }));
     return persistedPlanningRecord(
       record,
       this.repository.write({
