@@ -160,6 +160,60 @@ test("a finished or unknown task refuses, and nothing is written", async () => {
   });
 }, 60_000);
 
+test("one broken question file refuses the ask with exit 6, and nothing is written", async () => {
+  await workspace(async (root, [one, two]) => {
+    ok(root, ["question", "ask", "--title", "Old?", ...OPTIONS]);
+    ok(root, ["task", "start", one, ...HUMAN]);
+    ok(root, [
+      "task",
+      "block",
+      one,
+      "--question",
+      "Q-1",
+      "--reason",
+      "needs a decision",
+      ...HUMAN,
+    ]);
+    await writeFile(questionFile(root), "{");
+    const before = await readFile(taskFile(root, one), "utf8");
+    // The allocation reads the questions: refused there, before the write.
+    const allocated = ask(root, one, two);
+    expect(allocated.exitCode).toBe(6);
+    // An explicit id skips the allocation: refused at the store's read.
+    const named = run(root, [
+      "question",
+      "ask",
+      "--id",
+      "Q-9",
+      "--title",
+      "Which?",
+      "--blocks",
+      one,
+      ...OPTIONS,
+    ]);
+    expect(named.exitCode).toBe(6);
+    // Nothing was written: not the tasks, not a new question, no journal,
+    // and the broken file is still what it was.
+    expect(await readFile(taskFile(root, one), "utf8")).toBe(before);
+    expect(await blocksOf(root, one)).toEqual(["Q-1"]);
+    expect(await blocksOf(root, two)).toEqual([]);
+    expect(await readFile(questionFile(root), "utf8")).toBe("{");
+    expect(existsSync(questionFile(root, "Q-2"))).toBe(false);
+    expect(existsSync(questionFile(root, "Q-9"))).toBe(false);
+    expect(journalLeft(root)).toBe(false);
+    // The read names the broken file and does not call the question missing:
+    // a broken question file is its own issue, not a missing one.
+    const doctor = ok(root, ["doctor"]).data;
+    expect(doctor.healthy).toBe(false);
+    expect(doctor.issues).toMatchObject([
+      { code: "record_unreadable", id: "Q-1" },
+    ]);
+    expect(
+      doctor.issues.map((issue: { code: string }) => issue.code),
+    ).not.toContain("question_missing");
+  });
+}, 60_000);
+
 test("stopped at every write, the next write finishes it", async () => {
   for (const stopAt of [0, 1, 2, 3])
     for (const next of ["task", "question", "library"])
