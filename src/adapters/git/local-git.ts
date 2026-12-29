@@ -76,7 +76,7 @@ async function git(
   options: {
     readonly env?: Record<string, string>;
     readonly stdin?: string;
-    /** Keep the stdout bytes as they are, instead of trimming. */
+    /** Keep stdout untrimmed, one character for each byte (latin1). */
     readonly exact?: boolean;
   } = {},
 ): Promise<CommandResult> {
@@ -96,10 +96,13 @@ async function git(
       ? { windowsVerbatimArguments: true }
       : {}),
   });
-  const stdout = await new Response(child.stdout).text();
+  const stdout = new Response(child.stdout);
+  const text = options.exact
+    ? Buffer.from(await stdout.arrayBuffer()).toString("latin1")
+    : (await stdout.text()).trim();
   return {
     code: await child.exited,
-    stdout: options.exact ? stdout : stdout.trim(),
+    stdout: text,
     stderr: cleanAddresses((await new Response(child.stderr).text()).trim()),
     signal: child.signalCode,
   };
@@ -268,6 +271,7 @@ async function worktreeRead(
   path: string,
   args: readonly string[],
   stdin?: string,
+  exact = false,
 ): Promise<string> {
   const result = await git(
     path,
@@ -277,8 +281,13 @@ async function worktreeRead(
         GIT_DIR: undefined,
         GIT_WORK_TREE: undefined,
         GIT_INDEX_FILE: undefined,
+        // A partial clone would fetch what it lacks. Git before 2.45 doesn't
+        // know the first; the second then leaves no way to a remote.
+        GIT_NO_LAZY_FETCH: "1",
+        GIT_ALLOW_PROTOCOL: "",
       } as unknown as Record<string, string>,
       ...(stdin === undefined ? {} : { stdin }),
+      exact,
     },
   );
   if (result.code !== 0)
@@ -299,19 +308,15 @@ async function filterSettings(path: string): Promise<readonly string[]> {
   const known =
     filterSettingsCache.get(path) ??
     (async () => {
-      const result = await git(path, [
+      // `--list` answers with exit 0 also when no filter is set.
+      const listed = await worktreeRead(path, [
         "config",
         "--null",
         "--name-only",
-        "--get-regexp",
-        "^filter\\.",
+        "--list",
       ]);
-      if (result.code !== 0 && result.code !== 1)
-        throw new GitPreparationError(
-          result.stderr || "Git's filter settings can't be read.",
-        );
       const names = new Set<string>();
-      for (const key of result.stdout.split("\0")) {
+      for (const key of listed.split("\0")) {
         if (!key.startsWith("filter.")) continue;
         const rest = key.slice("filter.".length);
         const cut = rest.lastIndexOf(".");
@@ -447,6 +452,8 @@ export class LocalGitPort implements GitPort, WorktreeReadPort {
       "-z",
       "--untracked-files=all",
       "--ignored=traditional",
+      // Git would run a second `status` there, with that repository's settings.
+      "--ignore-submodules=all",
       "--no-renames",
       "--",
       ...paths,
@@ -478,6 +485,7 @@ export class LocalGitPort implements GitPort, WorktreeReadPort {
     const text = await worktreeRead(path, [
       "log",
       revision,
+      "--no-show-signature",
       "--full-history",
       "-m",
       "--raw",
@@ -526,33 +534,32 @@ export class LocalGitPort implements GitPort, WorktreeReadPort {
   }
   async blobTexts(
     repositoryPath: string,
-    specs: readonly string[],
+    oids: readonly string[],
   ): Promise<ReadonlyMap<string, string>> {
     const answers = new Map<string, string>();
-    if (specs.length === 0) return answers;
-    if (specs.some((spec) => spec.includes("\n") || spec.includes("\r")))
-      return answers;
-    const result = await git(repositoryPath, ["cat-file", "--batch"], {
-      stdin: `${specs.join("\n")}\n`,
-      exact: true,
-    });
-    if (result.code !== 0) return answers;
+    if (oids.length === 0) return answers;
+    const text = await worktreeRead(
+      repositoryPath,
+      ["cat-file", "--batch"],
+      `${oids.join("\n")}\n`,
+      true,
+    ).catch(() => "");
     // Each answer is `<oid> blob <size>\n` + that many bytes + one newline.
-    // Anything else (missing, ambiguous, not a blob) answers no content.
+    // Anything else (missing, not a blob) answers no content.
     let at = 0;
-    for (const spec of specs) {
-      const end = result.stdout.indexOf("\n", at);
+    for (const oid of oids) {
+      const end = text.indexOf("\n", at);
       if (end < 0) return answers;
-      const size = /^[0-9a-f]{40} blob (\d+)$/u.exec(
-        result.stdout.slice(at, end),
-      )?.[1];
+      const size = /^[0-9a-f]+ blob (\d+)$/u.exec(text.slice(at, end))?.[1];
       at = end + 1;
       if (size === undefined) continue;
-      const length = Number(size);
-      if (!Number.isSafeInteger(length) || at + length > result.stdout.length)
-        return answers;
-      answers.set(spec, result.stdout.slice(at, at + length));
-      at += length + 1;
+      const next = at + Number(size);
+      if (next > text.length) return answers;
+      answers.set(
+        oid,
+        Buffer.from(text.slice(at, next), "latin1").toString("utf8"),
+      );
+      at = next + 1;
     }
     return answers;
   }

@@ -299,13 +299,13 @@ export interface WorktreeReadPort {
     paths: readonly string[],
   ): Promise<readonly PathBlob[]>;
   /**
-   * OTSK-767: the exact content of each `<revision>:<path>` spec, all read in
-   * one `git cat-file --batch`. A spec whose answer is missing, ambiguous or
-   * unparseable is left OUT of the map; the caller treats that as unreadable.
+   * OTSK-767: the content of each object id, all read in one
+   * `git cat-file --batch`. One that isn't here is left OUT of the map; the
+   * caller treats that as unreadable.
    */
   blobTexts(
     path: string,
-    specs: readonly string[],
+    oids: readonly string[],
   ): Promise<ReadonlyMap<string, string>>;
   mergeBase(path: string, a: string, b: string): Promise<string>;
 }

@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCommand } from "./helpers/spawn.ts";
@@ -356,3 +364,93 @@ test("the four change cases answer as if main were checked out clean in a worktr
     await retitle(tree, "branch");
     await compare(); // both changed: both are shown
   }));
+
+const exists = (path: string) =>
+  stat(path).then(
+    () => true,
+    () => false,
+  );
+
+test("main's copies with letters beyond ASCII are read whole, and so are the ones after them", () =>
+  offMain(async (root) => {
+    await commitOnMain(root, async (tree) => {
+      write(tree, "task", "create", "second");
+      write(tree, "task", "create", "third");
+      await retitle(tree, "Größe – 日本語 🙂");
+    });
+    const data = overview(root);
+    expect(data.coverage.unread).toEqual([]);
+    expect(
+      ["WF-1", "WF-2", "WF-3"].map((id) => task(data, id).record?.title),
+    ).toEqual(["Größe – 日本語 🙂", "second", "third"]);
+  }));
+
+test("main's own checkout with an uncommitted change stands for main: nothing removed there comes back", () =>
+  offMain(async (root, linked) => {
+    git(root, "checkout", "-q", "main");
+    write(root, "draft", "create", "idea");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "idea");
+    write(root, "draft", "promote", "D-1");
+    const alone = overview(root);
+    expect(alone.drafts).toEqual([]);
+    expect(alone.coverage.records).toBe(2);
+
+    const tree = linked("feature");
+    await retitle(root, "in main's checkout");
+    await retitle(tree, "in feature");
+    expect(
+      task(overview(root)).copies?.map((copy) => copy.record.title),
+    ).toEqual(["in main's checkout", "in feature"]);
+  }));
+
+test.skipIf(process.platform === "win32")(
+  "a partial clone fetches nothing and starts no program for it",
+  () =>
+    offMain(async (root) => {
+      git(root, "config", "uploadpack.allowFilter", "true");
+      const url = `file://${root}`;
+      git(join(root, ".."), "clone", "-q", "--filter=blob:none", url, "clone");
+      const clone = join(root, "..", "clone");
+      await commitOnMain(root, (tree) => retitle(tree, "newer"));
+      git(clone, "fetch", "-q");
+      const ran = join(root, "..", "ran");
+      const program = join(root, "..", "program.sh");
+      await writeFile(
+        program,
+        `#!/bin/sh\necho ran > "${ran}"\nexec git-upload-pack "$@"\n`,
+      );
+      await chmod(program, 0o755);
+      git(clone, "config", "remote.origin.uploadpack", program);
+      const data = overview(clone, "origin/main");
+      expect(await exists(ran)).toBe(false);
+      expect(data.coverage.unread).toEqual([
+        { worktree: null, file: WF1, reason: "can't be read from Git" },
+      ]);
+      expect(task(data).differs).toBe(true);
+    }),
+);
+
+test.skipIf(process.platform === "win32")(
+  "log.showSignature doesn't start the program for signatures",
+  () =>
+    offMain(async (root) => {
+      const ran = join(root, "..", "ran");
+      const program = join(root, "..", "sign.sh");
+      await writeFile(
+        program,
+        `#!/bin/sh\necho ran >> "${ran}"\ncat > /dev/null\necho "[GNUPG:] SIG_CREATED " >&2\nprintf -- "-----BEGIN PGP SIGNATURE-----\\n\\nx\\n-----END PGP SIGNATURE-----\\n"\n`,
+      );
+      await chmod(program, 0o755);
+      git(root, "config", "gpg.program", program);
+      git(root, "checkout", "-q", "main");
+      await retitle(root, "signed");
+      git(root, "commit", "-qaS", "-m", "signed");
+      git(root, "checkout", "-q", "side");
+      git(root, "config", "log.showSignature", "true");
+      expect(await exists(ran)).toBe(true);
+      await rm(ran);
+      expect(task(overview(root)).record?.title).toBe("signed");
+      expect(await exists(ran)).toBe(false);
+    }),
+);

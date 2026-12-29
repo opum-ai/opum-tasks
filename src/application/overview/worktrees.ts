@@ -252,13 +252,7 @@ export async function overviewWorktrees(request: {
       if (beside)
         for (const path of blobs.keys())
           if (path.startsWith(beside)) blobs.delete(path);
-      // An uncommitted record change, or a record folder that can't be read,
-      // means this worktree no longer carries every record main holds, so it
-      // can't stand in for a clean checkout.
-      const recordDirty =
-        closed.length > 0 ||
-        changed.some((path) => recordKey(under(path)) !== undefined);
-      return { source, blobs, recordDirty };
+      return { source, blobs };
     } catch (error) {
       unread.push({ worktree: tree.path, reason: (error as Error).message });
       return undefined;
@@ -319,13 +313,11 @@ export async function overviewWorktrees(request: {
   // OTSK-767: with no read worktree standing at main's commit, main itself is
   // one more source. Equal copies are one (a worktree is named); a version
   // whose content no worktree holds takes part like any other.
-  const mainCheckedOut = trees.some(
-    (tree) => tree.source.commit === main && !tree.recordDirty,
-  );
+  const mainCheckedOut = trees.some((tree) => tree.source.commit === main);
   let mainTexts = new Map<string, string>();
   if (main !== null && !mainCheckedOut) {
     const fullRef = base === undefined ? mainRef : await git.refName(top, base);
-    const wanted: { readonly spec: string; readonly path: string }[] = [];
+    const wanted: { readonly oid: string; readonly path: string }[] = [];
     for (const [key, versions] of now)
       for (const [version, path] of versions) {
         count++;
@@ -343,28 +335,34 @@ export async function overviewWorktrees(request: {
           },
           path,
         });
-        wanted.push({ spec: `${main}:${path}`, path });
+        wanted.push({ oid: version.slice(version.indexOf(" ") + 1), path });
       }
     const texts = await git.blobTexts(
       top,
-      wanted.map((item) => item.spec),
+      wanted.map((item) => item.oid),
     );
     mainTexts = new Map(
-      wanted.flatMap(({ spec, path }) => {
-        const text = texts.get(spec);
+      wanted.flatMap(({ oid, path }) => {
+        const text = texts.get(oid);
         return text === undefined ? [] : [[path, text]];
       }),
     );
   }
 
   const past = new Set<string>();
+  let historyMissing = false;
   if (
     main !== null &&
     [...records].some(([key, versions]) => versions.size > 1 || !now.has(key))
   )
-    for (const { path, oid } of await git.historyBlobs(top, main, paths)) {
-      const key = recordKey(under(path));
-      if (key) past.add(`${key} ${versionOf(under(path), oid)}`);
+    try {
+      for (const { path, oid } of await git.historyBlobs(top, main, paths)) {
+        const key = recordKey(under(path));
+        if (key) past.add(`${key} ${versionOf(under(path), oid)}`);
+      }
+    } catch (error) {
+      historyMissing = true;
+      unread.push({ worktree: null, reason: (error as Error).message });
     }
 
   const bases = new Map<string, Promise<string | null>>();
@@ -500,7 +498,7 @@ export async function overviewWorktrees(request: {
       history:
         main === null
           ? "no-main"
-          : (await git.isShallow(top))
+          : historyMissing || (await git.isShallow(top))
             ? "shallow"
             : "read",
     },

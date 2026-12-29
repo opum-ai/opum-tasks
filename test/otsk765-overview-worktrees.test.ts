@@ -515,11 +515,12 @@ test("a project's clean filter is never run by the view", () =>
     git(root, "config", "filter.t.clean", `sh ${script}`);
     git(root, "config", "filter.t.process", `sh ${script}`);
     git(root, "config", "filter.t.required", "true");
-    await writeFile(
-      join(root, ".gitattributes"),
-      ".opum/tasks/tasks/*.json filter=t\n",
-    );
     const tree = linked("feature");
+    for (const folder of [root, tree])
+      await writeFile(
+        join(folder, ".gitattributes"),
+        ".opum/tasks/tasks/*.json filter=t\n",
+      );
     await retitle(tree, "branch");
     const data = overview(root);
     let missing = true;
