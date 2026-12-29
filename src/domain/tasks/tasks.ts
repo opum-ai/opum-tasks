@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { COMMAND_NAME } from "../command-name.ts";
 import {
   blockingGatesSatisfied,
   type GateEvent,
@@ -260,6 +261,42 @@ export interface TaskGate {
   readonly satisfiedBy?: string;
 }
 
+/** The fields this version has a name for on a gate (OTSK-738). */
+const GATE_FIELDS = [
+  "id",
+  "title",
+  "blocking",
+  "state",
+  "evidence",
+  "satisfiedBy",
+] as const;
+
+/** A gate reduced to its known fields in one fixed order, so two gates
+ * compare equal when their known fields agree (OTSK-738: an unknown field on
+ * a stored gate must not read as `gate_materialization_drift`). */
+export function knownGateFields(gate: TaskGate): TaskGate {
+  return {
+    id: gate.id,
+    title: gate.title,
+    blocking: gate.blocking,
+    state: gate.state,
+    evidence: gate.evidence,
+    ...(gate.satisfiedBy ? { satisfiedBy: gate.satisfiedBy } : {}),
+  };
+}
+
+/** The fields of a stored gate this version has no name for (OTSK-738). */
+export function unknownGateFields(
+  gate: TaskGate | undefined,
+): Record<string, unknown> {
+  if (gate === undefined) return {};
+  return Object.fromEntries(
+    Object.entries(gate).filter(
+      ([key]) => !(GATE_FIELDS as readonly string[]).includes(key),
+    ),
+  );
+}
+
 export interface TaskState {
   readonly id: CanonicalId;
   readonly aliases: readonly string[];
@@ -369,14 +406,17 @@ export interface DraftInput
 }
 
 const statusSchema = z.string().min(1);
-const checkItemSchema = z.object({
+const checkItemSchema = z.looseObject({
   index: z.number().int().min(0),
   text: z.string(),
   checked: z.boolean(),
 });
 const checkListSchema = z.array(z.union([z.string(), checkItemSchema]));
 const draftIdSchema = z.string().regex(/^D-[1-9][0-9]*$/) as z.ZodType<DraftId>;
-const draftSchema = z.object({
+// OTSK-738: every object in the record schemas is loose, on every level, so a
+// field this version has no name for parses, round-trips and is written back
+// instead of being dropped by the check.
+export const draftSchema = z.looseObject({
   id: draftIdSchema,
   title: z.string().min(1),
   description: z.string().optional(),
@@ -384,14 +424,14 @@ const draftSchema = z.object({
   documentation: z.array(z.string()),
   createdAt: z.string().optional(),
   source: z
-    .object({
+    .looseObject({
       system: z.string().min(1),
       reference: z.string().min(1),
       importedAt: z.string().optional(),
     })
     .optional(),
 });
-const taskSchema = z.object({
+export const taskSchema = z.looseObject({
   id: canonicalIdSchema,
   aliases: z.array(z.string().min(1)),
   title: z.string().min(1),
@@ -406,7 +446,7 @@ const taskSchema = z.object({
   plan: z.array(z.string()),
   implementationNotes: z.array(z.string()),
   comments: z.array(
-    z.object({
+    z.looseObject({
       id: z.string().min(1),
       authorId: z.string().min(1),
       body: z.string(),
@@ -425,7 +465,7 @@ const taskSchema = z.object({
   finalSummary: z.string().optional(),
   milestoneId: z.string().regex(milestoneIdPattern).optional(),
   blockers: z.array(
-    z.object({
+    z.looseObject({
       kind: z.enum(["opened", "cleared"]),
       blockId: z.string().min(1),
       actorId: z.string().min(1),
@@ -435,7 +475,7 @@ const taskSchema = z.object({
     }),
   ),
   gates: z.array(
-    z.object({
+    z.looseObject({
       id: z.string().min(1),
       title: z.string().min(1),
       blocking: z.boolean().optional(),
@@ -446,32 +486,32 @@ const taskSchema = z.object({
   ),
   gateEvents: z.array(z.unknown()),
   claim: z
-    .object({
+    .looseObject({
       holderId: z.string().min(1),
       leaseGeneration: z.string().min(1),
       expiresAt: z.string().min(1),
     })
     .optional(),
   source: z
-    .object({
+    .looseObject({
       system: z.string().min(1),
       reference: z.string().min(1),
       importedAt: z.string().optional(),
     })
     .optional(),
   unresolvedAtCompletion: z
-    .object({
+    .looseObject({
       acceptanceCriteria: z.array(
-        z.object({ index: z.number().int().min(0), text: z.string() }),
+        z.looseObject({ index: z.number().int().min(0), text: z.string() }),
       ),
       definitionOfDone: z.array(
-        z.object({ index: z.number().int().min(0), text: z.string() }),
+        z.looseObject({ index: z.number().int().min(0), text: z.string() }),
       ),
     })
     .optional(),
   // Lenient on read by design; see TaskResolution for why.
   resolution: z
-    .object({
+    .looseObject({
       kind: z.string().min(1),
       survivor: z.string().min(1).optional(),
     })
@@ -504,7 +544,7 @@ export function resolveConfiguredStatus(
     statusKey(configured.closedStatus) === statusKey(requested)
   )
     throw new RecordValidationError(
-      `"${configured.closedStatus}" is reached only through \`quest task close <id> --resolution <${taskResolutionKinds.join("|")}>\`, never a status edit.`,
+      `"${configured.closedStatus}" is reached only through \`${COMMAND_NAME} task close <id> --resolution <${taskResolutionKinds.join("|")}>\`, never a status edit.`,
     );
   if (!match) throw new RecordValidationError("Task status is not configured.");
   return match;
@@ -617,6 +657,11 @@ export function taskState(value: TaskState): TaskState {
     if (replayed.taskId !== state.id)
       throw new RecordValidationError("gate_task_mismatch");
     const gates: readonly TaskGate[] = replayed.gates.map((gate) => ({
+      // OTSK-738: unknown fields on a stored gate ride the rebuilt projection,
+      // matched by id, so a gate written by a later version keeps its fields.
+      ...unknownGateFields(
+        state.gates.find((candidate) => candidate.id === gate.id),
+      ),
       id: gate.id,
       title: gate.title,
       blocking: gate.blocking,
@@ -624,8 +669,13 @@ export function taskState(value: TaskState): TaskState {
       evidence: gate.evidence.map((item) => item.reference),
       ...(gate.satisfiedBy ? { satisfiedBy: gate.satisfiedBy } : {}),
     }));
-    // A projection is never separately authored when a gate event stream exists.
-    if (JSON.stringify(state.gates) !== JSON.stringify(gates))
+    // A projection is never separately authored when a gate event stream
+    // exists. Known fields only (OTSK-738): an unknown field on a stored gate
+    // must not read as drift.
+    if (
+      JSON.stringify(state.gates.map(knownGateFields)) !==
+      JSON.stringify(gates.map(knownGateFields))
+    )
       throw new RecordValidationError("gate_materialization_drift");
     state = { ...state, gates };
   }
@@ -700,13 +750,13 @@ export function transitionTask(
       isRetiredPausedStatus(task.status, configured))
   )
     throw new RecordValidationError(
-      `Task ${task.id} is "${task.status}", ${task.status === configured.pausedStatus ? "the paused status" : "a retired paused status"}, which is off the status ladder. Bring it back with \`quest task start ${task.id}\`, then retry.`,
+      `Task ${task.id} is "${task.status}", ${task.status === configured.pausedStatus ? "the paused status" : "a retired paused status"}, which is off the status ladder. Bring it back with \`${COMMAND_NAME} task start ${task.id}\`, then retry.`,
     );
   // QCLI-331: the closed status is terminal and off the ladder; demote is
   // its one exit, exactly as start is the paused status's.
   if (position < 0 && task.status === configured.closedStatus)
     throw new RecordValidationError(
-      `Task ${task.id} is "${task.status}", a terminal status reached by \`quest task close\`, which is off the status ladder. Reopen it with \`quest task demote ${task.id} --to "${configured.statuses[0]}"\`, then retry.`,
+      `Task ${task.id} is "${task.status}", a terminal status reached by \`${COMMAND_NAME} task close\`, which is off the status ladder. Reopen it with \`${COMMAND_NAME} task demote ${task.id} --to "${configured.statuses[0]}"\`, then retry.`,
     );
   if (position < 0)
     throw new RecordValidationError(
@@ -721,7 +771,7 @@ export function transitionTask(
         // In-Progress-then-Done workaround, so name the real way out here.
         (configured.terminalStatuses.includes(resolved) &&
         configured.closedStatus !== undefined
-          ? ` To retire a task that was never worked (a duplicate, superseded, or won't-do), use \`quest task close ${task.id} --resolution <${taskResolutionKinds.join("|")}>\`.`
+          ? ` To retire a task that was never worked (a duplicate, superseded, or won't-do), use \`${COMMAND_NAME} task close ${task.id} --resolution <${taskResolutionKinds.join("|")}>\`.`
           : ""),
     );
   if (
@@ -821,8 +871,8 @@ export function closeTask(
   if (allTerminalStatuses(configured).includes(task.status))
     throw new RecordValidationError(
       task.status === closed
-        ? `Task ${task.id} is already "${closed}". To change its resolution, reopen it with \`quest task demote ${task.id} --to "${configured.statuses[0]}"\`, then close it again.`
-        : `Task ${task.id} is "${task.status}", a terminal status that asserts its outcome happened; \`quest task close\` retires only a task that has not finished. If it should not have been completed, reopen it with \`quest task demote ${task.id} --to "<status>"\` first.`,
+        ? `Task ${task.id} is already "${closed}". To change its resolution, reopen it with \`${COMMAND_NAME} task demote ${task.id} --to "${configured.statuses[0]}"\`, then close it again.`
+        : `Task ${task.id} is "${task.status}", a terminal status that asserts its outcome happened; \`${COMMAND_NAME} task close\` retires only a task that has not finished. If it should not have been completed, reopen it with \`${COMMAND_NAME} task demote ${task.id} --to "<status>"\` first.`,
     );
   const onLadder =
     configured.statuses.includes(task.status) ||
@@ -1196,6 +1246,12 @@ export function findDuplicateAliasClaim(
 /** Validates all dependency and parent links as one authoritative workspace graph. */
 export function validateTaskGraph(
   tasks: readonly TaskState[],
+  /**
+   * OTSK-742: set only by `--ready` beside a broken task file. A dependency
+   * that does not resolve is reported here instead of stopping, and a parent
+   * that does not resolve is ignored.
+   */
+  unresolved?: (taskId: CanonicalId) => void,
 ): Map<CanonicalId, readonly CanonicalId[]> {
   const byId = new Map<CanonicalId, TaskState>();
   for (const task of tasks) {
@@ -1222,15 +1278,21 @@ export function validateTaskGraph(
     return id;
   };
   const links = new Map<CanonicalId, readonly CanonicalId[]>();
+  const parentIsKnown = (task: TaskState): boolean =>
+    !unresolved || aliases.has(aliasKey(task.parentId as string));
   for (const task of tasks) {
-    const dependencies = task.dependencies.map((raw) =>
-      resolve(raw, task.id, "dependencies"),
-    );
+    const dependencies = task.dependencies.flatMap((raw) => {
+      if (unresolved && !aliases.has(aliasKey(raw))) {
+        unresolved(task.id);
+        return [];
+      }
+      return [resolve(raw, task.id, "dependencies")];
+    });
     if (dependencies.some((id) => id === task.id))
       throw new RecordValidationError("dependency_self_edge");
     if (new Set(dependencies).size !== dependencies.length)
       throw new RecordValidationError("dependency_duplicate_edge");
-    if (task.parentId) {
+    if (task.parentId && parentIsKnown(task)) {
       const parent = resolve(task.parentId, task.id, "parentId");
       if (parent === task.id)
         throw new RecordValidationError("parent_self_edge");
@@ -1240,7 +1302,7 @@ export function validateTaskGraph(
   // A parent cycle is also invalid even though parenthood is not a readiness edge.
   const parentOf = new Map<CanonicalId, CanonicalId>();
   for (const task of tasks)
-    if (task.parentId)
+    if (task.parentId && parentIsKnown(task))
       parentOf.set(task.id, resolve(task.parentId, task.id, "parentId"));
   for (const task of tasks) {
     const seen = new Set<CanonicalId>();
@@ -1622,6 +1684,39 @@ export function compareTaskIds(left: string, right: string): number {
   );
 }
 
+/**
+ * Why a task in the initial status is not ready, before its claim is read; the
+ * claim of such a task is never looked at. `doctor` asks this too (OTSK-745).
+ */
+export function heldBeforeClaim(
+  task: TaskState,
+  /** `waiting` is a dependency that isn't there; `dependencies` are the rest. */
+  graph: {
+    readonly waiting: boolean;
+    readonly dependencies: readonly (TaskState | undefined)[];
+  },
+  finished: readonly TaskStatus[],
+  questionStatuses?: QuestionStatusIndex,
+): "dependency_incomplete" | "explicitly_blocked" | "pending_gate" | undefined {
+  if (
+    graph.waiting ||
+    graph.dependencies.some(
+      (dependency) => !dependency || !finished.includes(dependency.status),
+    )
+  )
+    return "dependency_incomplete";
+  if (
+    (questionStatuses === undefined
+      ? activeBlockers(task.blockers)
+      : activeBlockersForReadiness(task.blockers, questionStatuses)
+    ).length
+  )
+    return "explicitly_blocked";
+  if (task.gates.some((gate) => gate.state === "pending"))
+    return "pending_gate";
+  return undefined;
+}
+
 /** Pure, deterministic ready-set evaluation; validates the whole graph before returning anything. */
 export function evaluateReadySet(
   tasks: readonly TaskState[],
@@ -1634,9 +1729,15 @@ export function evaluateReadySet(
    * blockers existed, which callers with no question store keep.
    */
   questionStatuses?: QuestionStatusIndex,
+  /** OTSK-742: true beside a broken task file; see {@link validateTaskGraph}. */
+  brokenTasks = false,
 ): ReadySet {
   const configured = lifecyclePolicy(policy);
-  const links = validateTaskGraph(tasks);
+  const waiting = new Set<CanonicalId>();
+  const links = validateTaskGraph(
+    tasks,
+    brokenTasks ? (taskId) => waiting.add(taskId) : undefined,
+  );
   const byId = new Map(tasks.map((task) => [task.id, task]));
   // A dependency is satisfied by ANY terminal status, closed included: the
   // ADR has consumers read terminal membership, never a Done literal (QCLI-331).
@@ -1648,26 +1749,17 @@ export function evaluateReadySet(
       excluded.push({ taskId: task.id, reason: "lifecycle_ineligible" });
       continue;
     }
-    if (
-      (links.get(task.id) ?? []).some((id) => {
-        const dependency = byId.get(id);
-        return !dependency || !finished.includes(dependency.status);
-      })
-    ) {
-      excluded.push({ taskId: task.id, reason: "dependency_incomplete" });
-      continue;
-    }
-    if (
-      (questionStatuses === undefined
-        ? activeBlockers(task.blockers)
-        : activeBlockersForReadiness(task.blockers, questionStatuses)
-      ).length
-    ) {
-      excluded.push({ taskId: task.id, reason: "explicitly_blocked" });
-      continue;
-    }
-    if (task.gates.some((gate) => gate.state === "pending")) {
-      excluded.push({ taskId: task.id, reason: "pending_gate" });
+    const held = heldBeforeClaim(
+      task,
+      {
+        waiting: waiting.has(task.id),
+        dependencies: (links.get(task.id) ?? []).map((id) => byId.get(id)),
+      },
+      finished,
+      questionStatuses,
+    );
+    if (held) {
+      excluded.push({ taskId: task.id, reason: held });
       continue;
     }
     if (claimState(task, now) === "live") {

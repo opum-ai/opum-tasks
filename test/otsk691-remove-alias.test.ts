@@ -55,7 +55,7 @@ function diagnostic(result: { stderr: string }): Refusal {
 /** The `quest ...` repair command the hint prints, as argv -- run verbatim so
  * a hint that cannot be copied and executed fails the test. */
 function repairArgv(hint: string | undefined): readonly string[] {
-  const match = (hint ?? "").match(/`quest (task edit [^`]+)`/);
+  const match = (hint ?? "").match(/`(?:opum-tasks|quest) (task edit [^`]+)`/);
   if (!match) throw new Error(`hint names no repair command: ${hint}`);
   return (match[1] ?? "")
     .match(/(?:[^\s'"]|"[^"]*")+/g)!
@@ -241,7 +241,9 @@ test("OTSK-691: a merged duplicate alias is locked and repaired with ONLY task e
       });
       expect(error.hint).toContain('T-2 (alias "dup")');
       expect(error.hint).toContain('T-3 (alias "dup")');
-      expect(error.hint).toContain('quest task edit T-3 --remove-alias "dup"');
+      expect(error.hint).toContain(
+        'opum-tasks task edit T-3 --remove-alias "dup"',
+      );
       repairFromHint = repairArgv(error.hint);
     }
 
@@ -305,7 +307,7 @@ test("OTSK-691: an alias colliding with another task's canonical id names the al
     expect(diagnostic(blocked).hint).toContain('T-4 (alias "T-5")');
     expect(diagnostic(blocked).hint).toContain('T-5 (canonical id "T-5")');
     expect(diagnostic(blocked).hint).toContain(
-      'quest task edit T-4 --remove-alias "T-5"',
+      'opum-tasks task edit T-4 --remove-alias "T-5"',
     );
     const repairedIdCollision = await run([
       "task",
@@ -346,7 +348,7 @@ test("OTSK-691: an alias colliding with another task's canonical id names the al
     expect(caseError.hint).toContain('T-6 (alias "Win")');
     expect(caseError.hint).toContain('T-7 (alias "win")');
     expect(caseError.hint).toContain(
-      'quest task edit T-7 --remove-alias "win"',
+      'opum-tasks task edit T-7 --remove-alias "win"',
     );
     const repairedCase = await run([
       ...repairArgv(caseError.hint),

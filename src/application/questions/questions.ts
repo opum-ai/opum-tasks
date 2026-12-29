@@ -87,6 +87,7 @@ export class QuestionService {
     const outcome = await this.repository.transact(async (records) => {
       const current = records.find((record) => record.id === id);
       if (!current) throw new RecordValidationError("question_not_found");
+      await this.repository.assertWritable?.(id);
       const next = answerQuestion(current, input);
       return { write: next, value: next };
     });
@@ -99,6 +100,7 @@ export class QuestionService {
     const outcome = await this.repository.transact(async (records) => {
       const current = records.find((record) => record.id === id);
       if (!current) throw new RecordValidationError("question_not_found");
+      await this.repository.assertWritable?.(id);
       const next = withdrawQuestion(current, input);
       return { write: next, value: next };
     });

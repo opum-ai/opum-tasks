@@ -23,7 +23,7 @@ import { findQuestGuide } from "../src/application/agents/guides.ts";
  */
 describe("the plugin skill stays in lockstep with the generated skill (QCLI-372)", () => {
   const committed = readFileSync(
-    join(import.meta.dir, "..", pluginSkillRelPath),
+    join(import.meta.dir, "..", "plugin", pluginSkillRelPath),
     "utf8",
   );
 
@@ -50,7 +50,9 @@ describe("the plugin skill stays in lockstep with the generated skill (QCLI-372)
   for (const source of ["repo", "plugin"] as const) {
     test(`the ${source} skill names only instruction guides the CLI serves`, () => {
       const doc = questSkillDoc(source);
-      const cited = [...doc.matchAll(/`quest instructions ([a-z][a-z-]*)`/gu)];
+      const cited = [
+        ...doc.matchAll(/`opum-tasks instructions ([a-z][a-z-]*)`/gu),
+      ];
       expect(cited.length).toBeGreaterThan(0);
       for (const [, name] of cited) expect(findQuestGuide(name)).toBeDefined();
     });

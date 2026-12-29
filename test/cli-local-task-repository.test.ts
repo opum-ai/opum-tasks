@@ -17,6 +17,7 @@ import {
 } from "../src/application/tasks/local-task-repository.ts";
 import { TaskService } from "../src/application/tasks/tasks.ts";
 import { createTask } from "../src/domain/tasks/tasks.ts";
+import { WriteLockHeldError } from "../src/ports/write-lock.ts";
 
 function request(id: string, revision: string) {
   return {
@@ -49,7 +50,7 @@ test("local repository serializes stale concurrent writes into one structured co
   }
 });
 
-test("local repository does not remove stale-looking locks and bounds them as conflicts", async () => {
+test("local repository does not remove stale-looking locks and reports the busy lock as a typed conflict", async () => {
   const directory = join(await mkdtemp(join(tmpdir(), "quest-lock-")), "tasks");
   try {
     const repository = new LocalTaskRepository(directory);
@@ -59,9 +60,16 @@ test("local repository does not remove stale-looking locks and bounds them as co
     const stale = new Date(Date.now() - 2_000);
     await utimes(lock, stale, stale);
     const started = performance.now();
-    await expect(
-      repository.write(request("T-1", snapshot.revision)),
-    ).resolves.toMatchObject({ kind: "conflict" });
+    const error: unknown = await repository
+      .write(request("T-1", snapshot.revision))
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(WriteLockHeldError);
+    expect((error as WriteLockHeldError).lockPath).toBe(lock);
+    expect((error as WriteLockHeldError).lockSince).not.toBeNull();
+    expect(
+      (error as WriteLockHeldError).lockAgeMilliseconds ?? 0,
+    ).toBeGreaterThan(1_000);
+    expect((error as Error).message).toContain("Nothing was changed");
     expect(performance.now() - started).toBeLessThan(1_000);
     expect((await stat(lock)).isDirectory()).toBe(true);
   } finally {
@@ -258,15 +266,22 @@ test("a corrupt recovery journal preserves existing records without applying any
       }),
       "utf8",
     );
-    await expect(
-      repository.writeLifecycle({
+    const refused = await repository
+      .writeLifecycle({
         expectedRevision: snapshot.revision,
         operationId: "next-write",
         ownedPaths: [],
         taskChanges: [],
         draftChanges: [],
-      }),
-    ).rejects.toThrow("Invalid canonical id");
+      })
+      .then(
+        () => "written",
+        (error: Error) => error.message,
+      );
+    // The file is named; what stands in it is not repeated.
+    expect(refused).toContain("invalid_lifecycle_journal: ");
+    expect(refused).toContain(".lifecycle.journal.json isn't a journal");
+    expect(refused).not.toContain("outside");
     expect(await service.view("T-1")).toEqual(task);
     expect(await readFile(journal, "utf8")).toContain("../../outside");
     await expect(stat(join(root, "outside.json"))).rejects.toHaveProperty(

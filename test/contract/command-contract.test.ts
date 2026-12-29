@@ -178,6 +178,7 @@ test("the live manifest is non-empty and matches its result golden", () => {
         "message",
         "moves",
         "outcome",
+        "recordsInGit",
         "rewrites",
         "staged",
         "to",
@@ -918,6 +919,17 @@ test("the live manifest is non-empty and matches its result golden", () => {
   ).toBe(false);
 });
 
+test("the manifest reports buildInputs, null in a source run", () => {
+  const result = manifestResult();
+  expect(result.data.buildInputs).toBeNull();
+  expect(Object.keys(result.data)).toEqual([
+    "commands",
+    "exitCodes",
+    "taskVocabulary",
+    "buildInputs",
+  ]);
+});
+
 test("manifest conformance rejects unknown, missing, and drifted command entries", () => {
   const withUnknown = {
     ...commandManifest,
@@ -1117,7 +1129,7 @@ test("the skill and the guides never restate the same guidance (QCLI-141)", () =
   // The skill must stay a pointer: it names the CLI entry points and little
   // else. A skill that grows past this has started restating a guide.
   expect(questSkillContent.split("\n").length).toBeLessThan(30);
-  expect(questSkillContent).toContain("quest instructions --list");
+  expect(questSkillContent).toContain("opum-tasks instructions --list");
 });
 
 test("every guide is discoverable and none of them is an aggregate (QCLI-141)", () => {

@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Suggest an enhancement for quest
+about: Suggest an enhancement for Opum Tasks
 title: "feat: "
 labels: enhancement
 ---
@@ -11,10 +11,10 @@ The problem or use case this would address.
 
 ## Proposed solution
 
-What you'd like quest to do. If it's a new command/flag, sketch the CLI surface and the
+What you'd like Opum Tasks to do. If it's a new command/flag, sketch the CLI surface and the
 `--json` output shape.
 
-## Fit with quest's philosophy
+## Fit with Opum Tasks' philosophy
 
 Does this keep the core deterministic and LLM-free? Does every write still declare an
 explicit actor? Does it stay non-interactive by default with `--plain`/`--json` support,

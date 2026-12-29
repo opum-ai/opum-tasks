@@ -1,6 +1,6 @@
 {
   "name": "@opum-ai/tasks-darwin-x64",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "publishConfig": {
     "access": "public"
   },
@@ -20,5 +20,5 @@
   "files": [
     "bin/opum-tasks"
   ],
-  "taskBinarySha256": "1073f61c3ddfa1c2ceca166f44762fb1fa70785e86dc335d77e4532562995416"
+  "taskBinarySha256": "cad584badc4a248c3f2c96f755ad91434610ac9780d569ffd07252f9cf64412c"
 }

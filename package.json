@@ -1,6 +1,6 @@
 {
   "name": "@opum-ai/tasks",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "publishConfig": {
     "access": "public"
   },
@@ -38,9 +38,9 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "lint": "biome lint src test scripts hooks types tests biome.json package.json tsconfig.json",
-    "format": "biome format --write src test scripts hooks types tests biome.json package.json tsconfig.json",
-    "format:check": "biome ci --linter-enabled=false --assist-enabled=false src test scripts hooks types tests biome.json package.json tsconfig.json",
+    "lint": "biome lint src test scripts plugin tests biome.json package.json tsconfig.json",
+    "format": "biome format --write src test scripts plugin tests biome.json package.json tsconfig.json",
+    "format:check": "biome ci --linter-enabled=false --assist-enabled=false src test scripts plugin tests biome.json package.json tsconfig.json",
     "layer:check": "node scripts/check-layers.mjs",
     "build:packages": "\"$npm_execpath\" run scripts/build-platform-packages.mjs",
     "check:packages": "\"$npm_execpath\" run scripts/check-package-artifacts.mjs",
@@ -63,28 +63,28 @@
     "publish:release": "node scripts/publish-release.mjs"
   },
   "optionalDependencies": {
-    "@opum-ai/tasks-darwin-arm64": "1.0.0",
-    "@opum-ai/tasks-darwin-x64": "1.0.0",
-    "@opum-ai/tasks-linux-arm64": "1.0.0",
-    "@opum-ai/tasks-linux-x64": "1.0.0",
-    "@opum-ai/tasks-win32-arm64": "1.0.0",
-    "@opum-ai/tasks-win32-x64": "1.0.0"
+    "@opum-ai/tasks-darwin-arm64": "1.0.2",
+    "@opum-ai/tasks-darwin-x64": "1.0.2",
+    "@opum-ai/tasks-linux-arm64": "1.0.2",
+    "@opum-ai/tasks-linux-x64": "1.0.2",
+    "@opum-ai/tasks-win32-arm64": "1.0.2",
+    "@opum-ai/tasks-win32-x64": "1.0.2"
   },
   "taskPlatformPackages": {
-    "@opum-ai/tasks-darwin-arm64": "b09d79b173b1d8ee9e8ed3e393e7dbe350c02165a449e87e56f41fb8538bc88c",
-    "@opum-ai/tasks-darwin-x64": "1073f61c3ddfa1c2ceca166f44762fb1fa70785e86dc335d77e4532562995416",
-    "@opum-ai/tasks-linux-arm64": "9ecbeaf448370c3393103bcba22587c3a5d1883126b27781b48d8539c04531a5",
-    "@opum-ai/tasks-linux-x64": "3a84f476da173bf7880fe2b72ba216c56153b461956c7607fffb7d51dce3975a",
-    "@opum-ai/tasks-win32-arm64": "81de4fd09be4909bce68e38d72b8c32e47630c7d079d0a442e0ae54674490226",
-    "@opum-ai/tasks-win32-x64": "70b49d37866dc3476f3186001f27a60b9c3e26f7e94dd97432f2101bba526527"
+    "@opum-ai/tasks-darwin-arm64": "e69acd403eebb120423a22ffd7f37d62348bacc21aa17a8e0ca61f66d9cdb4a9",
+    "@opum-ai/tasks-darwin-x64": "cad584badc4a248c3f2c96f755ad91434610ac9780d569ffd07252f9cf64412c",
+    "@opum-ai/tasks-linux-arm64": "537318b1422e2cdeb125234bb5ffbde56f08c5203a1e033381407542a0364513",
+    "@opum-ai/tasks-linux-x64": "4632c2113f1cb9d6f39ead43146247f4b604dcdc2208ca72c7e23715a47a5f62",
+    "@opum-ai/tasks-win32-arm64": "6c50aa75debd23197dfa948a9facc067d0095b3cc8900669753676581dbc5004",
+    "@opum-ai/tasks-win32-x64": "250872086433c3164b5cf5ee3d04611335fd0c6dc9893fcec8126aac32c7a1e3"
   },
   "dependencies": {
     "@clack/prompts": "^1.8.0",
     "commander": "15.0.0",
-    "js-yaml": "5.3.0",
+    "js-yaml": "5.4.3",
     "string-width": "8.2.2",
     "unicode-case-folding": "^1.1.1",
-    "zod": "4.4.3"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.8",
