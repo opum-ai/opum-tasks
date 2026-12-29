@@ -1264,6 +1264,22 @@ async function buildSweepHarness(
       "draft create": ["draft", "create", "Plain draft", ...actor, "--plain"],
       "draft list": ["draft", "list", "--plain"],
       "draft view": ["draft", "view", draft, "--plain"],
+      "draft edit": [
+        "draft",
+        "edit",
+        draft,
+        "--title",
+        "Plain idea",
+        ...actor,
+        "--plain",
+      ],
+      "draft restore": [
+        "draft",
+        "restore",
+        archivableDraft,
+        ...actor,
+        "--plain",
+      ],
       "draft promote": ["draft", "promote", draft, ...actor, "--plain"],
       "draft archive": [
         "draft",

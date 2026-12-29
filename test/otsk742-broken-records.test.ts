@@ -869,7 +869,9 @@ const WRITES: Readonly<Record<string, readonly string[]>> = {
   "task archive": ["task", "archive", "T-1"],
   "draft create": ["draft", "create", "New"],
   "draft promote": ["draft", "promote", "D-2"],
+  "draft edit": ["draft", "edit", "D-2", "--title", "n"],
   "draft archive": ["draft", "archive", "D-3"],
+  "draft restore": ["draft", "restore", "D-3"],
   "milestone create": ["milestone", "create", "New"],
   "milestone edit": ["milestone", "edit", "M-2", "--title", "n"],
   "milestone archive": ["milestone", "archive", "M-2"],
@@ -999,6 +1001,7 @@ test("test 29: every write command beside one broken record is refused or done a
         const first = {
           "task unblock": "task block",
           "task pause": "task start",
+          "draft restore": "draft archive",
         }[name];
         if (first)
           expect(

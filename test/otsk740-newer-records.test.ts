@@ -759,9 +759,16 @@ test("draft promote, draft archive, question answer and question withdraw refuse
       ["draft", "promote", "D-1", "--task-id", "T-9"],
       ["draft", "archive", "D-1"],
       ["draft", "edit", "D-1", "--title", "x"],
-      ["draft", "restore", "D-1"],
     ])
       await refused(store, run, [...argv, ...OPERATOR], "drafts/D-1.json");
+    // Only an archived idea can be restored.
+    await put(store, "archive/drafts/D-2.json", draft("D-2", NEWER));
+    await refused(
+      store,
+      run,
+      ["draft", "restore", "D-2", ...OPERATOR],
+      "archive/drafts/D-2.json",
+    );
     for (const argv of [
       ["question", "answer", "Q-1", "--choice", "a"],
       ["question", "withdraw", "Q-1", "--reason", "r"],
