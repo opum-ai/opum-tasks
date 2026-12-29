@@ -3,6 +3,8 @@ import type {
   LoreProjection,
   LoreProjectionManifest,
 } from "../../ports/lore.ts";
+import { cleanAddresses } from "../../domain/clean-addresses.ts";
+import { planStart, startRefusal } from "../../ports/process/start-program.ts";
 
 export class LoreUnavailableError extends Error {
   readonly kind = "unavailable" as const;
@@ -91,12 +93,25 @@ export class LoreCliProjectionReader {
   async exportProjection(): Promise<LoreProjection> {
     let child: ReturnType<typeof Bun.spawn>;
     try {
-      child = Bun.spawn(
-        [this.options.executable ?? "lore", "export", "--json"],
-        { cwd: this.options.cwd, stdout: "pipe", stderr: "pipe" },
+      const planned = planStart(
+        this.options.executable ?? "lore",
+        ["export", "--json"],
+        undefined,
+        this.options.cwd === undefined ? {} : { cwd: this.options.cwd },
       );
-    } catch {
-      throw new LoreUnavailableError("Lore could not be started.");
+      child = Bun.spawn(planned.argv, {
+        cwd: this.options.cwd,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: planned.env,
+        ...(planned.windowsVerbatimArguments
+          ? { windowsVerbatimArguments: true }
+          : {}),
+      });
+    } catch (error) {
+      throw new LoreUnavailableError(
+        startRefusal(error) ?? "Lore could not be started.",
+      );
     }
     if (
       !(child.stdout instanceof ReadableStream) ||
@@ -109,7 +124,9 @@ export class LoreCliProjectionReader {
       new Response(child.stderr).text(),
     ]);
     if (exitCode !== 0)
-      throw new LoreUnavailableError(stderr.trim() || "Lore export failed.");
+      throw new LoreUnavailableError(
+        cleanAddresses(stderr.trim()) || "Lore export failed.",
+      );
     let parsed: unknown;
     try {
       parsed = JSON.parse(stdout);

@@ -3,8 +3,8 @@ import {
   type TaskLocation,
   type TaskState,
   findTask,
-  taskState,
 } from "../../domain/tasks/tasks.ts";
+import { type RecordSink, taskFromText } from "../record-report.ts";
 import type { GitPort } from "../../ports/git.ts";
 import { CONTINUITY_TASK_LOCATIONS } from "../checks/continuity.ts";
 import { dataDirectoryAtRevision } from "./data-directory-at-ref.ts";
@@ -118,6 +118,9 @@ export interface ReadTaskAtRefRequest {
   readonly reference: string;
   /** The ref the caller named, verbatim, so the answer can echo it. */
   readonly ref: string;
+  /** OTSK-742: with one, a broken record is left out and reported to it, as a
+   * view does. Without one, it stops the read. */
+  readonly report?: RecordSink;
 }
 
 function describe(error: unknown): string {
@@ -181,6 +184,7 @@ export async function readTaskAtRef(
     readonly location: TaskLocation;
   }[] = [];
   const pathById = new Map<string, string>();
+  const broken: string[] = [];
   for (const [index, location] of CONTINUITY_TASK_LOCATIONS.entries()) {
     for (const path of listings[index] ?? []) {
       // The same filter the working-tree reader applies: dot-prefixed files
@@ -199,15 +203,17 @@ export async function readTaskAtRef(
           sha,
           `${path} could not be read`,
         );
-      let task: TaskState;
-      try {
-        task = taskState(JSON.parse(blob) as TaskState);
-      } catch {
-        throw new RefRecordsUnreadableError(
-          request.ref,
-          sha,
-          `${path} is not a valid task record`,
-        );
+      const read = taskFromText(blob, path, request.report);
+      const task = read.task;
+      if (!task) {
+        if (!request.report)
+          throw new RefRecordsUnreadableError(
+            request.ref,
+            sha,
+            `${path}: ${read.fault}`,
+          );
+        broken.push(path);
+        continue;
       }
       const key = aliasKey(task.id);
       const previous = pathById.get(key);
@@ -219,6 +225,19 @@ export async function readTaskAtRef(
       pathById.set(key, path);
       records.push({ task, location });
     }
+  }
+
+  // OTSK-742: a broken file counts by its file name, against aliases too.
+  for (const path of broken) {
+    const name = path.slice(path.lastIndexOf("/") + 1, -".json".length);
+    const holder = records.find(({ task }) =>
+      [task.id, ...task.aliases].some((id) => aliasKey(id) === aliasKey(name)),
+    );
+    if (holder)
+      throw new RefRecordDuplicateError(request.ref, sha, name, [
+        path,
+        pathById.get(aliasKey(holder.task.id)) as string,
+      ]);
   }
 
   // The SAME resolver the working-tree read uses, so `--ref` accepts exactly

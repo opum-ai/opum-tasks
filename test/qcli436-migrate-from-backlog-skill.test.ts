@@ -32,10 +32,10 @@ import { runCommand } from "./helpers/spawn.ts";
 
 const MAIN = new URL("../src/cli/main.ts", import.meta.url).pathname;
 const SKILL = new URL(
-  "../skills/migrate-from-backlog/SKILL.md",
+  "../plugin/skills/migrate-from-backlog/SKILL.md",
   import.meta.url,
 ).pathname;
-const QUEST_SKILL = new URL("../skills/tasks/SKILL.md", import.meta.url)
+const QUEST_SKILL = new URL("../plugin/skills/tasks/SKILL.md", import.meta.url)
   .pathname;
 const PERSON = ["--actor", "person-1", "--actor-kind", "human"] as const;
 /** `--source` names the project directory, not a project name; the fixture is the repo. */
@@ -169,7 +169,7 @@ test("a digest from a changed source is refused, and the current one applies (QC
     // migration_id_block_moved -- and still exits validation.
     expect(refused.exitCode).toBe(6);
     expect(refused.stderr).toContain(
-      "Re-run `quest migration backlog preview` and apply the digest it prints",
+      "Re-run `opum-tasks migration backlog preview` and apply the digest it prints",
     );
     // The refusal left the tree alone: a guard that refuses after writing is
     // not a guard.

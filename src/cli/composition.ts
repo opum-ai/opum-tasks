@@ -14,6 +14,7 @@ import {
 } from "../adapters/workspaces/data-directory.ts";
 import { LocalWorkspacePort } from "../adapters/workspaces/local-workspaces.ts";
 import { activeDataDirectory } from "../application/workspaces/workspaces.ts";
+import type { RecordSink } from "../application/record-report.ts";
 import {
   type BacklogIdAllocation,
   BacklogImportService,
@@ -69,19 +70,29 @@ export function taskStoreOverride(): string | undefined {
   return readModuleEnv("TASK_STORE");
 }
 
-export function createPlanningService(root: string): Promise<PlanningService> {
+/** OTSK-742: a `partial` sink is passed for a read command only. Without one,
+ * every read is strict. */
+export function createPlanningService(
+  root: string,
+  partial?: RecordSink,
+): Promise<PlanningService> {
   return resolveActiveDataDirectory(root).then(
     (directory) =>
-      new PlanningService(new LocalPlanningRepository(root, directory)),
+      new PlanningService(
+        new LocalPlanningRepository(root, directory, partial),
+      ),
   );
 }
 
 /** QCLI-445: the operator-question record store, one file per question. */
 export async function createQuestionService(
   root: string,
+  partial?: RecordSink,
 ): Promise<QuestionService> {
   const directory = await resolveActiveDataDirectory(root);
-  return new QuestionService(new LocalQuestionRepository(root, directory));
+  return new QuestionService(
+    new LocalQuestionRepository(root, directory, partial),
+  );
 }
 
 export function createWorkspacePort() {
@@ -102,6 +113,7 @@ export async function createBacklogImportService(
   backlogDirectory?: string,
   taskIdPrefix?: string,
   allocation?: BacklogIdAllocation,
+  taskIdPrefixProblem?: string,
 ) {
   const directory = await resolveActiveDataDirectory(root);
   return new BacklogImportService(
@@ -115,6 +127,7 @@ export async function createBacklogImportService(
     taskIdPrefix,
     allocation,
     directory,
+    taskIdPrefixProblem,
   );
 }
 
@@ -197,12 +210,15 @@ export async function createTaskService(
   root: string,
   /** QCLI-330: the workspace's `[tasks]` table, plus any problem reading it. */
   context: TaskVocabularyContext = { vocabulary: {} },
+  /** OTSK-742: see {@link createPlanningService}. */
+  partial?: RecordSink,
 ): Promise<TaskService> {
   const directory = await resolveActiveDataDirectory(root);
   const planning = new LocalPlanningRepository(root, directory);
   const repository = new LocalTaskRepository(
     join(root, directory, "tasks"),
     planning,
+    partial,
   );
   return new TaskService(
     repository,
@@ -215,7 +231,7 @@ export async function createTaskService(
     context.vocabulary,
     context.problem,
     // QCLI-448: readiness derives question-named blockers from this store.
-    new LocalQuestionRepository(root, directory),
+    new LocalQuestionRepository(root, directory, partial),
     // OTSK-601: the record paths this service declares follow the same
     // directory the repositories above write to.
     directory,

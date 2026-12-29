@@ -389,7 +389,7 @@ test("red: recovered stale-revision conflict leaves no lock; current revision re
     await mkdir(join(tasksDir, ".write.lock"), { recursive: true });
     await writeFile(
       join(tasksDir, ".batch.journal.jsonl"),
-      `${JSON.stringify({ schemaVersion: 1, sessionId: "dead0beef", pid: 999_999_999, at: "2026-01-01T00:00:00.000Z" })}\n`,
+      `${JSON.stringify({ schemaVersion: 1, sessionId: "dead0beef", pid: 999_999_999, at: new Date().toISOString() })}\n`,
     );
     const staleRevision = "dead-revision-value";
     const result = await repository().beginTaskBatch(staleRevision);

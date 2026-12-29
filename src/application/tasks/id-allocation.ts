@@ -221,7 +221,7 @@ export function allocationLockTimeoutHint(
   // round 1, NIT) -- only that this machine can still see it.
   const holderGoneWhen =
     error.holderPid === null
-      ? "no quest process is running"
+      ? "no `opum-tasks` or `quest` process is running"
       : `no process with pid ${error.holderPid} is running`;
   const breakStaleSeconds = Math.round(BREAK_FILE_STALE_MILLISECONDS / 1000);
   const breakAge =
@@ -241,8 +241,8 @@ export function allocationLockTimeoutHint(
     ? `No break file exists at ${error.breakPath}.`
     : error.breakHolderPid === null
       ? breakIsSettling
-        ? `A break file EXISTS at ${error.breakPath} and its holder cannot be determined (${breakAgeClause}); a breaker creates the file and writes its pid a moment later, so an empty or unreadable file this new may be a LIVE breaker mid-write. While it is there a stale lock cannot be broken, and this command never removes or clears it: retry shortly, and remove ${error.breakPath} yourself only once no quest process is running and the file is older than ${breakStaleSeconds}s. Removing ${error.lockPath} is NOT safe until it is gone.`
-        : `A break file EXISTS at ${error.breakPath} and its holder cannot be determined (${breakAgeClause}); an empty or unreadable file may be a breaker killed before writing its pid, and it blocks breaking a stale lock. This command never removes or clears it: remove ${error.breakPath} yourself only if no quest process is running and the file is older than ${breakStaleSeconds}s. Removing ${error.lockPath} is NOT safe until it is gone.`
+        ? `A break file EXISTS at ${error.breakPath} and its holder cannot be determined (${breakAgeClause}); a breaker creates the file and writes its pid a moment later, so an empty or unreadable file this new may be a LIVE breaker mid-write. While it is there a stale lock cannot be broken, and this command never removes or clears it: retry shortly, and remove ${error.breakPath} yourself only once no \`opum-tasks\` or \`quest\` process is running and the file is older than ${breakStaleSeconds}s. Removing ${error.lockPath} is NOT safe until it is gone.`
+        : `A break file EXISTS at ${error.breakPath} and its holder cannot be determined (${breakAgeClause}); an empty or unreadable file may be a breaker killed before writing its pid, and it blocks breaking a stale lock. This command never removes or clears it: remove ${error.breakPath} yourself only if no \`opum-tasks\` or \`quest\` process is running and the file is older than ${breakStaleSeconds}s. Removing ${error.lockPath} is NOT safe until it is gone.`
       : error.breakHolderAlive
         ? `A break file EXISTS at ${error.breakPath}, held by LIVE pid ${error.breakHolderPid}. Removing ${error.lockPath} is NOT safe while that breaker is running, and this command never removes or clears the break file.`
         : `A break file EXISTS at ${error.breakPath}, held by pid ${error.breakHolderPid}, which is not running. Remove ${error.breakPath} first if it still names pid ${error.breakHolderPid} -- a reused pid would make that file another process's, so check the file itself; while it is there a stale lock cannot be broken, and this command never clears it.`;
@@ -250,7 +250,7 @@ export function allocationLockTimeoutHint(
   // holder it must carry the AGE as well as process quiescence.
   const breakRemovalCondition =
     error.breakFilePresent && error.breakHolderPid === null
-      ? `no quest process is running and ${error.breakPath} is older than ${breakStaleSeconds}s`
+      ? `no \`opum-tasks\` or \`quest\` process is running and ${error.breakPath} is older than ${breakStaleSeconds}s`
       : "no live break holder exists";
   // QCLI-526 (QCLI-520 round-2 N5): this hint is reachable from `migration
   // backlog apply` as well as from the create commands, so it addresses the

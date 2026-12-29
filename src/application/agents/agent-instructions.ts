@@ -1,3 +1,4 @@
+import { COMMAND_NAME } from "../../domain/command-name.ts";
 import {
   AgentInstructionError,
   type AgentInstructionPort,
@@ -56,11 +57,13 @@ function questAgentInstructionsFor(
   return `${begin}
 # Quest agent instructions
 
-This project uses Quest CLI ${version} for tracker operations. Run \`quest manifest --json\` to discover the supported command contract.
+This project uses Quest CLI ${version} for tracker operations. Run \`opum-tasks manifest --json\` to discover the supported command contract.
 
-Read the matching guide before tracker work: \`quest instructions overview\` for the command set and machine contract, \`quest instructions task-creation\` before creating or splitting tasks, \`quest instructions task-execution\` before claiming, planning, or recording progress, \`quest instructions task-finalization\` before checking acceptance criteria or closing a task, and \`quest instructions workspace\` for initialization, managed instructions, and Backlog.md migration. \`quest instructions --list\` lists every guide. Search for an existing record with \`quest search "<query>" --json\` before creating one, and run \`quest help <command>\` for a command's options and examples.
+If \`opum-tasks\` is not found, use \`quest\` in its place: that is the command name of the older package, \`@opum-ai/quest\`.
 
-Quest writes require an explicit actor declaration: \`--actor <id> --actor-kind human\` for a person, or \`--actor <id> --actor-kind delegated-agent --accountable-human <id>\` for an agent acting on a person's behalf. Do not edit Quest-authored records directly. CI should run \`quest agents --check --require-installed${targetFlag}\`: current instructions, and a version-only difference (only the pinned Quest CLI version number is stale) both exit 0; missing, drifted, or malformed managed instructions exit 6. Quest does not retry write conflicts automatically; callers should read the latest task state and perform their own bounded retry when a command returns conflict/exit 5.
+Read the matching guide before tracker work: \`opum-tasks instructions overview\` for the command set and machine contract, \`opum-tasks instructions task-creation\` before creating or splitting tasks, \`opum-tasks instructions task-execution\` before claiming, planning, or recording progress, \`opum-tasks instructions task-finalization\` before checking acceptance criteria or closing a task, and \`opum-tasks instructions workspace\` for initialization, managed instructions, and Backlog.md migration. \`opum-tasks instructions --list\` lists every guide. Search for an existing record with \`opum-tasks search "<query>" --json\` before creating one, and run \`opum-tasks help <command>\` for a command's options and examples.
+
+Quest writes require an explicit actor declaration: \`--actor <id> --actor-kind human\` for a person, or \`--actor <id> --actor-kind delegated-agent --accountable-human <id>\` for an agent acting on a person's behalf. Do not edit Quest-authored records directly. CI should run \`opum-tasks agents --check --require-installed${targetFlag}\`: current instructions, and a version-only difference (only the pinned Quest CLI version number is stale) both exit 0; missing, drifted, or malformed managed instructions exit 6. Quest does not retry write conflicts automatically; callers should read the latest task state and perform their own bounded retry when a command returns conflict/exit 5.
 ${end}\n`;
 }
 
@@ -137,8 +140,7 @@ export function checkQuestAgentInstructions(
   ) {
     return {
       state: "drift",
-      message:
-        "This file still carries the Backlog.md installer's guidelines block, which the Quest migration this workspace completed is meant to retire. Run `quest agents --update-instructions` to remove it.",
+      message: `This file still carries the Backlog.md installer's guidelines block, which the Quest migration this workspace completed is meant to retire. Run \`${COMMAND_NAME} agents --update-instructions --target ${target}\` to remove it.`,
     };
   }
   return result;
@@ -176,7 +178,7 @@ function checkQuestBlockOnly(
     }
     return {
       state: "drift",
-      message: `Quest agent instruction block differs from version ${QUEST_VERSION}.`,
+      message: `Quest agent instruction block differs from version ${QUEST_VERSION}. Run \`${COMMAND_NAME} agents --update-instructions --target ${target}\` to refresh it.`,
     };
   }
   return { state: "current" };
@@ -310,8 +312,8 @@ export function checkLeftoverQuestSkill(
   const describe = (stale: string) => ({
     state: "drift" as const,
     message: generatesSkill
-      ? `${stale} is a leftover: quest now writes its ${name} skill to ${expected}. Move or delete it by hand; quest never deletes it.`
-      : `${stale} is a leftover: ${article} target reads its skill from ${expected} and this workspace generates none. Move or delete it by hand; quest never deletes it, --force included.`,
+      ? `${stale} is a leftover: ${COMMAND_NAME} now writes its ${name} skill to ${expected}. Move or delete it by hand; ${COMMAND_NAME} never deletes it.`
+      : `${stale} is a leftover: ${article} target reads its skill from ${expected} and this workspace generates none. Move or delete it by hand; ${COMMAND_NAME} never deletes it, --force included.`,
   });
   // The current Claude path is a claude target's own file. For a codex or
   // antigravity target it is a leftover -- but only when a claude target is
@@ -351,29 +353,31 @@ so it cannot drift from the release you have installed:`
 drift from the release you have installed:`;
   return `---
 name: tasks
-description: "Drive this repo's task tracker with the quest CLI instead of editing backlog/tracker state directly. Use whenever creating, listing, viewing, editing, completing, or archiving tasks, drafts, milestones, or decisions in a Quest-initialized workspace. Run \`quest instructions --list\` for the workflow guides and \`quest help [command]\` for full usage."
+description: "Drive this repo's task tracker with the opum-tasks CLI instead of editing backlog/tracker state directly. Use whenever creating, listing, viewing, editing, completing, or archiving tasks, drafts, milestones, or decisions in a Quest-initialized workspace. Run \`opum-tasks instructions --list\` for the workflow guides and \`opum-tasks help [command]\` for full usage."
 ---
 
-# quest — tracker CLI
+# opum-tasks — tracker CLI
+If \`opum-tasks\` is not found, use \`quest\` in its place: that is the command name of the older package, \`@opum-ai/quest\`.
 
 ${provenance}
 
-- \`quest instructions --list\` — the workflow guides, one line each.
-- \`quest instructions overview\` — start here.
-- \`quest instructions\` — the versioned protocol block Quest manages in your instructions file (AGENTS.md, CLAUDE.md, or GEMINI.md).
-- \`quest help [command]\` — exact flags; \`quest manifest --json\` for the machine registry.
+- \`opum-tasks instructions --list\` — the workflow guides, one line each.
+- \`opum-tasks instructions overview\` — start here.
+- \`opum-tasks instructions\` — the versioned protocol block Quest manages in your instructions file (AGENTS.md, CLAUDE.md, or GEMINI.md).
+- \`opum-tasks help [command]\` — exact flags; \`opum-tasks manifest --json\` for the machine registry.
 
-\`quest dashboard\` — then \`full\` or a task id, in any combination — opens the board in ONE
-call to \`mcp__opum-tasks__dashboard\` (\`full\`, \`task\`), so "quest dashboard full" asks for
-both. Every argument that does not start at \`dashboard\` goes to the \`quest\` CLI as before
-— "quest board" included, which the CLI already serves. Where the tool is unavailable
-(Claude Code older than 2.1.287, a \`claude -p\` run, or mods off), say the pane is
-unavailable here and answer from the CLI instead.
+When the person says "tasks dashboard" or "quest dashboard", then "full" or a task id in
+any combination, open the board in ONE call to \`mcp__opum-tasks__dashboard\` (\`full\`,
+\`task\`). This is a spoken request, not a CLI command. Any other request goes to the
+\`opum-tasks\` CLI. Where the tool is unavailable (Claude Code older than 2.1.287, a
+\`claude -p\` run, or mods off), say the pane is unavailable here and answer from the CLI
+instead.
 
-Drive tracker state through \`quest\`, never by editing \`.quest/\` by hand.
+Drive tracker state through \`opum-tasks\`, never by editing \`.opum/tasks/\` (or an older
+\`.quest/\`) by hand.
 
 Coming from Backlog.md? The \`migrate-from-backlog\` skill drives
-\`quest migration backlog\` preview, apply, status and rollback.
+\`opum-tasks migration backlog preview\`, apply, status and rollback.
 `;
 }
 
@@ -419,16 +423,19 @@ export function checkQuestSkillFile(
   content: string | undefined,
   skillSource: AgentSkillSource = "repo",
   path: string = questSkillPath,
+  // The printed remedy names a target. Codex and antigravity share one path,
+  // so a caller that knows which it is passes it.
+  target: AgentInstructionTarget = path === questSkillPath ? "claude" : "codex",
 ): AgentInstructionCheck {
   if (!generatesQuestSkillFile(skillSource)) {
     if (content === undefined) return { state: "current" };
     const reason =
       skillSource === "plugin"
-        ? 'this workspace\'s agents.skillSource is "plugin", so the quest skill ships from the opum-tasks Claude Code plugin instead of this repository'
-        : 'this workspace\'s agents.skillSource is "none", so it generates no quest skill file and none ships from anywhere else';
+        ? 'this workspace\'s agents.skillSource is "plugin", so the tasks skill ships from the opum-tasks Claude Code plugin instead of this repository'
+        : 'this workspace\'s agents.skillSource is "none", so it generates no tasks skill file and none ships from anywhere else';
     return {
       state: "orphaned",
-      message: `${path} should not exist: ${reason}. Delete it, or run \`quest agents --force\` to remove it if it exactly matches the generated content.`,
+      message: `${path} should not exist: ${reason}. Delete it, or run \`${COMMAND_NAME} agents --update-instructions --target ${target} --force\` to remove it if it exactly matches the generated content.`,
     };
   }
   if (content === undefined) return { state: "missing" };
@@ -452,9 +459,10 @@ export async function updateQuestSkillFile(
   path = questSkillPath,
   skillSource: AgentSkillSource = "repo",
   force = false,
+  target?: AgentInstructionTarget,
 ): Promise<AgentInstructionCheck> {
   const current = await port.read(path);
-  const check = checkQuestSkillFile(current, skillSource, path);
+  const check = checkQuestSkillFile(current, skillSource, path, target);
   if (!generatesQuestSkillFile(skillSource)) {
     if (check.state === "orphaned" && force && current === questSkillContent) {
       await port.remove(path);
@@ -472,6 +480,7 @@ export async function inspectQuestSkillFile(
   port: AgentInstructionPort,
   path = questSkillPath,
   skillSource: AgentSkillSource = "repo",
+  target?: AgentInstructionTarget,
 ): Promise<AgentInstructionCheck> {
-  return checkQuestSkillFile(await port.read(path), skillSource, path);
+  return checkQuestSkillFile(await port.read(path), skillSource, path, target);
 }

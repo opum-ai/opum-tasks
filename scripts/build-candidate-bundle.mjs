@@ -43,6 +43,11 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import {
+  buildInputMarker,
+  canonicalPackage,
+  programProblem,
+} from "./build-input-digest.mjs";
+import {
   checkLauncherEquivalence,
   launcherRcVersion,
   nextRcNumber,
@@ -275,6 +280,66 @@ export async function buildCandidateBundle({
       `refusing to build a candidate bundle off a release ref from committed platform artifacts: nothing was rebuilt, so these are bytes the tree already carried and nothing here ties them to ${commit.slice(0, 7)}. A dispatch build takes its platform packages from the platform matrix (labeled "rebuilt"); run on the release tag to bundle the bytes that publish.`,
     );
   const artifactProvenance = rebuilt.length ? "rebuilt" : "committed";
+
+  // OTSK-707: every program carries a digest of the inputs it was built from,
+  // and packing refuses unless all six report the digest of the commit being
+  // packed. A file beside the programs would not prove the program itself.
+  const expectedInputs = buildInputMarker({ directory, commit });
+  const stale = [];
+  for (const platform of REQUIRED_PLATFORMS) {
+    const problem = programProblem({
+      bytes: await readFile(
+        join(
+          directory,
+          "npm",
+          `tasks-${platform}`,
+          "bin",
+          executableFor(platform),
+        ),
+      ),
+      expected: expectedInputs,
+    });
+    if (problem) stale.push(`${platform}: ${problem}`);
+  }
+  if (stale.length)
+    throw new Error(
+      `refusing to pack: ${stale.length} of ${REQUIRED_PLATFORMS.length} platform programs do not report the build digest of ${commit.slice(0, 7)}:\n  ${stale.join("\n  ")}\nRebuild them: dispatch prepublication-qualification.yml on this branch, run \`bun run install:platform-candidates -- --run <id>\`, and commit the bytes.`,
+    );
+
+  // The digest leaves out the taskPlatformPackages map, because the build
+  // rewrites it. When packing committed bytes, check that map against the
+  // programs themselves; a branch dispatch legitimately has a new build over
+  // an old committed map and is not checked here.
+  if (releaseRef || fromCommitted) {
+    const committedPackageText = (
+      await execFile("git", ["show", `${commit}:package.json`], {
+        cwd: directory,
+        maxBuffer: 16 * 1024 * 1024,
+      })
+    ).stdout;
+    const committedPackage = JSON.parse(committedPackageText);
+    const committedMap = committedPackage.taskPlatformPackages ?? {};
+    const mismatchedNames = [
+      ...new Set([
+        ...Object.keys(platformDigests),
+        ...Object.keys(committedMap),
+      ]),
+    ]
+      .filter((name) => committedMap[name] !== platformDigests[name])
+      .sort();
+    if (mismatchedNames.length)
+      throw new Error(
+        `refusing to pack: the checksums in package.json at ${commit.slice(0, 7)} do not match the programs: ${mismatchedNames.join(", ")}`,
+      );
+    const onDiskPackageText = await readFile(rootPackagePath, "utf8");
+    if (
+      canonicalPackage(committedPackageText) !==
+      canonicalPackage(onDiskPackageText)
+    )
+      throw new Error(
+        `refusing to pack: package.json on disk is not the one committed at ${commit.slice(0, 7)}`,
+      );
+  }
 
   // `npm pack` reads package.json from disk, so the corrected digests have to
   // be written there. The ORIGINAL is kept and restored in the `finally` below,

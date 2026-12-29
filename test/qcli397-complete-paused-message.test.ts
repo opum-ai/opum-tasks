@@ -48,7 +48,7 @@ test("task complete on a Paused task names Paused and quest task start <id>", as
   expect(error.error_type).toBe("validation");
   expect(error.message).not.toContain("unconfigured status");
   expect(error.message).toContain('T-1 is "Paused"');
-  expect(error.message).toContain("quest task start T-1");
+  expect(error.message).toContain("opum-tasks task start T-1");
   // Refused, not applied: the record is still parked where it was.
   const view = JSON.parse(
     quest(root, ["task", "view", "T-1", "--json"]).stdout,
@@ -77,5 +77,7 @@ test("task edit --status on a Paused task gives the same guidance", async () => 
     "--json",
   ]);
   expect(result.exitCode).toBe(6);
-  expect(JSON.parse(result.stderr).message).toContain("quest task start T-1");
+  expect(JSON.parse(result.stderr).message).toContain(
+    "opum-tasks task start T-1",
+  );
 });

@@ -538,7 +538,7 @@ test("edit replace add remove clear operations keep deterministic ordering", asy
       error_type: "validation",
       message: "dependency_target_not_found",
       // QCLI-163: a forward reference gets a next step, not just a stop.
-      hint: expect.stringContaining("quest task create"),
+      hint: expect.stringContaining("opum-tasks task create"),
     });
 
     const applied = await run([
@@ -1532,7 +1532,7 @@ test("a record parked at the retired paused literal is named by doctor and leave
             code: "task_status_off_flow",
             taskId: "T-1",
             status: "Blocked",
-            hint: expect.stringContaining("quest task start T-1"),
+            hint: expect.stringContaining("opum-tasks task start T-1"),
           },
         ],
       },
@@ -1558,7 +1558,7 @@ test("a record parked at the retired paused literal is named by doctor and leave
       data: expect.objectContaining({ status: "In Progress" }),
     });
     const well = await run(["doctor", "--json"]);
-    expect(json(well).data).toEqual({ healthy: true, issues: [] });
+    expect(json(well).data).toMatchObject({ healthy: true, issues: [] });
 
     // ...after which pause parks it at the configured literal.
     const paused = await run(["task", "pause", "T-1", ...actor, "--json"]);

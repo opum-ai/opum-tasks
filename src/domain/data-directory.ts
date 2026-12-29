@@ -73,11 +73,13 @@ export const LEGACY_ONLY_WRITE_MESSAGE =
 export const LEGACY_UNCONFIGURED_MESSAGE =
   "This workspace has a legacy .quest/ directory but no workspace.toml. Run `opum-tasks migrate` (or `opum tasks migrate`, or `quest migrate`) to move it to .opum/tasks/.";
 
+/** OTSK-736: for one folder under two names; two are compared instead. */
+export const ONE_FOLDER_SENTENCE =
+  "They are one folder under two names (a link): remove the link by hand, never the folder it leads to. If .opum/tasks/ was the link, then run `opum-tasks migrate`.";
+
 /** DEC-317 (a9): an ordinary write when both directories exist. Exit 6, error_type
  * `drift` -- not exit 5, because no retry resolves this state. */
-export const BOTH_PRESENT_WRITE_MESSAGE =
-  "Both the legacy .quest/ directory and the new .opum/tasks/ directory exist, so this command writes nothing. Reconcile the two into .opum/tasks/ by hand; migrate and any write will not run until only .opum/tasks/ remains.";
+export const BOTH_PRESENT_WRITE_MESSAGE = `both .quest/ and .opum/tasks/ exist, so this command writes nothing. ${ONE_FOLDER_SENTENCE}`;
 
 /** DEC-317 (a9): what a read prints on stderr (never stdout) when both exist. */
-export const BOTH_PRESENT_READ_NOTICE =
-  "Warning: both the legacy .quest/ directory and the new .opum/tasks/ directory exist; reading .opum/tasks/. Reconcile the two by hand.";
+export const BOTH_PRESENT_READ_NOTICE = `warning: both .quest/ and .opum/tasks/ exist. ${ONE_FOLDER_SENTENCE}`;

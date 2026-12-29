@@ -1,12 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import {
-  chmod,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -32,15 +26,16 @@ let pidFile: string;
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "qcli378-"));
-  bin = join(root, ".fake-bin");
+  // Outside the project: programs are not looked up inside it.
+  bin = await mkdtemp(join(realpathSync.native(tmpdir()), "qcli378-bin-"));
   pidFile = join(root, ".grandchild.pid");
-  await mkdir(bin);
   const git = Bun.spawn(["git", "init", "-q"], { cwd: root });
   expect(await git.exited).toBe(0);
 });
 afterEach(async () => {
   const pid = await grandchildPid();
   if (pid !== undefined && alive(pid)) process.kill(pid, "SIGKILL");
+  await rm(bin, { recursive: true, force: true });
   await rm(root, { recursive: true, force: true });
 });
 

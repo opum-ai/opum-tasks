@@ -102,8 +102,10 @@ export async function decideStage({
   // setup defect. It is also the only safe reading of E404 -- after a first
   // stage and before approval the packument is still E404 while a version IS
   // staged.
+  // No --silent: npm suppresses the E404 stderr with it, leaving an empty
+  // failure that isNotFound cannot read and must refuse.
   try {
-    await view(["view", parsed.name, "version", "--silent"]);
+    await view(["view", parsed.name, "version"]);
   } catch (thrown) {
     if (isNotFound(thrown)) {
       error(
@@ -136,7 +138,7 @@ export async function decideStage({
 
   let live;
   try {
-    const stdout = await view(["view", spec, "version", "--silent"]);
+    const stdout = await view(["view", spec, "version"]);
     // A successful read that prints nothing is npm's not-live form; so is
     // E404 (below). Nothing else is: an unread answer is not an absent one.
     live = stdout.trim().length > 0 && stdout.trim() !== "undefined";

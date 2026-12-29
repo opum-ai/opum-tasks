@@ -233,7 +233,15 @@ test("a write on a both-present workspace exits 6 drift naming both paths, write
     expect(result.stdout).toBe("");
     const error = JSON.parse(result.stderr);
     expect(error.error_type).toBe("drift");
-    expect(error.message).toBe(BOTH_PRESENT_WRITE_MESSAGE);
+    // OTSK-736: two real folders are compared.
+    expect(error.message).toBe(
+      "both .quest/ and .opum/tasks/ exist, so this command writes nothing; no record was found only in .quest/; nothing is written until .quest/ is gone from its place.",
+    );
+    expect(error.input).toEqual({
+      reason: "both_folders",
+      onlyInOld: [],
+      different: [],
+    });
   }
   expect(await readdir(join(root, ".quest", "tasks"))).toEqual([]);
   expect(await readdir(join(root, ".opum", "tasks"))).toEqual([]);
@@ -245,8 +253,13 @@ test("a read on a both-present workspace prints one stderr line and leaves stdou
   const withBoth = await cli(both, ["task", "list", "--json"], true);
   const withNew = await cli(only, ["task", "list", "--json"], true);
   expect(withBoth.exitCode).toBe(0);
-  expect(withBoth.stdout).toBe(withNew.stdout);
-  expect(withBoth.stderr).toBe(`${BOTH_PRESENT_READ_NOTICE}\n`);
+  // OTSK-737: a JSON read carries `bothFolders`; nothing else differs.
+  const { bothFolders, ...rest } = JSON.parse(withBoth.stdout);
+  expect(bothFolders).toEqual({ count: 0, onlyInOld: [] });
+  expect(rest).toEqual(JSON.parse(withNew.stdout));
+  expect(withBoth.stderr).toBe(
+    "warning: both .quest/ and .opum/tasks/ exist; reading .opum/tasks/ only; no record is only in .quest/; contents and links were not compared, so remove nothing because of this.\n",
+  );
   expect(withNew.stderr).toBe("");
 });
 

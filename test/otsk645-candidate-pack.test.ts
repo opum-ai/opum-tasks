@@ -343,8 +343,10 @@ test("release.yml has the pack-only mode, and no stage or credential path is rea
   expect(doc.jobs.plan.if).toBe(
     `!cancelled() && ${TAG_GATE} && needs.gate.result == 'success'`,
   );
+  // OTSK-727: publish additionally requires inputs.publish == true, so a dry
+  // run (publish=false) never enters the credential job.
   expect(doc.jobs.publish.if).toBe(
-    `!cancelled() && ${TAG_GATE} && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'`,
+    `!cancelled() && ${TAG_GATE} && inputs.publish == true && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'`,
   );
   expect(doc.jobs.record.if).toBe(
     `!cancelled() && ${TAG_GATE} && inputs.publish == true && needs.gate.result == 'success' && needs.plan.result == 'success' && needs.publish.result == 'success'`,
@@ -358,8 +360,8 @@ test("release.yml has the pack-only mode, and no stage or credential path is rea
   // refuses an always() that would keep the credential job alive on cancel.
   expect(credentialJobProblems(text)).toEqual([]);
   const alwaysPublish = text.replace(
-    `if: "!cancelled() && ${TAG_GATE} && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'"`,
-    `if: "always() && ${TAG_GATE} && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'"`,
+    `if: "!cancelled() && ${TAG_GATE} && inputs.publish == true && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'"`,
+    `if: "always() && ${TAG_GATE} && inputs.publish == true && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'"`,
   );
   expect(alwaysPublish).not.toBe(text);
   expect(credentialJobProblems(alwaysPublish).join("\n")).toContain(
@@ -1683,10 +1685,24 @@ async function npmPack(
 }
 
 let launcherPack: Promise<Buffer> | null = null;
+let repoVersion: Promise<string> | null = null;
+/** This repository's own launcher version, read from its real package.json. */
+function repoLauncherVersion(): Promise<string> {
+  if (repoVersion === null) {
+    repoVersion = readFile(
+      join(import.meta.dir, "..", "package.json"),
+      "utf8",
+    ).then((text) => (JSON.parse(text) as { version: string }).version);
+  }
+  return repoVersion;
+}
 /**
  * A REAL `npm pack --ignore-scripts` of this repository's own launcher: its
  * manifest and its declared `files`, so this is the archive the bundle builder
  * packs, not a stand-in for it. Cached, because the oracle reads the same bytes.
+ * The tarball name npm pack derives comes from that real manifest, so the
+ * expected name reads it too and never from the VERSION constant the synthetic
+ * fixtures use -- a version bump must not break this test.
  */
 function packedLauncher(): Promise<Buffer> {
   if (launcherPack === null) {
@@ -1711,7 +1727,7 @@ function packedLauncher(): Promise<Buffer> {
         return await npmPack(
           directory,
           into,
-          tarballName(LAUNCHER_NAME, VERSION),
+          tarballName(LAUNCHER_NAME, await repoLauncherVersion()),
         );
       } finally {
         await rm(root, { recursive: true, force: true });
@@ -1740,7 +1756,7 @@ test("a REAL npm pack of this repository's launcher is accepted, every member un
 
   const manifest = readPackedManifest(bytes, "launcher");
   expect(manifest.name).toBe(LAUNCHER_NAME);
-  expect(manifest.version).toBe(VERSION);
+  expect(manifest.version).toBe(await repoLauncherVersion());
 }, 60000);
 
 test("a real npm pack whose basename exceeds the 100-byte name field carries a pax header and is refused deliberately", async () => {

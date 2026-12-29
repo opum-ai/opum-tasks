@@ -5,9 +5,9 @@
       "src/**/*.ts",
       "test/**/*.ts",
       "scripts/**/*.mjs",
-      "hooks/**/*.ts",
-      "hooks/**/*.tsx",
-      "types/**/*.ts",
+      "plugin/hooks/**/*.ts",
+      "plugin/hooks/**/*.tsx",
+      "plugin/types/**/*.ts",
       "tests/**/*.tsx",
       "*.json"
     ]
