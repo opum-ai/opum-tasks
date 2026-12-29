@@ -200,12 +200,12 @@ function byIdentifier<T extends { readonly id: string }>(
   left: T,
   right: T,
 ): number {
-  const [leftPrefix, leftNumber] = left.id.split("-");
-  const [rightPrefix, rightNumber] = right.id.split("-");
-  return (
-    leftPrefix.localeCompare(rightPrefix) ||
-    Number(leftNumber).valueOf() - Number(rightNumber).valueOf()
-  );
+  return orderIds(left.id, right.id);
+}
+
+/** ODOC-764: a milestone as it is written, its task ids in the order of ids. */
+function withOrderedTasks(record: Milestone): Milestone {
+  return { ...record, taskIds: [...record.taskIds].sort(orderIds) };
 }
 
 function sortedCounts(
@@ -342,7 +342,7 @@ export class PlanningService {
   }
   async createMilestone(value: Milestone, operationId: string) {
     const snapshot = await this.repository.read();
-    const record = milestone(value);
+    const record = withOrderedTasks(milestone(value));
     if (snapshot.milestones.some((item) => item.id === record.id))
       throw new RecordValidationError("milestone_already_exists");
     return persistedPlanningRecord(
@@ -372,7 +372,7 @@ export class PlanningService {
   }
   async updateMilestone(value: Milestone, operationId: string) {
     const snapshot = await this.repository.read();
-    const record = milestone(value);
+    const record = withOrderedTasks(milestone(value));
     if (!snapshot.milestones.some((item) => item.id === record.id))
       throw new RecordValidationError("milestone_not_found");
     return persistedPlanningRecord(
@@ -417,7 +417,9 @@ export class PlanningService {
       throw new RecordValidationError(
         "milestone_lifecycle_already_at_destination",
       );
-    const record = milestone({ ...existing, archived: true });
+    const record = withOrderedTasks(
+      milestone({ ...existing, archived: true }),
+    );
     return persistedPlanningRecord(
       record,
       this.repository.write({

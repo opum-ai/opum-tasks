@@ -80,6 +80,8 @@ export { taskResolutionKinds, type TaskResolutionKind };
 /** Re-exported so the CLI boundary can read structured graph-refusal details
  * without importing `domain/` directly. */
 export { RecordValidationError };
+/** Re-exported so the CLI can order ids without importing the domain. */
+export { orderIds };
 export type {
   DependencyAmbiguousClaim,
   DependencyCycleDetails,

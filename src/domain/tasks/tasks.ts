@@ -1111,7 +1111,7 @@ function dependencyCycleError(
   cycle: readonly CanonicalId[],
 ): RecordValidationError<DependencyCycleDetails> {
   const nodes = cycle.slice(0, -1);
-  const tasks = [...nodes].sort();
+  const tasks = [...nodes].sort(orderIds);
   const first = tasks[0];
   const start = first === undefined ? 0 : nodes.indexOf(first);
   const rotated = [...nodes.slice(start), ...nodes.slice(0, start)];
@@ -1330,7 +1330,7 @@ export function validateTaskGraph(
     visiting.delete(id);
     visited.add(id);
   };
-  for (const id of [...byId.keys()].sort()) walk(id);
+  for (const id of [...byId.keys()].sort(orderIds)) walk(id);
   return links;
 }
 
@@ -1636,7 +1636,7 @@ export function closeMilestoneReference(
     task: taskState({ ...task, milestoneId: undefined }),
     milestone: {
       ...milestone,
-      taskIds: milestone.taskIds.filter((id) => id !== task.id),
+      taskIds: milestone.taskIds.filter((id) => id !== task.id).sort(orderIds),
     },
   };
 }
