@@ -7,6 +7,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
+import { cleanAddresses } from "../../domain/clean-addresses.ts";
 import { DATA_DIRECTORIES } from "../../domain/data-directory.ts";
 import {
   questionRecord,
@@ -281,7 +282,7 @@ export async function overviewWorktrees(request: {
         );
         if (value !== undefined)
           return { from, record: cleanRecordForDisplay(value, kind) };
-        reason = problems[0]?.problem ?? "is broken";
+        reason = cleanAddresses(problems[0]?.problem ?? "is broken");
       } catch {
         // Gone since it was listed, or not checked out.
       }

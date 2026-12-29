@@ -543,6 +543,7 @@ const READS: Readonly<Record<string, readonly string[]>> = {
   "question list": ["question", "list"],
   "question view": ["question", "view", "Q-1"],
   overview: ["overview"],
+  "overview --worktrees": ["overview", "--worktrees"],
   board: ["board"],
   "board export": ["board", "export", "board.md", "--force"],
   doctor: ["doctor"],
