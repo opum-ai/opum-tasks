@@ -295,6 +295,7 @@ export const commandManifest = {
       kind: "task.list",
       mutates: false,
       filters: [
+        "answered",
         "assignee",
         "exclude-status",
         "fields",
@@ -896,6 +897,7 @@ export const commandManifest = {
         "id",
         "options",
         "recommended",
+        "revision",
         "status",
         "title",
         "updatedAt",

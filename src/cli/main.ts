@@ -99,7 +99,13 @@ import {
   FOLDER_GONE,
   startFolderGone,
 } from "../application/process/start-program.ts";
-import type { QuestionService } from "../application/questions/questions.ts";
+import {
+  QuestionRevisionError,
+  type QuestionService,
+  questionRevision,
+} from "../application/questions/questions.ts";
+import type { Question } from "../domain/questions/questions.ts";
+import { answeredSinceLastChange } from "../application/tasks/answered.ts";
 import type {
   AcrossRefsCoverage,
   AcrossRefsFilter,
@@ -1868,6 +1874,14 @@ async function nextDraftId(
  * storage-identical to a draft, so id allocation reuses the same refs-aware
  * filename scan against this family's own directory. */
 const QUESTION_RECORD_SUBDIRECTORIES = ["questions"];
+
+/** `question view`'s record, with the revision `--if-revision` takes. */
+function questionViewData(record: Question) {
+  return {
+    ...cleanRecordForDisplay(record, "question"),
+    revision: questionRevision(record),
+  };
+}
 
 async function nextQuestionId(
   questions: QuestionService,
@@ -4446,7 +4460,7 @@ async function runQuestInvocation(
           {
             schemaVersion: 1,
             kind: "question.view",
-            data: cleanRecordForDisplay(await stored.view(rest[0]), "question"),
+            data: questionViewData(await stored.view(rest[0])),
           },
           modeFor(parsed),
         );
@@ -4511,6 +4525,7 @@ async function runQuestInvocation(
           "--choice",
           "--text",
           "--via",
+          "--if-revision",
           "--actor",
           "--actor-kind",
           "--accountable-human",
@@ -4530,13 +4545,17 @@ async function runQuestInvocation(
         if (choice === undefined && text === undefined)
           return failure("usage", questionFallback);
         const via = one(parsed, "--via");
-        const data = await (await questions()).answer(rest[0], {
-          ...(choice !== undefined ? { choice } : {}),
-          ...(text !== undefined ? { text } : {}),
-          actor: writeActor.id,
-          ...(via !== undefined ? { via } : {}),
-          answeredAt: new Date().toISOString(),
-        });
+        const data = await (await questions()).answer(
+          rest[0],
+          {
+            ...(choice !== undefined ? { choice } : {}),
+            ...(text !== undefined ? { text } : {}),
+            actor: writeActor.id,
+            ...(via !== undefined ? { via } : {}),
+            answeredAt: new Date().toISOString(),
+          },
+          one(parsed, "--if-revision"),
+        );
         return output(
           {
             schemaVersion: 1,
@@ -4549,6 +4568,7 @@ async function runQuestInvocation(
       if (action === "withdraw" && rest[0]) {
         const withdrawFlags = [
           "--reason",
+          "--if-revision",
           "--actor",
           "--actor-kind",
           "--accountable-human",
@@ -4563,11 +4583,15 @@ async function runQuestInvocation(
           );
         const reason = one(parsed, "--reason");
         if (!reason) return failure("usage", questionFallback);
-        const data = await (await questions()).withdraw(rest[0], {
-          reason,
-          actor: writeActor.id,
-          withdrawnAt: new Date().toISOString(),
-        });
+        const data = await (await questions()).withdraw(
+          rest[0],
+          {
+            reason,
+            actor: writeActor.id,
+            withdrawnAt: new Date().toISOString(),
+          },
+          one(parsed, "--if-revision"),
+        );
         return output(
           {
             schemaVersion: 1,
@@ -4939,6 +4963,7 @@ async function runQuestInvocation(
         "--sort",
         "--include-archived",
         "--unresolved-at-completion",
+        "--answered",
         // QCLI-312 / DEC-161: the one projection mechanism.
         "--fields",
       ];
@@ -4965,15 +4990,20 @@ async function runQuestInvocation(
       // OTSK-742: a plain list counts only the folders it lists; `--ready`
       // reads every task folder and the questions.
       const ready = parsed.values.has("--ready");
+      const answered = parsed.values.has("--answered");
       const partly = await reading({
         kind: "list",
-        reads: inFolders(...TASK_FOLDERS, ...(ready ? ["questions"] : [])),
+        reads: inFolders(
+          ...TASK_FOLDERS,
+          ...(ready || answered ? ["questions"] : []),
+        ),
         lists:
           ready || parsed.values.has("--include-archived")
             ? () => true
             : inFolders("tasks", "completed"),
       });
-      const listing = await dispatchTrackerTaskCommand(
+      const limit = limitValue(one(parsed, "--limit"));
+      let listing = await dispatchTrackerTaskCommand(
         await taskService(partly),
         {
           command,
@@ -4988,13 +5018,24 @@ async function runQuestInvocation(
           priority: one(parsed, "--priority"),
           types: csvValues(parsed, "--type"),
           search: one(parsed, "--search"),
-          limit: limitValue(one(parsed, "--limit")),
+          // `--answered` filters here, so its limit is applied after it.
+          limit: answered ? undefined : limit,
           sort: sortValue(one(parsed, "--sort")),
           includeArchived: parsed.values.has("--include-archived") || undefined,
           unresolvedAtCompletion:
             parsed.values.has("--unresolved-at-completion") || undefined,
         },
       );
+      if (answered && listing.kind === "task.list") {
+        const questions = await (await questionService(partly)).list();
+        listing = {
+          ...listing,
+          data: answeredSinceLastChange(listing.data, questions).slice(
+            0,
+            limit,
+          ),
+        };
+      }
       // QCLI-316 / DEC-6. The cross-ref difference is read ONLY when this
       // listing came back empty, and that is a deliberate line rather than a
       // cost dodge. A non-empty list already tells the reader that records
@@ -6254,6 +6295,18 @@ async function runQuestInvocation(
       return failure("drift", error.message, {
         hint: "Nothing was written. Run `git worktree list` in this repository: if it answers, retry; if it fails, fix that first.",
       });
+    if (error instanceof QuestionRevisionError)
+      return failure(
+        "conflict",
+        "The revision sent as --if-revision does not match the question's current revision; the operation was not applied. Nothing was written.",
+        {
+          hint: `Re-read the question with \`${COMMAND_NAME} question view <id> --json\` and retry with its current revision; the value sent is echoed as input.sentRevision beside input.actualRevision.`,
+          input: {
+            sentRevision: error.sentRevision,
+            actualRevision: error.actualRevision,
+          },
+        },
+      );
     if (error instanceof TrackerWriteConflictError)
       return error.sentRevision !== undefined
         ? failure(

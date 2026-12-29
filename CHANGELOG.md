@@ -10,6 +10,14 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ## Unreleased
 
+### Added
+
+- `question answer` and `question withdraw` take `--if-revision`, and
+  `question view --json` carries the `revision` to pass. A changed question is
+  refused with exit 5 and nothing is written.
+- `task list --answered` shows tasks In Progress whose question was answered
+  after the task's last change. Any later edit of the task takes it off.
+
 ## 1.0.2
 
 ### Changed
