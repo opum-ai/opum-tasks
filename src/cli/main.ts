@@ -180,6 +180,7 @@ import {
   type RecordScope,
   type RecordSink,
   RecordUnreadableError,
+  shownRecordPath,
   TASK_FOLDERS,
   unreadableDoctorIssues,
   unreadableRefusal,
@@ -198,7 +199,6 @@ import {
   unfinishedQuestion,
   WORK_JOURNAL,
 } from "../application/work/write-set.ts";
-import { shownRecordPath } from "../domain/records.ts";
 import { cleanRecordForDisplay } from "../application/clean-record.ts";
 import {
   dispatchTrackerTaskCommand,

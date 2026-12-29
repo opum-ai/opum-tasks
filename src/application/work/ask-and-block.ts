@@ -69,7 +69,7 @@ export async function askAndBlock(
         );
         if (record?.location !== "tasks" || finished.includes(selected.status))
           throw new RecordValidationError(
-            `Task ${selected.id} is finished, so nothing can wait for it. Nothing was written.`,
+            `Task ${selected.id} is finished or archived, so nothing can wait for it. Nothing was written.`,
           );
         targets.set(selected.id, record.task);
       }
