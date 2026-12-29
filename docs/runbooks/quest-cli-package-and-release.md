@@ -134,15 +134,15 @@ below, which also reconciles this section with the Prerequisites bullet above.
 - `src/contract/tracker/index.ts`'s `QUEST_ADAPTER_PINNED_VERSION` constant.
   Has its own pinning test, same failure mode as above if skipped.
 - `fixtures/tracker/v1/conformance.json`'s `questVersion` golden value.
-- `.claude-plugin/plugin.json`'s `.version`. **The audit that produced the
+- `plugin/.claude-plugin/plugin.json`'s `.version`. **The audit that produced the
   first version of this list missed this file, and it had already been wrong
   for two releases** -- it read `0.6.0` from the 2026-09-10 repository
   recreation until QCLI-294 moved it, so it was stale through the abortive
   0.6.1 and through the 0.6.2 that actually shipped. QCLI-258 (the 0.6.0
   release) listed it as a hand-edited site, and that knowledge was simply
-  lost. Nothing generates it and no test compares it to `package.json`, which
-  is exactly why it drifted silently; treat its presence on this list as the
-  only thing currently preventing a third occurrence.
+  lost. Nothing generates it. Since OTSK-754,
+  `test/otsk754-plugin-folder.test.ts` fails when it differs from
+  `package.json`.
 - Root `package.json`'s six `optionalDependencies` pins (`@opum-ai/tasks-<platform>`),
   which `check:packages` requires to equal the root version exactly.
 
@@ -579,6 +579,18 @@ succeed.
    to the receipt. Publish the receipt to the consuming harness only after it
    passes; a receipt that describes a build nobody published is the exact
    failure this step exists to prevent.
+
+## The marketplace entry for the plugin
+
+The plugin lives in `plugin/` (OTSK-754), so the `opum-marketplace` entry names
+that folder. For the first release tagged after the move, once its tag exists:
+
+1. Set the entry to a `git-subdir` source with `path: "plugin"` and
+   `ref: "v<new>"`, without `sha`.
+2. Give the baseline the new folder tree, `git rev-parse v<new>:plugin`.
+
+Never use the older form (`url` plus a tag) for a tag made after the move: the
+repository root holds no plugin there.
 
 ## Promoting dev to main
 
