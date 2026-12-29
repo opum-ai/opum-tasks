@@ -10,6 +10,10 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ## Unreleased
 
+### Changed
+
+- Since 1.1.0, ids are ordered by one rule wherever they are listed or stored.
+
 ## 1.0.2
 
 ### Changed
