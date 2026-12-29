@@ -99,9 +99,14 @@ test("--if-revision: the current revision is accepted, a stale one is exit 5 and
       const read = ok(root, ["question", "view", id]).revision;
       expect(read).toMatch(/^[0-9a-f]{64}$/);
 
-      // Somebody else changes a field, one this version has no name for.
+      // Somebody else changes a field, one this version has no name for: an
+      // address with a login, so the record cleaned for display (OTSK-738)
+      // differs from the stored one. The revision must follow the stored one.
       const stored = JSON.parse(await readFile(file, "utf8"));
-      await writeFile(file, `${JSON.stringify({ ...stored, later: 1 })}\n`);
+      await writeFile(
+        file,
+        `${JSON.stringify({ ...stored, later: "https://made:up@example.com/x" })}\n`,
+      );
       const current = ok(root, ["question", "view", id]).revision;
       expect(current).not.toBe(read);
 
@@ -195,6 +200,33 @@ test("--answered: not for a paused, unblocked or withdrawn question's task", asy
     expect(withdraw(root, dropped).exitCode).toBe(0);
     expect(answer(root, question).exitCode).toBe(0);
     expect(answeredIds(root)).toEqual([stays]);
+  });
+}, 60_000);
+
+test("--answered: a question file that can't be read is exit 6, not silence", async () => {
+  await workspace(async (root) => {
+    const first = ask(root);
+    const second = ask(root);
+    const one = waiting(root, first);
+    const two = waiting(root, second);
+    expect(answer(root, first).exitCode).toBe(0);
+    expect(answer(root, second).exitCode).toBe(0);
+    expect(answeredIds(root)).toEqual([one, two]);
+
+    // The file of the second question breaks: its answer can no longer be
+    // read, so the list must say so instead of looking complete.
+    await writeFile(join(root, ".opum/tasks/questions", `${second}.json`), "{");
+    const listed = run(root, ["task", "list", "--answered"]);
+    expect(listed.exitCode).toBe(6);
+    const envelope = JSON.parse(listed.stdout);
+    // The healthy tasks are still listed; only the one whose answer is gone.
+    expect(envelope.data.map((task: { id: string }) => task.id)).toEqual([one]);
+    expect(envelope.recordProblems.incomplete).toBe(true);
+
+    // Without --answered the same break is a warning, not a refusal.
+    const plain = run(root, ["task", "list"]);
+    expect(plain.exitCode).toBe(0);
+    expect("recordProblems" in JSON.parse(plain.stdout)).toBe(false);
   });
 }, 60_000);
 
