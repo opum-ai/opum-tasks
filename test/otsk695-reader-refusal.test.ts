@@ -11,6 +11,7 @@ import {
   RECEIPT_KIND,
   storedCandidateAccountabilityProblems,
   tarballName,
+  TRACKER_QUALIFICATION_ROW_NAME,
 } from "../scripts/qualification/e2e-receipt.mjs";
 import {
   candidateTarballNames,
@@ -49,6 +50,13 @@ const HARNESS = {
   task: "TASK-188",
 };
 const COUNTS = { pass: 463, fail: 0, blocked: 1, notApplicable: 0 };
+// OE2E-316: the record opum-e2e writes when the one Tracker row failed. The
+// name must be the constant's text letter for letter.
+const TRACKER_FAIL = {
+  name: TRACKER_QUALIFICATION_ROW_NAME,
+  verdict: "FAIL",
+  actual: "row 32 FAILED: fixture tasks store differs from task list output",
+};
 const QUALIFIED_AT = "2026-12-20T15:00:00.000Z";
 const OPERATOR_OVERRIDE = {
   by: "jdnewhouse",
@@ -229,6 +237,21 @@ test("(a55) evaluateStoredCandidateReceipt refuses dryRun, missing harness/count
       /no complete harness block/,
     ],
     [
+      "harness commit as a list",
+      storedReceipt({ harness: { ...HARNESS, commit: ["c".repeat(40)] } }),
+      /no complete harness block/,
+    ],
+    [
+      "harness missing commitMeaning",
+      storedReceipt({ harness: { ...HARNESS, commitMeaning: "" } }),
+      /no complete harness block/,
+    ],
+    [
+      "harness missing baseline",
+      storedReceipt({ harness: { ...HARNESS, baseline: "" } }),
+      /no complete harness block/,
+    ],
+    [
       "harness missing task",
       storedReceipt({ harness: { ...HARNESS, task: "" } }),
       /no complete harness block/,
@@ -236,11 +259,6 @@ test("(a55) evaluateStoredCandidateReceipt refuses dryRun, missing harness/count
     [
       "no counts",
       storedReceipt({ counts: undefined }),
-      /no complete counts block/,
-    ],
-    [
-      "counts with FAIL rows",
-      storedReceipt({ counts: { ...COUNTS, fail: 1 } }),
       /no complete counts block/,
     ],
     [
@@ -292,6 +310,60 @@ test("(a55) evaluateStoredCandidateReceipt refuses dryRun, missing harness/count
   expect(overridden.problems.join("\n")).toMatch(/not "QUALIFIED"/);
 });
 
+test("(OE2E-316) fail 1 with the recorded Tracker row FAIL passes; every other failed-row shape refuses", () => {
+  const accepted = evalStored(
+    storedReceipt({
+      counts: { ...COUNTS, pass: COUNTS.pass - 1, fail: 1 },
+      nonGatingTracker: TRACKER_FAIL,
+    }),
+  );
+  expect(accepted.problems).toEqual([]);
+  expect(accepted.ok).toBe(true);
+  expect(accepted.override).toBeNull();
+
+  const red: Array<[string, unknown, RegExp]> = [
+    [
+      "fail 1 without the record",
+      storedReceipt({ counts: { ...COUNTS, fail: 1 } }),
+      /records 1 failed row.*only the recorded Tracker row may fail.*Repeat the run/,
+    ],
+    [
+      "fail 1 with another row name",
+      storedReceipt({
+        counts: { ...COUNTS, fail: 1 },
+        nonGatingTracker: { ...TRACKER_FAIL, name: "some other row" },
+      }),
+      /records 1 failed row.*only the recorded Tracker row may fail.*Repeat the run/,
+    ],
+    [
+      "fail 1 with recorded verdict PASS",
+      storedReceipt({
+        counts: { ...COUNTS, fail: 1 },
+        nonGatingTracker: { ...TRACKER_FAIL, verdict: "PASS" },
+      }),
+      /records 1 failed row.*only the recorded Tracker row may fail.*Repeat the run/,
+    ],
+    [
+      "fail 2 with the record",
+      storedReceipt({
+        counts: { ...COUNTS, fail: 2 },
+        nonGatingTracker: TRACKER_FAIL,
+      }),
+      /records 2 failed row.*only the recorded Tracker row may fail.*Repeat the run/,
+    ],
+    [
+      "fail 0 with recorded verdict FAIL",
+      storedReceipt({
+        counts: { ...COUNTS, fail: 0 },
+        nonGatingTracker: TRACKER_FAIL,
+      }),
+      /records 0 failed row.*only the recorded Tracker row may fail.*Repeat the run/,
+    ],
+  ];
+  for (const [label, doc, needle] of red)
+    refusedWith(label, evalStored(doc), needle);
+});
+
 test("(a55) evaluateCandidatePairReceipt refuses the same set of gaps and a non-QUALIFIED verdict", () => {
   const red: Array<[string, unknown, RegExp]> = [
     [
@@ -320,9 +392,14 @@ test("(a55) evaluateCandidatePairReceipt refuses the same set of gaps and a non-
       /pair receipt carries no complete counts block/,
     ],
     [
+      "pair counts fail 1 without the Tracker record",
+      pairDoc({}, { counts: { ...COUNTS, fail: 1 } }),
+      /pair receipt records 1 failed row.*only the recorded Tracker row may fail.*Repeat the run/,
+    ],
+    [
       "pair counts FAIL",
       pairDoc({}, { counts: { ...COUNTS, fail: 2 } }),
-      /pair receipt carries no complete counts block/,
+      /pair receipt records 2 failed row.*only the recorded Tracker row may fail.*Repeat the run/,
     ],
     [
       "pair no qualifiedAt",
@@ -788,4 +865,51 @@ test("mutant M8 (disconnect the pair reader from the shared (a55) checks): predi
     "pair override",
     "pair aliasSubstitution",
   ]);
+});
+
+test("mutant M9 (drop the Tracker row name check): only the other-name row flips green; the rest stay refused", async () => {
+  const mutated = e2eSource.replace(
+    "trackerRecord.name === TRACKER_QUALIFICATION_ROW_NAME",
+    "true",
+  );
+  expect(mutated).not.toBe(e2eSource);
+  const mutant = (await importMutant(mutated, "m9")) as {
+    evaluateStoredCandidateReceipt: typeof evaluateStoredCandidateReceipt;
+  };
+  const cases = storedCases([
+    [
+      "fail 1 with another row name",
+      storedReceipt({
+        counts: { ...COUNTS, fail: 1 },
+        nonGatingTracker: { ...TRACKER_FAIL, name: "some other row" },
+      }),
+    ],
+    [
+      "fail 1 without the record",
+      storedReceipt({ counts: { ...COUNTS, fail: 1 } }),
+    ],
+    [
+      "fail 1 with recorded verdict PASS",
+      storedReceipt({
+        counts: { ...COUNTS, fail: 1 },
+        nonGatingTracker: { ...TRACKER_FAIL, verdict: "PASS" },
+      }),
+    ],
+    [
+      "fail 1 with the record",
+      storedReceipt({
+        counts: { ...COUNTS, fail: 1 },
+        nonGatingTracker: TRACKER_FAIL,
+      }),
+    ],
+  ]);
+  const flipped = cases
+    .filter(([, doc]) => evalStored(doc).problems.length > 0)
+    .filter(
+      ([, doc]) =>
+        mutant.evaluateStoredCandidateReceipt(doc, storedFacts).problems
+          .length === 0,
+    )
+    .map(([label]) => label);
+  expect(flipped).toEqual(["fail 1 with another row name"]);
 });

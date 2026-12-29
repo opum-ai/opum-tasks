@@ -10,6 +10,12 @@ export const LAUNCHER: "@opum-ai/tasks";
 
 export const ALIAS: "@opum-ai/quest";
 
+/**
+ * OE2E-316: opum-e2e's Tracker qualification row name, letter for letter,
+ * the name the reader accepts in `nonGatingTracker.name`.
+ */
+export const TRACKER_QUALIFICATION_ROW_NAME: string;
+
 export function receiptPath(version: string): string;
 /** QCLI-399: is `launcherVersion` exactly `<version>-rc.<N>`, N >= 1? */
 export function isLauncherVersionOf(
