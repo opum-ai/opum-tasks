@@ -1833,6 +1833,15 @@ function flattenLocatedDraft(
   return { ...located.draft, location: located.location };
 }
 
+/** OTSK-738: `location` is computed for draft list and view, so a field of that
+ * name from the file is not shown in the reply to a write either. */
+function shownDraft(record: LocatedDraft["draft"]) {
+  const { location: _location, ...shown } = record as typeof record & {
+    readonly location?: unknown;
+  };
+  return cleanRecordForDisplay(shown, "draft");
+}
+
 /**
  * QCLI-290: drafts carry the identical collision shape {@link nextTaskId}
  * was fixed for in QCLI-279, and are storage-identical to tasks -- one
@@ -4376,15 +4385,11 @@ async function runQuestInvocation(
             : await drafts.restore(rest[0], crypto.randomUUID(), ifRevision),
           "draft",
         );
-        // As `draft archive`: a `location` field from the file is not shown.
-        const { location: _location, ...shown } = data as typeof data & {
-          readonly location?: unknown;
-        };
         return output(
           {
             schemaVersion: 1,
             kind: action === "edit" ? "draft.updated" : "draft.restored",
-            data: cleanRecordForDisplay(shown, "draft"),
+            data: shownDraft(data),
           },
           modeFor(parsed),
         );
@@ -4446,20 +4451,15 @@ async function runQuestInvocation(
             "denied",
             "Draft writes require an explicit actor declaration.",
           );
-        // OTSK-738: `location` is computed for draft list and view, so a
-        // field of that name from the file is not shown here either.
         const data = recordFromMutation(
           await (await tasks()).archiveDraft(rest[0], crypto.randomUUID()),
           "draft",
         );
-        const { location: _location, ...shown } = data as typeof data & {
-          readonly location?: unknown;
-        };
         return output(
           {
             schemaVersion: 1,
             kind: "draft.archived",
-            data: cleanRecordForDisplay(shown, "draft"),
+            data: shownDraft(data),
           },
           modeFor(parsed),
         );
