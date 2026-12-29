@@ -179,14 +179,21 @@ export class LocalQuestionRepository implements QuestionRepository {
     }
   }
 
-  private async persist(record: Question): Promise<void> {
+  plannedWrite(record: Question) {
     const validated = questionRecord(record);
-    const target = join(this.directory(), `${validated.id}.json`);
+    return {
+      path: `questions/${validated.id}.json`,
+      content: new TextDecoder().decode(
+        encodeAuthoredRecord(validated, questionRecordSchema),
+      ),
+    };
+  }
+
+  private async persist(record: Question): Promise<void> {
+    const { content } = this.plannedWrite(record);
+    const target = join(this.directory(), `${record.id}.json`);
     const temporary = `${target}.${crypto.randomUUID()}.tmp`;
-    await writeFile(
-      temporary,
-      encodeAuthoredRecord(validated, questionRecordSchema),
-    );
+    await writeFile(temporary, content);
     await rename(temporary, target);
   }
 }

@@ -1,0 +1,351 @@
+import { expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { LocalQuestionRepository } from "../src/adapters/questions/local-question-repository.ts";
+import { LocalTaskRepository } from "../src/application/tasks/local-task-repository.ts";
+import { askAndBlock } from "../src/application/work/ask-and-block.ts";
+import { WORK_JOURNAL, writeWhole } from "../src/application/work/write-set.ts";
+import { runCommand } from "./helpers/spawn.ts";
+
+/** OTSK-764 (ODOC-734): `question ask --blocks` writes all of it or nothing. */
+const MAIN = new URL("../src/cli/main.ts", import.meta.url).pathname;
+const HUMAN = ["--actor", "human-1", "--actor-kind", "human"] as const;
+const OPTIONS = [
+  "--option",
+  "a=One::first",
+  "--option",
+  "b=Two::second",
+  "--recommend",
+  "a",
+  ...HUMAN,
+];
+
+function run(root: string, args: readonly string[]) {
+  return runCommand([process.execPath, MAIN, ...args, "--json"], {
+    cwd: root,
+    stdin: "ignore",
+  });
+}
+
+function ok(root: string, args: readonly string[]) {
+  const result = run(root, args);
+  expect(`${result.exitCode} ${result.stderr}`).toStartWith("0 ");
+  return JSON.parse(result.stdout);
+}
+
+const ask = (root: string, ...blocks: string[]) =>
+  run(root, [
+    "question",
+    "ask",
+    "--title",
+    "Which?",
+    ...blocks.flatMap((id) => ["--blocks", id]),
+    ...OPTIONS,
+  ]);
+
+async function workspace(
+  body: (root: string, tasks: readonly [string, string]) => Promise<void>,
+): Promise<void> {
+  const root = await mkdtemp(join(tmpdir(), "tasks-otsk764-"));
+  try {
+    await Bun.spawn(["git", "init", "-q"], { cwd: root }).exited;
+    ok(root, ["init"]);
+    const create = (title: string): string =>
+      ok(root, ["task", "create", title, ...HUMAN]).data.id;
+    await body(root, [create("first"), create("second")]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+const data = (root: string) => join(root, ".opum/tasks");
+const taskFile = (root: string, id: string) =>
+  join(data(root), "tasks", `${id}.json`);
+const questionFile = (root: string, id = "Q-1") =>
+  join(data(root), "questions", `${id}.json`);
+const journalLeft = (root: string) =>
+  existsSync(join(data(root), WORK_JOURNAL));
+
+async function blocksOf(root: string, id: string): Promise<string[]> {
+  const task = JSON.parse(await readFile(taskFile(root, id), "utf8"));
+  return (task.blockers ?? []).map(
+    (event: { blockId: string }) => event.blockId,
+  );
+}
+
+/** The write is cut off before its `stopAt`th file: 0 is the journal, then
+ * the two tasks, then the question. */
+async function stopped(
+  root: string,
+  blocks: readonly string[],
+  stopAt: number,
+): Promise<void> {
+  let step = 0;
+  const at = new Date().toISOString();
+  await expect(
+    askAndBlock(
+      {
+        directory: data(root),
+        tasks: new LocalTaskRepository(join(data(root), "tasks")),
+        questions: new LocalQuestionRepository(root, ".opum/tasks"),
+        step: async (path, content) => {
+          if (step++ === stopAt) throw new Error("stopped");
+          await writeWhole(path, content);
+        },
+      },
+      {
+        id: "Q-1",
+        explicit: false,
+        input: {
+          title: "Which?",
+          options: [
+            { key: "a", label: "One", description: "first" },
+            { key: "b", label: "Two", description: "second" },
+          ],
+          recommended: "a",
+          createdAt: at,
+        },
+        blocks,
+        actorId: "human-1",
+      },
+    ),
+  ).rejects.toThrow("stopped");
+}
+
+test("asks and blocks in one step, with today's blocker entry", async () => {
+  await workspace(async (root, [one, two]) => {
+    const result = ask(root, one, two, one);
+    expect(result.exitCode).toBe(0);
+    const reply = JSON.parse(result.stdout);
+    expect(reply.blocks).toEqual([one, two]);
+    expect(reply.data.id).toBe("Q-1");
+    expect(await blocksOf(root, one)).toEqual(["Q-1"]);
+    expect(await blocksOf(root, two)).toEqual(["Q-1"]);
+    expect(journalLeft(root)).toBe(false);
+    expect(ok(root, ["task", "list", "--ready"]).data).toEqual([]);
+    expect(ok(root, ["doctor"]).data.issues).toEqual([]);
+    const plain = JSON.parse(ask(root).stdout);
+    expect("blocks" in plain).toBe(false);
+  });
+}, 60_000);
+
+test("a finished or unknown task refuses, and nothing is written", async () => {
+  await workspace(async (root, [one, two]) => {
+    ok(root, ["task", "start", two, ...HUMAN]);
+    ok(root, ["task", "complete", two, ...HUMAN]);
+    const before = await readFile(taskFile(root, one), "utf8");
+    const moved = ask(root, one, two);
+    expect(moved.exitCode).toBe(6);
+    expect(moved.stderr).toContain("is finished");
+    // Done, and not yet moved out of the active folder.
+    const done = ok(root, ["task", "create", "done", ...HUMAN]).data.id;
+    ok(root, ["task", "start", done, ...HUMAN]);
+    ok(root, ["task", "edit", done, "--status", "Done", ...HUMAN]);
+    expect(existsSync(taskFile(root, done))).toBe(true);
+    expect(ask(root, one, done).exitCode).toBe(6);
+    expect(ask(root, one, "T-99").exitCode).toBe(3);
+    expect(await readFile(taskFile(root, one), "utf8")).toBe(before);
+    expect(existsSync(questionFile(root))).toBe(false);
+    expect(journalLeft(root)).toBe(false);
+  });
+}, 60_000);
+
+test("stopped at every write, the next write finishes it", async () => {
+  for (const stopAt of [0, 1, 2, 3])
+    for (const next of ["task", "question", "library"])
+      await workspace(async (root, [one, two]) => {
+        await stopped(root, [one, two], stopAt);
+        expect(journalLeft(root)).toBe(stopAt > 0);
+        expect(existsSync(questionFile(root))).toBe(false);
+        if (next === "library")
+          await new LocalTaskRepository(
+            join(data(root), "tasks"),
+          ).probeWriteLock();
+        else if (next === "task")
+          ok(root, ["task", "create", "third", ...HUMAN]);
+        // Any question write: this one needs Q-1 to have been finished.
+        else
+          expect(
+            run(root, [
+              "question",
+              "withdraw",
+              "Q-1",
+              "--reason",
+              "x",
+              ...HUMAN,
+            ]).exitCode,
+          ).toBe(stopAt > 0 ? 0 : 3);
+        const written = stopAt > 0;
+        expect(journalLeft(root)).toBe(false);
+        expect(existsSync(questionFile(root))).toBe(written);
+        for (const id of [one, two])
+          expect(await blocksOf(root, id)).toEqual(written ? ["Q-1"] : []);
+      });
+}, 120_000);
+
+test("a plain ask after a stop takes the next id", async () => {
+  await workspace(async (root, [one, two]) => {
+    await stopped(root, [one, two], 1);
+    expect(JSON.parse(ask(root).stdout).data.id).toBe("Q-2");
+    expect(await blocksOf(root, two)).toEqual(["Q-1"]);
+  });
+}, 60_000);
+
+/** An older version's edit: the file changes and the journal stays. */
+async function olderEdit(root: string, id: string): Promise<void> {
+  const task = JSON.parse(await readFile(taskFile(root, id), "utf8"));
+  await writeFile(
+    taskFile(root, id),
+    `${JSON.stringify({ ...task, title: "edited by 1.0.x" })}\n`,
+  );
+}
+
+test("stopped, then a record it still has to write changed: dropped, with a message", async () => {
+  await workspace(async (root, [one, two]) => {
+    await stopped(root, [one, two], 2);
+    await olderEdit(root, two);
+    const next = run(root, ["task", "create", "third", ...HUMAN]);
+    expect(next.stderr).toContain("Q-1 was dropped");
+    expect(journalLeft(root)).toBe(false);
+    expect(existsSync(questionFile(root))).toBe(false);
+    expect(await blocksOf(root, two)).toEqual([]);
+    // The first task had its block already, and doctor names it.
+    const issues = ok(root, ["doctor"]).data.issues;
+    expect(issues).toMatchObject([
+      { code: "question_missing", id: one, question: "Q-1" },
+    ]);
+    // The same id can be asked again for both.
+    expect(ask(root, one, two).exitCode).toBe(0);
+    expect(await blocksOf(root, one)).toEqual(["Q-1"]);
+    expect(await blocksOf(root, two)).toEqual(["Q-1"]);
+    expect(ok(root, ["doctor"]).data.issues).toEqual([]);
+  });
+}, 60_000);
+
+test("stopped, then an edit of a task that has its block: still finished", async () => {
+  await workspace(async (root, [one, two]) => {
+    await stopped(root, [one, two], 2);
+    await olderEdit(root, one);
+    ok(root, ["task", "create", "third", ...HUMAN]);
+    expect(existsSync(questionFile(root))).toBe(true);
+    expect(await blocksOf(root, two)).toEqual(["Q-1"]);
+    expect(await readFile(taskFile(root, one), "utf8")).toContain("1.0.x");
+  });
+}, 60_000);
+
+test("a journal that names another place is refused and kept", async () => {
+  await workspace(async (root) => {
+    await mkdir(data(root), { recursive: true });
+    await writeFile(
+      join(data(root), WORK_JOURNAL),
+      JSON.stringify({
+        schemaVersion: 1,
+        question: "Q-1",
+        at: "2026-12-29T00:00:00.000Z",
+        writes: [{ path: "tasks/../../x.json", before: null, content: "{}" }],
+      }),
+    );
+    expect(run(root, ["task", "create", "x", ...HUMAN]).exitCode).toBe(6);
+    expect(journalLeft(root)).toBe(true);
+    expect(existsSync(join(root, ".opum/x.json"))).toBe(false);
+  });
+}, 60_000);
+
+test("two asks at once leave one consistent result", async () => {
+  await workspace(async (root, [one, two]) => {
+    const spawn = () =>
+      Bun.spawn(
+        [
+          process.execPath,
+          MAIN,
+          "question",
+          "ask",
+          "--title",
+          "Which?",
+          "--blocks",
+          one,
+          "--blocks",
+          two,
+          ...OPTIONS,
+          "--json",
+        ],
+        { cwd: root, stdout: "pipe", stderr: "pipe" },
+      ).exited;
+    const exits = await Promise.all([spawn(), spawn()]);
+    expect(exits).toContain(0);
+    for (const exit of exits) expect([0, 5]).toContain(exit);
+    const asked = (await readdir(join(data(root), "questions")))
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => name.slice(0, -5))
+      .sort();
+    expect(asked.length).toBe(exits.filter((exit) => exit === 0).length);
+    for (const id of [one, two])
+      expect((await blocksOf(root, id)).sort()).toEqual(asked);
+  });
+}, 60_000);
+
+// Run with the released packages installed under `<dir>/<version>`.
+const OLDER = process.env.OPUM_OLDER_TASKS;
+
+test.skipIf(!OLDER)(
+  "released versions read the block, and their edits are kept",
+  async () => {
+    for (const version of ["1.0.0", "1.0.1", "1.0.2"]) {
+      const bin = join(
+        OLDER as string,
+        version,
+        "node_modules/@opum-ai/tasks/bin/opum-tasks.cjs",
+      );
+      const older = (root: string, ...args: string[]) => {
+        const result = runCommand(["node", bin, ...args, "--json"], {
+          cwd: root,
+          stdin: "ignore",
+        });
+        expect(`${version} ${result.exitCode} ${result.stderr}`).toStartWith(
+          `${version} 0 `,
+        );
+        return JSON.parse(result.stdout).data;
+      };
+      const retitle = (root: string, id: string) =>
+        older(root, "task", "edit", id, "--title", "by older", ...HUMAN);
+
+      await workspace(async (root, [one, two]) => {
+        expect(ask(root, one, two).exitCode).toBe(0);
+        expect(older(root, "task", "list", "--ready")).toEqual([]);
+        retitle(root, one);
+        expect(await blocksOf(root, one)).toEqual(["Q-1"]);
+      });
+      // It edits a task the stopped write still has to reach: dropped.
+      await workspace(async (root, [one, two]) => {
+        await stopped(root, [one, two], 2);
+        retitle(root, two);
+        const next = run(root, ["task", "create", "third", ...HUMAN]);
+        expect(next.stderr).toContain("Q-1 was dropped");
+        expect(await readFile(taskFile(root, two), "utf8")).toContain(
+          "by older",
+        );
+      });
+      // It edits a task that has its block already: finished, edit kept.
+      await workspace(async (root, [one, two]) => {
+        await stopped(root, [one, two], 2);
+        retitle(root, one);
+        ok(root, ["task", "create", "third", ...HUMAN]);
+        expect(existsSync(questionFile(root))).toBe(true);
+        expect(await readFile(taskFile(root, one), "utf8")).toContain(
+          "by older",
+        );
+      });
+    }
+  },
+  180_000,
+);

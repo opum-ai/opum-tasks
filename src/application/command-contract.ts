@@ -847,7 +847,7 @@ export const commandManifest = {
       schemaVersion: 1,
       kind: "question.asked",
       mutates: true,
-      fields: ["context", "options", "recommended", "title"],
+      fields: ["blocks", "context", "options", "recommended", "title"],
     },
     {
       name: "question answer",

@@ -24,6 +24,12 @@ export interface QuestionTransaction<T> {
 export interface QuestionRepository {
   /** Every stored question, in ascending id order. */
   readAll(): Promise<readonly Question[]>;
+  /** OTSK-764: the file that would hold this record, under the data
+   * directory, for a write over several stores. */
+  plannedWrite(record: Question): {
+    readonly path: string;
+    readonly content: string;
+  };
   /**
    * OTSK-740: refuses if the stored record with this id carries a newer mark.
    * Called inside `transact`, before the change is worked out.
