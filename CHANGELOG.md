@@ -13,6 +13,7 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 ### Added
 
 - A decision now has the time it was made, `decidedAt`, in UTC. It is set when a decision is accepted, also when `decision create` makes it accepted at once, and `decision view` and `decision list` show it. `--decided-at <time>` on `decision create` and `decision edit` enters an earlier one. Older decisions stay without it. **Everybody who writes to the project needs 1.0.2 or newer:** Quest 0.15.1 and Opum Tasks 1.0.0 and 1.0.1 delete every date in the project when they change a decision or a milestone, without a message.
+- `overview --worktrees` shows the tasks, questions and ideas of every worktree of the repository, uncommitted ones included, each with the worktree, branch and commit it came from. A copy that the main branch already had is left out; copies that still differ are all shown. It writes nothing.
 
 ## 1.0.2
 
