@@ -18,4 +18,5 @@ export const MOD_CLAUDE_VERSION_STRING = MOD_CLAUDE_VERSION.join(".");
 export const MOD_CLAUDE_LINUX_X64_SHA256 = {
   // The version the gate ran on before 2.1.358, kept as the recorded history.
   "2.1.353": "6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399",
+  "2.1.358": "b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5",
 };
