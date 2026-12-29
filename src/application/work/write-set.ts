@@ -6,12 +6,10 @@ import {
   realpath,
   rename,
   rm,
-  stat,
   writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { TASK_FOLDERS } from "../record-report.ts";
 import { COMMAND_NAME } from "../../domain/command-name.ts";
 import {
   assertNoneNewer,
@@ -100,20 +98,9 @@ async function isLink(path: string): Promise<boolean> {
   }
 }
 
-/** Whether a file is there: a dangling link is not. */
-async function fileExists(path: string): Promise<boolean> {
-  try {
-    await stat(path);
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw error;
-  }
-}
-
 function linkedFolder(journal: string, folder: string): RecordValidationError {
   return new RecordValidationError(
-    `invalid_work_journal: ${shownRecordPath(journal)} can't be written, because the ${folder} folder in the data directory is a link to another folder, not the project's own. Nothing was written. Make ${folder} the data directory's own folder again, then retry.`,
+    `invalid_work_journal: ${shownRecordPath(journal)} can't be written, because the ${folder} folder in the data directory is a link to another folder, not the project's own. Nothing was written. Make ${folder} the data directory's own folder again, or move ${shownRecordPath(journal)} away, then retry.`,
   );
 }
 
@@ -195,6 +182,17 @@ export async function unfinishedQuestion(
 function invalidJournal(path: string): RecordValidationError {
   return new RecordValidationError(
     `invalid_work_journal: ${shownRecordPath(path)} isn't a journal this version can finish. Nothing was written. Update Opum Tasks if a newer version wrote it; otherwise move the file away.`,
+  );
+}
+
+/** A stored file the journal names that can't be read: the refusal names the
+ * file, and a permission refusal is kept as the denied one. */
+function unreadableJournalFile(
+  journal: string,
+  path: string,
+): RecordValidationError {
+  return new RecordValidationError(
+    `invalid_work_journal: ${shownRecordPath(journal)} can't be finished, because ${shownRecordPath(path)} can't be read. Nothing was written. Move ${shownRecordPath(journal)} away, then retry.`,
   );
 }
 
@@ -298,16 +296,15 @@ async function checkedWork(
     if (!isQuestion && write.before === null) throw invalidJournal(journal);
     const id = itsRecordId(write, work);
     if (id === null) throw invalidJournal(journal);
-    if (!isQuestion) {
-      // A task that lives in another folder of the store (completed or
-      // archived) must not be written back into `tasks`: two files would
-      // hold its identity.
-      for (const folder of TASK_FOLDERS.slice(1))
-        if (await fileExists(join(directory, folder, `${id}.json`)))
-          throw invalidJournal(journal);
-    }
     const path = join(directory, write.path);
-    const stored = await textAt(path);
+    let stored: string | null;
+    try {
+      stored = await textAt(path);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EACCES" || code === "EPERM") throw error;
+      throw unreadableJournalFile(journal, path);
+    }
     current.push(stored);
     newer.push(
       ...newerMarksInText(write.content, shownRecordPath(journal), null),
@@ -394,6 +391,8 @@ export async function settleWorkJournal(
   } = {},
 ): Promise<void> {
   if ((await journalText(join(directory, WORK_JOURNAL))) === null) return;
+  // Before the locks: a bad folder gets its own refusal, never a lock outside.
+  await assertOwnFolders(directory, join(directory, WORK_JOURNAL));
   const withQuestions = () =>
     locked(join(directory, "questions", ".write.lock"), () =>
       finish(directory, options.step ?? writeWhole),
