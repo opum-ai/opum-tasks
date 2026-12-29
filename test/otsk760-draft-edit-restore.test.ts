@@ -263,3 +263,18 @@ test("a restore stopped between its two file steps is finished by the next comma
     expect(JSON.parse(await read("drafts/D-1.json")).title).toBe("After");
   });
 });
+
+test("a location field in the file is not shown in the reply to a write", async () => {
+  await withStore(async ({ json, put }) => {
+    await put("drafts/D-1.json", line({ ...IDEA, location: "from-the-file" }));
+    const edited = await json(
+      ...["draft", "edit", "D-1", "--title", "n", ...OPERATOR],
+    );
+    await json("draft", "archive", "D-1", ...OPERATOR);
+    const restored = await json("draft", "restore", "D-1", ...OPERATOR);
+    expect([edited.data.location, restored.data.location]).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+});
