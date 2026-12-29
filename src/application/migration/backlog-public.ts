@@ -1,3 +1,4 @@
+import { orderIds } from "../../domain/id-order.ts";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -22,7 +23,6 @@ import {
 } from "../../domain/records.ts";
 import {
   canonicalizeTaskLinks,
-  compareTaskIds,
   type TaskLocation,
   type TaskState,
   taskState,
@@ -1369,7 +1369,7 @@ export class BacklogImportService {
           title: name,
           description: existing?.description,
           status: existing?.status ?? "open",
-          taskIds: Array.from(members).sort(compareTaskIds),
+          taskIds: Array.from(members).sort(orderIds),
         });
       }
       await save(path, {
@@ -1498,7 +1498,7 @@ export class BacklogImportService {
         ...milestone,
         taskIds: Array.from(
           new Set([...milestone.taskIds, ...added.map((e) => e.id)]),
-        ).sort(compareTaskIds),
+        ).sort(orderIds),
       };
     });
     assertNoneNewer([
