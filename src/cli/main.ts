@@ -3607,6 +3607,15 @@ async function runQuestInvocation(
             `not read: ${item.worktree ?? base ?? "main"}${item.file ? `/${item.file}` : ""}: ${item.reason}\n`,
           ),
         );
+        if (
+          data.coverage.history === "no-main" &&
+          [...data.tasks, ...data.questions, ...data.drafts].some(
+            (item) => item.differs,
+          )
+        )
+          notes.unshift(
+            "no main branch was found, so no copy counts as older; use --base <ref> to name one\n",
+          );
         return { ...result, stderr: `${result.stderr}${notes.join("")}` };
       } catch (error) {
         if (error instanceof BaseNotFoundError)

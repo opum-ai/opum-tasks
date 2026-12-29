@@ -212,6 +212,28 @@ test("equal copies: a worktree is named, not the main branch", () =>
     expect(data.coverage.records).toBe(3);
   }));
 
+test("main's newer version, broken, that nobody has checked out: the older copy stands as today (OTSK-767)", () =>
+  offMain(async (root, linked) => {
+    linked("feature");
+    await commitOnMain(root, async (mainTree) => {
+      await writeFile(join(mainTree, WF1), "{ not json\n");
+      git(mainTree, "add", "-A");
+    });
+    const data = overview(root);
+    expect(task(data)).toMatchObject({
+      differs: true,
+      copies: [{ record: { title: "first" } }],
+    });
+    expect(
+      data.coverage.unread.map(
+        (item: { worktree: string | null; file: string }) => [
+          item.worktree,
+          item.file,
+        ],
+      ),
+    ).toEqual([[null, WF1]]);
+  }));
+
 test("a record on main that can't be read is reported with worktree: null", () =>
   offMain(async (root, linked) => {
     linked("feature");

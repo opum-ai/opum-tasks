@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
 import {
+  access,
+  chmod,
+  cp,
   mkdir,
   mkdtemp,
   readFile,
@@ -17,6 +20,7 @@ import { runCommand } from "./helpers/spawn.ts";
 const MAIN = new URL("../src/cli/main.ts", import.meta.url).pathname;
 const HUMAN = ["--actor", "person-1", "--actor-kind", "human"] as const;
 const WF1 = ".opum/tasks/tasks/WF-1.json";
+const WF2 = ".opum/tasks/tasks/WF-2.json";
 
 function git(cwd: string, ...args: string[]) {
   const result = runCommand(
@@ -79,7 +83,7 @@ type Viewed = {
   id: string;
   differs: boolean;
   from?: { worktree: string; branch: string; uncommitted: boolean };
-  record?: { title: string };
+  record?: { title: string; path?: string };
   copies?: { record: { title: string } }[];
 };
 const task = (data: { tasks: Viewed[] }, id = "WF-1") =>
@@ -281,6 +285,414 @@ test("AC6: line endings Git converts don't make copies differ; .quest worktrees 
     const shallow = `${root}-shallow`;
     git(root, "clone", "-q", "--depth", "1", `file://${root}`, shallow);
     expect(overview(shallow).coverage.history).toBe("shallow");
+  }));
+
+test("an archived task is read from archive/tasks, with its path", () =>
+  inRepository(async (root, linked) => {
+    const tree = linked("feature");
+    write(tree, "task", "archive", "WF-1");
+    const data = overview(root);
+    expect(task(data)).toMatchObject({
+      differs: false,
+      from: { worktree: tree, uncommitted: true },
+    });
+    expect(task(data).record?.path).toBe(".opum/tasks/archive/tasks/WF-1.json");
+  }));
+
+test("a draft archived in one worktree wins there; archived on main the old copy drops out", () =>
+  inRepository(async (root, linked) => {
+    write(root, "draft", "create", "an idea");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "draft");
+    const tree = linked("feature");
+    write(tree, "draft", "archive", "D-1");
+    const archived = overview(root);
+    const shown = archived.drafts[0] as Viewed;
+    expect(shown).toMatchObject({
+      differs: false,
+      from: { worktree: tree, uncommitted: true },
+    });
+    expect(shown.record?.path).toBe(".opum/tasks/archive/drafts/D-1.json");
+    // Main archives the same draft afterwards: what x still holds is older.
+    git(tree, "checkout", "-q", "--", ".");
+    write(root, "draft", "archive", "D-1");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "archived on main");
+    const after = overview(root);
+    expect(after.drafts[0] as Viewed).toMatchObject({
+      differs: false,
+      from: { worktree: root, uncommitted: false },
+    });
+    expect((after.drafts[0] as Viewed).record?.path).toBe(
+      ".opum/tasks/archive/drafts/D-1.json",
+    );
+  }));
+
+test("a record main has removed drops out of every older worktree", () =>
+  inRepository(async (root, linked) => {
+    write(root, "draft", "create", "an idea");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "draft");
+    const tree = linked("feature");
+    // The older worktree still holds the draft main just promoted.
+    expect(git(tree, "ls-files", ".opum/tasks/drafts")).toContain("D-1.json");
+    write(root, "draft", "promote", "D-1");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "promoted");
+    const data = overview(root);
+    expect(data.drafts.map((item: Viewed) => item.id)).toEqual([]);
+    expect(task(data, "WF-2").from).toMatchObject({ worktree: root });
+    // The same for a task main removed with `git rm`.
+    git(root, "rm", "-q", WF1);
+    git(root, "commit", "-qm", "removed");
+    const after = overview(root);
+    expect(
+      after.tasks.find((item: Viewed) => item.id === "WF-1"),
+    ).toBeUndefined();
+  }));
+
+test("records Git ignores are still seen as uncommitted", () =>
+  inRepository(async (root, linked) => {
+    const tree = linked("feature");
+    write(tree, "task", "create", "ignored");
+    await writeFile(join(root, ".git", "info", "exclude"), ".opum/\n");
+    const data = overview(root);
+    expect(task(data, "WF-2")).toMatchObject({
+      differs: false,
+      from: { worktree: tree, uncommitted: true },
+    });
+  }));
+
+test.skipIf(process.platform === "win32" || (process.getuid?.() ?? -1) === 0)(
+  "a record folder that can't be opened is named; its records don't count as read",
+  () =>
+    inRepository(async (root, linked) => {
+      write(root, "task", "create", "second");
+      git(root, "add", "-A");
+      git(root, "commit", "-qm", "second");
+      const tree = linked("feature");
+      await retitle(tree, "branch", WF2);
+      await chmod(join(tree, ".opum/tasks/tasks"), 0o000);
+      try {
+        const data = overview(root);
+        expect(data.coverage.unread).toContainEqual({
+          worktree: tree,
+          file: ".opum/tasks/tasks",
+          reason: "can't be opened",
+        });
+        expect(task(data, "WF-1")).toMatchObject({
+          differs: true,
+          copies: [{ record: { title: "first" } }],
+        });
+        expect(task(data, "WF-2")).toMatchObject({
+          differs: true,
+          copies: [{ record: { title: "second" } }],
+        });
+      } finally {
+        await chmod(join(tree, ".opum/tasks/tasks"), 0o755);
+      }
+    }),
+);
+
+test.skipIf(process.platform === "win32" || (process.getuid?.() ?? -1) === 0)(
+  "one unreadable record file names only that file",
+  () =>
+    inRepository(async (root, linked) => {
+      write(root, "task", "create", "second");
+      git(root, "add", "-A");
+      git(root, "commit", "-qm", "second");
+      const tree = linked("feature");
+      await retitle(tree, "branch", WF2);
+      await chmod(join(tree, WF1), 0o000);
+      try {
+        const data = overview(root);
+        expect(task(data, "WF-2")).toMatchObject({
+          differs: false,
+          record: { title: "branch" },
+          from: { worktree: tree },
+        });
+        expect(task(data, "WF-1")).toMatchObject({ differs: true });
+        expect(
+          data.coverage.unread.map(
+            (item: { worktree: string; file: string }) => [
+              item.worktree,
+              item.file,
+            ],
+          ),
+        ).toEqual([[tree, WF1]]);
+      } finally {
+        await chmod(join(tree, WF1), 0o644);
+      }
+    }),
+);
+
+test("a worktree whose .git file is gone counts as unread", () =>
+  inRepository(async (root) => {
+    const nested = join(root, "wts", "n");
+    git(root, "worktree", "add", "-q", "--detach", nested);
+    await rm(join(nested, ".git"));
+    await retitle(nested, "nested change");
+    const data = overview(root);
+    expect(data.coverage.worktrees).toEqual({ found: 2, read: 1 });
+    expect(data.coverage.unread).toEqual([
+      { worktree: nested, reason: "the folder can't be opened" },
+    ]);
+  }));
+
+test("more changed tasks do not mean more Git processes", () =>
+  inRepository(async (root, linked) => {
+    const record = await readFile(join(root, WF1), "utf8");
+    for (let number = 2; number <= 60; number++)
+      await writeFile(
+        join(root, `.opum/tasks/tasks/WF-${number}.json`),
+        record.replaceAll('"WF-1"', `"WF-${number}"`),
+      );
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "many");
+    const tree = linked("feature");
+    const count = async (changed: number) => {
+      for (let number = 1; number <= changed; number++)
+        await retitle(
+          tree,
+          `branch ${number}`,
+          `.opum/tasks/tasks/WF-${number}.json`,
+        );
+      const trace = join(tree, "..", `trace-${changed}`);
+      const result = runCommand(
+        [
+          process.execPath,
+          MAIN,
+          "overview",
+          "--worktrees",
+          "--json",
+          "--base",
+          "main",
+        ],
+        {
+          cwd: root,
+          env: {
+            PATH: process.env.PATH ?? "",
+            HOME: process.env.HOME ?? "",
+            GIT_TRACE: trace,
+          },
+        },
+      );
+      expect(result.exitCode).toBe(0);
+      return (await readFile(trace, "utf8"))
+        .split("\n")
+        .filter((line) => line.includes("trace: built-in: git")).length;
+    };
+    const few = await count(10);
+    const many = await count(50);
+    expect(many).toBe(few);
+  }));
+
+test("core.fsmonitor's hook is never run by the view", () =>
+  inRepository(async (root) => {
+    const marker = join(root, "..", "fsmonitor-ran");
+    const script = join(root, "..", "fsmon.sh");
+    await writeFile(script, `#!/bin/sh\necho ran >> "${marker}"\n`);
+    await chmod(script, 0o755);
+    git(root, "config", "core.fsmonitor", script);
+    const data = overview(root);
+    let missing = true;
+    try {
+      await access(marker);
+      missing = false;
+    } catch {
+      // Absent, as it must be.
+    }
+    expect(missing).toBe(true);
+    expect(task(data).from).toMatchObject({ worktree: root });
+  }));
+
+test("a project's clean filter is never run by the view", () =>
+  inRepository(async (root, linked) => {
+    const marker = join(root, "..", "filter-ran");
+    const script = join(root, "..", "clean.sh");
+    await writeFile(script, `#!/bin/sh\necho ran >> "${marker}"\ncat\n`);
+    await chmod(script, 0o755);
+    git(root, "config", "filter.t.clean", `sh ${script}`);
+    git(root, "config", "filter.t.process", `sh ${script}`);
+    git(root, "config", "filter.t.required", "true");
+    await writeFile(
+      join(root, ".gitattributes"),
+      ".opum/tasks/tasks/*.json filter=t\n",
+    );
+    const tree = linked("feature");
+    await retitle(tree, "branch");
+    const data = overview(root);
+    let missing = true;
+    try {
+      await access(marker);
+      missing = false;
+    } catch {
+      // Absent, as it must be.
+    }
+    expect(missing).toBe(true);
+    expect(task(data)).toMatchObject({
+      differs: false,
+      record: { title: "branch" },
+    });
+  }));
+
+test("a .quest folder beside .opum/tasks is named, not read", () =>
+  inRepository(async (root, linked) => {
+    const tree = linked("feature");
+    await cp(join(tree, ".opum/tasks"), join(tree, ".quest"), {
+      recursive: true,
+    });
+    await retitle(tree, "legacy side", ".quest/tasks/WF-1.json");
+    const data = overview(root);
+    expect(task(data)).toMatchObject({
+      differs: false,
+      record: { title: "first" },
+    });
+    expect(data.coverage.unread).toEqual([
+      {
+        worktree: tree,
+        file: ".quest",
+        reason: ".opum/tasks exists beside it and is read instead",
+      },
+    ]);
+  }));
+
+test("a record caught in a merge conflict is named and never the whole answer", () =>
+  inRepository(async (root, linked) => {
+    const tree = linked("feature");
+    await retitle(tree, "branch");
+    commit(tree);
+    await retitle(root, "main side");
+    commit(root);
+    const merged = runCommand(
+      [
+        "git",
+        "-C",
+        tree,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "merge",
+        "main",
+      ],
+      {},
+    );
+    expect(merged.exitCode).toBe(1);
+    const data = overview(root);
+    expect(task(data)).toMatchObject({
+      differs: true,
+      copies: [{ record: { title: "main side" } }],
+    });
+    expect(
+      data.coverage.unread.map((item: { worktree: string; file: string }) => [
+        item.worktree,
+        item.file,
+      ]),
+    ).toContainEqual([tree, WF1]);
+  }));
+
+test("a login in a field no record has is in no output", () =>
+  inRepository(async (root, linked) => {
+    const tree = linked("feature");
+    const record = JSON.parse(
+      await readFile(join(tree, WF1), "utf8"),
+    ) as Record<string, unknown>;
+    await writeFile(
+      join(tree, WF1),
+      `${JSON.stringify({
+        ...record,
+        extraField: "https://kate.banks:secret@example.com/x",
+      })}\n`,
+    );
+    const result = cli(
+      root,
+      "overview",
+      "--worktrees",
+      "--json",
+      "--base",
+      "main",
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).not.toContain("kate.banks");
+    expect(result.stderr).not.toContain("kate.banks");
+  }));
+
+test("a version only a merge commit on main carried counts as older", () =>
+  inRepository(async (root, linked) => {
+    const topic1 = linked("topic1");
+    await retitle(topic1, "topic one");
+    commit(topic1);
+    await retitle(root, "main side");
+    commit(root);
+    /** A valid record with this title, read from a worktree that has one. */
+    const as = async (tree: string, title: string) => {
+      const record = JSON.parse(
+        await readFile(join(tree, WF1), "utf8"),
+      ) as Record<string, unknown>;
+      return `${JSON.stringify({ ...record, title })}\n`;
+    };
+    // First merge on main, resolved to content no commit holds.
+    const first = runCommand(
+      [
+        "git",
+        "-C",
+        root,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "merge",
+        "topic1",
+      ],
+      {},
+    );
+    expect(first.exitCode).toBe(1);
+    await writeFile(join(root, WF1), await as(topic1, "resolved one"));
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "merge one");
+    const mid = git(root, "rev-parse", "HEAD").trim();
+    // Second merge on main, also resolved to fresh content: its per-parent
+    // diff is the only place the first resolution's content is visible.
+    const topic2 = join(
+      root,
+      "..",
+      `topic2-${Math.random().toString(36).slice(2)}`,
+    );
+    git(root, "worktree", "add", "-q", "-b", "topic2", topic2, "HEAD~1");
+    await retitle(topic2, "topic two");
+    commit(topic2);
+    const second = runCommand(
+      [
+        "git",
+        "-C",
+        root,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "merge",
+        "topic2",
+      ],
+      {},
+    );
+    expect(second.exitCode).toBe(1);
+    await writeFile(join(root, WF1), await as(topic1, "resolved two"));
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "merge two");
+    // A worktree at the first merge commit holds "resolved one".
+    const leftover = join(
+      root,
+      "..",
+      `leftover-${Math.random().toString(36).slice(2)}`,
+    );
+    git(root, "worktree", "add", "-q", "--detach", leftover, mid);
+    const data = overview(root);
+    expect(task(data)).toMatchObject({
+      differs: false,
+      record: { title: "resolved two" },
+      from: { worktree: root },
+    });
   }));
 
 // The limit of the Spec. Elsewhere than on a quiet machine it measures load.

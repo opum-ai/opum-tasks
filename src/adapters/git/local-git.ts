@@ -261,26 +261,97 @@ function parseOperationCommit(
 /**
  * OTSK-765: a read in some worktree. The variables a hook sets would answer
  * about another repository, and `status` would otherwise refresh the index.
+ * Git is asked with fixed settings, so a read answers the same whatever the
+ * project's fsmonitor says.
  */
 async function worktreeRead(
   path: string,
   args: readonly string[],
   stdin?: string,
 ): Promise<string> {
-  const result = await git(path, ["--no-optional-locks", ...args], {
-    env: {
-      GIT_DIR: undefined,
-      GIT_WORK_TREE: undefined,
-      GIT_INDEX_FILE: undefined,
-    } as unknown as Record<string, string>,
-    ...(stdin === undefined ? {} : { stdin }),
-  });
+  const result = await git(
+    path,
+    ["--no-optional-locks", "-c", "core.fsmonitor=false", ...args],
+    {
+      env: {
+        GIT_DIR: undefined,
+        GIT_WORK_TREE: undefined,
+        GIT_INDEX_FILE: undefined,
+      } as unknown as Record<string, string>,
+      ...(stdin === undefined ? {} : { stdin }),
+    },
+  );
   if (result.code !== 0)
     throw new GitPreparationError(result.stderr || "Git failed.");
   return result.stdout;
 }
 
+const filterSettingsCache = new Map<string, Promise<readonly string[]>>();
+
+/**
+ * OTSK-765: the `-c` settings that ask Git, with fixed settings, to leave the
+ * project's content filters alone. `status` would otherwise start a clean
+ * filter; with the settings fixed, a file that then counts as changed is
+ * compared by its own bytes. A name that cannot be written safely as `-c`
+ * rejects, so the caller names the worktree as unread.
+ */
+async function filterSettings(path: string): Promise<readonly string[]> {
+  const known =
+    filterSettingsCache.get(path) ??
+    (async () => {
+      const result = await git(path, [
+        "config",
+        "--null",
+        "--name-only",
+        "--get-regexp",
+        "^filter\\.",
+      ]);
+      if (result.code !== 0 && result.code !== 1)
+        throw new GitPreparationError(
+          result.stderr || "Git's filter settings can't be read.",
+        );
+      const names = new Set<string>();
+      for (const key of result.stdout.split("\0")) {
+        if (!key.startsWith("filter.")) continue;
+        const rest = key.slice("filter.".length);
+        const cut = rest.lastIndexOf(".");
+        names.add(cut > 0 ? rest.slice(0, cut) : rest);
+      }
+      const settings: string[] = [];
+      for (const name of names)
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(name))
+          throw new GitPreparationError(
+            `the filter name ${JSON.stringify(name)} can't be given to Git`,
+          );
+        else
+          settings.push(
+            "-c",
+            `filter.${name}.clean=`,
+            "-c",
+            `filter.${name}.process=`,
+            "-c",
+            `filter.${name}.required=false`,
+          );
+      return settings;
+    })();
+  filterSettingsCache.set(path, known);
+  return known;
+}
+
 const nulList = (text: string) => text.split("\0").filter(Boolean);
+
+/** One block of `git worktree list --porcelain`, one line per field. */
+function parseWorktree(lines: readonly string[]): ListedWorktree {
+  const value = (key: string) =>
+    lines.find((line) => line.startsWith(`${key} `))?.slice(key.length + 1);
+  const head = value("HEAD");
+  return {
+    path: value("worktree") ?? "",
+    head: head && !/^0+$/u.test(head) ? head : null,
+    branch: value("branch")?.replace(/^refs\/heads\//u, "") ?? null,
+    bare: lines.includes("bare"),
+  };
+}
 
 export class LocalGitPort implements GitPort, WorktreeReadPort {
   async locate(path: string) {
@@ -294,24 +365,25 @@ export class LocalGitPort implements GitPort, WorktreeReadPort {
     return { top, prefix };
   }
   async worktreeDetails(path: string): Promise<readonly ListedWorktree[]> {
-    const text = await worktreeRead(path, ["worktree", "list", "--porcelain"]);
-    return text
-      .split("\n\n")
-      .filter(Boolean)
-      .map((block) => {
-        const lines = block.split("\n");
-        const value = (key: string) =>
-          lines
-            .find((line) => line.startsWith(`${key} `))
-            ?.slice(key.length + 1);
-        const head = value("HEAD");
-        return {
-          path: value("worktree") ?? "",
-          head: head && !/^0+$/u.test(head) ? head : null,
-          branch: value("branch")?.replace(/^refs\/heads\//u, "") ?? null,
-          bare: lines.includes("bare"),
-        };
-      });
+    // `-z` ends each line with NUL, so a path with a line break survives.
+    const text = await worktreeRead(path, [
+      "worktree",
+      "list",
+      "--porcelain",
+      "-z",
+    ]);
+    const listed: ListedWorktree[] = [];
+    let block: string[] = [];
+    for (const line of text.split("\0")) {
+      if (line !== "") {
+        block.push(line);
+        continue;
+      }
+      if (block.length > 0) listed.push(parseWorktree(block));
+      block = [];
+    }
+    if (block.length > 0) listed.push(parseWorktree(block));
+    return listed;
   }
   async commitOf(path: string, ref: string): Promise<string | null> {
     const result = await git(path, [
@@ -369,16 +441,18 @@ export class LocalGitPort implements GitPort, WorktreeReadPort {
     paths: readonly string[],
   ): Promise<readonly string[]> {
     const text = await worktreeRead(worktree, [
+      ...(await filterSettings(worktree)),
       "status",
       "--porcelain=v2",
       "-z",
       "--untracked-files=all",
+      "--ignored=traditional",
       "--no-renames",
       "--",
       ...paths,
     ]);
-    // `?` has one field before the path, `1` has eight and `u` has ten.
-    const fields: Record<string, number> = { "?": 1, "1": 8, u: 10 };
+    // `?` and `!` have one field before the path, `1` has eight and `u` ten.
+    const fields: Record<string, number> = { "?": 1, "!": 1, "1": 8, u: 10 };
     return nulList(text).flatMap((line) => {
       const skip = fields[line[0] ?? ""];
       return skip ? [line.split(" ").slice(skip).join(" ")] : [];
@@ -391,7 +465,7 @@ export class LocalGitPort implements GitPort, WorktreeReadPort {
     if (paths.length === 0) return [];
     const text = await worktreeRead(
       worktree,
-      ["hash-object", "--stdin-paths"],
+      [...(await filterSettings(worktree)), "hash-object", "--stdin-paths"],
       paths.map((path) => `${path}\n`).join(""),
     );
     return text.split("\n");
@@ -433,14 +507,22 @@ export class LocalGitPort implements GitPort, WorktreeReadPort {
     paths: readonly string[],
   ): Promise<readonly PathBlob[]> {
     if (paths.length === 0) return [];
-    const output = await worktreeRead(path, [
+    const text = await worktreeRead(path, [
       "ls-tree",
       "-r",
+      "-z",
+      "--full-tree",
       revision,
       "--",
       ...paths,
     ]);
-    return parseBlobListing(output, `git ls-tree -r ${revision}`);
+    return nulList(text).map((line) => {
+      const tab = line.indexOf("\t");
+      return {
+        path: line.slice(tab + 1),
+        oid: line.slice(0, tab).split(" ")[2] ?? "",
+      };
+    });
   }
   async blobTexts(
     repositoryPath: string,

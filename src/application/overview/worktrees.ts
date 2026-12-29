@@ -8,7 +8,7 @@
  * more source, read from Git -- one `ls-tree -r` and one `cat-file --batch` --
  * and takes part under the same rules, with `worktree: null` in `from`.
  */
-import { readFile, stat } from "node:fs/promises";
+import { access, constants, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import { cleanAddresses } from "../../domain/clean-addresses.ts";
@@ -59,6 +59,16 @@ function recordKey(path: string): string | undefined {
   const found = RECORD_PATH.exec(path);
   return found ? `${FOLDERS[found[1] as string]} ${found[2]}` : undefined;
 }
+
+/** The folder and the content: the same content in another folder is another
+ * state, because `draft archive` changes nothing else. */
+function versionOf(path: string, oid: string): string {
+  return `${RECORD_PATH.exec(path)?.[1]} ${oid}`;
+}
+
+/** Only a file or folder that is gone, not one that can't be read. */
+const isGone = (error: unknown) =>
+  ["ENOENT", "ENOTDIR"].includes((error as { code?: string }).code ?? "");
 
 export interface CopySource {
   readonly worktree: string | null;
@@ -163,7 +173,9 @@ export async function overviewWorktrees(request: {
       commit: tree.head,
     };
     try {
-      await stat(tree.path);
+      // A worktree whose `.git` file is gone answers for the outer repository
+      // from here; the folder itself would open fine.
+      await stat(join(tree.path, ".git"));
     } catch {
       unread.push({
         worktree: tree.path,
@@ -172,21 +184,62 @@ export async function overviewWorktrees(request: {
       return undefined;
     }
     try {
+      const hasNew = await stat(join(tree.path, paths[0] as string)).then(
+        () => true,
+        (error) => !isGone(error),
+      );
+      const hasOld = await stat(join(tree.path, paths[1] as string)).then(
+        () => true,
+        (error) => !isGone(error),
+      );
+      const beside = hasNew && hasOld ? `${paths[1] as string}/` : undefined;
+      if (beside)
+        unread.push({
+          worktree: tree.path,
+          file: paths[1] as string,
+          reason: `${DATA_DIRECTORIES[0]} exists beside it and is read instead`,
+        });
+      const closed: string[] = [];
+      for (const data of paths)
+        for (const folder of Object.keys(FOLDERS))
+          await access(
+            join(tree.path, data, folder),
+            constants.R_OK | constants.X_OK,
+          ).catch((error) => {
+            if (isGone(error)) return;
+            closed.push(`${data}/${folder}/`);
+            unread.push({
+              worktree: tree.path,
+              file: `${data}/${folder}`,
+              reason: "can't be opened",
+            });
+          });
       const [index, changed] = await Promise.all([
         git.indexBlobs(tree.path, paths),
         git.dirtyPaths(tree.path, paths),
       ]);
       const blobs = new Map<string, { oid: string; uncommitted: boolean }>();
       for (const { path, oid } of index)
-        blobs.set(path, { oid, uncommitted: false });
+        blobs.set(path, {
+          oid: closed.some((folder) => path.startsWith(folder))
+            ? "unreadable"
+            : oid,
+          uncommitted: false,
+        });
       const there: string[] = [];
       for (const path of changed) {
         blobs.delete(path);
         if (!recordKey(under(path))) continue;
         try {
-          if ((await stat(join(tree.path, path))).isFile()) there.push(path);
-        } catch {
-          // Deleted in this worktree.
+          if (!(await stat(join(tree.path, path))).isFile()) continue;
+          await access(join(tree.path, path), constants.R_OK);
+          // One path per line is all `hash-object --stdin-paths` can take.
+          if (path.includes("\n")) throw new Error("no line for Git");
+          there.push(path);
+        } catch (error) {
+          // Deleted in this worktree, or named when its content is read.
+          if (!isGone(error))
+            blobs.set(path, { oid: "unreadable", uncommitted: true });
         }
       }
       const hashes = await git.hashFiles(tree.path, there);
@@ -196,11 +249,15 @@ export async function overviewWorktrees(request: {
           uncommitted: true,
         });
       });
-      // An uncommitted record change means this worktree no longer carries
-      // every record main holds, so it can't stand in for a clean checkout.
-      const recordDirty = changed.some(
-        (path) => recordKey(under(path)) !== undefined,
-      );
+      if (beside)
+        for (const path of blobs.keys())
+          if (path.startsWith(beside)) blobs.delete(path);
+      // An uncommitted record change, or a record folder that can't be read,
+      // means this worktree no longer carries every record main holds, so it
+      // can't stand in for a clean checkout.
+      const recordDirty =
+        closed.length > 0 ||
+        changed.some((path) => recordKey(under(path)) !== undefined);
       return { source, blobs, recordDirty };
     } catch (error) {
       unread.push({ worktree: tree.path, reason: (error as Error).message });
@@ -221,14 +278,47 @@ export async function overviewWorktrees(request: {
       count++;
       const versions = records.get(key) ?? new Map<string, Copy[]>();
       records.set(key, versions);
-      const copies = versions.get(oid) ?? [];
-      versions.set(oid, copies);
+      const version = versionOf(under(path), oid);
+      const copies = versions.get(version) ?? [];
+      versions.set(version, copies);
       copies.push({ from: { ...source, uncommitted }, path });
     }
 
+  /** Record, then every version a commit holds, each with one path. One read
+   * for each commit. */
+  const held = new Map<string, Promise<Map<string, Map<string, string>>>>();
+  const heldAt = (commit: string) => {
+    const known =
+      held.get(commit) ??
+      git.treeBlobs(top, commit, paths).then((blobs) => {
+        const found = new Map<string, Map<string, string>>();
+        for (const { path, oid } of blobs) {
+          const key = recordKey(under(path));
+          if (!key) continue;
+          const versions = found.get(key) ?? new Map<string, string>();
+          versions.set(versionOf(under(path), oid), path);
+          found.set(key, versions);
+        }
+        return found;
+      });
+    held.set(commit, known);
+    return known;
+  };
+
+  // What main holds now, read once from Git for every purpose: it decides
+  // what counts as older, and it is the source of main's own copies below.
+  const now = new Map<string, Map<string, string>>();
+  if (main !== null) {
+    try {
+      for (const [key, versions] of await heldAt(main)) now.set(key, versions);
+    } catch (error) {
+      unread.push({ worktree: null, reason: (error as Error).message });
+    }
+  }
+
   // OTSK-767: with no read worktree standing at main's commit, main itself is
-  // one more source, read from Git. Equal copies are one (a worktree is
-  // named); a copy whose content no worktree holds takes part like any other.
+  // one more source. Equal copies are one (a worktree is named); a version
+  // whose content no worktree holds takes part like any other.
   const mainCheckedOut = trees.some(
     (tree) => tree.source.commit === main && !tree.recordDirty,
   );
@@ -236,16 +326,14 @@ export async function overviewWorktrees(request: {
   if (main !== null && !mainCheckedOut) {
     const fullRef = base === undefined ? mainRef : await git.refName(top, base);
     const wanted: { readonly spec: string; readonly path: string }[] = [];
-    try {
-      for (const { path, oid } of await git.treeBlobs(top, main, paths)) {
-        const key = recordKey(under(path));
-        if (!key) continue;
+    for (const [key, versions] of now)
+      for (const [version, path] of versions) {
         count++;
-        const versions = records.get(key) ?? new Map<string, Copy[]>();
-        records.set(key, versions);
-        if (versions.get(oid)) continue; // Equal copies are one.
+        const known = records.get(key) ?? new Map<string, Copy[]>();
+        records.set(key, known);
+        if (known.has(version)) continue; // Equal copies are one.
         const copies: Copy[] = [];
-        versions.set(oid, copies);
+        known.set(version, copies);
         copies.push({
           from: {
             worktree: null,
@@ -257,9 +345,6 @@ export async function overviewWorktrees(request: {
         });
         wanted.push({ spec: `${main}:${path}`, path });
       }
-    } catch (error) {
-      unread.push({ worktree: null, reason: (error as Error).message });
-    }
     const texts = await git.blobTexts(
       top,
       wanted.map((item) => item.spec),
@@ -273,22 +358,14 @@ export async function overviewWorktrees(request: {
   }
 
   const past = new Set<string>();
-  const now = new Map<string, string>();
-  const disagree = [...records.values()].some((versions) => versions.size > 1);
-  if (main !== null && disagree) {
+  if (
+    main !== null &&
+    [...records].some(([key, versions]) => versions.size > 1 || !now.has(key))
+  )
     for (const { path, oid } of await git.historyBlobs(top, main, paths)) {
       const key = recordKey(under(path));
-      if (key) past.add(`${key} ${oid}`);
+      if (key) past.add(`${key} ${versionOf(under(path), oid)}`);
     }
-    // What main holds now is what its history last wrote; ask for it by path.
-    const wanted = new Map<string, string>();
-    for (const [key, versions] of records) {
-      if (versions.size < 2) continue;
-      for (const spec of specs(main, key, prefix)) wanted.set(spec, key);
-    }
-    for (const [spec, oid] of await git.batchCheck(top, [...wanted.keys()]))
-      if (oid !== null) now.set(wanted.get(spec) as string, oid);
-  }
 
   const bases = new Map<string, Promise<string | null>>();
   const baseOf = (head: string) => {
@@ -302,22 +379,23 @@ export async function overviewWorktrees(request: {
   /** The content ids that still count. */
   const counting = async (key: string, versions: Map<string, Copy[]>) => {
     const all = [...versions.keys()];
-    if (all.length < 2 || main === null) return all;
+    if (main === null) return all;
     const current = now.get(key);
     const left = all.filter(
-      (oid) => oid === current || !past.has(`${key} ${oid}`),
+      (version) => current?.has(version) || !past.has(`${key} ${version}`),
     );
-    // Every copy is one main has left behind: show them all.
-    if (left.length === 0) return all;
-    if (left.length !== 2 || current === undefined || !left.includes(current))
-      return left;
-    const other = left.find((oid) => oid !== current) as string;
+    // Main has a newer one that no worktree holds: show them all as today. If
+    // main has removed the record, what is left of it is older too.
+    if (left.length === 0) return current ? all : [];
+    const [mine] = left.filter((version) => current?.has(version));
+    if (left.length !== 2 || mine === undefined) return left;
+    const other = left.find((version) => version !== mine) as string;
     for (const { from } of versions.get(other) as Copy[]) {
       const common = from.commit && (await baseOf(from.commit));
       if (!common) continue;
-      const then = await git.batchCheck(top, specs(common, key, prefix));
       // Main still holds what both started from: only the branch changed.
-      if ([...then.values()].includes(current)) return [other];
+      if ((await heldAt(common).catch(() => undefined))?.get(key)?.has(mine))
+        return [other];
     }
     return left;
   };
@@ -344,8 +422,18 @@ export async function overviewWorktrees(request: {
             problems,
           );
           if (value !== undefined)
-            return { from, record: cleanRecordForDisplay(value, kind) };
-          reason = cleanAddresses(problems[0]?.problem ?? "is broken");
+            return {
+              from,
+              record: {
+                ...(cleanRecordForDisplay(value, kind) as object),
+                path,
+              },
+            };
+          reason = cleanAddresses(
+            problems[0]
+              ? `${problems[0].field === null ? "" : `field "${problems[0].field}" `}${problems[0].problem}`
+              : "is broken",
+          );
         }
       } catch {
         // Gone since it was listed, or not checked out.
@@ -429,14 +517,4 @@ function branchNameOf(fullRef: string | null): string | null {
     return remote >= 0 ? rest.slice(remote + 1) : null;
   }
   return null;
-}
-
-/** Every place a record can have at a commit. */
-function specs(commit: string, key: string, prefix: string): string[] {
-  const [kind, id] = key.split(" ") as [Kind, string];
-  return DATA_DIRECTORIES.flatMap((data) =>
-    Object.entries(FOLDERS)
-      .filter(([, held]) => held === kind)
-      .map(([folder]) => `${commit}:${prefix}${data}/${folder}/${id}.json`),
-  );
 }

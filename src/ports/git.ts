@@ -308,8 +308,4 @@ export interface WorktreeReadPort {
     specs: readonly string[],
   ): Promise<ReadonlyMap<string, string>>;
   mergeBase(path: string, a: string, b: string): Promise<string>;
-  batchCheck(
-    path: string,
-    specs: readonly string[],
-  ): Promise<ReadonlyMap<string, string | null>>;
 }
