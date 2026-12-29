@@ -5001,7 +5001,9 @@ async function runQuestInvocation(
         lists:
           ready || parsed.values.has("--include-archived")
             ? () => true
-            : inFolders("tasks", "completed"),
+            : answered
+              ? inFolders("tasks", "completed", "questions")
+              : inFolders("tasks", "completed"),
       });
       const limit = limitValue(one(parsed, "--limit"));
       let listing = await dispatchTrackerTaskCommand(

@@ -152,8 +152,8 @@ interface Row {
   readonly says: string | RegExp;
 }
 
-/** The part of a hint that claims the ready list is stopped. */
-const REFUSED = "is refused until";
+/** The part of a hint that claims the ready and answered lists are stopped. */
+const REFUSED = "refused until";
 
 /** A second place for a reason that no stored file reaches: the repository
  * refuses two files of one id before the graph is checked. */
