@@ -193,8 +193,8 @@ function namedCommandsIn(text: string): readonly NamedCommand[] {
 
 async function fixedTexts(): Promise<readonly [string, string][]> {
   const skillPaths = [
-    join(ROOT, "skills", "tasks", "SKILL.md"),
-    join(ROOT, "skills", "migrate-from-backlog", "SKILL.md"),
+    join(ROOT, "plugin", "skills", "tasks", "SKILL.md"),
+    join(ROOT, "plugin", "skills", "migrate-from-backlog", "SKILL.md"),
   ];
   const texts: [string, string][] = [];
   for (const path of skillPaths)

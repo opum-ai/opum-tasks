@@ -23,7 +23,7 @@ import { findQuestGuide } from "../src/application/agents/guides.ts";
  */
 describe("the plugin skill stays in lockstep with the generated skill (QCLI-372)", () => {
   const committed = readFileSync(
-    join(import.meta.dir, "..", pluginSkillRelPath),
+    join(import.meta.dir, "..", "plugin", pluginSkillRelPath),
     "utf8",
   );
 

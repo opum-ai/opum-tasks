@@ -39,16 +39,13 @@ on:
       - "scripts/build-platform-packages.mjs"
       - "bin/**"
       - "npm/**"
-      - "skills/**"
       - "src/**"
       - "test/**"
-      # QCLI-431: what the opum-quest plugin ships besides skills/ -- the mod
-      # the `mod` gate runs, its state contract, its tests, the manifest those
-      # tests read, and the runner itself.
-      - "hooks/**"
-      - "types/**"
+      # QCLI-431, OTSK-754: what the plugin ships (its skills, the mod the
+      # `mod` gate runs, its state contract and its manifest), the mod's tests,
+      # and the runner itself.
+      - "plugin/**"
       - "tests/**"
-      - ".claude-plugin/**"
       - "scripts/mod-test.mjs"
       # QCLI-377: the two root files check-package-artifacts.mjs reads --
       # README.md as the packed npm page's version-claim content gate, LICENSE
