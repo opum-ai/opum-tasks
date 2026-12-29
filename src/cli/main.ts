@@ -4066,6 +4066,20 @@ async function runQuestInvocation(
         const scope = one(parsed, "--scope") as DecisionScope | undefined;
         const adrs = parsed.values.get("--adr");
         const supersedes = parsed.values.get("--supersedes");
+        const editedDecision = isMilestone
+          ? undefined
+          : {
+              ...(await (await planning()).viewDecision(rest[0])),
+              ...(title ? { title } : {}),
+              ...(context !== undefined ? { context } : {}),
+              ...(outcome ? { outcome } : {}),
+              ...(status ? { status: status as DecisionStatus } : {}),
+              ...(source === undefined ? {} : { source }),
+              ...(decidedBy === undefined ? {} : { decidedBy }),
+              ...(scope === undefined ? {} : { scope }),
+              ...(adrs === undefined ? {} : { adrs }),
+              ...(supersedes === undefined ? {} : { supersedes }),
+            };
         const existingMilestone = isMilestone
           ? await (await planning()).viewMilestone(rest[0])
           : undefined;
@@ -4089,18 +4103,9 @@ async function runQuestInvocation(
               crypto.randomUUID(),
             )
           : await (await planning()).updateDecision(
-              {
-                ...(await (await planning()).viewDecision(rest[0])),
-                ...(title ? { title } : {}),
-                ...(context !== undefined ? { context } : {}),
-                ...(outcome ? { outcome } : {}),
-                ...(status ? { status: status as DecisionStatus } : {}),
-                ...(source === undefined ? {} : { source }),
-                ...(decidedBy === undefined ? {} : { decidedBy }),
-                ...(scope === undefined ? {} : { scope }),
-                ...(adrs === undefined ? {} : { adrs }),
-                ...(supersedes === undefined ? {} : { supersedes }),
-              },
+              editedDecision as Parameters<
+                PlanningService["updateDecision"]
+              >[0],
               crypto.randomUUID(),
             );
         return output(
