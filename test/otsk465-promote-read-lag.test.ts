@@ -7,6 +7,7 @@ import {
   PROMOTE_TAG,
   READ_BACK_ATTEMPTS,
   READ_BACK_DELAY_MS,
+  RERUN_WAIT_MINUTES,
   RELEASE_PACKAGES,
   distTagWarningAnnotation,
   postCutWording,
@@ -53,8 +54,12 @@ const promoteSource = readFileSync(
  * verifyTags read-back to ensureGitHubRelease. Only the two integrity exits
  * (!bytes.ok, !aliasBytes.ok) may exit there, and both must be there; any
  * other process.exit, return or throw in the stretch is a fault, because it
- * would skip the GitHub Release and README read-back. ensureGitHubRelease
- * must still be followed by readBackReadme() and the final exit decision.
+ * would skip the GitHub Release and README read-back. A return or throw is
+ * looked for anywhere in the stretch -- the program's own conditional exits
+ * are one-liners like `if (!ok) return;`, never alone at a line start --
+ * after comments are removed, so a word in a comment cannot trip the scan.
+ * ensureGitHubRelease must still be followed by readBackReadme() and the
+ * final exit decision.
  */
 function continuationProblems(source: string): string[] {
   const mainStart = source.indexOf("async function main(");
@@ -69,26 +74,29 @@ function continuationProblems(source: string): string[] {
   if (readBackIndex <= promoteIndex)
     problems.push("verifyTags read-back does not follow await promote(");
   const stretch = mainSource.slice(readBackIndex, cutIndex);
-  const exits = stretch.split("process.exit(").length - 1;
+  const code = stretch
+    .replace(/\/\/.*$/gm, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+  const exits = code.split("process.exit(").length - 1;
   if (exits !== 2)
     problems.push(
       `the post-promotion stretch has ${exits} process.exit call(s), expected exactly the two integrity exits`,
     );
-  if (!stretch.includes("if (!bytes.ok)"))
+  if (!code.includes("if (!bytes.ok)"))
     problems.push("the launcher integrity exit (!bytes.ok) is missing");
-  if (!stretch.includes("if (!aliasBytes.ok)"))
+  if (!code.includes("if (!aliasBytes.ok)"))
     problems.push("the alias integrity exit (!aliasBytes.ok) is missing");
-  if (/^\s*return\b/m.test(stretch))
+  if (/\breturn\b/.test(code))
     problems.push(
       "the post-promotion stretch can return before ensureGitHubRelease",
     );
-  if (/^\s*throw\b/m.test(stretch))
+  if (/\bthrow\b/.test(code))
     problems.push(
       "the post-promotion stretch can throw before ensureGitHubRelease",
     );
-  if (!stretch.includes("tagReadBackWarning"))
+  if (!code.includes("tagReadBackWarning"))
     problems.push("the post-promotion read-back does not warn on !check.ok");
-  if (!stretch.includes("recordDistTagSettlement"))
+  if (!code.includes("recordDistTagSettlement"))
     problems.push(
       "the post-promotion read-back does not record settled in $GITHUB_OUTPUT",
     );
@@ -100,7 +108,7 @@ function continuationProblems(source: string): string[] {
   return problems;
 }
 
-test("tagReadBackWarning names the reads and the window, gives the way out, and limits the re-run ban to the window", () => {
+test("tagReadBackWarning separates the program's finished wait from the 30-minute allowance, and an unreadable tag from a wrong value", () => {
   const wrong = [
     `@opum-ai/tasks-linux-x64: ${PROMOTE_TAG} reads "0.12.0", expected ${VERSION}`,
     `@opum-ai/quest: dist-tags unreadable (https://registry.npmjs.org/-/package/@opum-ai%2fquest/dist-tags answered 503, not 200)`,
@@ -120,14 +128,25 @@ test("tagReadBackWarning names the reads and the window, gives the way out, and 
   expect(message).toContain("the writes returned success");
   expect(message).toContain("could not be confirmed on every package");
   expect(message).not.toContain("does not yet serve");
-  // The window comes from the program's own constants, not a second number
-  // in the text: the attempts from the check the program made, the delay
-  // from READ_BACK_DELAY_MS.
+  // What the program did, computed from its own constants: ten reads, nine
+  // pauses (the sleeps between the reads), 135 s in all -- and that wait is
+  // already over when the warning prints.
+  const pauses = attempts - 1;
+  expect(message).toContain("The program's own wait is over");
   expect(message).toContain(
-    `after ${attempts} read(s), ${READ_BACK_DELAY_MS / 1000} s apart`,
+    `it made ${attempts} read(s) over ${(pauses * READ_BACK_DELAY_MS) / 1000} s`,
   );
   expect(message).toContain(
-    `${attempts} read(s) at ${READ_BACK_DELAY_MS / 1000} s each (${(attempts * READ_BACK_DELAY_MS) / 1000} s in all)`,
+    `${pauses} pause${pauses === 1 ? "" : "s"} of ${READ_BACK_DELAY_MS / 1000} s each`,
+  );
+  // npm can need longer: the allowance is the one named constant, not a
+  // second number in the text.
+  expect(message).toContain(
+    `allow ${RERUN_WAIT_MINUTES} minutes from now before running the promotion again`,
+  );
+  // In those minutes: repeat the printed re-check; do not re-run the promote.
+  expect(message).toContain(
+    `In those ${RERUN_WAIT_MINUTES} minutes, repeat the printed re-check now and then; do NOT re-run the promote`,
   );
   // A concrete re-measure, like README_RECHECK.
   expect(message).toContain(tagsRecheck(VERSION));
@@ -136,20 +155,26 @@ test("tagReadBackWarning names the reads and the window, gives the way out, and 
     "The printed value of the re-check counts, not its exit code",
   );
   expect(message).toContain(`prints "ok":true`);
-  // A wrong tag after the window is no longer lag: the repair is the same
+  // After the allowance: an old or missing value is repaired by the same
   // promote command again with the same record and qualification run, which
   // moves tags and does not re-publish.
-  expect(message).toContain("that tag did not move and this is no longer lag");
-  expect(message).toContain("Re-run the same promote command");
+  expect(message).toContain(
+    `After the ${RERUN_WAIT_MINUTES} minutes: if the re-check still shows an old or missing value`,
+  );
+  expect(message).toContain("re-run the same promote command");
   expect(message).toContain("--record");
   expect(message).toContain("--qualification-run");
   expect(message).toContain("does not re-publish");
+  // A re-check that could not read the tag is a separate case: nothing is
+  // known about that tag, so the re-check is repeated first -- it is not the
+  // old or missing value that justifies the rerun.
+  expect(message).toContain(
+    `If the re-check says "dist-tags unreadable", nothing is known about that tag: repeat the re-check first`,
+  );
   // Lore's promotion waits for the printed "ok":true.
   expect(message).toContain("Lore's promotion waits until the re-check prints");
   expect(message).toContain("exit 0 no longer proves");
-  // The ban on a re-run is limited to the lag window; the ban on
-  // re-publishing and unpublishing stays without a limit.
-  expect(message).toContain("Do NOT re-run the promote while the lag window");
+  // What not to do, after what to do, without a limit.
   expect(message).toContain("Do NOT re-publish or unpublish for this, ever");
   expect(message).toContain("do NOT roll back");
 });
@@ -474,11 +499,12 @@ test("main passes the live check into the promoted summary and the dist-tag note
 test("one closing line at the very end of the run when the tags are not confirmed", () => {
   const line = unsettledClosingLine();
   // First what is wrong, then what to do; it points at the WARNING for the
-  // do-nots.
+  // do-nots, and its allowance is the same constant the WARNING prints.
   expect(line).toContain("has not yet settled");
   expect(line.indexOf("has not yet settled")).toBeLessThan(
-    line.indexOf("wait out the lag window"),
+    line.indexOf(`allow ${RERUN_WAIT_MINUTES} minutes from now`),
   );
+  expect(line).toContain(`allow ${RERUN_WAIT_MINUTES} minutes from now`);
   expect(line).toContain("re-measure with the pinned read");
   expect(line).toContain("re-run the same promote command");
   // It prints only when the read-back did not settle, after the README
@@ -506,6 +532,78 @@ test("one closing line at the very end of the run when the tags are not confirme
   );
   expect(removed).not.toBe(mainSource);
   expect(removed).not.toContain("unsettledClosingLine()");
+});
+
+test("one constant holds the 30 minutes: the warning and the closing line take it from there, the runbook writes it out", () => {
+  expect(RERUN_WAIT_MINUTES).toBe(30);
+  // Neither text writes the number out: both templates interpolate the
+  // constant, so the allowance cannot drift from it by a second number.
+  const scriptSource = readFileSync(
+    new URL("../scripts/promote-release.mjs", import.meta.url),
+    "utf8",
+  );
+  const warningBody = scriptSource.slice(
+    scriptSource.indexOf("export function tagReadBackWarning("),
+    scriptSource.indexOf("export function promotedSummary("),
+  );
+  expect(warningBody).toContain(`\${RERUN_WAIT_MINUTES}`);
+  expect(warningBody).not.toMatch(/\b30\b/);
+  const closingBody = scriptSource.slice(
+    scriptSource.indexOf("export function unsettledClosingLine()"),
+    scriptSource.indexOf("export function repairHint("),
+  );
+  expect(closingBody).toContain(`\${RERUN_WAIT_MINUTES}`);
+  expect(closingBody).not.toMatch(/\b30\b/);
+  // The generated texts do carry the allowance, from the constant.
+  const texts = [
+    tagReadBackWarning(VERSION, {
+      ok: false,
+      attempts: READ_BACK_ATTEMPTS,
+      wrong: [`@opum-ai/tasks: ${PROMOTE_TAG} reads "0.12.0"`],
+    }),
+    unsettledClosingLine(),
+  ].join("\n");
+  expect(texts).toContain(`${RERUN_WAIT_MINUTES} minutes from now`);
+  // The runbook writes the same allowance out, with the same unreadable-case
+  // separation the warning gives. The prose wraps its lines, so the phrases
+  // are read whitespace-insensitively.
+  const runbook = readFileSync(
+    new URL(
+      "../docs/runbooks/quest-cli-package-and-release.md",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const prose = runbook.replace(/\s+/g, " ");
+  expect(prose).toContain("allow 30 minutes from now");
+  expect(prose).toContain("do not re-run the promote");
+  expect(prose).toContain(
+    'the re-check says "dist-tags unreadable", nothing is known',
+  );
+  expect(prose).toContain("repeat the re-check first");
+});
+
+test("one-line conditional exits after the read-back are caught: throw and return behind a condition on the same line", () => {
+  const settlementLine = "recordDistTagSettlement(record.version, check);";
+  expect(promoteSource).toContain(settlementLine);
+  // The program's own conditional exits are one-liners; each must be caught
+  // even though the word does not start a line.
+  const throwOnLine = promoteSource.replace(
+    settlementLine,
+    `${settlementLine} if (!check.ok) throw new Error("stop");`,
+  );
+  expect(throwOnLine).not.toBe(promoteSource);
+  expect(continuationProblems(throwOnLine)).toContain(
+    "the post-promotion stretch can throw before ensureGitHubRelease",
+  );
+  const returnOnLine = promoteSource.replace(
+    settlementLine,
+    `${settlementLine} if (!check.ok) return;`,
+  );
+  expect(returnOnLine).not.toBe(promoteSource);
+  expect(continuationProblems(returnOnLine)).toContain(
+    "the post-promotion stretch can return before ensureGitHubRelease",
+  );
 });
 
 test("the program header does not claim the release is cut only after latest is verified", () => {

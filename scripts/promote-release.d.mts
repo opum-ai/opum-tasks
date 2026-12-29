@@ -164,6 +164,9 @@ export function verifyTags(options: {
 export const READ_BACK_ATTEMPTS: number;
 export const READ_BACK_DELAY_MS: number;
 
+/** OTSK-465: how long to allow for npm's read lag after that window, before re-running the promote; named in the WARNING text. */
+export const RERUN_WAIT_MINUTES: number;
+
 /** OTSK-465 / QCLI-465: the manual dist-tag re-measure the WARNING prints. */
 export function tagsRecheck(version: string): string;
 

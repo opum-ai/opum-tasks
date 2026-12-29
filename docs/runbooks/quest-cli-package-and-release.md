@@ -1273,17 +1273,22 @@ LCLI-621, and the receipt fields are opum-cli-e2e's (TASK-126,
    release under this flow, `npm view @opum-ai/quest readme` should be
    non-empty. That is QCLI-399's AC3, and it can only be measured then.
 
-   The warning forbids re-running the promote only while the lag window is
-   still open, and names that window from the program's own read-back
-   attempts and delay. After the window, re-measure with the pinned
-   re-check command it prints. If that re-check still shows a wrong tag,
-   the tag did not move and this is no longer lag: re-run the same promote
-   command with the same `--record` and `--qualification-run`. A rerun
-   moves the tags that did not move and never re-publishes a version
-   already on npm. The re-check's printed value counts, not its exit code,
-   and lore's promotion waits until it prints `"ok":true`, because exit 0
-   no longer proves that quest's `latest` moved. Re-publishing and
-   unpublishing stay forbidden without a limit.
+   The warning separates two times. It names what the program did -- its
+   read count and the elapsed wait, computed from the program's own
+   read-back attempts and delay (nine pauses between ten reads) -- and
+   says that wait is over. npm's read lag can outlast it: allow 30
+   minutes from now before running the promotion again. In those 30
+   minutes, repeat the pinned re-check the warning prints now and then,
+   and do not re-run the promote. After the 30 minutes, if the re-check
+   still shows an old or missing value, re-run the same promote command
+   with the same `--record` and `--qualification-run`; a rerun moves the
+   tags that did not move and never re-publishes a version already on
+   npm. If the re-check says "dist-tags unreadable", nothing is known
+   about that tag: repeat the re-check first. The re-check's printed
+   value counts, not its exit code, and lore's promotion waits until it
+   prints `"ok":true`, because exit 0 no longer proves that quest's
+   `latest` moved. Re-publishing, unpublishing and rolling back stay
+   forbidden without a limit.
 
    The same run cuts the GitHub Release
    `v<version>`, titled `Quest CLI <version>`, from this version's
