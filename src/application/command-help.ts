@@ -558,7 +558,7 @@ export const commandHelp: Record<
   },
   "decision create": {
     summary:
-      "Create a decision record. QCLI-447: --source names what produced the ruling (a question id, a request id, or `delegated`), --decided-by who made it (`operator` or `opum-doc`), --scope what it binds (`cross-repo` or `component:<repo>`), and --adr/--supersedes one id each, repeatable. Status may be proposed, accepted, rejected, withdrawn or superseded.",
+      "Create a decision record. QCLI-447: --source names what produced the ruling (a question id, a request id, or `delegated`), --decided-by who made it (`operator` or `opum-doc`), --scope what it binds (`cross-repo` or `component:<repo>`), and --adr/--supersedes one id each, repeatable. Status may be proposed, accepted, rejected, withdrawn or superseded. --decided-at is when it was decided (date, time and zone, not in the future); without it, a decision created as accepted is dated now. Everybody who writes to the project needs Opum Tasks 1.0.2 or newer: older versions delete these dates.",
     usage: `${COMMAND_NAME} decision create "<title>" --actor <name> --actor-kind human [--outcome "..."]`,
     flags: [
       "--id",
@@ -568,6 +568,7 @@ export const commandHelp: Record<
       "--outcome",
       "--source",
       "--decided-by",
+      "--decided-at",
       "--scope",
       "--adr",
       "--supersedes",
@@ -576,7 +577,7 @@ export const commandHelp: Record<
   },
   "decision edit": {
     summary:
-      "Edit a decision's fields, including the QCLI-447 set (source, decidedBy, scope, adrs, supersedes) and the rejected/withdrawn statuses. A supplied --adr or --supersedes replaces the stored list.",
+      "Edit a decision's fields, including the QCLI-447 set (source, decidedBy, scope, adrs, supersedes) and the rejected/withdrawn statuses. A supplied --adr or --supersedes replaces the stored list. Accepting a decision dates it now if it has no date; --decided-at replaces the date of an accepted or superseded one. Everybody who writes to the project needs Opum Tasks 1.0.2 or newer: older versions delete these dates.",
     usage: `${COMMAND_NAME} decision edit <id> --outcome "..." --actor <name> --actor-kind human`,
     flags: [
       "--title",
@@ -585,6 +586,7 @@ export const commandHelp: Record<
       "--outcome",
       "--source",
       "--decided-by",
+      "--decided-at",
       "--scope",
       "--adr",
       "--supersedes",

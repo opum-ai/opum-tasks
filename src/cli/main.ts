@@ -96,6 +96,11 @@ import type {
   PlanningService,
 } from "../application/planning/planning.ts";
 import {
+  type Decision,
+  readDecidedAt,
+  withDecidedAt,
+} from "../application/planning/decided-at.ts";
+import {
   FOLDER_GONE,
   startFolderGone,
 } from "../application/process/start-program.ts";
@@ -259,6 +264,32 @@ function failure(
     stderr: `${JSON.stringify(error)}\n`,
     exitCode: exitCodeFor(error.error_type),
   };
+}
+
+/** OTSK-762: `--decided-at`, read before anything is written. */
+function decidedAtInput(
+  value: string | undefined,
+  now: Date,
+): { readonly at?: string } | { readonly refusal: InvocationResult } {
+  if (value === undefined) return {};
+  const read = readDecidedAt(value, now);
+  if ("at" in read) return read;
+  return {
+    refusal: failure(
+      "usage",
+      read.problem === "future"
+        ? "--decided-at can't be in the future. Nothing was written."
+        : "--decided-at needs a date, a time and a zone, such as 2026-12-29T15:00:00Z or 2026-12-29T17:00:00+02:00. Nothing was written.",
+      { input: { decidedAt: value } },
+    ),
+  };
+}
+
+function decidedAtStatusRefusal(): InvocationResult {
+  return failure(
+    "validation",
+    "--decided-at is only for a decision that is accepted or superseded. Nothing was written.",
+  );
 }
 
 const REF_IS_AN_ADDRESS = "--ref takes the name of a ref, not an address.";
@@ -3915,7 +3946,14 @@ async function runQuestInvocation(
           // unrecognized flag rather than a silently discarded one.
           ...(isMilestone
             ? []
-            : ["--source", "--decided-by", "--scope", "--adr", "--supersedes"]),
+            : [
+                "--source",
+                "--decided-by",
+                "--decided-at",
+                "--scope",
+                "--adr",
+                "--supersedes",
+              ]),
           "--actor",
           "--actor-kind",
           "--accountable-human",
@@ -3928,6 +3966,26 @@ async function runQuestInvocation(
             "denied",
             `${group} writes require an explicit actor declaration.`,
           );
+        // OTSK-762: refused before an id is reserved.
+        const now = new Date();
+        const decided = decidedAtInput(one(parsed, "--decided-at"), now);
+        if ("refusal" in decided) return decided.refusal;
+        const createStatus = one(parsed, "--status");
+        // The date rules read the status only; the id comes later.
+        const dated = isMilestone
+          ? undefined
+          : withDecidedAt(
+              undefined,
+              {
+                id: "DEC-0" as `DEC-${number}`,
+                title: rest[0],
+                outcome: "Undecided",
+                status: (createStatus ?? "proposed") as DecisionStatus,
+              },
+              decided.at,
+              now,
+            );
+        if (!isMilestone && !dated) return decidedAtStatusRefusal();
         // OTSK-740: before an id is reserved.
         await (await planning()).assertFileNotNewer();
         const allocation = await idForCreate(one(parsed, "--id"), async () =>
@@ -3957,9 +4015,7 @@ async function runQuestInvocation(
                 id: id as `M-${number}`,
                 title: rest[0],
                 description: one(parsed, "--description"),
-                status: (one(parsed, "--status") ?? "open") as
-                  | "open"
-                  | "closed",
+                status: (createStatus ?? "open") as "open" | "closed",
                 taskIds: parsed.values.get("--task") ?? [],
               },
               crypto.randomUUID(),
@@ -3970,8 +4026,10 @@ async function runQuestInvocation(
                 title: rest[0],
                 context: one(parsed, "--context"),
                 outcome: one(parsed, "--outcome") ?? "Undecided",
-                status: (one(parsed, "--status") ??
-                  "proposed") as DecisionStatus,
+                status: (createStatus ?? "proposed") as DecisionStatus,
+                ...(dated?.decidedAt === undefined
+                  ? {}
+                  : { decidedAt: dated.decidedAt }),
                 ...(source === undefined ? {} : { source }),
                 ...(decidedBy === undefined ? {} : { decidedBy }),
                 ...(scope === undefined ? {} : { scope }),
@@ -4037,7 +4095,14 @@ async function runQuestInvocation(
           "--outcome",
           ...(isMilestone
             ? ["--add-task", "--remove-task", "--replace-task"]
-            : ["--source", "--decided-by", "--scope", "--adr", "--supersedes"]),
+            : [
+                "--source",
+                "--decided-by",
+                "--decided-at",
+                "--scope",
+                "--adr",
+                "--supersedes",
+              ]),
           "--actor",
           "--actor-kind",
           "--accountable-human",
@@ -4066,10 +4131,18 @@ async function runQuestInvocation(
         const scope = one(parsed, "--scope") as DecisionScope | undefined;
         const adrs = parsed.values.get("--adr");
         const supersedes = parsed.values.get("--supersedes");
-        const editedDecision = isMilestone
+        const now = new Date();
+        const decided = decidedAtInput(one(parsed, "--decided-at"), now);
+        if ("refusal" in decided) return decided.refusal;
+        const existingDecision = isMilestone
           ? undefined
-          : {
-              ...(await (await planning()).viewDecision(rest[0])),
+          : await (await planning()).viewDecision(rest[0]);
+        const editedDecision =
+          existingDecision &&
+          withDecidedAt(
+            existingDecision,
+            {
+              ...existingDecision,
               ...(title ? { title } : {}),
               ...(context !== undefined ? { context } : {}),
               ...(outcome ? { outcome } : {}),
@@ -4079,7 +4152,12 @@ async function runQuestInvocation(
               ...(scope === undefined ? {} : { scope }),
               ...(adrs === undefined ? {} : { adrs }),
               ...(supersedes === undefined ? {} : { supersedes }),
-            };
+            },
+            decided.at,
+            now,
+          );
+        if (existingDecision && !editedDecision)
+          return decidedAtStatusRefusal();
         const existingMilestone = isMilestone
           ? await (await planning()).viewMilestone(rest[0])
           : undefined;
@@ -4103,9 +4181,7 @@ async function runQuestInvocation(
               crypto.randomUUID(),
             )
           : await (await planning()).updateDecision(
-              editedDecision as Parameters<
-                PlanningService["updateDecision"]
-              >[0],
+              editedDecision as Decision,
               crypto.randomUUID(),
             );
         return output(
