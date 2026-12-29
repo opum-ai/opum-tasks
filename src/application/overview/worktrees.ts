@@ -312,9 +312,14 @@ export async function overviewWorktrees(request: {
     // A copy that can't be read is reported and takes no part.
     const loaded = new Map<string, { from: CopySource; record: unknown }>();
     const readable = new Map<string, Copy[]>();
+    // A record with such a copy is never "the same everywhere".
+    let incomplete = false;
     for (const [oid, held] of versions) {
       const found = await content(kind, held);
-      if (!found) continue;
+      if (!found) {
+        incomplete = true;
+        continue;
+      }
       loaded.set(oid, found);
       readable.set(oid, held);
     }
@@ -324,7 +329,7 @@ export async function overviewWorktrees(request: {
     const [only] = copies;
     if (!only) continue;
     viewed[kind].push(
-      copies.length === 1
+      copies.length === 1 && !incomplete
         ? { id, differs: false, ...only }
         : { id, differs: true, copies },
     );

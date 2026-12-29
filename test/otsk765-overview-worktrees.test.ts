@@ -213,10 +213,51 @@ test("AC5: what can't be read is named, and the rest is shown", () =>
       [broken, WF1],
     ]);
     expect(data.stderr).toContain("not read:");
+    // The healthy copy is shown, but not as the same everywhere.
     expect(task(data)).toMatchObject({
-      differs: false,
-      record: { title: "first" },
+      differs: true,
+      copies: [{ record: { title: "first" } }],
     });
+  }));
+
+test("AC5: a broken task, idea or question in one worktree is named and never counts as the same", () =>
+  inRepository(async (root, linked) => {
+    write(root, "draft", "create", "an idea");
+    write(
+      root,
+      "question",
+      "ask",
+      "--title",
+      "q",
+      "--option",
+      "A=y:d",
+      "--option",
+      "B=n:d",
+      "--recommend",
+      "A",
+    );
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "records");
+    const tree = linked("feature");
+    const files = git(tree, "ls-files", ".opum/tasks").split("\n");
+    const of = (folder: string) =>
+      files.find((file) => file.startsWith(`.opum/tasks/${folder}/`)) as string;
+    const broken = [of("tasks"), of("questions"), of("drafts")];
+    for (const file of broken) await writeFile(join(tree, file), "{ not json");
+    const data = overview(root);
+    expect(
+      data.coverage.unread
+        .map((item: { worktree: string; file: string; reason: string }) => [
+          item.worktree,
+          item.file,
+          item.reason.length > 0,
+        ])
+        .sort(),
+    ).toEqual(broken.map((file) => [tree, file, true]).sort());
+    for (const list of [data.tasks, data.questions, data.drafts]) {
+      expect(list.map((item: Viewed) => item.differs)).toEqual([true]);
+      expect(list[0].copies).toHaveLength(1);
+    }
   }));
 
 test("AC6: line endings Git converts don't make copies differ; .quest worktrees are read; a shallow clone says so", () =>
