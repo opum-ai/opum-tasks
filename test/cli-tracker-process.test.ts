@@ -1616,6 +1616,7 @@ test("the published manifest advertises every task list filter (QCLI-139)", asyn
       (command: { name: string }) => command.name === "task list",
     );
     expect([...entry.filters].sort()).toEqual([
+      "answered",
       "assignee",
       "exclude-status",
       "fields",
