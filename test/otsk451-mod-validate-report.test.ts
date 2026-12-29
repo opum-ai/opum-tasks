@@ -254,7 +254,7 @@ test("mod-test stages README.md, judges validate --strict --json and plants both
   expect(modTest).toContain('"plugin",');
   expect(modTest).toContain('"--strict",');
   expect(modTest).toContain('"--json",');
-  expect(modTest).toContain("const MINIMUM_CLAUDE = [2, 1, 353]");
+  expect(modTest).toContain("const MINIMUM_CLAUDE = MOD_CLAUDE_VERSION");
   // Both probes are written and removed before the plugin test step.
   const hooksProbe = modTest.indexOf("TYPECHECK_PROBE_SOURCE");
   const testsProbe = modTest.indexOf("TYPECHECK_PROBE_TEST_SOURCE");
@@ -269,18 +269,30 @@ test("mod-test stages README.md, judges validate --strict --json and plants both
   ).toBeGreaterThan(-1);
 });
 
-test("Q1 A: the CI pin is Claude Code 2.1.353 with the linux-x64 binary sha256 recorded and asserted before prepublish; the mod gate runs in source-gates", async () => {
+test("Q1 A: the CI pin is Claude Code 2.1.358, written in ONE place (scripts/mod-claude-version.mjs) with the recorded linux-x64 sha256 beside it, and the workflow installs from it and refuses an unrecorded pin before prepublish", async () => {
   const workflow = await readFile(
     join(repo, ".github", "workflows", "prepublication-qualification.yml"),
     "utf8",
   );
-  expect(workflow).toContain(
-    "npm install --global @anthropic-ai/claude-code@2.1.353",
+  const pin = await readFile(
+    join(repo, "scripts", "mod-claude-version.mjs"),
+    "utf8",
   );
-  expect(workflow).not.toContain("@anthropic-ai/claude-code@2.1.287");
-  expect(workflow).toContain(
+  // The one place carries the version and the recorded hash; the workflow
+  // names no version of its own and reads both from it.
+  expect(pin).toContain("[2, 1, 358]");
+  expect(pin).toContain("MOD_CLAUDE_VERSION_STRING");
+  expect(pin).toContain(
     "6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399",
   );
+  expect(workflow).toContain('from "./scripts/mod-claude-version.mjs"');
+  expect(workflow).not.toContain("@anthropic-ai/claude-code@2.1.");
+  expect(workflow).not.toContain(
+    "6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399",
+  );
+  // A pinned version with no recorded sha256 is refused unrun, not skipped:
+  // the hash step fails closed until the version's hash is recorded.
+  expect(workflow).toContain("no recorded sha256 for the pinned version");
   expect(workflow).toContain("sha256sum");
   expect(workflow).toContain(
     "Prove the installed Claude Code binary is the pinned sha256",

@@ -41,6 +41,7 @@ import {
   TYPECHECK_PROBE_TEST_SOURCE,
   modValidateGateProblems,
 } from "./mod-validate-report.mjs";
+import { MOD_CLAUDE_VERSION } from "./mod-claude-version.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // What the opum-tasks plugin ships. Everything here is staged; nothing the CLI
@@ -53,9 +54,9 @@ const SHIPPED = [PLUGIN, "tests"];
 // reads it for the listing summary and refuses a plugin without one), so the
 // stage must carry it too.
 const SHIPPED_FILES = ["README.md"];
-// OTSK-451 review note 3: raised to the CI pin (2.1.353), the version whose
-// validate typechecks the mod, so the floor message matches what CI runs.
-const MINIMUM_CLAUDE = [2, 1, 353];
+// The floor a local run needs is the version CI installs, pinned in one place
+// (scripts/mod-claude-version.mjs), so the floor message matches what CI runs.
+const MINIMUM_CLAUDE = MOD_CLAUDE_VERSION;
 // The tsconfig the engine's declaration carries for a hooks module, from its
 // own header: `jsxFactory: h` is what a mod's JSX compiles against, and `lib`
 // names no DOM because the environment has none.
@@ -280,11 +281,13 @@ console.log(`Staged: ${staged}\n`);
 // actually typechecked both kinds of file (Q1 condition 3): a report with
 // zero TS diagnostics, or with either probe missing, is the green-by-absence
 // state this fails on.
+// Run from the stage like every other tool (OTSK-754: the repository root
+// holds both `plugin/` and `test/`, and Claude Code refuses to work there).
 const validateJson = (target) => {
   const result = spawnSync(
     "claude",
     ["plugin", "validate", "--strict", "--json", target],
-    { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+    { cwd: staged, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
   if (result.error)
     return {

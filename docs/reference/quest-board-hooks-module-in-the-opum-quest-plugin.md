@@ -208,7 +208,9 @@ So the repository's gates name it explicitly: `bun run check` ends with
 is what makes it a CI result rather than a local habit), and the
 prepublication-qualification workflow installs the pinned Claude Code CLI and
 watches `plugin/**`, `tests/**` and `scripts/mod-test.mjs`. Since OTSK-451 the
-pin is `@anthropic-ai/claude-code` **2.1.353** (recorded with the sha256 of
-the linux-x64 binary the runner installs, and asserted in the job) — 2.1.287
-did not typecheck the module at all; the mod gate inside source-gates now runs
-the validator's TypeScript diagnostics.
+pin is `@anthropic-ai/claude-code` **2.1.358**, written in ONE place —
+`scripts/mod-claude-version.mjs`, which the workflow's install step reads —
+with the sha256 of the linux-x64 binary the runner installs recorded beside it
+and asserted in the job; a pinned version without a recorded hash is refused
+unrun. 2.1.287 did not typecheck the module at all; the mod gate inside
+source-gates now runs the validator's TypeScript diagnostics.
