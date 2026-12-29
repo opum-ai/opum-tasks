@@ -10,6 +10,12 @@ export const LAUNCHER: "@opum-ai/tasks";
 
 export const ALIAS: "@opum-ai/quest";
 
+/**
+ * OE2E-316: opum-e2e's Tracker qualification row name, letter for letter,
+ * the name the reader accepts in `nonGatingTracker.name`.
+ */
+export const TRACKER_QUALIFICATION_ROW_NAME: string;
+
 export function receiptPath(version: string): string;
 /** QCLI-399: is `launcherVersion` exactly `<version>-rc.<N>`, N >= 1? */
 export function isLauncherVersionOf(
@@ -87,11 +93,23 @@ export interface StoredCandidateReceiptFacts {
 }
 
 /**
- * DEC-317 (a45)/(a49): pure verdict for the stored-candidate (a38) receipt.
- * Refuses aliasSubstitution by name; requires top-level aliasIntegrity with
- * EXACTLY the keys {filename, integrity}, bound to the candidate receipt's
- * @opum-ai/quest row (any other key refuses by name, (a49)); and requires
- * verdict QUALIFIED, honouring NO override on this route (a49).
+ * DEC-317 (a55): the shared stored-candidate reader refusals: a non-false
+ * dryRun, a missing/incomplete harness, counts or qualifiedAt block, and any
+ * aliasSubstitution, launcherSubstitution or override* field at any depth.
+ */
+export function storedCandidateAccountabilityProblems(
+  doc: unknown,
+  what?: string,
+): string[];
+
+/**
+ * DEC-317 (a45)/(a49)/(a55): pure verdict for the stored-candidate (a38)
+ * receipt. Refuses aliasSubstitution and any override/substitution field
+ * recursively; requires top-level aliasIntegrity with EXACTLY the keys
+ * {filename, integrity}, bound to the candidate receipt's @opum-ai/quest row
+ * (any other key refuses by name, (a49)); requires verdict QUALIFIED,
+ * honouring NO override on this route (a49); and enforces the (a55) reader
+ * refusals (no dryRun, complete harness/counts/qualifiedAt).
  */
 export function evaluateStoredCandidateReceipt(
   doc: unknown,
