@@ -317,7 +317,7 @@ interface EnvelopeExtras {
    * `principal` stays last. Absent on every read that did not name a ref.
    */
   readonly ref?: TaskRefProvenance;
-  /** OTSK-763: what a task write tells the caller besides its result. */
+  /** OTSK-766: what a task write tells the caller besides its result. */
   readonly warnings?: TaskNotices["extras"]["warnings"];
   readonly waiting?: TaskNotices["extras"]["waiting"];
 }
@@ -333,13 +333,13 @@ interface TaskRefProvenance {
   readonly sha: string;
 }
 
-/** The part of an `edit-batch` item's answer that OTSK-763 reads. */
+/** The part of an `edit-batch` item's answer that OTSK-766 reads. */
 interface BatchReply {
   readonly kind: string;
   readonly task?: { readonly id: string; readonly assignees?: string[] };
 }
 
-/** OTSK-763: the notices' lines in front of whatever stderr already says. */
+/** OTSK-766: the notices' lines in front of whatever stderr already says. */
 function withNotices(
   result: InvocationResult,
   notices: TaskNotices,
@@ -348,7 +348,7 @@ function withNotices(
   return { ...result, stderr: `${notices.stderr}${result.stderr ?? ""}` };
 }
 
-/** OTSK-763: who the task was assigned to before an edit that moves it. A
+/** OTSK-766: who the task was assigned to before an edit that moves it. A
  * reference that can't be read gets no warning; the write says why. */
 async function assignedBefore(
   tasks: Awaited<ReturnType<typeof createTaskService>>,
@@ -361,7 +361,7 @@ async function assignedBefore(
   }
 }
 
-/** OTSK-763: who waits for a task that just ended. The write has happened, so
+/** OTSK-766: who waits for a task that just ended. The write has happened, so
  * a failed read is said, not thrown. */
 async function waitingOn(
   tasks: Awaited<ReturnType<typeof createTaskService>>,

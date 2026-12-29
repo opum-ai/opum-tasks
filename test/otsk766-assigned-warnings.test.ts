@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { runQuest } from "../src/cli/main.ts";
 
 /**
- * OTSK-763: an agent is told when a task it works on is assigned to others,
+ * OTSK-766: an agent is told when a task it works on is assigned to others,
  * and a finished or closed task names the tasks that wait for it.
  */
 
@@ -30,7 +30,7 @@ async function withStore(
     root: string,
   ) => Promise<void>,
 ): Promise<void> {
-  const root = await mkdtemp(join(tmpdir(), "otsk763-"));
+  const root = await mkdtemp(join(tmpdir(), "otsk766-"));
   const previous = process.env.OPUM_TASKS_TASK_STORE;
   process.env.OPUM_TASKS_TASK_STORE = root;
   const run = (...argv: string[]) => runQuest(argv, false);
@@ -86,7 +86,14 @@ test("no warning for a person, the assignee, nobody assigned or a comment", asyn
       ["task", "edit", "T-1", "--title", "p", ...PERSON],
       ["task", "edit", "T-1", "--title", "k", ...KIM],
       ["task", "edit", "T-2", "--title", "o", ...OTHER],
-      ["task", "edit", "T-1", "--add-comment", '{"body":"hello"}', ...OTHER],
+      [
+        "task",
+        "edit",
+        "T-1",
+        "--add-comment",
+        '[{"id":"c1","authorId":"other","body":"hello","createdAt":"2026-12-29T00:00:00Z"}]',
+        ...OTHER,
+      ],
       ["task", "start", "T-1", ...KIM],
     ];
     for (const argv of quiet) {

@@ -1,5 +1,5 @@
 /**
- * OTSK-763: what a task write tells the caller besides its result. Nothing
+ * OTSK-766: what a task write tells the caller besides its result. Nothing
  * here refuses a write, and nothing is stored.
  */
 
