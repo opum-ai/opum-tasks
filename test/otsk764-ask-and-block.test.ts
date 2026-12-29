@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import {
   chmod,
@@ -20,6 +20,7 @@ import { LocalTaskRepository } from "../src/application/tasks/local-task-reposit
 import { askAndBlock } from "../src/application/work/ask-and-block.ts";
 import {
   contentHash,
+  takeWorkNotices,
   WORK_JOURNAL,
   writeWhole,
 } from "../src/application/work/write-set.ts";
@@ -28,6 +29,11 @@ import { runCommand } from "./helpers/spawn.ts";
 
 /** OTSK-764 (ODOC-734): `question ask --blocks` writes all of it or nothing. */
 const MAIN = fileURLToPath(new URL("../src/cli/main.ts", import.meta.url));
+
+// A test that finishes a write in this process leaves its notice behind; the
+// next test file would print it.
+afterEach(() => void takeWorkNotices());
+
 const HUMAN = ["--actor", "human-1", "--actor-kind", "human"] as const;
 const OPTIONS = [
   "--option",
