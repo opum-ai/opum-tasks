@@ -2613,10 +2613,12 @@ async function runQuestInvocation(
     const resolvedRoot = async () => {
       const resolved = await unguardedRoot();
       await checkGuard();
-      if (isWriteCommand(arguments_))
-        await (settled ??= resolveActiveDataDirectory(resolved).then(
-          (directory) => settleWorkJournal(join(resolved, directory)),
-        ));
+      if (isWriteCommand(arguments_)) {
+        settled ??= resolveActiveDataDirectory(resolved).then((directory) =>
+          settleWorkJournal(join(resolved, directory)),
+        );
+        await settled;
+      }
       return resolved;
     };
     // QCLI-495: read once per invocation, like the root above -- a create
