@@ -10,6 +10,18 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ## Unreleased
 
+### Fixed
+
+- `opum-tasks migrate` keeps the text of every record. In 1.0.0, 1.0.1 and 1.0.2
+  it changed the path in a record's text that quotes a `$schema=` comment line.
+  If a quotation mark or a line break followed the path directly, the record was
+  no longer valid JSON: `opum-tasks task list` then ends with exit code 6, and
+  `opum-tasks doctor` names the file. Before it writes anything, `migrate` now
+  also compares every JSON file it would change, and stops with exit code 5 if
+  more than a `$schema` path would differ. If an earlier version changed a
+  record, its old text is in Git, in the commit before the migration, under
+  `.quest/` (OTSK-763).
+
 ## 1.0.2
 
 ### Changed
