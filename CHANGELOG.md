@@ -27,6 +27,7 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 ### Changed
 
 - Since 1.1.0, ids are ordered by one rule wherever they are listed or stored.
+- `task start`, `task edit`, `task edit-batch`, `task complete` and `task close` now tell a delegated agent when the task is assigned to someone else (`warnings` in the JSON reply), and `task complete` and `task close` also name the unfinished tasks that wait for the finished one (`waiting`). A person never gets the warning about the assignment; everyone gets `waiting`. The actor's id is compared with the assignees ignoring letter case and spaces, and a note on stderr carries the waiting list and any read that failed after the write.
 
 ### Fixed
 

@@ -134,6 +134,14 @@ import { RemovalValueNotFoundError } from "../application/tasks/edit-patch.ts";
 import { dataDirectoryAtRevision } from "../application/tasks/data-directory-at-ref.ts";
 import { draftRevision } from "../application/tasks/record-revision.ts";
 import {
+  assignedToOthers,
+  changesAssignees,
+  onlyComments,
+  type TaskNotices,
+  taskNotices,
+  waitingFor,
+} from "../application/tasks/notices.ts";
+import {
   readTaskAtRef,
   RefNotResolvableError,
   RefRecordDuplicateError,
@@ -361,6 +369,9 @@ interface EnvelopeExtras {
    * `principal` stays last. Absent on every read that did not name a ref.
    */
   readonly ref?: TaskRefProvenance;
+  /** OTSK-766: what a task write tells the caller besides its result. */
+  readonly warnings?: TaskNotices["extras"]["warnings"];
+  readonly waiting?: TaskNotices["extras"]["waiting"];
   /** OTSK-764: the tasks `question ask --blocks` blocked. */
   readonly blocks?: readonly string[];
 }
@@ -374,6 +385,65 @@ interface EnvelopeExtras {
 interface TaskRefProvenance {
   readonly ref: string;
   readonly sha: string;
+}
+
+/** The part of an `edit-batch` item's answer that OTSK-766 reads. */
+interface BatchReply {
+  readonly kind: string;
+  readonly task?: { readonly id: string; readonly assignees?: string[] };
+}
+
+/** OTSK-766: the notices' lines in front of whatever stderr already says. */
+function withNotices(
+  result: InvocationResult,
+  notices: TaskNotices,
+): InvocationResult {
+  if (notices.stderr === "") return result;
+  return { ...result, stderr: `${notices.stderr}${result.stderr ?? ""}` };
+}
+
+/** OTSK-766: who the task was assigned to before an edit that moves it. A
+ * reference that can't be read gets no warning; the write says why. */
+async function assignedBefore(
+  tasks: Awaited<ReturnType<typeof createTaskService>>,
+  reference: string,
+) {
+  try {
+    return await tasks.view(reference);
+  } catch {
+    return undefined;
+  }
+}
+
+/** OTSK-766: who the tasks of a batch were assigned to before the items that
+ * move their assignment. ONE read for the whole batch; a reference that
+ * can't be resolved names nobody, and a failed read leaves the refusal to
+ * the write. */
+async function assignedBeforeBatch(
+  tasks: Awaited<ReturnType<typeof createTaskService>>,
+  references: readonly string[],
+): Promise<ReadonlyMap<string, Awaited<ReturnType<typeof assignedBefore>>>> {
+  try {
+    return await tasks.viewReferences(references);
+  } catch {
+    return new Map(references.map((reference) => [reference, undefined]));
+  }
+}
+
+/** OTSK-766: who waits for a task that just ended. The write has happened, so
+ * a failed read is said, not thrown. */
+async function waitingOn(
+  tasks: Awaited<ReturnType<typeof createTaskService>>,
+  finished: Parameters<typeof waitingFor>[0],
+) {
+  try {
+    return { waiting: waitingFor(finished, await tasks.list()), unread: "" };
+  } catch {
+    return {
+      waiting: [],
+      unread: `Note: The tasks that wait for ${finished.id} could not be read.\n`,
+    };
+  }
 }
 
 function output(
@@ -411,6 +481,8 @@ function output(
     ...(extras.scope === undefined ? {} : { scope: extras.scope }),
     ...(extras.coverage === undefined ? {} : { coverage: extras.coverage }),
     ...(extras.ref === undefined ? {} : { ref: extras.ref }),
+    ...(extras.warnings === undefined ? {} : { warnings: extras.warnings }),
+    ...(extras.waiting === undefined ? {} : { waiting: extras.waiting }),
     ...(extras.blocks === undefined ? {} : { blocks: extras.blocks }),
     principal: null,
   };
@@ -4991,7 +5063,20 @@ async function runQuestInvocation(
       const unresolved =
         command === "complete" ? data.unresolvedAtCompletion : undefined;
       const mode = modeFor(parsed);
-      const result = output({ schemaVersion: 1, kind, data }, mode);
+      const ended =
+        command === "complete" ? await waitingOn(tasks, data) : undefined;
+      const notices = taskNotices(
+        command === "start" || command === "complete"
+          ? [assignedToOthers(data, writeActor)]
+          : [],
+        ended && { taskId: data.id, waiting: ended.waiting },
+      );
+      const result = output(
+        { schemaVersion: 1, kind, data },
+        mode,
+        [],
+        notices.extras,
+      );
       // QCLI-311 / QCLI-412: guidance for whoever writes the commit that
       // carries the move, so it rides the human surface only -- the JSON
       // envelope keeps its exact shape with no added field. Driven by the
@@ -5004,9 +5089,13 @@ async function runQuestInvocation(
               stdout: `${result.stdout}${await relocationStagingHint(await resolvedRoot(), data, mutation.relocatedTo, RELOCATION_LEAD[command] ?? command)}`,
             }
           : result;
-      return unresolved
-        ? { ...rendered, stderr: `${completionWarning(data, unresolved)}\n` }
-        : rendered;
+      return withNotices(
+        {
+          ...rendered,
+          stderr: `${ended?.unread ?? ""}${unresolved ? `${completionWarning(data, unresolved)}\n` : ""}`,
+        },
+        notices,
+      );
     }
     if (command === "close" && rest[0]) {
       // QCLI-331: the second terminal status. Built outside the shared
@@ -5074,20 +5163,27 @@ async function runQuestInvocation(
       );
       const data = withCheckPositions(recordFromMutation(mutation, "task"));
       const mode = modeFor(parsed);
+      const ended = await waitingOn(tasks, data);
+      const notices = taskNotices([assignedToOthers(data, writeActor)], {
+        taskId: data.id,
+        waiting: ended.waiting,
+      });
       const result = output(
         { schemaVersion: 1, kind: "task.closed", data },
         mode,
+        [],
+        notices.extras,
       );
       // QCLI-412: `close` relocates into .quest/completed/, so it carries the
       // same rename hazard `complete` does. Human surface only, as above.
-      return mode !== "json" &&
-        mutation.kind === "success" &&
-        mutation.relocatedTo
-        ? {
-            ...result,
-            stdout: `${result.stdout}${await relocationStagingHint(await resolvedRoot(), data, mutation.relocatedTo, RELOCATION_LEAD[command] ?? command)}`,
-          }
-        : result;
+      const rendered =
+        mode !== "json" && mutation.kind === "success" && mutation.relocatedTo
+          ? {
+              ...result,
+              stdout: `${result.stdout}${await relocationStagingHint(await resolvedRoot(), data, mutation.relocatedTo, RELOCATION_LEAD[command] ?? command)}`,
+            }
+          : result;
+      return withNotices({ ...rendered, stderr: ended.unread }, notices);
     }
     if ((command === "block" || command === "unblock") && rest[0]) {
       // QCLI-448: a task names a question id as its blocker. The block is
@@ -6121,18 +6217,50 @@ async function runQuestInvocation(
         }
         items.push(record);
       }
-      return output(
-        await dispatchTrackerTaskCommand(await taskService(), {
-          command,
-          actor: writeActor,
-          items: items as {
-            reference: string;
-            operationId?: string;
-            patch?: Record<string, unknown>;
-            ifRevision?: string;
-          }[],
-        }),
-        modeFor(parsed),
+      const batch = items as {
+        reference: string;
+        operationId?: string;
+        patch?: Record<string, unknown>;
+        ifRevision?: string;
+      }[];
+      const tasks = await taskService();
+      const before = new Map<
+        number,
+        Awaited<ReturnType<typeof assignedBefore>>
+      >();
+      // OTSK-766: ONE store read for the whole batch, and only when an item
+      // moves an assignment and the actor can be warned at all -- a person
+      // is never warned, so nothing is read for one.
+      const moved = batch.filter((item) => changesAssignees(item.patch ?? {}));
+      if (moved.length > 0 && writeActor.kind !== "human") {
+        const snapshot = await assignedBeforeBatch(
+          tasks,
+          moved.map((item) => item.reference),
+        );
+        for (const [index, item] of batch.entries())
+          if (changesAssignees(item.patch ?? {}))
+            before.set(index, snapshot.get(item.reference));
+      }
+      const edited = await dispatchTrackerTaskCommand(tasks, {
+        command,
+        actor: writeActor,
+        items: batch,
+      });
+      // One entry per task, however many items of the batch changed it.
+      const warnings = new Map<string, ReturnType<typeof assignedToOthers>>();
+      const applied = (edited.data as { items: readonly BatchReply[] }).items;
+      for (const [index, item] of applied.entries()) {
+        const patch = batch[index]?.patch ?? {};
+        if (item.kind !== "updated" || onlyComments(patch)) continue;
+        const task = before.has(index) ? before.get(index) : item.task;
+        const warning = task && assignedToOthers(task, writeActor);
+        if (warning && !warnings.has(warning.taskId))
+          warnings.set(warning.taskId, warning);
+      }
+      const notices = taskNotices([...warnings.values()]);
+      return withNotices(
+        output(edited, modeFor(parsed), [], notices.extras),
+        notices,
       );
     }
     if (command === "edit" && rest[0]) {
@@ -6249,70 +6377,89 @@ async function runQuestInvocation(
           "denied",
           "Tracker writes require an explicit actor declaration.",
         );
-      return output(
-        await dispatchTrackerTaskCommand(await taskService(), {
-          command,
-          reference,
-          operationId: crypto.randomUUID(),
-          actor: writeActor,
-          ifRevision: one(parsed, "--if-revision"),
-          patch: {
-            status: one(parsed, "--status"),
-            title: one(parsed, "--title"),
-            priority: one(parsed, "--priority"),
-            type: one(parsed, "--type"),
-            // Same parser create uses, so the two paths cannot diverge.
-            ordinal: ordinalValue(one(parsed, "--ordinal")),
-            summary: one(parsed, "--summary"),
-            description: one(parsed, "--description"),
-            finalSummary: one(parsed, "--final-summary"),
-            clearFinalSummary:
-              parsed.values.has("--clear-final-summary") || undefined,
-            appendFinalSummary: parsed.values.get("--append-final-summary"),
-            labels: stringValue(parsed, "--labels"),
-            addLabels: parsed.values.get("--add-label"),
-            removeLabels: parsed.values.get("--remove-label"),
-            documentation: parsed.values.get("--doc"),
-            plan: stringValue(parsed, "--plan"),
-            addPlan: parsed.values.get("--add-plan"),
-            removePlan: parsed.values.get("--remove-plan"),
-            implementationNotes:
-              stringValue(parsed, "--notes") ??
-              // QCLI-344: same field, the spelling `task create` uses.
-              stringValue(parsed, "--implementation-notes"),
-            addNotes: parsed.values.get("--add-note"),
-            removeNotes: parsed.values.get("--remove-note"),
-            comments: commentsValue(parsed, "--comments"),
-            addComments: commentsValue(parsed, "--add-comment"),
-            removeComments: parsed.values.get("--remove-comment"),
-            acceptanceCriteria: checkListValue(parsed, "--acceptance-criteria"),
-            definitionOfDone: checkListValue(parsed, "--definition-of-done"),
-            checkAcceptanceCriteria: indexListValue(parsed, "--check-ac"),
-            uncheckAcceptanceCriteria: indexListValue(parsed, "--uncheck-ac"),
-            removeAcceptanceCriteria: indexListValue(parsed, "--remove-ac"),
-            clearAcceptanceCriteria:
-              parsed.values.has("--clear-ac") || undefined,
-            checkDefinitionOfDone: indexListValue(parsed, "--check-dod"),
-            uncheckDefinitionOfDone: indexListValue(parsed, "--uncheck-dod"),
-            removeDefinitionOfDone: indexListValue(parsed, "--remove-dod"),
-            clearDefinitionOfDone:
-              parsed.values.has("--clear-dod") || undefined,
-            addDependencies: parsed.values.get("--add-dependency"),
-            removeDependencies: parsed.values.get("--remove-dependency"),
-            removeAliases: parsed.values.get("--remove-alias"),
-            parentId: one(parsed, "--parent"),
-            clearParent: parsed.values.has("--clear-parent") || undefined,
-            milestoneId: one(parsed, "--milestone"),
-            clearMilestone: parsed.values.has("--clear-milestone") || undefined,
-            addAssignees: parsed.values.get("--add-assignee"),
-            removeAssignees: parsed.values.get("--remove-assignee"),
-            addReferences: parsed.values.get("--add-reference"),
-            removeReferences: parsed.values.get("--remove-reference"),
-            addModifiedFiles: parsed.values.get("--add-modified-file"),
-            removeModifiedFiles: parsed.values.get("--remove-modified-file"),
-          },
-        }),
-        modeFor(parsed),
+      const edit = {
+        command: "edit" as const,
+        reference,
+        operationId: crypto.randomUUID(),
+        actor: writeActor,
+        ifRevision: one(parsed, "--if-revision"),
+        patch: {
+          status: one(parsed, "--status"),
+          title: one(parsed, "--title"),
+          priority: one(parsed, "--priority"),
+          type: one(parsed, "--type"),
+          // Same parser create uses, so the two paths cannot diverge.
+          ordinal: ordinalValue(one(parsed, "--ordinal")),
+          summary: one(parsed, "--summary"),
+          description: one(parsed, "--description"),
+          finalSummary: one(parsed, "--final-summary"),
+          clearFinalSummary:
+            parsed.values.has("--clear-final-summary") || undefined,
+          appendFinalSummary: parsed.values.get("--append-final-summary"),
+          labels: stringValue(parsed, "--labels"),
+          addLabels: parsed.values.get("--add-label"),
+          removeLabels: parsed.values.get("--remove-label"),
+          documentation: parsed.values.get("--doc"),
+          plan: stringValue(parsed, "--plan"),
+          addPlan: parsed.values.get("--add-plan"),
+          removePlan: parsed.values.get("--remove-plan"),
+          implementationNotes:
+            stringValue(parsed, "--notes") ??
+            // QCLI-344: same field, the spelling `task create` uses.
+            stringValue(parsed, "--implementation-notes"),
+          addNotes: parsed.values.get("--add-note"),
+          removeNotes: parsed.values.get("--remove-note"),
+          comments: commentsValue(parsed, "--comments"),
+          addComments: commentsValue(parsed, "--add-comment"),
+          removeComments: parsed.values.get("--remove-comment"),
+          acceptanceCriteria: checkListValue(parsed, "--acceptance-criteria"),
+          definitionOfDone: checkListValue(parsed, "--definition-of-done"),
+          checkAcceptanceCriteria: indexListValue(parsed, "--check-ac"),
+          uncheckAcceptanceCriteria: indexListValue(parsed, "--uncheck-ac"),
+          removeAcceptanceCriteria: indexListValue(parsed, "--remove-ac"),
+          clearAcceptanceCriteria: parsed.values.has("--clear-ac") || undefined,
+          checkDefinitionOfDone: indexListValue(parsed, "--check-dod"),
+          uncheckDefinitionOfDone: indexListValue(parsed, "--uncheck-dod"),
+          removeDefinitionOfDone: indexListValue(parsed, "--remove-dod"),
+          clearDefinitionOfDone: parsed.values.has("--clear-dod") || undefined,
+          addDependencies: parsed.values.get("--add-dependency"),
+          removeDependencies: parsed.values.get("--remove-dependency"),
+          removeAliases: parsed.values.get("--remove-alias"),
+          parentId: one(parsed, "--parent"),
+          clearParent: parsed.values.has("--clear-parent") || undefined,
+          milestoneId: one(parsed, "--milestone"),
+          clearMilestone: parsed.values.has("--clear-milestone") || undefined,
+          addAssignees: parsed.values.get("--add-assignee"),
+          removeAssignees: parsed.values.get("--remove-assignee"),
+          addReferences: parsed.values.get("--add-reference"),
+          removeReferences: parsed.values.get("--remove-reference"),
+          addModifiedFiles: parsed.values.get("--add-modified-file"),
+          removeModifiedFiles: parsed.values.get("--remove-modified-file"),
+        },
+      };
+      const tasks = await taskService();
+      // A person is never warned, so the read that names who had the task
+      // before is skipped for one (OTSK-766).
+      const before =
+        changesAssignees(edit.patch) && writeActor.kind !== "human"
+          ? await assignedBefore(tasks, reference)
+          : undefined;
+      const edited = await dispatchTrackerTaskCommand(tasks, edit);
+      const notices = taskNotices(
+        onlyComments(edit.patch)
+          ? []
+          : [
+              assignedToOthers(
+                changesAssignees(edit.patch)
+                  ? (before ?? { id: reference })
+                  : (edited.data as { id: string; assignees?: string[] }),
+                writeActor,
+              ),
+            ],
+      );
+      return withNotices(
+        output(edited, modeFor(parsed), [], notices.extras),
+        notices,
       );
     }
     return failure("usage", `Unknown or missing ${COMMAND_NAME} command.`);
