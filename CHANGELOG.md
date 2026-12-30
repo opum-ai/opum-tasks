@@ -25,6 +25,23 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 - Since 1.1.0, ids are ordered by one rule wherever they are listed or stored.
 
+### Fixed
+
+- `opum-tasks migrate` keeps the text of every record. In 1.0.0, 1.0.1 and 1.0.2
+  it changed the path in a record's text that quotes a `$schema=` comment line.
+  If a quotation mark or a line break followed the path directly, the record was
+  no longer valid JSON: `opum-tasks task list` then ends with exit code 6, and
+  `opum-tasks doctor` names the file. Before it writes anything, `migrate` now
+  also compares every JSON file it would change, and stops with exit code 5 if
+  more than a `$schema` path would differ.
+
+  If you moved a project with 1.0.0, 1.0.1 or 1.0.2, look for records whose text
+  held such a line before the move. `git log --oneline -- .quest` shows the
+  commit that moved the records first; with its id in place of `<commit>`,
+  `git grep -l -F '$schema=' '<commit>^' -- '.quest/*.json'` names them, and
+  `git show '<commit>^:.quest/tasks/<file>'` prints the old text. No output from
+  `git grep` means nothing was changed.
+
 ## 1.0.2
 
 ### Changed

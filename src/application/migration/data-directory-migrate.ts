@@ -31,6 +31,7 @@ import {
   questSkillMarker,
 } from "../agents/agent-instructions.ts";
 import { cleanAddresses } from "../../domain/clean-addresses.ts";
+import { withoutByteOrderMark } from "../../domain/records.ts";
 import {
   assertNoneNewer,
   newerRecordMessage,
@@ -186,29 +187,66 @@ export function rewriteSchemaPathValue(
   return windows ? next.replaceAll("/", "\\") : next;
 }
 
-/** `.quest/` -> `.opum/tasks/` inside `$schema` values only. */
+/** `.quest/` -> `.opum/tasks/` in the values of `"$schema"` keys only. In valid
+ * JSON a text that quotes such a key holds `\"$schema\"`, which never matches. */
+export function rewriteSchemaKeys(
+  text: string,
+  location: SchemaRewriteLocation,
+): string {
+  return text.replace(
+    /("\$schema"\s*:\s*")((?:[^"\\]|\\.)*)(")/gu,
+    (_all, open: string, raw: string, close: string) => {
+      // The captured bytes are JSON-escaped (`\\` for one backslash), so the
+      // value is decoded before the path maths and re-encoded afterwards. A
+      // value this cannot decode is left as it stands.
+      const value = unescapeJson(raw);
+      if (value === null) return `${open}${raw}${close}`;
+      const next = rewriteSchemaPathValue(value, location);
+      return `${open}${next === value ? raw : escapeJson(next)}${close}`;
+    },
+  );
+}
+
+/** The same, and the path of a `$schema=` comment line. Never for a JSON file:
+ * JSON has no comments, so there such a line is a record's own text. */
 export function rewriteSchemaPaths(
   text: string,
   location: SchemaRewriteLocation,
 ): string {
-  return text
-    .replace(
-      /("\$schema"\s*:\s*")((?:[^"\\]|\\.)*)(")/gu,
-      (_all, open: string, raw: string, close: string) => {
-        // The captured bytes are JSON-escaped (`\\` for one backslash), so the
-        // value is decoded before the path maths and re-encoded afterwards. A
-        // value this cannot decode is left as it stands.
-        const value = unescapeJson(raw);
-        if (value === null) return `${open}${raw}${close}`;
-        const next = rewriteSchemaPathValue(value, location);
-        return `${open}${next === value ? raw : escapeJson(next)}${close}`;
-      },
-    )
-    .replace(
-      /(\$schema=)(\S*)/gu,
-      (_all, key: string, value: string) =>
-        `${key}${rewriteSchemaPathValue(value, location)}`,
+  return rewriteSchemaKeys(text, location).replace(
+    /(\$schema=)(\S*)/gu,
+    (_all, key: string, value: string) =>
+      `${key}${rewriteSchemaPathValue(value, location)}`,
+  );
+}
+
+/** What is wrong with the rewrite of one JSON file, or null. The expected
+ * content comes from the parsed file, not from the rules above, so a fault in
+ * them is found: only the values of `$schema` keys may differ. */
+export function rewriteProblem(
+  before: string,
+  after: string,
+  location: SchemaRewriteLocation,
+): "unreadable" | "changed" | null {
+  let expected: string;
+  try {
+    expected = JSON.stringify(
+      JSON.parse(withoutByteOrderMark(before), (key, value: unknown) =>
+        key === "$schema" && typeof value === "string"
+          ? rewriteSchemaPathValue(value, location)
+          : value,
+      ),
     );
+  } catch {
+    return "unreadable";
+  }
+  try {
+    return JSON.stringify(JSON.parse(withoutByteOrderMark(after))) === expected
+      ? null
+      : "changed";
+  } catch {
+    return "changed";
+  }
 }
 
 function unescapeJson(raw: string): string | null {
@@ -246,6 +284,15 @@ function twin(path: string): string {
   return `${NEW_DATA_DIRECTORY}${path.slice(LEGACY_DATA_DIRECTORY.length)}`;
 }
 
+/** Where the file at `path` (relative to the root) lies before and after. */
+function schemaLocation(root: string, path: string): SchemaRewriteLocation {
+  return {
+    root,
+    from: dirname(join(root, path)),
+    to: dirname(join(root, twin(path))),
+  };
+}
+
 /** The rewrite migrate applies to the file at `path` (relative to the root,
  * before the move), or null when it would not change the text. The plan and the
  * certainty checks share it, so both rewrite the same bytes the same way. */
@@ -257,11 +304,10 @@ function migratedText(root: string, path: string, text: string): string | null {
     path.startsWith(`${LEGACY_DATA_DIRECTORY}/`) &&
     REWRITABLE.test(path)
   )
-    after = rewriteSchemaPaths(text, {
-      root,
-      from: dirname(join(root, path)),
-      to: dirname(join(root, twin(path))),
-    });
+    after = (path.endsWith(".json") ? rewriteSchemaKeys : rewriteSchemaPaths)(
+      text,
+      schemaLocation(root, path),
+    );
   return after === text ? null : after;
 }
 
@@ -943,7 +989,13 @@ async function rewriteState(
     const rewritten = migratedText(root, path, show.stdout);
     if (rewritten === null) continue;
     const disk = await readUtf8(join(root, path)).catch(() => null);
-    if (disk !== null && lf(disk) === lf(rewritten)) certain.push(path);
+    // An interrupted run's damage is not migrate's to carry on with.
+    const sound =
+      !path.endsWith(".json") ||
+      rewriteProblem(show.stdout, rewritten, schemaLocation(root, path)) ===
+        null;
+    if (sound && disk !== null && lf(disk) === lf(rewritten))
+      certain.push(path);
     else uncertain.push(path);
   }
   return { certain, uncertain };
@@ -1250,6 +1302,8 @@ export async function migrateDataDirectory(
     readonly onStep?: (step: MigrationStep) => void;
     /** OTSK-741: what the project's minimum version says of this one. */
     readonly minimumVersion?: () => Promise<MinimumProblem | undefined>;
+    /** A test replaces the rewrite with a damaging one. */
+    readonly rewrite?: typeof migratedText;
   },
 ): Promise<MigrationReport> {
   const cwd = options.cwd ?? process.cwd();
@@ -1385,6 +1439,8 @@ export async function migrateDataDirectory(
     readonly before: string;
     readonly content: string;
   }[] = [];
+  /** The JSON files whose rewrite is refused below. */
+  const refused = { unreadable: [] as string[], changed: [] as string[] };
   /** The text of each rewritten instruction file, as it is on disk. */
   const wrote = new Map<string, string>();
   const files = (await walk(legacyPath)).map((file) =>
@@ -1397,8 +1453,16 @@ export async function migrateDataDirectory(
     if (!done.has(path)) {
       const before = await readUtf8(file);
       if (before === null) continue;
-      const content = migratedText(root, path, before);
+      const content = (options.rewrite ?? migratedText)(root, path, before);
       if (content === null) continue;
+      if (path.endsWith(".json")) {
+        const problem = rewriteProblem(
+          before,
+          content,
+          schemaLocation(root, path),
+        );
+        if (problem !== null) refused[problem].push(path);
+      }
       edits.push({ write: file, before, content });
       if (instruction) wrote.set(path, content);
     } else if (instruction) wrote.set(path, (await readUtf8(file)) ?? "");
@@ -1443,6 +1507,17 @@ export async function migrateDataDirectory(
         `The tree has uncommitted changes under the paths migrate would touch (${touched.join(", ")}): ${dirty.join(", ")}. Commit or stash them first (a file that an interrupted run cut off is restored with \`git restore\` instead); nothing was written.`,
       );
   }
+  // Before the first write, in a dry run too. An uncommitted change comes first:
+  // a dry run then still prints its plan, and `git restore` is the way out of an
+  // interrupted run.
+  if (dirty.length === 0 && refused.changed.length > 0)
+    throw new MigrationConflict(
+      `migrate would change more than the $schema paths in ${nameList(refused.changed)}, so it stopped. Nothing was written. This is a fault in Opum Tasks, not in your files: please report it.`,
+    );
+  if (dirty.length === 0 && refused.unreadable.length > 0)
+    throw new MigrationConflict(
+      `migrate would change the $schema path in ${nameList(refused.unreadable)}, but the file is not valid JSON, so the result cannot be checked. Nothing was written. Repair the file, commit it, then run migrate again.`,
+    );
   // What the one index step will name, read BEFORE anything is written.
   const old = listed.filter(({ path }) => inDataFolder(path));
   if (old.length > 0) {
