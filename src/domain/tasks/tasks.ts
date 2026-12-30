@@ -1173,7 +1173,11 @@ interface IdentityClaimScan {
 function scanIdentityClaims(tasks: readonly TaskState[]): IdentityClaimScan {
   const resolved = new Map<string, CanonicalId>();
   const claimed = new Map<string, DependencyAmbiguousClaim>();
-  for (const task of tasks) {
+  // In the one order of ids, so the first clash found never depends on the
+  // order in which the records were read.
+  for (const task of [...tasks].sort((left, right) =>
+    orderIds(left.id, right.id),
+  )) {
     const entries: readonly {
       readonly value: string;
       readonly source: DependencyAmbiguousClaim["source"];
