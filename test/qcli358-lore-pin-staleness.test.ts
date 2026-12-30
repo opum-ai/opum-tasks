@@ -8,6 +8,7 @@ import {
   GATE_WORKFLOW,
   ISSUE_LABEL,
   issueBody,
+  issueTitle,
   readPin,
   schemaDifferences,
   syncIssue,
@@ -171,4 +172,22 @@ test("no required context reads the network for this: the workflow is schedule-o
   const gate = await read(GATE_WORKFLOW);
   expect(gate).not.toContain("node scripts/lore-pin-staleness");
   expect(gate).not.toMatch(/npm view/);
+});
+
+// OTSK-686 N4 was declined (review of OTSK-286): the source-build staleness
+// report compared LORE_SOURCE_REF against Context's dev head, but the held
+// source commit is not ON dev by design, so "not the dev head" was its
+// normal state and the detector opened an issue it could never close. The
+// detector reports the npm pin only; LORE_SOURCE_REF stays the gate's own
+// fallback, not something this script reads or reports.
+test("N4 removed: the script carries no source-build read, report or issue text", async () => {
+  const script = await read("scripts/lore-pin-staleness.mjs");
+  expect(script).not.toContain("LORE_SOURCE_REF");
+  expect(script).not.toContain("readSourceRef");
+  expect(script).not.toContain("readSourceStatus");
+  expect(script).not.toContain("SOURCE_REPOSITORY");
+  expect(script).not.toMatch(/source (build|status|is stale)/i);
+  const types = await read("scripts/lore-pin-staleness.d.mts");
+  expect(types).not.toContain("SourceStatus");
+  expect(types).not.toContain("sourceRef");
 });

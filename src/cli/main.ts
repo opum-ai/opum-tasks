@@ -148,6 +148,7 @@ import {
   type TaskService,
   type TaskVocabularyContext,
   defaultTaskLifecyclePolicy,
+  orderIds,
   TASK_LOCATIONS,
   taskResolutionKinds,
   VocabularyValueError,
@@ -777,7 +778,7 @@ async function taskRecordIdsOnOtherRefs(
     for (const ref of refs) {
       for (const id of await idsOn(ref)) if (!here.has(id)) unseen.add(id);
     }
-    return [...unseen].sort();
+    return [...unseen].sort(orderIds);
   } catch {
     // Same degradation as the allocator: a `.quest` directory with no Git
     // behind it keeps today's local-only behaviour exactly, and a listing is
