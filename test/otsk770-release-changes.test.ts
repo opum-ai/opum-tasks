@@ -980,6 +980,10 @@ test("empty notes: a section holding only rules has no notes, and a TBD stays no
   expect(hasNotes("TBD")).toBe(true);
   expect(hasNotes("- a note")).toBe(true);
   expect(hasNotes("-")).toBe(false);
+  // A bullet with nothing but a hidden comment shows nothing.
+  expect(hasNotes("- <!-- todo -->")).toBe(false);
+  expect(hasNotes("- <!-- todo\n  later\n  -->")).toBe(false);
+  expect(hasNotes("- The marker `<!--` is now kept.")).toBe(true);
   const verdict = checkChangelogHeading({
     version: VERSION,
     commit: COMMIT,

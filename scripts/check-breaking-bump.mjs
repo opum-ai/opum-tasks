@@ -167,9 +167,13 @@ function sections(changelog) {
  * A `TBD` note stays notes.
  */
 export function hasNotes(body) {
+  // Here only the question is whether anything visible is left, so a comment
+  // behind other text goes too: "- <!-- todo -->" shows an empty bullet.
   const withoutComments = blankCommentLines(
     body.replace(/\r\n/g, "\n").split("\n"),
-  ).join("\n");
+  )
+    .join("\n")
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, "");
   return withoutComments.split("\n").some((line) => {
     const text = line.trim();
     if (text === "" || /^#{2,6}\s/.test(text)) return false;
