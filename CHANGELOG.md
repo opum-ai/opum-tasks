@@ -12,6 +12,7 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ### Added
 
+- `draft edit` changes an idea's title, description, labels and linked documents, and `draft restore` brings an archived idea back. Both take `--if-revision`, and `draft view --json` now has `revision`.
 - `question answer` and `question withdraw` take `--if-revision`, and
   `question view --json` carries the `revision` to pass. A changed question is
   refused with exit 5 and nothing is written.

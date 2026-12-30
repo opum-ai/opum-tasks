@@ -487,6 +487,8 @@ const WRITES: Readonly<Record<string, readonly string[]>> = {
   "draft create": ["draft", "create", "New", ...OPERATOR],
   "draft promote": ["draft", "promote", "D-1", ...OPERATOR],
   "draft archive": ["draft", "archive", "D-1", ...OPERATOR],
+  "draft edit": ["draft", "edit", "D-1", "--title", "x", ...OPERATOR],
+  "draft restore": ["draft", "restore", "D-1", ...OPERATOR],
   "milestone create": ["milestone", "create", "New", ...OPERATOR],
   "milestone edit": ["milestone", "edit", "M-1", "--title", "n", ...OPERATOR],
   "milestone archive": ["milestone", "archive", "M-1", ...OPERATOR],

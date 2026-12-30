@@ -62,7 +62,7 @@ write is checked against the declared actor at the moment of writing.
 - \`task block\` / \`task unblock\`  Block a task on an open question id (\`Q-N\`); the block clears itself when the question is answered or withdrawn, so \`unblock\` is only for clearing it early (QCLI-448)
 - \`task status-flow\`            Print the configured task status set and terminal statuses
 - \`task binding\`                Bind an agent to a task under the Opum workflow contract
-- \`draft create/list/view/promote/archive\`   Draft lifecycle (an idea not yet promoted to a task)
+- \`draft create/list/view/edit/promote/archive/restore\`   Draft lifecycle (an idea not yet promoted to a task)
 - \`milestone list/view/create/edit/archive/delete\`   Milestone lifecycle
 - \`decision list/view/create/edit/delete\`    Decision-record lifecycle; an accepted decision is dated (\`decidedAt\`), which needs 1.0.2 or newer from everybody who writes
 - \`question ask/answer/withdraw/list/view\`   Operator-question lifecycle; asked by a session and answered by the operator in the Opum Tasks pane (opum-doc seq 179(a), DEC-190); \`answer\` and \`withdraw\` take \`--if-revision\` from \`question view --json\`
