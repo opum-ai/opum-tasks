@@ -16,8 +16,9 @@
 // offers neither a section for the version nor a NON-EMPTY Unreleased
 // section, or carries an empty version section refuses rather than passing on
 // nothing (OTSK-660, OTSK-686 N2). Notes-free template text -- HTML comments,
-// the `_Nothing yet._` placeholder, bare list markers or headings alone -- is
-// not notes either (OTSK-686 N3).
+// the `_Nothing yet._` placeholder, bare list markers, rule lines (`---`,
+// `***`, `___`) or headings alone -- is not notes either (OTSK-686 N3,
+// OTSK-770 AC4).
 // (History: the peer was opum-ai/lore-cli before the 2026-12 rebrand, and that
 // frozen repository ran the mirror of this against quest-cli.)
 //
@@ -48,6 +49,8 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+
+import { blankCommentLines } from "./changelog-comments.mjs";
 
 const execFile = promisify(execFileCallback);
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -131,10 +134,17 @@ export function bumpLevel(previous, next) {
 /**
  * Every `## ` section, in file order, with its heading and body. Line endings
  * are normalised to LF first, so a CRLF CHANGELOG is read like an LF one --
- * without it a dated heading line ends in `\r` and matches no version.
+ * without it a dated heading line ends in `\r` and matches no version. HTML
+ * comments are blanked with the one shared rule (blankCommentLines) BEFORE
+ * anything else is read, so a heading line that stands inside a comment is
+ * not a section (OTSK-770 AC4) and the text of a comment does not belong to
+ * the section above it: a commented-out heading must neither hijack the
+ * notes of the section that follows it nor smuggle a breaking heading into
+ * the body of the section before it.
  */
 function sections(changelog) {
-  const lines = changelog.replace(/\r\n/g, "\n").split("\n");
+  const text = changelog.replace(/\r\n/g, "\n");
+  const lines = blankCommentLines(text.split("\n"));
   const out = [];
   for (const [index, line] of lines.entries()) {
     if (!line.startsWith("## ")) continue;
@@ -150,16 +160,25 @@ function sections(changelog) {
 
 /**
  * True when a section body carries a line that is not blank, a heading, an
- * HTML comment (single-line or a multi-line block), a bare list marker, or
- * the `_Nothing yet._` placeholder (OTSK-686 N3). Hidden comments and empty
- * template scaffolding are not notes.
+ * HTML comment (single-line or a multi-line block, per the shared
+ * blankCommentLines rule), a bare list marker, a rule line (`---`, `***`,
+ * `___`; OTSK-770 AC4), or the `_Nothing yet._` placeholder (OTSK-686 N3).
+ * Hidden comments, rule lines and empty template scaffolding are not notes.
+ * A `TBD` note stays notes.
  */
 export function hasNotes(body) {
-  const withoutComments = body.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+  // Here only the question is whether anything visible is left, so a comment
+  // behind other text goes too: "- <!-- todo -->" shows an empty bullet.
+  const withoutComments = blankCommentLines(
+    body.replace(/\r\n/g, "\n").split("\n"),
+  )
+    .join("\n")
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, "");
   return withoutComments.split("\n").some((line) => {
     const text = line.trim();
     if (text === "" || /^#{2,6}\s/.test(text)) return false;
     if (/^[-*+]$/.test(text)) return false;
+    if (/^([-*_])\1{2,}$/.test(text)) return false;
     if (text === "_Nothing yet._") return false;
     return true;
   });

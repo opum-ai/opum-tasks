@@ -14,6 +14,12 @@ export function changelogVersionHeadings(
   version: string,
 ): string[];
 
+/**
+ * The one OTSK-770 comment rule: LF lines with every line inside an HTML
+ * comment block blanked, so surviving lines keep their indices.
+ */
+export function blankCommentLines(lines: readonly string[]): string[];
+
 export function releaseTitle(version: string, heading?: string): string;
 
 /** QCLI-410: the recorded reason a legacy release's stored body is kept, or undefined. */
