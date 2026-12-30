@@ -107,11 +107,25 @@ single component.
 
 - **`claude plugin validate --strict`** — real everywhere, including CI.
   `--strict` is the validator's CI arm: it fails on unrecognized fields and
-  missing metadata that the runtime merely tolerates.
+  missing metadata that the runtime merely tolerates. Since OTSK-451 (Claude
+  Code 2.1.353) it also typechecks the hooks module and the mod's tests with
+  the engine's own types, and its TypeScript diagnostics are the mod's CI
+  typecheck. The runner reads its `--json` report and judges it through
+  `scripts/mod-validate-report.mjs`: every manifest, content and directory
+  finding fails except `ICON_MISSING`, allowed by that exact code only until
+  the Opum Tasks icon exists (opum-doc ruling Q2 B, OTSK-451; OTSK-705 drops
+  the allowance). It also plants two invalid probes — `hooks/typecheck-probe.ts`
+  and `tests/typecheck-probe.test.tsx` — and requires BOTH to come back as TS
+  diagnostics, so a validator that reports zero TypeScript files checked, or
+  checks only hooks/ or only `.ts` files, fails rather than passing by absence.
+  `README.md` is staged with the plugin, since the plugin directory reads it
+  and its absence is `README_MISSING`.
 - **`claude plugin test`** — real everywhere, including CI. Measured on a clean
   `HOME` with no credentials: both this and `validate` run and need neither, so
   the CI job installs only the CLI.
 - **`tsc` against the engine's TypeScript declaration** — **machine-local**.
+  (The validator's own TypeScript diagnostics above are what CI gates on; the
+  `tsc` arm remains the local extra check.)
 
 The gate runs `--strict` against the stage rather than against the checkout, so
 it reads exactly the plugin's files and the module's tests. It also runs the
@@ -126,21 +140,27 @@ directly: after `claude plugin test` ran against a stage, the stage's
 `.claude-plugin/` held `plugin.json` and nothing else. The runner therefore uses
 the copy the `plugin-authoring` skill leaves in the machine's temp directory,
 preferring one whose own first line names the running Claude Code version, and
-when neither exists it prints `NOT TYPECHECKED` and **says so in its closing
-line** rather than printing the same sentence it prints on success — the
-difference between the two is invisible in an exit code, and an exit code is
-what CI reads.
+when neither exists only that extra step is skipped: the closing line says
+`Typecheck: checked by "claude plugin validate" <version>; the extra local tsc
+step did not run (no declaration on this machine)`, naming the check that did
+run and the version whose own declaration it used, rather than printing the
+same sentence it prints on success. The difference between the states is
+invisible in an exit code, and an exit code is what CI reads.
 
 **What would change this: the engine writing its declaration under
-`claude plugin test`.** Then the typecheck becomes gateable in CI with no
-change here.
+`claude plugin test`.** Then the `tsc` arm becomes gateable in CI with no
+change here. Since OTSK-451 the CLI's own `claude plugin validate --strict`
+typechecks the module and its tests with the engine's types (Claude Code
+2.1.353), and that is what CI gates on — a positive probe keeps it from
+passing by absence — while the `tsc` arm above still needs a declaration.
 
 **The alternative rejected** is vendoring the declaration into the repository: a
 746 KB, 20,112-line file whose own header says *"EARLY ACCESS: this surface may
 change between releases without notice"*. Its lifecycle would move with every
 CLI version, against a fleet that is deliberately frozen on one — a maintenance
 cost larger than the coverage it buys. So the typecheck's guarantee in CI is
-`validate`'s reading of the module's source, which is real but narrower.
+`validate`'s own TypeScript diagnostics on the module and its tests, which is
+real but narrower.
 
 ## The id-collision window, and what the pane owes
 
@@ -189,4 +209,10 @@ So the repository's gates name it explicitly: `bun run check` ends with
 `test:mod`, `scripts/qualification/prepublish.mjs` carries a `mod` gate (which
 is what makes it a CI result rather than a local habit), and the
 prepublication-qualification workflow installs the pinned Claude Code CLI and
-watches `plugin/**`, `tests/**` and `scripts/mod-test.mjs`.
+watches `plugin/**`, `tests/**` and `scripts/mod-test.mjs`. Since OTSK-451 the
+pin is `@anthropic-ai/claude-code` **2.1.358**, written in ONE place —
+`scripts/mod-claude-version.mjs`, which the workflow's install step reads —
+with the sha256 of the linux-x64 binary the runner installs recorded beside it
+and asserted in the job; a pinned version without a recorded hash is refused
+unrun. 2.1.287 did not typecheck the module at all; the mod gate inside
+source-gates now runs the validator's TypeScript diagnostics.

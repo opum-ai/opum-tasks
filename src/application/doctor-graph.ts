@@ -1,4 +1,5 @@
 import { COMMAND_NAME } from "../domain/command-name.ts";
+import { orderIds } from "../domain/id-order.ts";
 import { graphProblems } from "../domain/tasks/graph-problems.ts";
 import type { TaskState } from "../domain/tasks/tasks.ts";
 import { isValidTaskIdPrefix, shownSetting } from "./workspaces/workspaces.ts";
@@ -59,7 +60,8 @@ export function duplicateDoctorIssues(
     readonly files: readonly string[];
   }[],
 ) {
-  return found.map(({ code, id, files }) => ({
+  const ordered = [...found].sort((a, b) => orderIds(a.id, b.id));
+  return ordered.map(({ code, id, files }) => ({
     code,
     file: files[0] as string,
     id,

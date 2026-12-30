@@ -82,6 +82,21 @@ const ALIAS_INTEGRITY_KEYS = Object.freeze(["filename", "integrity"]);
 const isPlainObject = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
+/** A receipt value for a refusal message, shortened to 80 characters. */
+const shortText = (value) => {
+  const text =
+    value === undefined ? "missing" : (JSON.stringify(value) ?? String(value));
+  return text.length > 80 ? `${text.slice(0, 80)}...` : text;
+};
+
+// OE2E-316 (opum-e2e f45b7bd, operator ruling of 22 December): the one
+// Tracker qualification row does not gate a Context and Tasks run. opum-e2e
+// then writes verdict QUALIFIED with counts.fail 1 and records the row in
+// nonGatingTracker as { name, verdict: "FAIL", actual }. The name is one
+// constant, letter for letter, so the reader and its tests share the text.
+export const TRACKER_QUALIFICATION_ROW_NAME =
+  "tracker :: R32 Opum Tracker reads a fixture tasks store through `opum-tracker --json --root <store>`: issues[].id and issues[].status equal `opum tasks task list --json` data[].id and data[].status, and the store tree is unchanged";
+
 /**
  * DEC-317 (a45): a run id is a safe positive integer, or a decimal string
  * matching /^[1-9][0-9]*$/ -- never an array, float or leading-zero spelling
@@ -389,6 +404,147 @@ export function evaluateReceipt(
 }
 
 /**
+ * DEC-317 (a55): the stored-candidate reader's evidence and forbidden-field
+ * refusals, shared by evaluateStoredCandidateReceipt and
+ * evaluateCandidatePairReceipt. A candidate-binding-only reader accepts a
+ * dry-run document or a hand-typed stub that carries only the reader fields
+ * (verdict-e2e130 B2), so the stored-candidate route refuses:
+ *
+ *   - `dryRun` present and not exactly `false` (a dry run is not a receipt);
+ *   - a `harness`, `counts` or `qualifiedAt` block that is missing or
+ *     incomplete. harness mirrors opum-e2e's own pre-commit validator (commit
+ *     as 40-hex TEXT, commitMeaning, baseline, task); counts needs integer
+ *     pass, fail and blocked, and no failed rows beyond the one recorded
+ *     non-gating Tracker row; qualifiedAt is a timestamp;
+ *   - OE2E-316: a failed row is permitted only when `nonGatingTracker`
+ *     records the Tracker row exactly as opum-e2e writes it (name
+ *     TRACKER_QUALIFICATION_ROW_NAME, verdict "FAIL", text actual) and
+ *     `counts.fail` equals the permitted number (1 with the record, else 0).
+ *     opum-e2e does not write that record into pair receipts yet, so a pair
+ *     receipt whose Tracker row failed is refused until it does;
+ *   - any `aliasSubstitution`, `launcherSubstitution` or `override*` field
+ *     (a key beginning with `override`, case-insensitive) at ANY nesting
+ *     depth, refused by name with its path: DEC-317 (a45)/(a38) allow no
+ *     substitution on this route and (a49) honours no override;
+ *   - a non-object document (null, undefined, array or primitive), refused as
+ *     a non-JSON object rather than throwing.
+ *
+ * The rc-staging readers (evaluateReceipt / evaluatePairReceipt) are not
+ * affected.
+ */
+export function storedCandidateAccountabilityProblems(doc, what = "receipt") {
+  if (!isPlainObject(doc)) return [`${what} is not a JSON object`];
+  const problems = [];
+  // Recursive walk: the forbidden fields and dryRun are refused wherever they
+  // appear. `seen` guards against a cyclic object passed by a test; a JSON
+  // document from the receipt file can never be cyclic.
+  const seen = new Set();
+  const walk = (value, path) => {
+    if (value === null || typeof value !== "object" || seen.has(value)) return;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => {
+        walk(item, path === "" ? `[${index}]` : `${path}[${index}]`);
+      });
+      return;
+    }
+    for (const [key, child] of Object.entries(value)) {
+      const at = path === "" ? key : `${path}.${key}`;
+      if (key === "dryRun") {
+        if (child !== false)
+          problems.push(
+            `${what} carries dryRun ${JSON.stringify(child)} at ${at}; a dry-run document is not a qualification receipt and is refused on the stored-candidate route (DEC-317 (a55))`,
+          );
+      } else if (key === "aliasSubstitution") {
+        problems.push(
+          `${what} carries aliasSubstitution at ${at}, refused on the stored-candidate route: the rc-alias substitution is refused by name and DEC-317 (a45) binds the X alias through the candidate receipt row, not an rc substitution`,
+        );
+      } else if (key === "launcherSubstitution") {
+        problems.push(
+          `${what} carries launcherSubstitution at ${at}, refused on the stored-candidate route: no X-rc.N launcher exists to substitute and launcherVersion is X (DEC-317 (a38)/(a55))`,
+        );
+      } else if (/^override/i.test(key)) {
+        problems.push(
+          `${what} carries ${key} at ${at}, refused on the stored-candidate route: the stored-candidate route honours NO verdict override (DEC-317 (a49)/(a55)): a flaky leg is re-run, never waived`,
+        );
+      }
+      walk(child, at);
+    }
+  };
+  walk(doc, "");
+
+  const harness = doc.harness;
+  const harnessProblems = [];
+  if (!isPlainObject(harness)) {
+    harnessProblems.push(`harness is ${shortText(harness)}`);
+  } else {
+    if (typeof harness.commit !== "string" || !COMMIT_HEX.test(harness.commit))
+      harnessProblems.push(
+        `harness.commit is ${shortText(harness.commit)}, not a 40-hex commit`,
+      );
+    for (const field of ["commitMeaning", "baseline", "task"])
+      if (typeof harness[field] !== "string" || harness[field].trim() === "")
+        harnessProblems.push(
+          `harness.${field} is ${shortText(harness[field])}, not text`,
+        );
+  }
+  const harnessOk = harnessProblems.length === 0;
+  if (!harnessOk)
+    problems.push(
+      `${what} carries no complete harness block: ${harnessProblems.join("; ")}. Write the receipt again with opum-e2e's receipt command; do not edit it by hand.`,
+    );
+
+  const counts = doc.counts;
+  const countsShapeOk =
+    isPlainObject(counts) &&
+    Number.isInteger(counts.pass) &&
+    Number.isInteger(counts.fail) &&
+    Number.isInteger(counts.blocked);
+  const countsProblems = [];
+  if (!isPlainObject(counts)) {
+    countsProblems.push(`counts is ${shortText(counts)}`);
+  } else {
+    for (const field of ["pass", "fail", "blocked"])
+      if (!Number.isInteger(counts[field]))
+        countsProblems.push(
+          `counts.${field} is ${shortText(counts[field])}, not an integer`,
+        );
+  }
+  // OE2E-316: the one Tracker row does not gate the run; opum-e2e records it
+  // as nonGatingTracker. A failed row is permitted only when that record is
+  // present and shaped exactly as opum-e2e writes it, and counts.fail equals
+  // the permitted number. opum-e2e does not write the record into pair
+  // receipts yet, so a pair receipt whose Tracker row failed is refused here.
+  const trackerRecord = doc.nonGatingTracker;
+  const trackerRecordOk =
+    isPlainObject(trackerRecord) &&
+    trackerRecord.name === TRACKER_QUALIFICATION_ROW_NAME &&
+    trackerRecord.verdict === "FAIL" &&
+    typeof trackerRecord.actual === "string";
+  const countsOk = countsShapeOk && counts.fail === (trackerRecordOk ? 1 : 0);
+  if (!countsOk) {
+    if (!countsShapeOk)
+      problems.push(
+        `${what} carries no complete counts block: ${countsProblems.join("; ")}. Write the receipt again with opum-e2e's receipt command; do not edit it by hand.`,
+      );
+    else
+      problems.push(
+        `${what} records ${counts.fail} failed row(s), but ${trackerRecordOk ? 1 : 0} is permitted: only the recorded Tracker row may fail, and only when nonGatingTracker records it as FAIL (found: name ${shortText(trackerRecord?.name)}, verdict ${shortText(trackerRecord?.verdict)}). Repeat the run.`,
+      );
+  }
+
+  const qualifiedAtOk =
+    typeof doc.qualifiedAt === "string" &&
+    !Number.isNaN(Date.parse(doc.qualifiedAt));
+  if (!qualifiedAtOk)
+    problems.push(
+      `${what} has no qualifiedAt timestamp: qualifiedAt is ${shortText(doc.qualifiedAt)}. Write the receipt again with opum-e2e's receipt command; do not edit it by hand.`,
+    );
+
+  return problems;
+}
+
+/**
  * DEC-317 (a45): the pure verdict for the stored-candidate opum-e2e receipt.
  * The receipt must be candidate-shaped (DEC-317 (a38)):
  *
@@ -402,7 +558,10 @@ export function evaluateReceipt(
  *     sha512 integrity of the candidate receipt's @opum-ai/quest row. Any other
  *     key refuses by name (DEC-317 (a49));
  *   - verdict = QUALIFIED, with NO override honoured on this route: a flaky
- *     leg is re-run, never waived (DEC-317 (a49)).
+ *     leg is re-run, never waived (DEC-317 (a49));
+ *   - accountability evidence and forbidden fields per (a55): no non-false
+ *     dryRun, complete harness/counts/qualifiedAt, and no aliasSubstitution,
+ *     launcherSubstitution or override* field anywhere in the document.
  *
  * A receipt carrying aliasSubstitution is refused BY NAME (DEC-317 (a45)):
  * the rc-alias substitution is refused on the stored-candidate route.
@@ -434,10 +593,7 @@ export function evaluateStoredCandidateReceipt(
     problems.push(
       `receipt describes version ${JSON.stringify(doc.version)}, the release is ${version}`,
     );
-  if (doc.aliasSubstitution !== undefined)
-    problems.push(
-      "receipt carries aliasSubstitution, refused on the stored-candidate route: the rc-alias substitution is refused by name and DEC-317 (a45) binds the X alias through aliasIntegrity, not an rc substitution",
-    );
+  problems.push(...storedCandidateAccountabilityProblems(doc, "receipt"));
   if (!COMMIT_HEX.test(String(doc.commit ?? "")) || doc.commit !== commit)
     problems.push(
       `receipt describes commit ${JSON.stringify(doc.commit)}, the release is ${commit}`,
