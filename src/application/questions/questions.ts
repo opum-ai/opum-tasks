@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import {
   answerQuestion,
   askQuestion,
@@ -19,6 +21,32 @@ const QUESTION_STATUSES: readonly QuestionStatus[] = [
   "answered",
   "withdrawn",
 ];
+
+/**
+ * The revision of one stored question: what `question view --json` shows as
+ * `revision` and `--if-revision` compares. It covers every stored field, the
+ * ones this version has no name for included.
+ */
+export function questionRevision(record: Question): string {
+  return createHash("sha256").update(JSON.stringify(record)).digest("hex");
+}
+
+/** `--if-revision` named a revision the question no longer has. */
+export class QuestionRevisionError extends Error {
+  constructor(
+    readonly sentRevision: string,
+    readonly actualRevision: string,
+  ) {
+    super("question_revision_mismatch");
+    this.name = "QuestionRevisionError";
+  }
+}
+
+function assertRevision(record: Question, sent: string | undefined): void {
+  if (sent === undefined) return;
+  const actual = questionRevision(record);
+  if (sent !== actual) throw new QuestionRevisionError(sent, actual);
+}
 
 /**
  * The question use cases opum-doc's seq 179(a) design specifies: `ask`,
@@ -83,11 +111,16 @@ export class QuestionService {
     return outcome.value;
   }
 
-  async answer(id: string, input: QuestionAnswerInput): Promise<Question> {
+  async answer(
+    id: string,
+    input: QuestionAnswerInput,
+    ifRevision?: string,
+  ): Promise<Question> {
     const outcome = await this.repository.transact(async (records) => {
       const current = records.find((record) => record.id === id);
       if (!current) throw new RecordValidationError("question_not_found");
       await this.repository.assertWritable?.(id);
+      assertRevision(current, ifRevision);
       const next = answerQuestion(current, input);
       return { write: next, value: next };
     });
@@ -96,11 +129,16 @@ export class QuestionService {
     return outcome.value;
   }
 
-  async withdraw(id: string, input: QuestionWithdrawInput): Promise<Question> {
+  async withdraw(
+    id: string,
+    input: QuestionWithdrawInput,
+    ifRevision?: string,
+  ): Promise<Question> {
     const outcome = await this.repository.transact(async (records) => {
       const current = records.find((record) => record.id === id);
       if (!current) throw new RecordValidationError("question_not_found");
       await this.repository.assertWritable?.(id);
+      assertRevision(current, ifRevision);
       const next = withdrawQuestion(current, input);
       return { write: next, value: next };
     });

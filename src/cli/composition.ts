@@ -147,6 +147,7 @@ import {
   type AcrossRefsView,
 } from "../application/refs/across-refs-locked.ts";
 import type { AcrossRefsResultsPort } from "../application/refs/across-refs-results.ts";
+import { DraftService } from "../application/tasks/drafts.ts";
 
 /** Inferred rather than annotated with the `ports/git.ts` interface type:
  * `cli` may depend on `application`, never on `ports` directly (see
@@ -234,6 +235,18 @@ export async function createTaskService(
     new LocalQuestionRepository(root, directory, partial),
     // OTSK-601: the record paths this service declares follow the same
     // directory the repositories above write to.
+    directory,
+  );
+}
+
+/** OTSK-760: `draft edit` and `draft restore`. */
+export async function createDraftService(root: string): Promise<DraftService> {
+  const directory = await resolveActiveDataDirectory(root);
+  return new DraftService(
+    new LocalTaskRepository(
+      join(root, directory, "tasks"),
+      new LocalPlanningRepository(root, directory),
+    ),
     directory,
   );
 }

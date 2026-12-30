@@ -1,3 +1,4 @@
+import { orderIds } from "../../domain/id-order.ts";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -22,7 +23,6 @@ import {
 } from "../../domain/records.ts";
 import {
   canonicalizeTaskLinks,
-  compareTaskIds,
   type TaskLocation,
   type TaskState,
   taskState,
@@ -603,7 +603,14 @@ async function previewWithPreservedIds(
     }
     return [...perTask.values()];
   });
-  const collisions = collectAliasCollisions(candidates, occupied);
+  // Only the refusal's lists follow the id rule; `mappings` and `excluded`
+  // keep the order they were made in, which the digest is computed over.
+  const collisions = [...collectAliasCollisions(candidates, occupied)].sort(
+    (left, right) => orderIds(left.candidate, right.candidate),
+  );
+  unpreservable.sort((left, right) =>
+    orderIds(left.sourceIdentifier, right.sourceIdentifier),
+  );
 
   if (unpreservable.length > 0 || collisions.length > 0) {
     const parts: string[] = [];
@@ -909,7 +916,10 @@ async function previewInternal(
       }));
     });
   const candidates = candidateSources.map((entry) => entry.display);
-  const collisions = collectAliasCollisions(candidates, occupied);
+  // The refusal names them by the id rule; each keeps its own source index.
+  const collisions = [...collectAliasCollisions(candidates, occupied)].sort(
+    (left, right) => orderIds(left.candidate, right.candidate),
+  );
   if (collisions.length > 0)
     throw await defaultModeAliasCollision(
       collisions,
@@ -1369,12 +1379,12 @@ export class BacklogImportService {
           title: name,
           description: existing?.description,
           status: existing?.status ?? "open",
-          taskIds: Array.from(members).sort(compareTaskIds),
+          taskIds: Array.from(members).sort(orderIds),
         });
       }
       await save(path, {
         ...receipt,
-        survivors: Array.from(survivors).sort(),
+        survivors: Array.from(survivors).sort(orderIds),
         taskFingerprints: fingerprints,
       });
       if (taskChanges.length > 0) {
@@ -1411,7 +1421,7 @@ export class BacklogImportService {
           const failed = {
             ...receipt,
             state: "failed" as const,
-            survivors: Array.from(survivors).sort(),
+            survivors: Array.from(survivors).sort(orderIds),
             taskFingerprints: fingerprints,
           };
           await save(path, failed);
@@ -1424,7 +1434,7 @@ export class BacklogImportService {
         const failed = {
           ...receipt,
           state: "failed" as const,
-          survivors: Array.from(survivors).sort(),
+          survivors: Array.from(survivors).sort(orderIds),
           taskFingerprints: fingerprints,
         };
         await save(path, failed);
@@ -1434,7 +1444,7 @@ export class BacklogImportService {
       const applied = {
         ...receipt,
         state: "applied" as const,
-        survivors: Array.from(survivors).sort(),
+        survivors: Array.from(survivors).sort(orderIds),
         taskFingerprints: fingerprints,
       };
       await save(path, applied);
@@ -1498,7 +1508,7 @@ export class BacklogImportService {
         ...milestone,
         taskIds: Array.from(
           new Set([...milestone.taskIds, ...added.map((e) => e.id)]),
-        ).sort(compareTaskIds),
+        ).sort(orderIds),
       };
     });
     assertNoneNewer([
@@ -1653,10 +1663,18 @@ export class BacklogImportService {
           expectedRevision: planningSnapshot.revision,
           operationId: `backlog-rollback-${digest}`,
           decisions: planningSnapshot.decisions,
-          milestones: planningSnapshot.milestones.map((m) => ({
-            ...m,
-            taskIds: m.taskIds.filter((id) => !goneIds.has(id)),
-          })),
+          // Only a milestone that loses a task is written, so only its list is
+          // put in order.
+          milestones: planningSnapshot.milestones.map((m) =>
+            m.taskIds.some((id) => goneIds.has(id))
+              ? {
+                  ...m,
+                  taskIds: m.taskIds
+                    .filter((id) => !goneIds.has(id))
+                    .sort(orderIds),
+                }
+              : m,
+          ),
         })
         .catch((error: unknown) => {
           throw stopped(error);
@@ -1670,7 +1688,7 @@ export class BacklogImportService {
     const rolled = {
       ...receipt,
       state: "rolled-back" as const,
-      survivors: survivors.sort(),
+      survivors: survivors.sort(orderIds),
     };
     await save(path, rolled);
     return rolled;

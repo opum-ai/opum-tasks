@@ -840,6 +840,7 @@ const SWEEP_GROUPS: readonly SweepGroup[] = [
     matches: (name) =>
       [
         "overview",
+        "overview --worktrees",
         "board",
         "board export",
         "doctor",
@@ -1264,6 +1265,22 @@ async function buildSweepHarness(
       "draft create": ["draft", "create", "Plain draft", ...actor, "--plain"],
       "draft list": ["draft", "list", "--plain"],
       "draft view": ["draft", "view", draft, "--plain"],
+      "draft edit": [
+        "draft",
+        "edit",
+        draft,
+        "--title",
+        "Plain idea",
+        ...actor,
+        "--plain",
+      ],
+      "draft restore": [
+        "draft",
+        "restore",
+        archivableDraft,
+        ...actor,
+        "--plain",
+      ],
       "draft promote": ["draft", "promote", draft, ...actor, "--plain"],
       "draft archive": [
         "draft",
@@ -1366,6 +1383,7 @@ async function buildSweepHarness(
       "question list": ["question", "list", "--plain"],
       "question view": ["question", "view", questionToAnswer, "--plain"],
       overview: ["overview", "--plain"],
+      "overview --worktrees": ["overview", "--worktrees", "--plain"],
       board: ["board", "--plain"],
       "board export": [
         "board",
@@ -1616,6 +1634,7 @@ test("the published manifest advertises every task list filter (QCLI-139)", asyn
       (command: { name: string }) => command.name === "task list",
     );
     expect([...entry.filters].sort()).toEqual([
+      "answered",
       "assignee",
       "exclude-status",
       "fields",
@@ -2625,6 +2644,7 @@ test("every key a task read emits is manifest-declared, and every declared field
       "decision list",
       "decision view",
       "board export",
+      "overview --worktrees",
     ]);
     const checkedNames = new Set(payloads.map(([name]) => name));
     const unclassified = manifest

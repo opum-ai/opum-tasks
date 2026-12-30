@@ -1,3 +1,4 @@
+import { orderIds } from "../../domain/id-order.ts";
 import { createHash } from "node:crypto";
 
 import {
@@ -9,7 +10,6 @@ import {
 import { cleanAddresses } from "../../domain/clean-addresses.ts";
 import { aliasKey, RecordValidationError } from "../../domain/records.ts";
 import {
-  compareTaskIds,
   defaultLifecyclePolicy,
   type LifecyclePolicy,
   resolveConfiguredStatus,
@@ -1346,12 +1346,12 @@ export class AcrossRefsViewService {
     const sort = filter?.sort;
     const ordered =
       sort === undefined
-        ? [...selected].sort((a, b) => compareTaskIds(a.id, b.id))
+        ? [...selected].sort((a, b) => orderIds(a.id, b.id))
         : [...selected].sort(
             (a, b) =>
               (sort.direction === "desc" ? -1 : 1) *
               (sort.field === "id"
-                ? compareTaskIds(a.id, b.id)
+                ? orderIds(a.id, b.id)
                 : a.title.localeCompare(b.title)),
           );
     const limited =
