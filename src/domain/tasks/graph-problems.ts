@@ -1,8 +1,8 @@
+import { orderIds } from "../id-order.ts";
 import { aliasKey, shownId } from "../records.ts";
 import {
   activeBlockers,
   claimState,
-  compareTaskIds,
   heldBeforeClaim,
   type QuestionStatusIndex,
   type TaskState,
@@ -79,13 +79,11 @@ function loops(edges: ReadonlyMap<string, readonly string[]>): Loop[] {
       if (group.size > 1) {
         const ids = loopIn(group, edges);
         for (const id of ids) group.delete(id);
-        found.push({ ids, others: [...group].sort(compareTaskIds) });
+        found.push({ ids, others: [...group].sort(orderIds) });
       }
     }
   }
-  return found.sort((a, b) =>
-    compareTaskIds(a.ids[0] as string, b.ids[0] as string),
-  );
+  return found.sort((a, b) => orderIds(a.ids[0] as string, b.ids[0] as string));
 }
 
 /** Follows edges inside one group until a task repeats; smallest id first. */
@@ -104,7 +102,7 @@ function loopIn(
   const loop = walked.slice(seen.get(at));
   let first = 0;
   for (let i = 1; i < loop.length; i += 1)
-    if (compareTaskIds(loop[i] as string, loop[first] as string) < 0) first = i;
+    if (orderIds(loop[i] as string, loop[first] as string) < 0) first = i;
   return [...loop.slice(first), ...loop.slice(0, first)];
 }
 
@@ -126,7 +124,7 @@ export function graphProblems(
 ): GraphProblem[] {
   const tasks = [
     ...new Map(records.map((task) => [String(task.id), task])).values(),
-  ].sort((a, b) => compareTaskIds(a.id, b.id));
+  ].sort((a, b) => orderIds(a.id, b.id));
   const problems: GraphProblem[] = [];
   const add = (
     code: string,

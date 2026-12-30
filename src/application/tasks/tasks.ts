@@ -1,3 +1,4 @@
+import { orderIds } from "../../domain/id-order.ts";
 import { COMMAND_NAME } from "../../domain/command-name.ts";
 import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
 import {
@@ -13,7 +14,6 @@ import {
   canonicalizeTaskLinks,
   closeMilestoneReference,
   closeTask,
-  compareTaskIds,
   createDraft,
   createTask,
   createTaskLinkSession,
@@ -39,7 +39,6 @@ import {
   type TaskResolutionKind,
   type TaskState,
   type TaskStatus,
-  taskIdSortKey,
   taskResolutionKinds,
   taskSchema,
   taskState,
@@ -81,6 +80,8 @@ export { taskResolutionKinds, type TaskResolutionKind };
 /** Re-exported so the CLI boundary can read structured graph-refusal details
  * without importing `domain/` directly. */
 export { RecordValidationError };
+/** Re-exported so the CLI can order ids without importing the domain. */
+export { orderIds };
 export type {
   DependencyAmbiguousClaim,
   DependencyCycleDetails,
@@ -385,7 +386,7 @@ function fold(value: string | undefined): string {
 function taskListSortValue(task: TaskState, field: string): string | number {
   switch (field) {
     case "id":
-      return taskIdSortKey(task.id);
+      return task.id;
     case "title":
       return task.title;
     case "status":
@@ -420,13 +421,15 @@ function sortTasksBy(
   if (!TASK_LIST_SORT_FIELDS.has(sort.field))
     throw new RecordValidationError("task_list_sort_field_invalid");
   const direction = sort.direction === "desc" ? -1 : 1;
+  if (sort.field === "id")
+    return [...tasks].sort((a, b) => direction * orderIds(a.id, b.id));
   return [...tasks].sort((a, b) => {
     const left = taskListSortValue(a, sort.field);
     const right = taskListSortValue(b, sort.field);
     if (left < right) return -1 * direction;
     if (left > right) return 1 * direction;
     // Ties always break by ascending id, independent of sort direction.
-    return compareTaskIds(a.id, b.id);
+    return orderIds(a.id, b.id);
   });
 }
 
@@ -661,7 +664,7 @@ export class TaskService {
   }
   async list(): Promise<readonly TaskState[]> {
     return [...(await this.repository.readAll()).tasks].sort((a, b) =>
-      compareTaskIds(a.id, b.id),
+      orderIds(a.id, b.id),
     );
   }
   /**
@@ -720,7 +723,7 @@ export class TaskService {
     );
     const listed = located
       .map((record) => record.task)
-      .sort((a, b) => compareTaskIds(a.id, b.id));
+      .sort((a, b) => orderIds(a.id, b.id));
     // Readiness is evaluated over the whole collection before any filter: a
     // dependency excluded by --label must still count against its dependent.
     // QCLI-249: graph resolution needs the FULL closure, archive/tasks
@@ -800,7 +803,7 @@ export class TaskService {
     const snapshot = await this.repository.readAll();
     return this.taskRecords(snapshot)
       .map((record) => record.task)
-      .sort((a, b) => compareTaskIds(a.id, b.id));
+      .sort((a, b) => orderIds(a.id, b.id));
   }
   /** QCLI-330: the configured type/priority sets doctor and the manifest report. */
   get vocabulary(): TaskVocabulary {
@@ -1182,7 +1185,7 @@ export class TaskService {
     return (
       (await this.repository.readAll()).drafts
         ?.filter((record) => includeArchived || record.location === "drafts")
-        .sort((a, b) => compareTaskIds(a.draft.id, b.draft.id)) ?? []
+        .sort((a, b) => orderIds(a.draft.id, b.draft.id)) ?? []
     );
   }
   async viewDraft(id: string): Promise<LocatedDraft> {

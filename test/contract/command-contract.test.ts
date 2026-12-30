@@ -260,6 +260,7 @@ test("the live manifest is non-empty and matches its result golden", () => {
       kind: "task.list",
       mutates: false,
       filters: [
+        "answered",
         "assignee",
         "exclude-status",
         "fields",
@@ -715,6 +716,7 @@ test("the live manifest is non-empty and matches its result golden", () => {
       fields: [
         "adrs",
         "context",
+        "decidedAt",
         "decidedBy",
         "outcome",
         "scope",
@@ -732,6 +734,7 @@ test("the live manifest is non-empty and matches its result golden", () => {
       fields: [
         "adrs",
         "context",
+        "decidedAt",
         "decidedBy",
         "outcome",
         "scope",
@@ -749,6 +752,7 @@ test("the live manifest is non-empty and matches its result golden", () => {
       fields: [
         "adrs",
         "context",
+        "decidedAt",
         "decidedBy",
         "outcome",
         "scope",
@@ -766,6 +770,7 @@ test("the live manifest is non-empty and matches its result golden", () => {
       fields: [
         "adrs",
         "context",
+        "decidedAt",
         "decidedBy",
         "outcome",
         "scope",
@@ -833,6 +838,7 @@ test("the live manifest is non-empty and matches its result golden", () => {
         "id",
         "options",
         "recommended",
+        "revision",
         "status",
         "title",
         "updatedAt",

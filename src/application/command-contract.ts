@@ -1,14 +1,14 @@
-import type { TaskVocabularyContext } from "../domain/tasks/vocabulary.ts";
-import { commandHelp } from "./command-help.ts";
-import { flagParameter, positionalParameters } from "./command-parameters.ts";
-import { LEGACY_ONLY_COMMANDS } from "./legacy-alias.ts";
-import { BUILD_INPUTS } from "./version.ts";
 import {
   type DiagnosticEnvelope,
   type ExitCode,
   exitCodes,
   type ResultEnvelope,
 } from "../domain/command-contract.ts";
+import type { TaskVocabularyContext } from "../domain/tasks/vocabulary.ts";
+import { commandHelp } from "./command-help.ts";
+import { flagParameter, positionalParameters } from "./command-parameters.ts";
+import { LEGACY_ONLY_COMMANDS } from "./legacy-alias.ts";
+import { BUILD_INPUTS } from "./version.ts";
 
 export type OutputMode = "json" | "plain" | "pretty";
 
@@ -297,6 +297,7 @@ export const commandManifest = {
       kind: "task.list",
       mutates: false,
       filters: [
+        "answered",
         "assignee",
         "exclude-status",
         "fields",
@@ -782,10 +783,11 @@ export const commandManifest = {
       kind: "decision.list",
       mutates: false,
       // QCLI-447: the complete top-level key set of a decision record, widened
-      // with source, decidedBy, scope, adrs and supersedes.
+      // with source, decidedBy, scope, adrs and supersedes; OTSK-762 adds decidedAt.
       fields: [
         "adrs",
         "context",
+        "decidedAt",
         "decidedBy",
         "outcome",
         "scope",
@@ -803,6 +805,7 @@ export const commandManifest = {
       fields: [
         "adrs",
         "context",
+        "decidedAt",
         "decidedBy",
         "outcome",
         "scope",
@@ -821,6 +824,7 @@ export const commandManifest = {
       fields: [
         "adrs",
         "context",
+        "decidedAt",
         "decidedBy",
         "outcome",
         "scope",
@@ -838,6 +842,7 @@ export const commandManifest = {
       fields: [
         "adrs",
         "context",
+        "decidedAt",
         "decidedBy",
         "outcome",
         "scope",
@@ -911,6 +916,7 @@ export const commandManifest = {
         "id",
         "options",
         "recommended",
+        "revision",
         "status",
         "title",
         "updatedAt",

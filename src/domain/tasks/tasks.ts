@@ -1,3 +1,4 @@
+import { orderIds } from "../id-order.ts";
 import { z } from "zod";
 
 import { COMMAND_NAME } from "../command-name.ts";
@@ -1110,7 +1111,7 @@ function dependencyCycleError(
   cycle: readonly CanonicalId[],
 ): RecordValidationError<DependencyCycleDetails> {
   const nodes = cycle.slice(0, -1);
-  const tasks = [...nodes].sort();
+  const tasks = [...nodes].sort(orderIds);
   const first = tasks[0];
   const start = first === undefined ? 0 : nodes.indexOf(first);
   const rotated = [...nodes.slice(start), ...nodes.slice(0, start)];
@@ -1172,7 +1173,11 @@ interface IdentityClaimScan {
 function scanIdentityClaims(tasks: readonly TaskState[]): IdentityClaimScan {
   const resolved = new Map<string, CanonicalId>();
   const claimed = new Map<string, DependencyAmbiguousClaim>();
-  for (const task of tasks) {
+  // In the one order of ids, so the first clash found never depends on the
+  // order in which the records were read.
+  for (const task of [...tasks].sort((left, right) =>
+    orderIds(left.id, right.id),
+  )) {
     const entries: readonly {
       readonly value: string;
       readonly source: DependencyAmbiguousClaim["source"];
@@ -1329,7 +1334,7 @@ export function validateTaskGraph(
     visiting.delete(id);
     visited.add(id);
   };
-  for (const id of [...byId.keys()].sort()) walk(id);
+  for (const id of [...byId.keys()].sort(orderIds)) walk(id);
   return links;
 }
 
@@ -1621,7 +1626,7 @@ export function closeMilestoneReference(
       ? [...milestone.taskIds]
       : [...milestone.taskIds, task.id];
     // Deterministic ordering: canonical id order, duplicates fail closed.
-    nextTaskIds.sort(compareTaskIds);
+    nextTaskIds.sort(orderIds);
     if (new Set(nextTaskIds).size !== nextTaskIds.length)
       throw new RecordValidationError("milestone_task_duplicate");
     return {
@@ -1635,7 +1640,7 @@ export function closeMilestoneReference(
     task: taskState({ ...task, milestoneId: undefined }),
     milestone: {
       ...milestone,
-      taskIds: milestone.taskIds.filter((id) => id !== task.id),
+      taskIds: milestone.taskIds.filter((id) => id !== task.id).sort(orderIds),
     },
   };
 }
@@ -1665,23 +1670,6 @@ export function validateMilestoneClosure(
         throw new RecordValidationError("milestone_reference_dangling");
     }
   }
-}
-
-/**
- * A sort key that reads the number in a task, draft, milestone or decision id
- * as a number: `SM-2` sorts before `SM-10`, where a plain string comparison
- * puts `SM-10` first.
- */
-export function taskIdSortKey(id: string): string {
-  return id.replace(/\d+/g, (digits) => digits.padStart(20, "0"));
-}
-
-/** Ids that differ only in leading zeros (`T-7`, `T-007`) fall back to the raw text, so the order stays total. */
-export function compareTaskIds(left: string, right: string): number {
-  return (
-    taskIdSortKey(left).localeCompare(taskIdSortKey(right)) ||
-    left.localeCompare(right)
-  );
 }
 
 /**
@@ -1744,7 +1732,7 @@ export function evaluateReadySet(
   const finished = allTerminalStatuses(configured);
   const ready: CanonicalId[] = [];
   const excluded: ReadinessReason[] = [];
-  for (const task of [...tasks].sort((a, b) => compareTaskIds(a.id, b.id))) {
+  for (const task of [...tasks].sort((a, b) => orderIds(a.id, b.id))) {
     if (task.status !== configured.statuses[0]) {
       excluded.push({ taskId: task.id, reason: "lifecycle_ineligible" });
       continue;
@@ -1776,7 +1764,7 @@ export function searchTasks(
   query: string,
 ): readonly TaskState[] {
   const needle = query.trim().toLocaleLowerCase();
-  if (!needle) return [...tasks].sort((a, b) => compareTaskIds(a.id, b.id));
+  if (!needle) return [...tasks].sort((a, b) => orderIds(a.id, b.id));
   return tasks
     .filter((task) =>
       [
@@ -1791,7 +1779,7 @@ export function searchTasks(
         .toLocaleLowerCase()
         .includes(needle),
     )
-    .sort((a, b) => compareTaskIds(a.id, b.id));
+    .sort((a, b) => orderIds(a.id, b.id));
 }
 
 export function findTask(

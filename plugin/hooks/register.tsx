@@ -164,8 +164,8 @@ let lastDockBodyColumns: number | null = null;
 // that opens up has no width of anyone's behind it (QCLI-456, the defect
 // opum-ai/lore-cli#486 F2 found in its own pane). The render that fires the
 // mode's own ask is suppressed -- it drew before the surface answered -- and
-// each placement reads the axis it is sized on: the dock across, the inline
-// block down.
+// each placement reads the axis it is sized on: the dock, a `full` seat and a
+// `widget` across, the inline block down.
 let fullAsk: { columns?: number; rows?: number } | null = null;
 let awaitingGrant = false;
 
@@ -1329,7 +1329,9 @@ function dashboardOpened(
       return `${head}, full size.`;
     }
 
-    return draw.placement === "dock"
+    // Only `inline` is sized down the screen: the dock, a `full` seat and a
+    // `widget` all read across, so the line names the axis the draw read.
+    return draw.placement !== "inline"
       ? draw.holding
         ? `${head} at ${draw.drawn + FRAME_COLUMNS} columns; the width is kept.`
         : `${head} at ${draw.drawn + FRAME_COLUMNS} columns; the pane kept its width.`
@@ -1693,19 +1695,22 @@ export const register: Register = (on, options) => {
     // width of anyone's behind it (QCLI-456). The dock is measured across and
     // the inline block down, so each reads the axis of the ask it made
     // (DEC-154 rules 1 and 3: the dock says the width is kept; an inline
-    // block is content-sized and needs no notice). Whether THIS draw may
-    // carry the line -- including the draw that makes the ask -- is decided
-    // below, where the ask's outcome is read.
+    // block is content-sized and needs no notice). The engine's `placement`
+    // union also carries `full` (the whole window, read across like the dock)
+    // and `widget` (the desktop's glance form of a minimized pane, drawn
+    // compact below); only `inline` is content-sized down the screen. Whether
+    // THIS draw may carry the line -- including the draw that makes the ask --
+    // is decided below, where the ask's outcome is read.
     const drawnAxis =
-      e.props.placement === "dock"
-        ? e.props.bodyColumns
-        : e.props.scroll.bodyRows;
+      e.props.placement === "inline"
+        ? e.props.scroll.bodyRows
+        : e.props.bodyColumns;
     const inFull = current.isFull && !current.isCollapsed;
     const askedAxis = !inFull
       ? null
-      : e.props.placement === "dock"
-        ? (fullAsk?.columns ?? null)
-        : (fullAsk?.rows ?? null);
+      : e.props.placement === "inline"
+        ? (fullAsk?.rows ?? null)
+        : (fullAsk?.columns ?? null);
     const isShort = askedAxis !== null && isSizeHeld(drawnAxis, askedAxis);
     if (askedAxis !== null && !isShort && !owesFullAsk) {
       // A full draw at the size the ask named is a grant: this machine honours
@@ -1722,6 +1727,11 @@ export const register: Register = (on, options) => {
     // LATER clears the reading on the draw that answers it, so the claim never
     // survives the answer.
     const holding = inFull && awaitingGrant && (!owesFullAsk || isShort);
+    // The kept-width line speaks of dragging the pane edge, which only the
+    // dock has: a `full` seat is the whole window with no edge to drag, a
+    // `widget` is a glance nobody drags, and the inline block is content-sized.
+    // `keptWidthNotice` keeps its own dock-only guard, so passing the seat
+    // through unchanged is the whole job here.
     const notice = keptWidthNotice(
       current,
       e.props.placement,
@@ -1737,7 +1747,11 @@ export const register: Register = (on, options) => {
       granted: askedAxis === null ? null : !isShort,
       holding,
     };
-    if (current.isCollapsed) {
+    // A widget seat draws what reads at a glance (the engine's own guidance
+    // for `placement: "widget"`: clicks may not reach it), which is exactly
+    // the compact form a collapse draws -- so the widget shares it, without
+    // touching the person's stored `isCollapsed`.
+    if (current.isCollapsed || e.props.placement === "widget") {
       return (
         <Box flexDirection="column">
           {rows.map((row) => (
