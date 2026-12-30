@@ -214,7 +214,9 @@ export function recordedLegacyVersions() {
  * asked for and the release already exists, it is marked latest, because that
  * is the state a finished release must leave behind. Returns {ok, action, detail}; every failure is returned,
  * never thrown, so a caller that has already moved npm `latest` can report it
- * without a stack trace that reads like the promotion failed.
+ * without a stack trace that reads like the promotion failed. Each failing
+ * result carries its own action naming the step that failed (OTSK-771), so
+ * the repair hint can name the command for that step.
  */
 export async function ensureGitHubRelease({
   version,
@@ -250,7 +252,7 @@ export async function ensureGitHubRelease({
     )
       return {
         ok: false,
-        action: "none",
+        action: "read-failed",
         detail: `could not read release ${tag}: gh release view did not return its state`,
       };
     exists = true;
@@ -262,7 +264,7 @@ export async function ensureGitHubRelease({
     if (!/release not found/i.test(detail))
       return {
         ok: false,
-        action: "none",
+        action: "read-failed",
         detail: `could not read release ${tag}: ${detail.trim().split("\n")[0]}`,
       };
     exists = false;
@@ -274,7 +276,7 @@ export async function ensureGitHubRelease({
     if (state.isDraft !== false || state.isPrerelease !== false)
       return {
         ok: false,
-        action: "none",
+        action: "not-published",
         detail: `release ${tag} exists but is a ${state.isDraft !== false ? "draft" : "prerelease"}; publish or delete it by hand, then re-run`,
       };
     if (normaliseNotes(state.body) !== normaliseNotes(notes)) {
@@ -290,7 +292,7 @@ export async function ensureGitHubRelease({
         };
       return {
         ok: false,
-        action: "none",
+        action: "notes-differ",
         // QCLI-407 re-sourced `notes` from the checkout to the tagged commit,
         // so the comparison target moved with it: a release cut or backfilled
         // from a working tree that differed from its tag (0.6.1, 0.6.2, 0.7.0
@@ -325,7 +327,7 @@ export async function ensureGitHubRelease({
         .split("\n")[0];
       return {
         ok: false,
-        action: "none",
+        action: "mark-failed",
         detail: `release ${tag} exists but could not be marked latest: ${detail}`,
       };
     }
@@ -366,7 +368,7 @@ export async function ensureGitHubRelease({
       .split("\n")[0];
     return {
       ok: false,
-      action: "none",
+      action: "create-failed",
       detail: `could not create release ${tag}: ${detail}`,
     };
   } finally {
@@ -568,6 +570,9 @@ export async function releaseNotesFor(
     ok: true,
     notes: section.body,
     title: releaseTitle(version, section.heading),
+    // OTSK-771: the heading is the address of the section, printed by the
+    // repair hint when the notes could not be saved beside the record.
+    heading: section.heading,
   };
 }
 

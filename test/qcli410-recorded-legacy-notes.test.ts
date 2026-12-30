@@ -100,7 +100,7 @@ test("a version NOT in the recorded set keeps the notes-differ refusal", async (
       execFile: ghWithRelease(STORED_BODY, calls),
     });
     expect(out.ok).toBe(false);
-    expect(out.action).toBe("none");
+    expect(out.action).toBe("notes-differ");
     expect(out.detail).toContain("notes differ");
     expect(out.detail).toContain("make the release carry those bytes by hand");
   }

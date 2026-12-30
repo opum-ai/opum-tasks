@@ -54,10 +54,17 @@ const modes = [
   { dryRun: false, latest: false },
 ] as const;
 
-for (const [name, release, reason] of [
-  ["notes that differ", { body: "Hand-edited.\n" }, "notes differ"],
-  ["a draft", { isDraft: true }, "draft"],
-  ["a prerelease", { isPrerelease: true }, "prerelease"],
+for (const [name, release, reason, action] of [
+  // OTSK-771: each failure names its own step, so the repair hint can name
+  // the command for the step that failed.
+  [
+    "notes that differ",
+    { body: "Hand-edited.\n" },
+    "notes differ",
+    "notes-differ",
+  ],
+  ["a draft", { isDraft: true }, "draft", "not-published"],
+  ["a prerelease", { isPrerelease: true }, "prerelease", "not-published"],
 ] as const) {
   test(`an existing vX with ${name} is refused and never edited (QCLI-401)`, async () => {
     for (const mode of modes) {
@@ -71,7 +78,7 @@ for (const [name, release, reason] of [
       expect({ mode, ok: out.ok, action: out.action }).toEqual({
         mode,
         ok: false,
-        action: "none",
+        action,
       });
       expect(out.detail).toContain(reason);
       // Refused, not repaired: the view is the only call made.

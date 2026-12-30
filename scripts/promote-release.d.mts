@@ -215,5 +215,37 @@ export function recordDistTagSettlement(
 /** OTSK-465: the closing line at the very end of a run whose read-back never settled. */
 export function unsettledClosingLine(): string;
 
-/** QCLI-515: what to tell the operator when the GitHub Release did not cut. */
-export function repairHint(version: string, notesFrom?: string): string;
+/**
+ * OTSK-771: what to tell the operator when the GitHub Release did not cut.
+ * The hint names the command for the step that failed (`action`).
+ */
+export function repairHint(
+  version: string,
+  action: string,
+  options?: {
+    /** QCLI-515: the descendant commit the notes were read from; absent means the repair-tool route. */
+    notesFrom?: string;
+    /** The file main() saved the notes to; absent means the save failed. */
+    notesFile?: string;
+    /** Why the notes file could not be saved. */
+    notesWriteError?: string;
+    /** The title the release step uses (releaseTitle), for the hand-cut command. */
+    title?: string;
+    /** The changelog section heading, for the save-failed words. */
+    heading?: string;
+  },
+): string;
+
+/** OTSK-771: save the notes beside the record for the hand-cut hint, never over a file with other content. */
+export function writeNotesBesideRecord(
+  recordPath: string,
+  notes: string,
+  options?: {
+    readFileFn?: (path: string, encoding: string) => Promise<string>;
+    writeFileFn?: (
+      path: string,
+      data: string,
+      options?: { flag: string },
+    ) => Promise<void>;
+  },
+): Promise<{ ok: true; path: string } | { ok: false; error: string }>;

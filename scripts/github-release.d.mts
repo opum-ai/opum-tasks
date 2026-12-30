@@ -45,7 +45,13 @@ export interface ReleaseOutcome {
     // tagged section by a recorded decision -- reported with its reason,
     // never repaired and never marked latest.
     | "recorded-exception"
-    | "none";
+    // OTSK-771: every failure names the step that failed, so the repair
+    // hint can name the command for that step.
+    | "read-failed"
+    | "not-published"
+    | "notes-differ"
+    | "mark-failed"
+    | "create-failed";
   readonly detail: string;
 }
 
@@ -77,5 +83,6 @@ export function releaseNotesFor(
   version: string,
   options?: { commit: string; execFile?: ExecFile },
 ): Promise<
-  { ok: true; notes: string; title: string } | { ok: false; detail: string }
+  | { ok: true; notes: string; title: string; heading: string }
+  | { ok: false; detail: string }
 >;

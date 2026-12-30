@@ -72,6 +72,7 @@ import { promisify } from "node:util";
 import {
   ensureGitHubRelease,
   notesCommitFrom,
+  RELEASE_REPOSITORY,
   releaseNotesFor,
 } from "./github-release.mjs";
 import {
@@ -963,16 +964,171 @@ export function unsettledClosingLine() {
 }
 
 /**
- * What to tell the operator when the GitHub Release did not cut after `latest`
- * moved. The repair tool reads the notes at the commit the tag peels to, so for
- * a promotion that took its notes from --notes-from (QCLI-515) it would refuse
- * for the same reason the tag has no section: name the hand-cut route instead
- * of a command that cannot succeed.
+ * OTSK-771: how one argument prints in a command. Bare when it is only
+ * letters, digits and `._/-`; single-quoted otherwise, which runs in a POSIX
+ * shell and in PowerShell alike; null when it holds a single quote, because
+ * single quoting cannot carry one, and the caller then prints words only.
  */
-export function repairHint(version, notesFrom) {
-  if (notesFrom === undefined)
-    return `Repair with: node scripts/github-release.mjs --version ${version} --create`;
-  return `Do NOT use github-release.mjs --create: it reads the notes at the tag's commit, which has no "## ${version}" section (this promotion read them from ${notesFrom} by --notes-from). Cut the release by hand from the "## ${version}" section at ${notesFrom}: gh release create v${version} -R github.com/opum-ai/opum-tasks --verify-tag --title "Quest CLI ${version}" --notes-file <the section body, without its ## heading> --latest`;
+function shellQuote(argument) {
+  if (/^[A-Za-z0-9._/-]+$/.test(argument)) return argument;
+  if (argument.includes("'")) return null;
+  return `'${argument}'`;
+}
+
+/** The printed command, or null when an argument cannot be shell-quoted. */
+function printedCommand(parts) {
+  const quoted = parts.map(shellQuote);
+  if (quoted.includes(null)) return null;
+  return quoted.join(" ");
+}
+
+/**
+ * OTSK-771: saves the notes a failed cut used to a file beside the promotion
+ * record, so the hand-cut hint can point at real bytes instead of a
+ * placeholder. The preferred name is `<record>.notes.md`; when a file of that
+ * name already holds other content, a free name is used, so an existing file
+ * is never overwritten. A file that already holds exactly these notes is
+ * reused as is. Every failure is returned, never thrown.
+ */
+export async function writeNotesBesideRecord(
+  recordPath,
+  notes,
+  { readFileFn = readFile, writeFileFn = writeFile } = {},
+) {
+  const content = `${notes}\n`;
+  // The create-exclusive open flag, named rather than written out so this
+  // writer cannot be mistaken for the record's own write by a source scan.
+  const createNew = "wx";
+  for (let n = 1; n <= 100; n++) {
+    const path =
+      n === 1 ? `${recordPath}.notes.md` : `${recordPath}.notes-${n}.md`;
+    const existing = await readFileFn(path, "utf8").catch(() => null);
+    if (existing === null) {
+      try {
+        await writeFileFn(path, content, { flag: createNew });
+        return { ok: true, path };
+      } catch (error) {
+        // A file that appeared between the read and the write is not this
+        // run's to overwrite: take the next name.
+        if (error?.code === "EEXIST") continue;
+        return { ok: false, error: String(error?.message ?? error) };
+      }
+    }
+    if (existing === content) return { ok: true, path };
+  }
+  return { ok: false, error: "no free file name beside the record" };
+}
+
+/**
+ * OTSK-771 (rest of OTSK-517): what to tell the operator when the GitHub
+ * Release did not cut after `latest` moved. The hint names the command for
+ * the step that failed: `action` is the one ensureGitHubRelease reported, so
+ * a failure at the mark-latest step does not get the create command.
+ *
+ * With `notesFrom` (QCLI-515) the repair tool would refuse for the same
+ * reason the tag has no section, so the create command is the hand cut: it
+ * takes its notes from `notesFile` (the file main() saved beside the record)
+ * and its title from `title`, the one the release step uses. When `notesFile`
+ * is absent the save failed: the hint says so and names the commit and
+ * heading to take the notes from, with no command.
+ */
+export function repairHint(version, action, options = {}) {
+  const { notesFrom, notesFile, notesWriteError, title, heading } = options;
+  const tag = `v${version}`;
+  const edit = printedCommand([
+    "gh",
+    "release",
+    "edit",
+    tag,
+    "-R",
+    RELEASE_REPOSITORY,
+    "--latest",
+  ]);
+  const createTool = printedCommand([
+    "node",
+    "scripts/github-release.mjs",
+    "--version",
+    version,
+    "--create",
+  ]);
+  const dryRun = printedCommand([
+    "node",
+    "scripts/github-release.mjs",
+    "--version",
+    version,
+  ]);
+  const show = printedCommand([
+    "gh",
+    "release",
+    "view",
+    tag,
+    "-R",
+    RELEASE_REPOSITORY,
+  ]);
+  const handCut =
+    notesFrom !== undefined &&
+    typeof notesFile === "string" &&
+    typeof title === "string"
+      ? printedCommand([
+          "gh",
+          "release",
+          "create",
+          tag,
+          "-R",
+          RELEASE_REPOSITORY,
+          "--verify-tag",
+          "--title",
+          title,
+          "--notes-file",
+          notesFile,
+          "--latest",
+        ])
+      : null;
+  const saved = () =>
+    notesFile !== undefined
+      ? `The notes this promotion used are saved at ${notesFile}.`
+      : `The notes could not be saved to a file (${notesWriteError ?? "the write failed"}). Take them from the "${heading}" section at commit ${notesFrom}. Take the body without its ## heading.`;
+  const repair = (command, words) =>
+    command === null ? words : `Repair with: ${command}`;
+
+  if (notesFrom === undefined) {
+    switch (action) {
+      case "mark-failed":
+        return `The release ${tag} exists, only the mark-latest step failed. ${repair(edit, "Mark it latest by hand.")}`;
+      case "create-failed":
+      case "read-failed":
+        return repair(createTool, "Cut the release by hand.");
+      case "notes-differ":
+        return `The release ${tag} exists with other notes. No command here overwrites them: a person decides which notes are right. ${show === null ? "Look at the stored notes by hand." : `Show the stored notes with: ${show}`}`;
+      default:
+        return dryRun === null
+          ? "The dry-run command cannot be printed. Check the release state by hand."
+          : `Run the create command's dry run, which changes nothing and names the trouble: ${dryRun}`;
+    }
+  }
+  switch (action) {
+    case "mark-failed":
+      return `The release ${tag} exists, only the mark-latest step failed. ${saved()}\nRepair with:\n${edit}`;
+    case "create-failed":
+    case "read-failed": {
+      const lead = `Do NOT use github-release.mjs --create: it reads the notes at the tag's commit, which has no "## ${version}" section (this promotion read them from ${notesFrom} by --notes-from).`;
+      if (handCut === null)
+        return `${lead} ${saved()} Cut the release by hand.`;
+      return `${lead} ${saved()}\nRepair with:\n${handCut}\nIf it says the release already exists, compare its notes with the saved file, then run:\n${edit}`;
+    }
+    case "notes-differ": {
+      const lead = `The release ${tag} exists with other notes. No command here overwrites them: a person decides which notes are right. ${saved()}`;
+      return show === null
+        ? `${lead} Look at the stored notes by hand.`
+        : `${lead}\nShow the stored notes with:\n${show}`;
+    }
+    default: {
+      const lead = `The release state needs a look before anything is changed. ${saved()}`;
+      return show === null
+        ? `${lead} Check the release state by hand.`
+        : `${lead}\nCheck the release state with:\n${show}`;
+    }
+  }
 }
 
 async function main(argv) {
@@ -1197,7 +1353,11 @@ async function main(argv) {
       console.error(`Refusing to promote ${version}: ${notes.detail}`);
       process.exit(1);
     }
-    release = { notes: notes.notes, title: notes.title };
+    release = {
+      notes: notes.notes,
+      title: notes.title,
+      heading: notes.heading,
+    };
     // A read of the release, on --promote as well as the dry run: a gh that
     // is missing, logged out or offline refuses here, before any tag moves,
     // instead of being found after `latest` has already moved.
@@ -1426,10 +1586,25 @@ async function main(argv) {
     ...release,
   });
   if (cut.ok) console.log(`GitHub Release: ${cut.detail}.`);
-  else
+  else {
+    // OTSK-771: the hint names the command for the step that failed. With
+    // --notes-from the notes the run used are saved beside the record first,
+    // so the hand-cut command can point at real bytes instead of a
+    // placeholder; when the save fails the hint names the commit and heading
+    // to take the notes from.
+    const hintOptions = {};
+    if (notesFrom !== undefined) {
+      hintOptions.notesFrom = notesFrom;
+      const saved = await writeNotesBesideRecord(recordPath, release.notes);
+      if (saved.ok) hintOptions.notesFile = saved.path;
+      else hintOptions.notesWriteError = saved.error;
+      hintOptions.title = release.title;
+      hintOptions.heading = release.heading;
+    }
     console.error(
-      `\nGitHub Release NOT cut: ${cut.detail}. ${postCut.cutLead} -- do NOT roll back for this. ${repairHint(record.version, notesFrom)}`,
+      `\nGitHub Release NOT cut: ${cut.detail}. ${postCut.cutLead} -- do NOT roll back for this. ${repairHint(record.version, cut.action, hintOptions)}`,
     );
+  }
 
   // QCLI-400: report only, AFTER the release cut so its retries cannot
   // delay it, and before a failed cut exits so it cannot be skipped. Every

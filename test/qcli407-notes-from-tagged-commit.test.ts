@@ -57,6 +57,7 @@ test("the body comes from the tagged commit, so a working-tree edit cannot reach
     ok: true,
     notes: "The bytes at the tagged commit.",
     title: "Opum Tasks 9.9.9",
+    heading: "## 9.9.9",
   });
   const call = calls[0].join(" ");
   expect(calls[0][0]).toBe("gh");
