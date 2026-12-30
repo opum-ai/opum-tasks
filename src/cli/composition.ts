@@ -21,6 +21,10 @@ import {
 } from "../application/migration/backlog-public.ts";
 import { PlanningService } from "../application/planning/planning.ts";
 import { QuestionService } from "../application/questions/questions.ts";
+import {
+  type AskAndBlockRequest,
+  askAndBlock,
+} from "../application/work/ask-and-block.ts";
 import { LocalTaskRepository } from "../application/tasks/local-task-repository.ts";
 import {
   defaultTaskLifecyclePolicy,
@@ -93,6 +97,19 @@ export async function createQuestionService(
   return new QuestionService(
     new LocalQuestionRepository(root, directory, partial),
   );
+}
+
+/** OTSK-764: `question ask --blocks`, over the task and question stores. */
+export async function createAskAndBlock(
+  root: string,
+): Promise<(request: AskAndBlockRequest) => ReturnType<typeof askAndBlock>> {
+  const directory = await resolveActiveDataDirectory(root);
+  const stores = {
+    directory: join(root, directory),
+    tasks: new LocalTaskRepository(join(root, directory, "tasks")),
+    questions: new LocalQuestionRepository(root, directory),
+  };
+  return (request) => askAndBlock(stores, request);
 }
 
 export function createWorkspacePort() {

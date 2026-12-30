@@ -221,7 +221,7 @@ const REPEATABLE_BY_COMMAND: Readonly<Record<string, readonly string[]>> = {
   // QCLI-445: `question ask` takes one `--option` per choice (the parser is
   // handed this same list), so the manifest must report it repeatable rather
   // than as a single scalar.
-  "question ask": ["--option"],
+  "question ask": ["--option", "--blocks"],
   "draft edit": ["--add-label", "--remove-label", "--doc"],
   // QCLI-447: both decision write commands take one id per `--adr` and one
   // per `--supersedes`, and the parser is handed this same list.

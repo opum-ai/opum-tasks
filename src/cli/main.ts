@@ -191,6 +191,7 @@ import {
   type RecordScope,
   type RecordSink,
   RecordUnreadableError,
+  shownRecordPath,
   TASK_FOLDERS,
   unreadableDoctorIssues,
   unreadableRefusal,
@@ -200,8 +201,15 @@ import {
   COMPARE_DUPLICATES,
   duplicateDoctorIssues,
   KEEP_DIFFERENT_RECORDS,
+  questionMissingDoctorIssues,
   settingDoctorIssues,
 } from "../application/doctor-graph.ts";
+import {
+  settleWorkJournal,
+  takeWorkNotices,
+  unfinishedQuestion,
+  WORK_JOURNAL,
+} from "../application/work/write-set.ts";
 import { cleanRecordForDisplay } from "../application/clean-record.ts";
 import {
   dispatchTrackerTaskCommand,
@@ -213,6 +221,7 @@ import {
 } from "./commands/task/index.ts";
 import {
   createAcrossRefsService,
+  createAskAndBlock,
   createAgentInstructionPort,
   createAgentPluginPort,
   createBacklogImportService,
@@ -352,6 +361,8 @@ interface EnvelopeExtras {
    * `principal` stays last. Absent on every read that did not name a ref.
    */
   readonly ref?: TaskRefProvenance;
+  /** OTSK-764: the tasks `question ask --blocks` blocked. */
+  readonly blocks?: readonly string[];
 }
 
 /**
@@ -400,6 +411,7 @@ function output(
     ...(extras.scope === undefined ? {} : { scope: extras.scope }),
     ...(extras.coverage === undefined ? {} : { coverage: extras.coverage }),
     ...(extras.ref === undefined ? {} : { ref: extras.ref }),
+    ...(extras.blocks === undefined ? {} : { blocks: extras.blocks }),
     principal: null,
   };
   return {
@@ -2496,6 +2508,10 @@ export async function runQuest(
     options,
     state,
   );
+  // OTSK-764: before the rest of stderr, so an error envelope stays last.
+  const dropped = takeWorkNotices();
+  if (dropped.length > 0)
+    result = { ...result, stderr: `${dropped.join("\n")}\n${result.stderr}` };
   // OTSK-742: beside an incomplete list, the error is all of stderr.
   if (state.records) {
     // The settings start `git`, so only a problem loads them.
@@ -2641,9 +2657,18 @@ async function runQuestInvocation(
           state.bothFolders = key;
         }
       })());
+    // OTSK-764: a write first finishes what a dead command left, so that it
+    // reads settled records and picks no id the journal holds.
+    let settled: Promise<void> | undefined;
     const resolvedRoot = async () => {
       const resolved = await unguardedRoot();
       await checkGuard();
+      if (isWriteCommand(arguments_)) {
+        settled ??= resolveActiveDataDirectory(resolved).then((directory) =>
+          settleWorkJournal(join(resolved, directory)),
+        );
+        await settled;
+      }
       return resolved;
     };
     // QCLI-495: read once per invocation, like the root above -- a create
@@ -3699,8 +3724,49 @@ async function runQuestInvocation(
         const minimum = minimumVersionDoctorIssues(
           await minimumVersionProblem(workspacePort, await resolvedRoot()),
         );
+        const workDirectory = join(
+          await resolvedRoot(),
+          await resolveActiveDataDirectory(await resolvedRoot()),
+        );
+        // OTSK-764: the tasks are read first and the questions last, so an
+        // ask that runs wholly in between cannot read as a question missing.
+        const tasks = (await (await taskReader(met)).readAll()).tasks;
+        const unfinished = await unfinishedQuestion(workDirectory);
+        const storedQuestions = await (await questionService(met)).list();
         const issues = [
           ...report.issues,
+          ...(unfinished === null
+            ? []
+            : [
+                {
+                  code: "work_unfinished",
+                  file: shownRecordPath(join(workDirectory, WORK_JOURNAL)),
+                  ...(unfinished ? { question: unfinished } : {}),
+                  problem: unfinished
+                    ? `the command that asked ${unfinished} was cut off, or still runs`
+                    : "isn't a journal this version can finish, so every write is refused",
+                  hint: unfinished
+                    ? "The next command that writes finishes it. Don't ask it again."
+                    : "Update Opum Tasks if a newer version wrote it; otherwise move the file away.",
+                },
+              ]),
+          ...(met
+            .broken()
+            .some(
+              (problem) =>
+                problem.id === null && /questions$/u.test(problem.file),
+            )
+            ? []
+            : questionMissingDoctorIssues(
+                tasks,
+                // A broken question file is its own issue, not a missing one.
+                new Set([
+                  ...storedQuestions.map((question) => question.id as string),
+                  ...(unfinished ? [unfinished] : []),
+                  ...met.broken().flatMap((problem) => problem.id ?? []),
+                ]),
+                (id) => met.files.get(id) ?? `${id}.json`,
+              )),
           ...records.issues,
           ...duplicateDoctorIssues(met.duplicates),
           ...(taskStoreOverride() === undefined
@@ -4625,7 +4691,7 @@ async function runQuestInvocation(
       const positional = ["answer", "withdraw", "view"].includes(action ?? "");
       const parsed = flags(
         positional ? rest.slice(1) : rest,
-        action === "ask" ? ["--option"] : [],
+        action === "ask" ? ["--option", "--blocks"] : [],
       );
       if (!action || !parsed)
         return failure("usage", "question requires a valid action.");
@@ -4676,6 +4742,7 @@ async function runQuestInvocation(
           "--context",
           "--option",
           "--recommend",
+          "--blocks",
           "--actor",
           "--actor-kind",
           "--accountable-human",
@@ -4699,27 +4766,42 @@ async function runQuestInvocation(
             await resolvedCommonDirectory(),
           ),
         );
-        const data = await (await questions()).ask(
-          allocation.id,
-          {
-            title,
-            context: one(parsed, "--context"),
-            options: (parsed.values.get("--option") ?? []).map(
-              parseQuestionOption,
-            ),
-            recommended: one(parsed, "--recommend"),
-            createdAt: new Date().toISOString(),
-          },
-          explicitId !== undefined,
-        );
+        const blocks = parsed.values.get("--blocks");
+        const askInput = {
+          title,
+          context: one(parsed, "--context"),
+          options: (parsed.values.get("--option") ?? []).map(
+            parseQuestionOption,
+          ),
+          recommended: one(parsed, "--recommend"),
+          createdAt: new Date().toISOString(),
+        };
+        const asked = blocks
+          ? await (await createAskAndBlock(await resolvedRoot()))({
+              id: allocation.id,
+              explicit: explicitId !== undefined,
+              input: askInput,
+              blocks,
+              actorId: writeActor.id,
+            })
+          : {
+              question: await (await questions()).ask(
+                allocation.id,
+                askInput,
+                explicitId !== undefined,
+              ),
+              blocks: undefined,
+            };
         return withAllocationNotice(
           output(
             {
               schemaVersion: 1,
               kind: "question.asked",
-              data: cleanRecordForDisplay(data, "question"),
+              data: cleanRecordForDisplay(asked.question, "question"),
             },
             modeFor(parsed),
+            [],
+            { blocks: asked.blocks },
           ),
           allocation,
         );
