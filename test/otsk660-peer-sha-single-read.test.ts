@@ -41,6 +41,7 @@ const repo = join(import.meta.dir, "..");
 const node = Bun.which("node") ?? "node";
 const PARITY = join(repo, "scripts", "qualification", "version-parity.mjs");
 const BUMP = join(repo, "scripts", "check-breaking-bump.mjs");
+const COMMENTS = join(repo, "scripts", "changelog-comments.mjs");
 
 test("both gates accept the same once-resolved peer commit from OPUM_CONTEXT_SHA", async () => {
   expect(PEER_SHA_ENV).toBe("OPUM_CONTEXT_SHA");
@@ -371,6 +372,12 @@ test.skipIf(process.platform === "win32")(
       );
       expect(mutated).not.toBe(original);
       await writeFile(target, mutated);
+      // The copied script imports its one local module, which is
+      // dependency-free by design and is staged beside it.
+      await writeFile(
+        join(mutantRoot, "scripts", "changelog-comments.mjs"),
+        await readFile(COMMENTS),
+      );
       await writeFile(
         join(mutantRoot, "package.json"),
         JSON.stringify({ version: stub.packageVersion }),

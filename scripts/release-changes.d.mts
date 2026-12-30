@@ -52,6 +52,8 @@ export function checkReleaseChanges(facts: {
   changesRead: ReleaseChangesRead | null | undefined;
   commitsRead: ReleaseCommitsRead | null | undefined;
   changelogRead: ChangelogRead | null | undefined;
+  previous?: { readonly tag: string; readonly version: string } | null;
+  skippedTags?: readonly { readonly tag: string; readonly reason: string }[];
 }): ReleaseChangesVerdict;
 
 type Run = (
@@ -81,5 +83,14 @@ export function requireReleaseChanges(options?: {
   readChanges?: () => Promise<ReleaseChangesRead>;
   readCommits?: (
     previous: { readonly tag: string; readonly version: string },
+  ) => Promise<ReleaseCommitsRead>;
+  readTagCommit?: (
+    tag: string,
+  ) => Promise<{ readonly ok: true; readonly commit: string } | { readonly ok: false; readonly error: string }>;
+  readChangesAt?: (version: string, commit: string) => Promise<ReleaseChangesRead>;
+  readChangelogAtCommit?: (commit: string) => Promise<ChangelogRead>;
+  readCommitsFrom?: (
+    previousTag: string,
+    commit: string,
   ) => Promise<ReleaseCommitsRead>;
 }): Promise<ReleaseChangesVerdict>;

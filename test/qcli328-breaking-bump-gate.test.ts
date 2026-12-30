@@ -20,6 +20,8 @@ import {
 
 const SCRIPT = new URL("../scripts/check-breaking-bump.mjs", import.meta.url)
   .pathname;
+const COMMENTS = new URL("../scripts/changelog-comments.mjs", import.meta.url)
+  .pathname;
 
 const BREAKING_UNRELEASED = [
   "# Changelog",
@@ -278,7 +280,9 @@ test("the CLI exits 1 on a patch bump over a breaking section and 0 on a minor o
     await writeFile(join(dir, "CHANGELOG.md"), BREAKING_UNRELEASED);
     const run = async (version: string) => {
       await writeFile(join(dir, "package.json"), JSON.stringify({ version }));
-      // The script reads the checkout it lives in; copy it next to the files.
+      // The script reads the checkout it lives in; copy it next to the
+      // files, with the one local module it imports (changelog-comments.mjs,
+      // which is dependency-free by design).
       const copy = join(dir, "check.mjs");
       await writeFile(
         copy,
@@ -286,6 +290,10 @@ test("the CLI exits 1 on a patch bump over a breaking section and 0 on a minor o
           'new URL("..", import.meta.url)',
           'new URL(".", import.meta.url)',
         ),
+      );
+      await writeFile(
+        join(dir, "changelog-comments.mjs"),
+        await readFile(COMMENTS),
       );
       const child = Bun.spawnSync(["node", copy], {
         stdout: "pipe",

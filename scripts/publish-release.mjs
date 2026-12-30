@@ -750,7 +750,8 @@ export function releaseTagVersion(tag) {
   return match ? `${match[1]}.${match[2]}.${match[3]}` : null;
 }
 
-function compareReleaseVersions(left, right) {
+/** `left` against `right` by semver: negative, zero, positive. */
+export function compareReleaseVersions(left, right) {
   const a = left.split(".").map(Number);
   const b = right.split(".").map(Number);
   for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) return a[i] - b[i];

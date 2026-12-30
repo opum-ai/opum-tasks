@@ -510,20 +510,34 @@ succeed.
    {"version":"1.1.0",
     "changes":[{"task":"OTSK-760","line":"a part of the changelog entry"},
                {"task":"OTSK-769","notForUsers":"internal refactor"}],
-    "commits":[{"commit":"<7 hex digits>","task":"OTSK-760"}]}
+    "commits":[{"commit":"<at least 7 hex digits>","task":"OTSK-760"}]}
    ```
+
+   The shape rules the gate checks, so the file passes on the first run: a
+   `changes` entry has exactly one of `line` and `notForUsers`, and a `line`
+   needs at least 15 characters, so that a part of a changelog entry can be
+   checked; a `commits` entry names a commit by at least 7 hex digits and
+   carries exactly one of `task` and `notForUsers` -- `notForUsers` excuses
+   a commit whose subject names no task id, and two entries may not name the
+   same commit.
 
    The gate reads the file at the release commit, never from the working
    tree, so an uncommitted line cannot satisfy the check for a commit that
    lacks it. It refuses when the file is missing while a commit touches
-   `src/`, when a task named by such a commit is not in the list (the
-   message names every missing task with a line to paste into the file),
-   when a commit names no task id in its subject (list it in the `commits`
-   field; a landed subject cannot be changed), when a `line` does not stand
-   in the release's changelog section, and when a task id stands in that
-   section itself, so the public changelog stays without task numbers. An
-   entry whose task no commit names is only a warning. A read that fails is
-   refused, never read as "nothing to do".
+   `src/` (the message names every task these commits name, each with a line
+   to paste into the file, and every commit that names no task id), when a
+   task named by such a commit is not in the list (the message names every
+   missing task with a line to paste into the file), when a commit names no
+   task id in its subject (list it in the `commits` field; a landed subject
+   cannot be changed), when a `line` does not stand in the release's
+   changelog section, and when a task id stands in that section itself, so
+   the public changelog stays without task numbers. The range runs from the
+   newest earlier tag whose own commit passes the same check: a tag that was
+   refused (tagged but never released) does not start the range, and the
+   message names the tag it starts from and every tag passed over (v1.0.2
+   and every earlier tag always counts). An entry whose task no commit names
+   is only a warning. A read that fails is refused, never read as "nothing
+   to do", and a shallow clone is refused too.
 
    Then require the native-execution receipt for this exact commit and
    version, create the release tag, and dispatch the qualification workflow

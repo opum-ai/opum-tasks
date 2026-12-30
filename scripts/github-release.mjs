@@ -28,6 +28,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { blankCommentLines, fencedLines } from "./changelog-comments.mjs";
 import { resolveTagCommit } from "./qualification/pair-receipt.mjs";
 
 const execFile = promisify(execFileCallback);
@@ -39,46 +40,7 @@ const REPOSITORY_PATH = RELEASE_REPOSITORY.replace(/^github\.com\//, "");
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/**
- * An opening fence, per CommonMark: up to three spaces of indent, then at
- * least three backticks or tildes, then the rest of the line. The character
- * and the run length are remembered, because a fence closes only on its own
- * character at at least that length (QCLI-407 / LCLI-639, agreed with
- * lore-cli -- both sides implement exactly this, so a change here is a
- * divergence to agree before landing).
- */
-const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-
-/**
- * Which lines of a document sit inside a fenced block, computed over the
- * WHOLE document before anything else is decided, so a fenced heading can
- * neither start nor end a section.
- *
- * Deliberate limit, agreed with lore-cli so neither side rediscovers it as an
- * omission: this implements the fence state and nothing else of CommonMark --
- * no indented-code-block interaction, no lazy continuation, no container or
- * list scoping. An unclosed fence runs to EOF.
- */
-function fencedLines(lines) {
-  const fenced = new Array(lines.length).fill(false);
-  let open = null;
-  for (let i = 0; i < lines.length; i++) {
-    if (open === null) {
-      const opening = FENCE_OPEN.exec(lines[i]);
-      // A backtick fence's info string may not itself contain a backtick, so
-      // "```a`b" opens nothing; tilde fences take any info string.
-      if (!opening) continue;
-      if (opening[1][0] === "`" && opening[2].includes("`")) continue;
-      open = { char: opening[1][0], length: opening[1].length };
-      fenced[i] = true;
-      continue;
-    }
-    fenced[i] = true;
-    const closing = new RegExp(`^ {0,3}${open.char}{${open.length},}[ \\t]*$`);
-    if (closing.test(lines[i])) open = null;
-  }
-  return fenced;
-}
+export { blankCommentLines };
 
 /**
  * The body of `## <version>` in CHANGELOG.md, up to the next `## ` heading
@@ -87,8 +49,9 @@ function fencedLines(lines) {
  * `## [0.11.0] - 2026-09-27`), the form opum-context writes and
  * check-breaking-bump.mjs already accepts (VERSION_HEADING), but `0.1.0`
  * never matches `0.1.01`. Returns null when there is no such section, when
- * it is empty, or when the only matching heading is inside a fence: a
- * release with no notes is refused, not cut.
+ * it is empty, or when the only matching heading is inside a fence or an
+ * HTML comment (blankCommentLines): a release with no notes is refused, not
+ * cut.
  *
  * Line endings are normalised to LF before anything is split, so the same
  * bytes give the same body whatever the file's line endings are, and the
@@ -109,7 +72,7 @@ export function changelogSection(changelog, version) {
   // reader must agree with them or a valid bracketed CHANGELOG would be
   // refused at release time.
   const heading = new RegExp(`^## \\[?${escapeRegExp(version)}\\]?(?:\\s.*)?$`);
-  const lines = changelog.replace(/\r\n/g, "\n").split("\n");
+  const lines = blankCommentLines(changelog.replace(/\r\n/g, "\n").split("\n"));
   const fenced = fencedLines(lines);
   const start = lines.findIndex((line, i) => !fenced[i] && heading.test(line));
   if (start === -1) return null;
@@ -129,12 +92,13 @@ export function changelogSection(changelog, version) {
 
 /**
  * Every non-fenced `## <version>` heading line, in file order, normalised to
- * LF like `changelogSection` (OTSK-514: more than one refuses, because only
- * the first reaches the GitHub Release).
+ * LF and with HTML comments blanked like `changelogSection` (OTSK-514: more
+ * than one refuses, because only the first reaches the GitHub Release; a
+ * commented-out heading is not one, OTSK-770).
  */
 export function changelogVersionHeadings(changelog, version) {
   const heading = new RegExp(`^## \\[?${escapeRegExp(version)}\\]?(?:\\s.*)?$`);
-  const lines = changelog.replace(/\r\n/g, "\n").split("\n");
+  const lines = blankCommentLines(changelog.replace(/\r\n/g, "\n").split("\n"));
   const fenced = fencedLines(lines);
   return lines
     .filter((line, i) => !fenced[i] && heading.test(line))
