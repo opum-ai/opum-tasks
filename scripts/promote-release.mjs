@@ -1087,7 +1087,7 @@ export function repairHint(version, action, options = {}) {
   const saved = () =>
     notesFile !== undefined
       ? `The notes this promotion used are saved at ${notesFile}.`
-      : `The notes could not be saved to a file (${notesWriteError ?? "the write failed"}). Take them from the "${heading}" section at commit ${notesFrom}.`;
+      : `The notes could not be saved to a file (${notesWriteError ?? "the write failed"}). Take them from the "${heading}" section at commit ${notesFrom}. Take the body without its ## heading.`;
   const repair = (command, words) =>
     command === null ? words : `Repair with: ${command}`;
 
@@ -1108,20 +1108,26 @@ export function repairHint(version, action, options = {}) {
   }
   switch (action) {
     case "mark-failed":
-      return `The release ${tag} exists, only the mark-latest step failed. ${repair(edit, "Mark it latest by hand.")} ${saved()}`;
+      return `The release ${tag} exists, only the mark-latest step failed. ${saved()}\nRepair with:\n${edit}`;
     case "create-failed":
     case "read-failed": {
       const lead = `Do NOT use github-release.mjs --create: it reads the notes at the tag's commit, which has no "## ${version}" section (this promotion read them from ${notesFrom} by --notes-from).`;
       if (handCut === null)
         return `${lead} ${saved()} Cut the release by hand.`;
-      return `${lead} ${saved()} Repair with: ${handCut}`;
+      return `${lead} ${saved()}\nRepair with:\n${handCut}\nIf it says the release already exists, compare its notes with the saved file, then run:\n${edit}`;
     }
-    case "notes-differ":
-      return `The release ${tag} exists with other notes. No command here overwrites them: a person decides which notes are right. ${show === null ? "Look at the stored notes by hand." : `Show the stored notes with: ${show}`} ${saved()}`;
-    default:
-      return dryRun === null
-        ? `The dry-run command cannot be printed. Check the release state by hand. ${saved()}`
-        : `Run the create command's dry run, which changes nothing and names the trouble: ${dryRun} ${saved()}`;
+    case "notes-differ": {
+      const lead = `The release ${tag} exists with other notes. No command here overwrites them: a person decides which notes are right. ${saved()}`;
+      return show === null
+        ? `${lead} Look at the stored notes by hand.`
+        : `${lead}\nShow the stored notes with:\n${show}`;
+    }
+    default: {
+      const lead = `The release state needs a look before anything is changed. ${saved()}`;
+      return show === null
+        ? `${lead} Check the release state by hand.`
+        : `${lead}\nCheck the release state with:\n${show}`;
+    }
   }
 }
 

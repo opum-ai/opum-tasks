@@ -12,7 +12,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { type ExecFile, notesCommitFrom } from "../scripts/github-release.mjs";
+import {
+  type ExecFile,
+  ensureGitHubRelease,
+  notesCommitFrom,
+} from "../scripts/github-release.mjs";
 import {
   repairHint,
   writeNotesBesideRecord,
@@ -304,6 +308,7 @@ test("hint with --notes-from: when the save failed there is no command, only the
   expect(text).toContain(
     `Take them from the "## 0.14.1 - 2026-09-30" section at commit ${GOOD}.`,
   );
+  expect(text).toContain("without its ## heading");
   expect(text).not.toContain("gh release create");
   expect(text).not.toContain("--notes-file");
   expect(text).not.toContain("node scripts");
@@ -349,6 +354,130 @@ test("every command in every hint carries no < or > placeholder", () => {
       expect(text).not.toContain("<");
       expect(text).not.toContain(">");
     }
+});
+
+// OTSK-771 repair: with --notes-from every printed command stands last or on
+// a line of its own, a draft/prerelease gets the view command, and a failed
+// create or read also names the edit command.
+const savedOptions = {
+  notesFrom: GOOD,
+  notesFile: "/tmp/otsk/release notes.md",
+  title: "Quest CLI 0.14.1",
+  heading: "## 0.14.1",
+};
+const editCommand = `gh release edit v0.14.1 -R ${REPO} --latest`;
+const viewCommand = `gh release view v0.14.1 -R ${REPO}`;
+const createCommand = `gh release create v0.14.1 -R ${REPO} --verify-tag --title 'Quest CLI 0.14.1' --notes-file '/tmp/otsk/release notes.md' --latest`;
+
+test("with --notes-from every command stands last or on its own line and the last line is a command", () => {
+  const expectedLast: Record<string, string> = {
+    "mark-failed": editCommand,
+    "create-failed": editCommand,
+    "read-failed": editCommand,
+    "notes-differ": viewCommand,
+    "not-published": viewCommand,
+    "future-step": viewCommand,
+  };
+  const commands = [editCommand, viewCommand, createCommand];
+  for (const [action, last] of Object.entries(expectedLast)) {
+    const text = repairHint("0.14.1", action, savedOptions);
+    expect(text).not.toContain("<");
+    expect(text).not.toContain(">");
+    const lines = text.trim().split("\n");
+    expect({ action, last: lines.at(-1) }).toEqual({ action, last });
+    for (const line of lines) {
+      if (
+        line.includes("gh release ") ||
+        line.startsWith("node scripts/github-release.mjs")
+      )
+        expect({ action, line, allowed: commands.includes(line) }).toEqual({
+          action,
+          line,
+          allowed: true,
+        });
+    }
+  }
+});
+
+test("with --notes-from a failed create or read names the edit command last, after the exists sentence", () => {
+  const sentence =
+    "If it says the release already exists, compare its notes with the saved file, then run:";
+  for (const action of ["create-failed", "read-failed"]) {
+    const text = repairHint("0.14.1", action, savedOptions);
+    const createAt = text.indexOf(createCommand);
+    const sentenceAt = text.indexOf(sentence);
+    const editAt = text.indexOf(editCommand);
+    expect(createAt).toBeGreaterThan(-1);
+    expect(sentenceAt).toBeGreaterThan(createAt);
+    expect(editAt).toBeGreaterThan(sentenceAt);
+    expect(text.trimEnd().split("\n").at(-1)).toBe(editCommand);
+  }
+});
+
+test("with --notes-from a draft, prerelease or unknown action gets the view command, not the dry run", () => {
+  for (const action of ["not-published", "future-step"]) {
+    const text = repairHint("0.14.1", action, savedOptions);
+    expect(text).toContain(viewCommand);
+    expect(text).not.toContain("github-release.mjs");
+  }
+});
+
+const releaseState = {
+  tagName: "v1.2.3",
+  body: "Notes.",
+  isDraft: false,
+  isPrerelease: false,
+};
+
+test("ensureGitHubRelease: an edit failure reports mark-failed", async () => {
+  const execFile: ExecFile = async (_file, args) => {
+    if (args[1] === "view") return { stdout: JSON.stringify(releaseState) };
+    throw Object.assign(new Error("boom"), { stderr: "gh: edit refused\n" });
+  };
+  const out = await ensureGitHubRelease({
+    version: "1.2.3",
+    notes: "Notes.",
+    execFile,
+  });
+  expect(out).toMatchObject({ ok: false, action: "mark-failed" });
+});
+
+test("ensureGitHubRelease: a create failure reports create-failed", async () => {
+  const execFile: ExecFile = async (_file, args) => {
+    if (args[1] === "view")
+      throw Object.assign(new Error("boom"), {
+        stderr: "gh: release not found\n",
+      });
+    throw Object.assign(new Error("boom"), { stderr: "gh: create refused\n" });
+  };
+  const out = await ensureGitHubRelease({
+    version: "1.2.3",
+    notes: "Notes.",
+    execFile,
+  });
+  expect(out).toMatchObject({ ok: false, action: "create-failed" });
+});
+
+test("ensureGitHubRelease: a view that fails to run reports read-failed", async () => {
+  const execFile: ExecFile = async () => {
+    throw Object.assign(new Error("boom"), { stderr: "gh: HTTP 500\n" });
+  };
+  const out = await ensureGitHubRelease({
+    version: "1.2.3",
+    notes: "Notes.",
+    execFile,
+  });
+  expect(out).toMatchObject({ ok: false, action: "read-failed" });
+});
+
+test("ensureGitHubRelease: a view with an unusable state reports read-failed", async () => {
+  const execFile: ExecFile = async () => ({ stdout: "not json" });
+  const out = await ensureGitHubRelease({
+    version: "1.2.3",
+    notes: "Notes.",
+    execFile,
+  });
+  expect(out).toMatchObject({ ok: false, action: "read-failed" });
 });
 
 test("wiring: the failed cut's action reaches the hint, and the notes are saved beside the record first", () => {

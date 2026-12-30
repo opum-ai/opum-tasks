@@ -1395,10 +1395,11 @@ LCLI-621, and the receipt fields are opum-cli-e2e's (TASK-126,
    or empty, or if `gh` cannot read the release (not installed, logged out,
    offline). If only the release step fails, `latest` has still moved. Do not
    roll back; the printed hint names the command for the step that failed:
-   the mark-latest command when only that step failed, the create command
-   when the release could not be created or read, and no overwriting command
-   when the stored notes differ. That script never creates a tag and never
-   rewrites an existing release's notes. GitHub Releases had stopped at
+   the mark-latest command when only that step failed,
+   `node scripts/github-release.mjs --version <version> --create` when the
+   release could not be created or read, and no overwriting command when the
+   stored notes differ. That script never creates a tag and never rewrites an
+   existing release's notes. GitHub Releases had stopped at
    v0.6.0 because no step cut them. v0.6.1 to v0.11.0 were backfilled on
    2026-09-27, so every tag has one.
 
