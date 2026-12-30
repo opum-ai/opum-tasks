@@ -12,6 +12,11 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ### Added
 
+- `question answer` and `question withdraw` take `--if-revision`, and
+  `question view --json` carries the `revision` to pass. A changed question is
+  refused with exit 5 and nothing is written.
+- `task list --answered` shows tasks In Progress whose question was answered
+  after the task's last change. Any later edit of the task takes it off.
 - A decision now has the time it was made, `decidedAt`, in UTC. It is set when a decision is accepted, also when `decision create` makes it accepted at once, and `decision view` and `decision list` show it. `--decided-at <time>` on `decision create` and `decision edit` enters an earlier one. Older decisions stay without it. **Everybody who writes to the project needs 1.0.2 or newer:** Quest 0.15.1 and Opum Tasks 1.0.0 and 1.0.1 delete every date in the project when they change a decision or a milestone, without a message.
 
 ### Changed
