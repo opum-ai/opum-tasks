@@ -468,8 +468,10 @@ test("the live manifest is non-empty and matches its result golden", () => {
       mutates: true,
       fields: [
         "acceptanceCriteria",
+        "addAcceptanceCriteria",
         "addAssignees",
         "addComments",
+        "addDefinitionOfDone",
         "addDependencies",
         "addLabels",
         "addModifiedFiles",
@@ -522,8 +524,10 @@ test("the live manifest is non-empty and matches its result golden", () => {
       mutates: true,
       fields: [
         "acceptanceCriteria",
+        "addAcceptanceCriteria",
         "addAssignees",
         "addComments",
+        "addDefinitionOfDone",
         "addDependencies",
         "addLabels",
         "addModifiedFiles",

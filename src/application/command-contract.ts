@@ -531,8 +531,10 @@ export const commandManifest = {
       mutates: true,
       fields: [
         "acceptanceCriteria",
+        "addAcceptanceCriteria",
         "addAssignees",
         "addComments",
+        "addDefinitionOfDone",
         "addDependencies",
         "addLabels",
         "addModifiedFiles",
@@ -585,8 +587,10 @@ export const commandManifest = {
       mutates: true,
       fields: [
         "acceptanceCriteria",
+        "addAcceptanceCriteria",
         "addAssignees",
         "addComments",
+        "addDefinitionOfDone",
         "addDependencies",
         "addLabels",
         "addModifiedFiles",

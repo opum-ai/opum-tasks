@@ -349,7 +349,7 @@ test("index operations reject out-of-range positions, bad values, and conflictin
       expect(diagnostic(mixed)).toMatchObject({
         error_type: "usage",
         message:
-          "Checklist replacement, --clear-ac/--clear-dod, and the index-addressed operations cannot be combined.",
+          "Checklist replacement cannot be combined with --check-*/--uncheck-*/--remove-*, and --clear-ac/--clear-dod cannot be combined with any other edit to the same checklist.",
       });
     }
 

@@ -198,8 +198,10 @@ export const trackerManifestFixture: TrackerManifest = {
       mutates: true,
       fields: [
         "acceptanceCriteria",
+        "addAcceptanceCriteria",
         "addAssignees",
         "addComments",
+        "addDefinitionOfDone",
         "addDependencies",
         "addLabels",
         "addModifiedFiles",

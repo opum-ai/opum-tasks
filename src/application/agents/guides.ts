@@ -331,7 +331,9 @@ one; read it and pass it straight back. Each entry also keeps a 0-based
 \`index\` for programmatic addressing (position is always index + 1); \`index\`
 is not what these flags take. Removing an item shifts every later item's
 position and index down by one, so a position computed before a removal is
-stale after it. Re-read the task rather than assume:
+stale after it. Appending an item with \`--add-ac\`/\`--add-dod\` puts it at the end
+and leaves every existing item at the same position and index. Re-read the
+task rather than assume:
 
 \`\`\`
 ${COMMAND_NAME} task create "<title>" --acceptance-criteria '["<observable outcome>","<observable outcome>"]' --actor <actor> --actor-kind human --json
@@ -383,8 +385,12 @@ ${COMMAND_NAME} task edit <id> --add-note "<what changed and why>" --actor <acto
 Checkbox edits are addressed by the 1-based \`position\` that \`task view\` prints,
 so two editors do not overwrite each other: \`--check-ac 2\`, \`--uncheck-dod 1\`,
 \`--remove-ac 3\`. Pass that number back verbatim. Each entry also carries a
-0-based \`index\`; it is NOT what these flags take. Prefer them over replacing a
-whole list.
+0-based \`index\`; it is NOT what these flags take. To add a criterion without
+restating the list, use \`--add-ac\` (or \`--add-dod\` for definition of done):
+it appends one unchecked entry at the end and never renumbers existing items,
+so a position read before the append still names the same entry after it.
+Prefer these operations -- position edits and appends -- over replacing a whole
+list.
 
 ## If the scope moves
 

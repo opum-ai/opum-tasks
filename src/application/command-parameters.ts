@@ -152,6 +152,8 @@ export const REPEATABLE_EDIT_FLAGS = [
   "--remove-reference",
   "--add-modified-file",
   "--remove-modified-file",
+  "--add-ac",
+  "--add-dod",
   "--check-ac",
   "--uncheck-ac",
   "--remove-ac",
