@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { LocalQuestionRepository } from "../src/adapters/questions/local-question-repository.ts";
 import { duplicateDoctorIssues } from "../src/application/doctor-graph.ts";
 import { BacklogImportService } from "../src/application/migration/backlog-public.ts";
@@ -54,7 +55,7 @@ import { runCommand } from "./helpers/spawn.ts";
  * tests run the command.
  */
 
-const MAIN = new URL("../src/cli/main.ts", import.meta.url).pathname;
+const MAIN = fileURLToPath(new URL("../src/cli/main.ts", import.meta.url));
 const HUMAN = ["--actor", "person-1", "--actor-kind", "human"] as const;
 
 const MIXED = ["b-2", "AB-10", "T-1", "ab-2", "Aa-5", "B-1"];

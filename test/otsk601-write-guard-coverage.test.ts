@@ -71,6 +71,8 @@ const VALID: Record<string, readonly string[]> = {
   "draft create": ["draft", "create", "t", ...ACTOR],
   "draft promote": ["draft", "promote", "D-1", ...ACTOR],
   "draft archive": ["draft", "archive", "D-1", ...ACTOR],
+  "draft edit": ["draft", "edit", "D-1", "--title", "x", ...ACTOR],
+  "draft restore": ["draft", "restore", "D-1", ...ACTOR],
   "milestone create": ["milestone", "create", "t", ...ACTOR],
   "milestone edit": ["milestone", "edit", "M-1", "--title", "x", ...ACTOR],
   "milestone delete": ["milestone", "delete", "M-1", ...ACTOR],

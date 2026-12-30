@@ -66,6 +66,7 @@ import type {
   LifecycleWriteRequest,
   TaskWriteRequest,
 } from "./tasks.ts";
+import { settleWorkJournal } from "../work/write-set.ts";
 
 const LOCK_WAIT_MS = 500;
 
@@ -636,6 +637,7 @@ export class LocalTaskRepository
    * store has newer data. Only call while holding the write lock.
    */
   private async recoverLifecycle(): Promise<void> {
+    await settleWorkJournal(this.root(), { tasksLocked: true });
     let text: string;
     try {
       text = await readFile(this.lifecycleJournalPath(), "utf8");
@@ -1207,6 +1209,27 @@ export class LocalTaskRepository
     } finally {
       await releaseWriteLock(lock);
     }
+  }
+
+  /** OTSK-764: runs under the task write lock, journals settled. */
+  async locked<T>(operation: () => Promise<T>): Promise<T> {
+    this.assertStrict();
+    await mkdir(this.directory, { recursive: true });
+    const lock = join(this.directory, ".write.lock");
+    await acquireWriteLock(lock, LOCK_WAIT_MS);
+    try {
+      await this.recoverLifecycle();
+      return await operation();
+    } catch (error) {
+      throw this.surfaced(error);
+    } finally {
+      await releaseWriteLock(lock);
+    }
+  }
+
+  /** OTSK-764: an active task's file as it is stored. */
+  storedText(id: string): Promise<string> {
+    return readFile(this.pathFor(id), "utf8");
   }
 
   async writeLifecycle(request: LifecycleWriteRequest) {

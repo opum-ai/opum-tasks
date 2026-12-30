@@ -10,9 +10,41 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ## Unreleased
 
+### Added
+
+- `draft edit` changes an idea's title, description, labels and linked documents, and `draft restore` brings an archived idea back. Both take `--if-revision`, and `draft view --json` now has `revision`.
+- `question answer` and `question withdraw` take `--if-revision`, and
+  `question view --json` carries the `revision` to pass. A changed question is
+  refused with exit 5 and nothing is written.
+- `task list --answered` shows tasks In Progress whose question was answered
+  after the task's last change. Any later edit of the task takes it off.
+- A decision now has the time it was made, `decidedAt`, in UTC. It is set when a decision is accepted, also when `decision create` makes it accepted at once, and `decision view` and `decision list` show it. `--decided-at <time>` on `decision create` and `decision edit` enters an earlier one. Older decisions stay without it. **Everybody who writes to the project needs 1.0.2 or newer:** Quest 0.15.1 and Opum Tasks 1.0.0 and 1.0.1 delete every date in the project when they change a decision or a milestone, without a message.
+- `overview --worktrees` shows the tasks, questions and ideas of every worktree of the repository, uncommitted ones included, each with the worktree, branch and commit it came from. A copy that the main branch already had is left out; copies that still differ are all shown. A record deleted in one worktree is still shown from the others. It writes nothing.
+- `question ask --blocks <task>` (repeatable) asks and blocks the named tasks in
+  one step: all of it is written, or nothing. `doctor` names a task that waits
+  for a question that doesn't exist (`question_missing`).
+
 ### Changed
 
 - Since 1.1.0, ids are ordered by one rule wherever they are listed or stored.
+- `task start`, `task edit`, `task edit-batch`, `task complete` and `task close` now tell a delegated agent when the task is assigned to someone else (`warnings` in the JSON reply), and `task complete` and `task close` also name the unfinished tasks that wait for the finished one (`waiting`). A person never gets the warning about the assignment; everyone gets `waiting`. The actor's id is compared with the assignees ignoring letter case and spaces, and a note on stderr carries the waiting list and any read that failed after the write.
+
+### Fixed
+
+- `opum-tasks migrate` keeps the text of every record. In 1.0.0, 1.0.1 and 1.0.2
+  it changed the path in a record's text that quotes a `$schema=` comment line.
+  If a quotation mark or a line break followed the path directly, the record was
+  no longer valid JSON: `opum-tasks task list` then ends with exit code 6, and
+  `opum-tasks doctor` names the file. Before it writes anything, `migrate` now
+  also compares every JSON file it would change, and stops with exit code 5 if
+  more than a `$schema` path would differ.
+
+  If you moved a project with 1.0.0, 1.0.1 or 1.0.2, look for records whose text
+  held such a line before the move. `git log --oneline -- .quest` shows the
+  commit that moved the records first; with its id in place of `<commit>`,
+  `git grep -l -F '$schema=' '<commit>^' -- '.quest/*.json'` names them, and
+  `git show '<commit>^:.quest/tasks/<file>'` prints the old text. No output from
+  `git grep` means nothing was changed.
 
 ## 1.0.2
 

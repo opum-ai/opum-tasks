@@ -1,0 +1,98 @@
+name: Work model platforms
+
+# ODOC-734: what the work model writes, on the platforms where it could differ.
+# Standard runners on a public repository; not required for merging.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [dev]
+    paths:
+      - ".github/workflows/work-model-platform.yml"
+      - "src/application/work/**"
+      - "src/application/tasks/local-task-repository.ts"
+      - "src/adapters/questions/**"
+      - "src/application/overview/**"
+      - "src/adapters/git/**"
+      - "test/otsk764-ask-and-block.test.ts"
+      - "test/otsk765-overview-worktrees.test.ts"
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile --linker=isolated
+      - run: bun test test/otsk764-ask-and-block.test.ts
+        env:
+          OPUM_TASKS_AGENT_PLUGINS: "off"
+      # OTSK-765 adds its file; until then there is nothing to run.
+      - name: Overview over worktrees
+        if: hashFiles('test/otsk765-overview-worktrees.test.ts') != ''
+        run: bun test test/otsk765-overview-worktrees.test.ts
+        env:
+          OPUM_TASKS_AGENT_PLUGINS: "off"
+
+  git-2-39:
+    name: Git 2.39.0
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - name: Build Git 2.39.0
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libz-dev
+          cd "$RUNNER_TEMP"
+          curl -sSfLO https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.39.0.tar.xz
+          echo "ba199b13fb5a99ca3dec917b0bd736bc0eb5a9df87737d435eddfdf10d69265b  git-2.39.0.tar.xz" | sha256sum -c
+          tar -xf git-2.39.0.tar.xz
+          # CFLAGS: today's compiler ships `unreachable` as a macro, which
+          # breaks this old Git's own use of the name.
+          make -C git-2.39.0 -j"$(nproc)" prefix="$RUNNER_TEMP/git" CFLAGS="-O2 -std=gnu17" NO_CURL=1 NO_EXPAT=1 NO_GETTEXT=1 NO_TCLTK=1 NO_OPENSSL=1 install > /dev/null
+          echo "$RUNNER_TEMP/git/bin" >> "$GITHUB_PATH"
+      - run: git --version | grep -Fx 'git version 2.39.0'
+      - run: bun install --frozen-lockfile --linker=isolated
+      - run: bun test test/otsk764-ask-and-block.test.ts
+        env:
+          OPUM_TASKS_AGENT_PLUGINS: "off"
+      # OTSK-765 adds its file; until then there is nothing to run.
+      - name: Overview over worktrees
+        if: hashFiles('test/otsk765-overview-worktrees.test.ts') != ''
+        run: bun test test/otsk765-overview-worktrees.test.ts
+        env:
+          OPUM_TASKS_AGENT_PLUGINS: "off"
+
+  older-versions:
+    name: Older versions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - name: Install the released versions
+        run: |
+          for version in 1.0.0 1.0.1 1.0.2; do
+            npm install --ignore-scripts --no-audit --no-fund \
+              --prefix "$RUNNER_TEMP/older/$version" "@opum-ai/tasks@$version"
+          done
+      - run: bun install --frozen-lockfile --linker=isolated
+      - run: bun test test/otsk764-ask-and-block.test.ts
+        env:
+          OPUM_TASKS_AGENT_PLUGINS: "off"
+          OPUM_OLDER_TASKS: ${{ runner.temp }}/older
