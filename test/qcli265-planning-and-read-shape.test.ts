@@ -111,7 +111,8 @@ test("draft reads carry the draft with location inline, like task reads carry pa
       id: draft.id,
       title: draft.title,
       location: draft.location,
-      wrappers: wrapperKeys(view.data),
+      // OTSK-760: `draft view` carries `revision`, as `task view` does.
+      wrappers: wrapperKeys(view.data).filter((key) => key !== "revision"),
     }).toEqual({
       kind: "draft.view",
       id: "D-1",
@@ -177,7 +178,9 @@ test("every read and every write puts the record in data, across all four groups
       // precondition. It is not the internal write-mutation wrapper this
       // list otherwise still catches: every other read and write here
       // still must not carry it.
-      const isTaskView = argv[0] === "task" && argv[1] === "view";
+      // OTSK-760: so does `draft view`, for `draft edit --if-revision`.
+      const hasRevision =
+        (argv[0] === "task" || argv[0] === "draft") && argv[1] === "view";
       expect({
         argv: argv.slice(0, 3).join(" "),
         id: typeof (data as Record<string, unknown>).id,
@@ -185,7 +188,7 @@ test("every read and every write puts the record in data, across all four groups
       }).toEqual({
         argv: argv.slice(0, 3).join(" "),
         id: "string",
-        wrappers: isTaskView ? ["revision"] : [],
+        wrappers: hasRevision ? ["revision"] : [],
       });
     }
 

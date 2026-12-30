@@ -1,3 +1,4 @@
+import { orderIds } from "../../domain/id-order.ts";
 import { COMMAND_NAME } from "../../domain/command-name.ts";
 import {
   type Decision,
@@ -16,7 +17,6 @@ import type { PlanningRepository } from "../../ports/planning.ts";
 import type { Question } from "../../domain/questions/questions.ts";
 import {
   allTerminalStatuses,
-  compareTaskIds,
   defaultLifecyclePolicy,
   isOffFlowStatus,
   isRetiredPausedStatus,
@@ -200,12 +200,12 @@ function byIdentifier<T extends { readonly id: string }>(
   left: T,
   right: T,
 ): number {
-  const [leftPrefix, leftNumber] = left.id.split("-");
-  const [rightPrefix, rightNumber] = right.id.split("-");
-  return (
-    leftPrefix.localeCompare(rightPrefix) ||
-    Number(leftNumber).valueOf() - Number(rightNumber).valueOf()
-  );
+  return orderIds(left.id, right.id);
+}
+
+/** ODOC-764: a milestone as it is written, its task ids in the order of ids. */
+function withOrderedTasks(record: Milestone): Milestone {
+  return { ...record, taskIds: [...record.taskIds].sort(orderIds) };
 }
 
 function sortedCounts(
@@ -228,7 +228,7 @@ function vocabularyIssues(
   vocabulary: TaskVocabulary,
 ): PlanningDoctorReport["issues"] {
   const issues: PlanningDoctorReport["issues"][number][] = [];
-  for (const task of [...tasks].sort((a, b) => compareTaskIds(a.id, b.id)))
+  for (const task of [...tasks].sort((a, b) => orderIds(a.id, b.id)))
     for (const drift of vocabularyDrift(task, vocabulary)) {
       const allowed =
         (drift.field === "type" ? vocabulary.types : vocabulary.priorities) ??
@@ -272,7 +272,7 @@ function resolutionIssues(
     ),
   );
   const issues: PlanningDoctorReport["issues"][number][] = [];
-  for (const task of [...tasks].sort((a, b) => compareTaskIds(a.id, b.id))) {
+  for (const task of [...tasks].sort((a, b) => orderIds(a.id, b.id))) {
     const problem = resolutionProblem(task, lifecycle);
     if (problem !== undefined) {
       issues.push({
@@ -342,7 +342,7 @@ export class PlanningService {
   }
   async createMilestone(value: Milestone, operationId: string) {
     const snapshot = await this.repository.read();
-    const record = milestone(value);
+    const record = withOrderedTasks(milestone(value));
     if (snapshot.milestones.some((item) => item.id === record.id))
       throw new RecordValidationError("milestone_already_exists");
     return persistedPlanningRecord(
@@ -372,7 +372,7 @@ export class PlanningService {
   }
   async updateMilestone(value: Milestone, operationId: string) {
     const snapshot = await this.repository.read();
-    const record = milestone(value);
+    const record = withOrderedTasks(milestone(value));
     if (!snapshot.milestones.some((item) => item.id === record.id))
       throw new RecordValidationError("milestone_not_found");
     return persistedPlanningRecord(
@@ -417,7 +417,7 @@ export class PlanningService {
       throw new RecordValidationError(
         "milestone_lifecycle_already_at_destination",
       );
-    const record = milestone({ ...existing, archived: true });
+    const record = withOrderedTasks(milestone({ ...existing, archived: true }));
     return persistedPlanningRecord(
       record,
       this.repository.write({
@@ -571,13 +571,13 @@ export class PlanningService {
         .sort(([left], [right]) => left.localeCompare(right))
         .map(([status, taskIds]) => ({
           status,
-          taskIds: taskIds.sort(compareTaskIds),
+          taskIds: taskIds.sort(orderIds),
         })),
       milestones: [...planning.milestones].sort(byIdentifier).map((item) => ({
         id: item.id,
         title: item.title,
         status: item.status,
-        taskIds: [...item.taskIds].sort(compareTaskIds),
+        taskIds: [...item.taskIds].sort(orderIds),
       })),
     };
   }
@@ -680,8 +680,8 @@ export class PlanningService {
       )
       .sort(
         (left, right) =>
-          compareTaskIds(left.milestoneId, right.milestoneId) ||
-          compareTaskIds(left.taskId, right.taskId),
+          orderIds(left.milestoneId, right.milestoneId) ||
+          orderIds(left.taskId, right.taskId),
       );
     // QCLI-302: only ACTIVE records are checked, because the repair the hint
     // names (`task start`) reaches active records alone. A retained record
@@ -713,7 +713,7 @@ export class PlanningService {
               : "") +
             `; no transition command can leave it.`,
       }))
-      .sort((left, right) => compareTaskIds(left.taskId, right.taskId));
+      .sort((left, right) => orderIds(left.taskId, right.taskId));
     const issues = [
       ...graphDoctorIssues(
         records.map((record) => ("task" in record ? record.task : record)),
@@ -771,11 +771,11 @@ export class PlanningService {
           item.taskIds.length === 0,
       )
       .map((item) => item.id)
-      .sort(compareTaskIds);
+      .sort(orderIds);
     const decisionIds = snapshot.decisions
       .filter((item) => item.status === "superseded")
       .map((item) => item.id)
-      .sort(compareTaskIds);
+      .sort(orderIds);
     const plan: PlanningCleanupPlan = {
       milestoneIds,
       decisionIds,

@@ -38,7 +38,8 @@ export function readDecidedAt(value: string, now: Date): GivenTime {
     : 0;
   const utc = new Date(read.getTime() - offset);
   if (utc.getTime() > now.getTime()) return { problem: "future" };
-  return { at: utc.toISOString() };
+  const stored = utc.toISOString();
+  return stored.startsWith("-") ? { problem: "unreadable" } : { at: stored };
 }
 
 /**

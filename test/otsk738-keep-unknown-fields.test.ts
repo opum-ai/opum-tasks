@@ -842,6 +842,30 @@ test("test 1: every manifest write command keeps unknown fields on disk", async 
     );
   });
 
+  // draft edit, then archive and restore: the extras stay through all three.
+  await withStore(async (store, run) => {
+    await seedRecordStore(store, "In Progress");
+    const before = await storeFiles(store);
+    for (const argv of [
+      ["draft", "edit", "D-1", "--title", "Edited"],
+      ["draft", "archive", "D-1"],
+      ["draft", "restore", "D-1"],
+    ])
+      expect((await run([...argv, ...OPERATOR])).exitCode).toBe(0);
+    testedNames.add("draft edit");
+    testedNames.add("draft restore");
+    await assertFileIdentity(before, await storeFiles(store), [
+      "drafts/D-1.json",
+    ]);
+    const kept = await readRecord(store, "drafts/D-1.json");
+    expectOddNames(kept, "draft restore");
+    expectOddNames(pathValue(kept, ["source"]), "draft restore source");
+    expect(pathValue(kept, ["extraTop"])).toBe("draft-top-extra-1");
+    expect(pathValue(kept, ["source", "extraDraftSource"])).toBe(
+      "draft-source-extra-1",
+    );
+  });
+
   // draft promote: fields neither schema knows land on the new task.
   await withStore(async (store, run) => {
     await seedRecordStore(store, "In Progress");
@@ -1359,7 +1383,9 @@ test("test 2: every writing command cleans the record it prints", async () => {
     "draft promote": {
       argv: ["draft", "promote", "D-1", "--task-id", "T-3"],
     },
+    "draft edit": { argv: ["draft", "edit", "D-1", "--title", "Edited"] },
     "draft archive": { argv: ["draft", "archive", "D-1"] },
+    "draft restore": { argv: ["draft", "restore", "D-1"] },
     "milestone create": {
       argv: ["milestone", "create", "New", "--id", "M-2"],
     },
@@ -1398,6 +1424,11 @@ test("test 2: every writing command cleans the record it prints", async () => {
     for (const [command, write] of Object.entries(WRITES)) {
       await withStore(async (store, run) => {
         await seedSecretStore(store, write.status, write.withBlocker);
+        // Only an archived idea can be restored.
+        if (command === "draft restore")
+          expect(
+            (await run(["draft", "archive", "D-1", ...OPERATOR])).exitCode,
+          ).toBe(0);
         const operations = join(store, "ops.jsonl");
         await writeFile(
           operations,

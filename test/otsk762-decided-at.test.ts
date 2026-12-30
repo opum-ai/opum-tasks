@@ -156,7 +156,7 @@ test("AC4: a refused --decided-at writes nothing: exit 2 for the value, exit 6 f
     const refused = (args: string[], exitCode: number) => {
       const result = run(root, args);
       expect({ args, exitCode: result.exitCode }).toEqual({ args, exitCode });
-      expect(result.stderr).toContain("Nothing was written.");
+      expect(result.stderr).toContain("Nothing was written");
     };
     for (const value of [
       "2999-01-01T00:00:00Z",
@@ -208,6 +208,7 @@ test("AC4: a refused --decided-at writes nothing: exit 2 for the value, exit 6 f
       ],
       6,
     );
+    refused(["milestone", "create", "m", "--decided-at", OLD], 2);
     expect(await readFile(planningFile(root), "utf8")).toBe(before);
     // No id was used up by the refusals.
     expect(ok(root, "decision", "create", "two").id).toBe("DEC-2");
@@ -248,6 +249,8 @@ test("AC5: the exact present is allowed, one second later is not; another offset
     "2026-12-29T15:00:00+24:00",
     "2026-12-29T15:00:00+02:60",
     "2026-12-29T15:00:00+0200",
+    // Year 0000 minus its offset lands before year 0: not storable.
+    "0000-01-01T00:00:00+01:00",
   ])
     expect([value, readDecidedAt(value, NOW)]).toEqual([
       value,
@@ -346,4 +349,14 @@ test("AC6: the help of both write commands says who needs 1.0.2 or newer", () =>
       "Everybody who writes to the project needs Opum Tasks 1.0.2 or newer",
     );
   }
+  const editHelp = runCommand([
+    process.execPath,
+    MAIN,
+    "help",
+    "decision",
+    "edit",
+  ]);
+  expect(editHelp.stdout).toContain(
+    "was superseded and never had a date stays without one",
+  );
 });

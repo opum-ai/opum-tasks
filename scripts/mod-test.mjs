@@ -9,14 +9,25 @@
 // `claude` is required rather than optional, and a missing one fails here
 // instead of skipping -- the mod's tests are the only thing that runs them.
 //
-// The typecheck is a second, softer step, and the script says which of the
-// three states it is in rather than passing quietly: the engine writes its
-// TypeScript declaration beside a mod only when a session loads that mod from
-// a folder the person owns, and `claude plugin test` does not write one. So
-// the module is typechecked against the repository's own laid declaration when
-// one is there, then against the copy the plugin-authoring skill leaves in the
-// machine's temp directory, and when neither exists the run reports that the
-// module was NOT typechecked rather than implying it was.
+// The local tsc step against an engine declaration is an EXTRA check on top
+// of the validator's typecheck, and the script says which state it is in
+// rather than passing quietly: the engine writes its TypeScript declaration
+// beside a mod only when a session loads that mod from a folder the person
+// owns, and `claude plugin test` does not write one. So the module is
+// typechecked against the repository's own laid declaration when one is
+// there, then against the copy the plugin-authoring skill leaves in the
+// machine's temp directory, and when neither exists the closing line names
+// the validator's own typecheck as the check that did run rather than
+// reporting the module NOT typechecked.
+//
+// OTSK-451 (opum-doc rulings 2026-12-20 Q1 A / Q2 B, recorded in DEC-343):
+// `claude plugin validate --strict` typechecks the hooks module and the mod's
+// tests with the engine's own types, and its JSON report is judged here (see
+// scripts/mod-validate-report.mjs): ICON_MISSING is the one allowed finding,
+// and the runner plants a TypeScript probe that cannot typecheck so a
+// validator that reports zero TypeScript files checked fails instead of
+// passing by absence. README.md is staged with the plugin, since the plugin
+// directory reads it and its absence is README_MISSING.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -25,6 +36,16 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  TYPECHECK_PROBE_FILE,
+  TYPECHECK_PROBE_SOURCE,
+  TYPECHECK_PROBE_TEST_FILE,
+  TYPECHECK_PROBE_TEST_SOURCE,
+  modValidateGateProblems,
+  noDeclarationTypecheckLine,
+} from "./mod-validate-report.mjs";
+import { MOD_CLAUDE_VERSION } from "./mod-claude-version.mjs";
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // What the opum-tasks plugin ships. Everything here is staged; nothing the CLI
 // owns is, which is the whole point of the stage.
@@ -32,7 +53,13 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // mod's tests, which live outside it and are staged beside them.
 const PLUGIN = "plugin";
 const SHIPPED = [PLUGIN, "tests"];
-const MINIMUM_CLAUDE = [2, 1, 287];
+// OTSK-451: README.md is part of what the plugin ships (the plugin directory
+// reads it for the listing summary and refuses a plugin without one), so the
+// stage must carry it too.
+const SHIPPED_FILES = ["README.md"];
+// The floor a local run needs is the version CI installs, pinned in one place
+// (scripts/mod-claude-version.mjs), so the floor message matches what CI runs.
+const MINIMUM_CLAUDE = MOD_CLAUDE_VERSION;
 // The tsconfig the engine's declaration carries for a hooks module, from its
 // own header: `jsxFactory: h` is what a mod's JSX compiles against, and `lib`
 // names no DOM because the environment has none.
@@ -163,7 +190,7 @@ if (claude?.status !== 0) {
 const claudeVersion = versionIn(claude.stdout);
 if (claudeVersion === null || !versionAtLeast(claudeVersion)) {
   console.error(
-    `Mods need Claude Code ${MINIMUM_CLAUDE.join(".")} or later; this is ${claude.stdout}.`,
+    `This gate needs Claude Code ${MINIMUM_CLAUDE.join(".")} or later; this is ${claude.stdout}.`,
   );
   process.exit(1);
 }
@@ -201,7 +228,9 @@ if (!existsSync(tsc)) {
 // throw a bare ENOENT before the guard below could run -- so the entries are
 // named here instead. A run that could not stage is a run that tested nothing,
 // and it must say that rather than end in a stack trace.
-const absent = SHIPPED.filter((entry) => !existsSync(join(root, entry)));
+const absent = [...SHIPPED, ...SHIPPED_FILES].filter(
+  (entry) => !existsSync(join(root, entry)),
+);
 if (absent.length > 0) {
   console.error(
     `Shipped directories are absent from the checkout (${absent.join(", ")}); nothing was tested.`,
@@ -214,6 +243,9 @@ if (absent.length > 0) {
 const staged = await realpath(await mkdtemp(join(tmpdir(), "quest-mod-")));
 await cp(join(root, PLUGIN), staged, { recursive: true });
 await cp(join(root, "tests"), join(staged, "tests"), { recursive: true });
+for (const entry of SHIPPED_FILES) {
+  await cp(join(root, entry), join(staged, entry));
+}
 if (!existsSync(join(staged, "hooks", "register.tsx"))) {
   // A stage that did not copy is a run that tested nothing, and it would
   // otherwise pass.
@@ -245,14 +277,73 @@ console.log(
   `Claude Code: ${claude.stdout} (mods need ${MINIMUM_CLAUDE.join(".")}+)`,
 );
 console.log(`Staged: ${staged}\n`);
-// --strict is the CI arm of the validator: it fails on the unrecognized fields
-// and missing metadata the runtime merely tolerates.
-step("claude plugin validate --strict", "claude", [
-  "plugin",
-  "validate",
-  "--strict",
-  staged,
-]);
+// OTSK-451 (DEC-343 Q1 A / Q2 B): `claude plugin validate --strict --json` is
+// the typecheck; scripts/mod-validate-report.mjs judges its report, allowing
+// only ICON_MISSING by exact code. Then two planted TypeScript probes -- one
+// under hooks/ (.ts) and one under tests/ (.test.tsx) -- prove the validator
+// actually typechecked both kinds of file (Q1 condition 3): a report with
+// zero TS diagnostics, or with either probe missing, is the green-by-absence
+// state this fails on.
+// Run from the stage like every other tool (OTSK-754: the repository root
+// holds both `plugin/` and `test/`, and Claude Code refuses to work there).
+const validateJson = (target) => {
+  const result = spawnSync(
+    "claude",
+    ["plugin", "validate", "--strict", "--json", target],
+    { cwd: staged, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+  if (result.error)
+    return {
+      ok: false,
+      problem: `claude plugin validate could not run: ${result.error.message}`,
+    };
+  try {
+    return { ok: true, report: JSON.parse(result.stdout) };
+  } catch {
+    return {
+      ok: false,
+      problem: `claude plugin validate --json printed no parseable JSON (exit ${result.status})`,
+    };
+  }
+};
+
+const mainValidate = validateJson(staged);
+const probeFiles = [
+  [join(staged, "hooks", TYPECHECK_PROBE_FILE), TYPECHECK_PROBE_SOURCE],
+  [
+    join(staged, "tests", TYPECHECK_PROBE_TEST_FILE),
+    TYPECHECK_PROBE_TEST_SOURCE,
+  ],
+];
+for (const [file, source] of probeFiles) await writeFile(file, source);
+let probeValidate;
+try {
+  probeValidate = validateJson(staged);
+} finally {
+  for (const [file] of probeFiles) await rm(file, { force: true });
+}
+const validationProblems = [];
+if (mainValidate.ok && probeValidate.ok) {
+  validationProblems.push(
+    ...modValidateGateProblems({
+      report: mainValidate.report,
+      probeReport: probeValidate.report,
+    }),
+  );
+} else {
+  if (!mainValidate.ok) validationProblems.push(mainValidate.problem);
+  if (!probeValidate.ok)
+    validationProblems.push(`typecheck proof failed: ${probeValidate.problem}`);
+}
+if (validationProblems.length > 0) {
+  failed = true;
+  console.error("\nclaude plugin validate --strict failed:");
+  for (const problem of validationProblems) console.error(`  ${problem}`);
+} else {
+  console.log(
+    "claude plugin validate --strict: clean (typecheck proved live by the two planted probes)",
+  );
+}
 step("claude plugin test", "claude", ["plugin", "test", staged]);
 
 const laid = join(staged, ".claude-plugin", "types", "tsconfig.json");
@@ -284,7 +375,15 @@ if (existsSync(laid)) {
     typecheck = `clean, against the plugin-authoring skill's ${bundled.version} declaration at ${bundled.path}`;
   }
 } else {
-  typecheck = `NOT TYPECHECKED -- no declaration for Claude Code ${claudeVersion} on this machine`;
+  // The validator's own typecheck is what stands when no declaration for the
+  // running Claude Code is on this machine, so the closing line names it,
+  // with the version whose own declaration it used. "NOT TYPECHECKED" is
+  // reserved for a run in which validation problems mean neither of the two
+  // checks came back clean.
+  typecheck = noDeclarationTypecheckLine(
+    claudeVersion,
+    validationProblems.length,
+  );
   // What was seen, not just what was missing: an empty machine and a machine
   // carrying three other versions' declarations are different states, and
   // "none found" reads as the first whichever one it is.
@@ -298,11 +397,19 @@ if (existsSync(laid)) {
               .replace(/\.$/u, ""),
           )
           .join(", ")}`;
-  console.log(
-    `\nNOT TYPECHECKED: ${saw}. Load the plugin in a session (a --plugin-dir or the\n` +
-      "mods folder) to have a declaration laid beside it, or run the plugin-authoring\n" +
-      "skill once, which writes the same declaration into the temp directory.",
-  );
+  if (validationProblems.length > 0) {
+    console.log(
+      `\nNOT TYPECHECKED: ${saw}. Load the plugin in a session (a --plugin-dir or the\n` +
+        "mods folder) to have a declaration laid beside it, or run the plugin-authoring\n" +
+        "skill once, which writes the same declaration into the temp directory.",
+    );
+  } else {
+    console.log(
+      `\n${typecheck}. ${saw}. Load the plugin in a session (a --plugin-dir or the\n` +
+        "mods folder) to have a declaration laid beside it, or run the plugin-authoring\n" +
+        "skill once, which writes the same declaration into the temp directory.",
+    );
+  }
 }
 
 if (failed) {

@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import type { TaskLocation, TaskState } from "../../domain/tasks/tasks.ts";
+import type {
+  DraftLocation,
+  DraftState,
+  TaskLocation,
+  TaskState,
+} from "../../domain/tasks/tasks.ts";
 
 /**
  * QCLI-310: the revision of ONE stored task record -- the value `task view
@@ -34,5 +39,20 @@ export function recordRevision(record: {
 }): string {
   return createHash("sha256")
     .update(JSON.stringify({ task: record.task, location: record.location }))
+    .digest("hex");
+}
+
+/**
+ * OTSK-760: the revision of ONE stored draft, as `draft view --json` shows it
+ * and `draft edit` / `draft restore --if-revision` take it. Built like
+ * {@link recordRevision}; the location is part of it, so archiving or restoring
+ * an idea changes it too.
+ */
+export function draftRevision(record: {
+  readonly draft: DraftState;
+  readonly location: DraftLocation;
+}): string {
+  return createHash("sha256")
+    .update(JSON.stringify({ draft: record.draft, location: record.location }))
     .digest("hex");
 }

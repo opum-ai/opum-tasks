@@ -12,8 +12,18 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ### Added
 
+- `draft edit` changes an idea's title, description, labels and linked documents, and `draft restore` brings an archived idea back. Both take `--if-revision`, and `draft view --json` now has `revision`.
+- `question answer` and `question withdraw` take `--if-revision`, and
+  `question view --json` carries the `revision` to pass. A changed question is
+  refused with exit 5 and nothing is written.
+- `task list --answered` shows tasks In Progress whose question was answered
+  after the task's last change. Any later edit of the task takes it off.
 - A decision now has the time it was made, `decidedAt`, in UTC. It is set when a decision is accepted, also when `decision create` makes it accepted at once, and `decision view` and `decision list` show it. `--decided-at <time>` on `decision create` and `decision edit` enters an earlier one. Older decisions stay without it. **Everybody who writes to the project needs 1.0.2 or newer:** Quest 0.15.1 and Opum Tasks 1.0.0 and 1.0.1 delete every date in the project when they change a decision or a milestone, without a message.
 - `overview --worktrees` shows the tasks, questions and ideas of every worktree of the repository, uncommitted ones included, each with the worktree, branch and commit it came from. A copy that the main branch already had is left out; copies that still differ are all shown. A record deleted in one worktree is still shown from the others. It writes nothing.
+
+### Changed
+
+- Since 1.1.0, ids are ordered by one rule wherever they are listed or stored.
 
 ## 1.0.2
 
@@ -489,24 +499,6 @@ release of everything under `## 0.15.0` below, plus this section.
   5) and `migration_approval_digest_mismatch` (validation, exit 6) each say to
   re-run `migration backlog preview` and apply the digest it prints.
 
-- **Draft ids and the ids `cleanup` reports order by number too.** `draft list`
-  put `D-10` and `D-11` between `D-1` and `D-2`, and `cleanup --dry-run` listed
-  `M-10` before `M-2` (and `decisionIds` the same way), because they compared
-  ids as plain strings. They now use `compareTaskIds`, as does the milestone
-  column of `doctor`'s planning issues. Milestone lists and the planning board
-  were already in numeric order. This builds on the task-id change below.
-
-- **Linking a task to a milestone stores the milestone's task ids in numeric
-  order.** Linking re-sorted the milestone's `taskIds` as plain strings, so a
-  milestone with eleven tasks stored `T-10` and `T-11` between `T-1` and `T-2`;
-  the Backlog.md import's milestone rebuild did the same. Both now use
-  `compareTaskIds`. **An existing milestone file keeps its stored order until
-  the next task is linked to it, and that write reorders the whole list**, so
-  expect a one-time diff in `.quest/milestones/` for any milestone with ten or
-  more tasks. Unlinking a task never re-sorts, and `milestone create --task` and
-  `milestone edit --add-task/--replace-task` still store the ids in the order
-  you give them. This builds on the task-id change below.
-
 ## 0.14.1 - 2026-10-20
 
 ### Changed
@@ -589,17 +581,6 @@ release of everything under `## 0.15.0` below, plus this section.
   strings-first bump state must stay green while the binaries are still the
   previous bytes, or CI can never build the new ones. The probe is a capability
   floor, so a release that adds a user-visible surface adds a probe for it.
-
-- **Task ids order by their number, so `T-2` comes before `T-10`.** Every place
-  that ordered tasks by id compared the ids as plain strings, so a workspace
-  with ten or more tasks listed `T-10` between `T-1` and `T-2`. That order
-  reached the default `task list`, `task list --sort id` (both directions), the
-  `--ready` order, `--across-refs`, `task search` with no query, the task ids
-  in `planning board` and the task ids in `doctor`'s planning issues. The
-  comparison now reads each number in the id as a number (`compareTaskIds` in
-  `src/domain/tasks/tasks.ts`). Prefixes still compare as text. Draft ids,
-  milestone ids and the order milestones store their `taskIds` in keep their
-  old order.
 
 - **`task edit` names the edit-side flag for three more create-only spellings,
   and no longer hides another unrecognized flag behind one of them** (QCLI-484;

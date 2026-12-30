@@ -13,6 +13,7 @@ import { join } from "node:path";
 
 import { cleanAddresses } from "../../domain/clean-addresses.ts";
 import { DATA_DIRECTORIES } from "../../domain/data-directory.ts";
+import { orderIds } from "../../domain/id-order.ts";
 import {
   questionRecord,
   questionRecordSchema,
@@ -23,7 +24,6 @@ import {
 } from "../../domain/record-problems.ts";
 import type { RecordProblem } from "../../domain/records.ts";
 import {
-  compareTaskIds,
   draftSchema,
   draftState,
   taskSchema,
@@ -451,7 +451,7 @@ export async function overviewWorktrees(request: {
     draft: [],
   };
   const keys = [...records.keys()].sort((left, right) =>
-    compareTaskIds(
+    orderIds(
       left.slice(left.indexOf(" ") + 1),
       right.slice(right.indexOf(" ") + 1),
     ),

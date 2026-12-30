@@ -24,6 +24,7 @@ export const trackerManifestFixture: TrackerManifest = {
       kind: "task.list",
       mutates: false,
       filters: [
+        "answered",
         "assignee",
         "exclude-status",
         "fields",
