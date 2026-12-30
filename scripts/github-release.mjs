@@ -28,7 +28,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { blankCommentLines, fencedLines } from "./changelog-comments.mjs";
+import { blankCommentLines, commentAwareLines } from "./changelog-comments.mjs";
 import { resolveTagCommit } from "./qualification/pair-receipt.mjs";
 
 const execFile = promisify(execFileCallback);
@@ -72,8 +72,13 @@ export function changelogSection(changelog, version) {
   // reader must agree with them or a valid bracketed CHANGELOG would be
   // refused at release time.
   const heading = new RegExp(`^## \\[?${escapeRegExp(version)}\\]?(?:\\s.*)?$`);
-  const lines = blankCommentLines(changelog.replace(/\r\n/g, "\n").split("\n"));
-  const fenced = fencedLines(lines);
+  // The fence state and the comment blanking come out of the ONE shared
+  // pass (changelog-comments.mjs), so a fence mark inside a comment cannot
+  // disagree with a comment inside a fence.
+  const { fenced, blanked } = commentAwareLines(
+    changelog.replace(/\r\n/g, "\n").split("\n"),
+  );
+  const lines = blanked;
   const start = lines.findIndex((line, i) => !fenced[i] && heading.test(line));
   if (start === -1) return null;
   let end = lines.length;
@@ -98,9 +103,10 @@ export function changelogSection(changelog, version) {
  */
 export function changelogVersionHeadings(changelog, version) {
   const heading = new RegExp(`^## \\[?${escapeRegExp(version)}\\]?(?:\\s.*)?$`);
-  const lines = blankCommentLines(changelog.replace(/\r\n/g, "\n").split("\n"));
-  const fenced = fencedLines(lines);
-  return lines
+  const { fenced, blanked } = commentAwareLines(
+    changelog.replace(/\r\n/g, "\n").split("\n"),
+  );
+  return blanked
     .filter((line, i) => !fenced[i] && heading.test(line))
     .map((line) => line.trim());
 }

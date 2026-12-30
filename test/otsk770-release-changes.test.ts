@@ -141,18 +141,20 @@ test("acceptance: a line may be a part of an entry, with list marks and white sp
   expect(numbered.ok).toBe(true);
 });
 
-test("refusals: a missing file with src commits, and the unreadable reads", () => {
+test("refusals: a missing file reads as an empty list, and the unreadable reads", () => {
+  // A missing file is an empty list, so the missing-task message names the
+  // task to add (OTSK-770 review, point 1).
   const missing = checkReleaseChanges(
     facts({ changesRead: { ok: false, missing: true } }),
   );
   expect(missing.ok).toBe(false);
   if (!missing.ok) {
-    expect(missing.problem).toContain("changes/1.1.0.json is missing");
+    expect(missing.problem).toContain("these tasks are missing");
+    expect(missing.problem).toContain('{"task":"OTSK-760","line":""}');
     expect(missing.problem).toContain("v1.0.0");
-    expect(missing.problem).toContain("1 commit(s)");
   }
 
-  // No commit touches src/: no file is needed.
+  // No commit touches src/: an empty list passes.
   const none = checkReleaseChanges(
     facts({
       changesRead: { ok: false, missing: true },
@@ -161,7 +163,7 @@ test("refusals: a missing file with src commits, and the unreadable reads", () =
   );
   expect(none.ok).toBe(true);
   if (!none.ok) return;
-  expect(none.message).toContain("no commit touches src/");
+  expect(none.message).toContain("0 commit(s)");
 
   const readError = checkReleaseChanges(
     facts({ changesRead: { ok: false, error: "fatal: bad object" } }),
@@ -452,7 +454,7 @@ test("fail closed: tags, the commit list, the changelog and the file read refuse
     expect(changelog.problem).toContain("CHANGELOG.md could not be read");
 });
 
-test("readReleaseChangesFile asks git cat-file -e then git show, and classifies a missing path", async () => {
+test("readReleaseChangesFile asks git ls-tree then git show, and classifies a missing path", async () => {
   const calls: string[][] = [];
   const present = await readReleaseChangesFile(VERSION, COMMIT, {
     cwd: "/repo",
@@ -460,7 +462,7 @@ test("readReleaseChangesFile asks git cat-file -e then git show, and classifies 
       calls.push([...args]);
       if (args[0] === "show")
         return { stdout: '{"version":"1.1.0","changes":[]}\n' };
-      return { stdout: "" };
+      return { stdout: `changes/${VERSION}.json\n` };
     },
   });
   expect(present).toEqual({
@@ -468,17 +470,15 @@ test("readReleaseChangesFile asks git cat-file -e then git show, and classifies 
     text: '{"version":"1.1.0","changes":[]}\n',
   });
   expect(calls).toEqual([
-    ["cat-file", "-e", `${COMMIT}:changes/${VERSION}.json`],
+    ["ls-tree", "--name-only", COMMIT, "--", `changes/${VERSION}.json`],
     ["show", `${COMMIT}:changes/${VERSION}.json`],
   ]);
 
+  // Presence is asked of the tree listing, never of an error message's
+  // wording: empty output means the file is missing, even when git would
+  // name the working tree in its message (OTSK-770 review, point 1).
   const absent = await readReleaseChangesFile(VERSION, COMMIT, {
-    execFile: async () => {
-      throw Object.assign(new Error("missing"), {
-        stderr:
-          "fatal: path 'changes/1.1.0.json' does not exist in 'aaaa'\nmore",
-      });
-    },
+    execFile: async () => ({ stdout: "" }),
   });
   expect(absent).toEqual({ ok: false, missing: true });
 
@@ -520,23 +520,28 @@ test("readReleaseCommits parses hash and subject per line and fails closed", asy
 });
 
 test("requireReleaseChanges skips the commit read when no earlier tag exists and refuses by name", async () => {
-  let commitsRead = false;
-  const verdict = await requireReleaseChanges({
-    version: VERSION,
-    commit: COMMIT,
-    cwd: "/repo",
-    readTags: async () => ({ ok: true, tags: ["v1.1.0"] }),
-    readChanges: async () => ({ ok: false, missing: true }),
-    readChangelog: async () => ({ ok: true, text: "" }),
-    readCommits: async () => {
-      commitsRead = true;
-      return { ok: true, commits: [] };
-    },
-  });
-  expect(commitsRead).toBe(false);
-  expect(verdict.ok).toBe(false);
-  if (!verdict.ok)
-    expect(verdict.problem).toContain("other than the release's own tag");
+  const cwd = await realRepoCwd();
+  try {
+    let commitsRead = false;
+    const verdict = await requireReleaseChanges({
+      version: VERSION,
+      commit: COMMIT,
+      cwd,
+      readTags: async () => ({ ok: true, tags: ["v1.1.0"] }),
+      readChanges: async () => ({ ok: false, missing: true }),
+      readChangelog: async () => ({ ok: true, text: "" }),
+      readCommits: async () => {
+        commitsRead = true;
+        return { ok: true, commits: [] };
+      },
+    });
+    expect(commitsRead).toBe(false);
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok)
+      expect(verdict.problem).toContain("other than the release's own tag");
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
 });
 
 function git(cwd: string, args: readonly string[]): string {
@@ -551,6 +556,13 @@ async function initRepo(dir: string): Promise<void> {
   git(dir, ["config", "user.email", "otsk770@example.invalid"]);
   git(dir, ["config", "user.name", "OTSK-770"]);
   git(dir, ["config", "commit.gpgsign", "false"]);
+}
+
+/** A real git directory, for the shallow-clone read that refuses otherwise. */
+async function realRepoCwd(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "otsk770-cwd-"));
+  await initRepo(dir);
+  return dir;
 }
 
 async function commitFiles(
@@ -590,9 +602,13 @@ const CHANGELOG_RELEASE = [
   "",
   "Old.",
 ].join("\n");
-const changesFile = (changes: unknown[], commits?: unknown[]) =>
+const changesFile = (
+  changes: unknown[],
+  commits?: unknown[],
+  version = VERSION,
+) =>
   JSON.stringify({
-    version: VERSION,
+    version,
     changes,
     ...(commits ? { commits } : {}),
   });
@@ -659,7 +675,8 @@ test("real git: missing file, missing task and a line outside the changelog each
     });
     expect(missing.ok).toBe(false);
     if (!missing.ok) {
-      expect(missing.problem).toContain("changes/1.1.0.json is missing");
+      expect(missing.problem).toContain("these tasks are missing");
+      expect(missing.problem).toContain('{"task":"OTSK-760","line":""}');
       expect(missing.problem).toContain("v1.0.0");
     }
 
@@ -798,7 +815,7 @@ test("real git: at the release's own tag the range still runs from the previous 
     });
     expect(verdict.ok).toBe(false);
     if (!verdict.ok) {
-      expect(verdict.problem).toContain("changes/1.1.0.json is missing");
+      expect(verdict.problem).toContain("these tasks are missing");
       expect(verdict.previous?.tag).toBe("v1.0.0");
     }
   } finally {
@@ -1273,11 +1290,12 @@ test("repair 4: a tag whose commit was refused does not start the range; the wal
     });
     expect(refused.ok).toBe(false);
     if (!refused.ok)
-      expect(refused.problem).toContain("changes/1.1.0.json is missing");
+      expect(refused.problem).toContain("these tasks are missing");
 
     // Only the version raised: before the repair this passed with "no commit
     // touches src/ between v1.1.0 and ..."; now the range starts at v1.0.2
-    // and both tasks are required.
+    // and both tasks are required, with the passed-over tag named and its
+    // short reason (OTSK-770 review O4).
     const head = await commitFiles(work, "raise the version to 1.1.1", {
       "package.json": manifest("1.1.1"),
     });
@@ -1293,7 +1311,7 @@ test("repair 4: a tag whose commit was refused does not start the range; the wal
       expect(verdict.problem).toContain('{"task":"OTSK-21","line":""}');
       expect(verdict.problem).toContain("since v1.0.2");
       expect(verdict.problem).toContain("passed over");
-      expect(verdict.problem).toContain("v1.1.0");
+      expect(verdict.problem).toContain("v1.1.0 (no list)");
     }
   } finally {
     await rm(work, { recursive: true, force: true });
@@ -1346,47 +1364,51 @@ test("repair 4: a newer tag with a good list starts the range", async () => {
 });
 
 test("repair 4: a read error on the way to a tag's commit refuses, it does not pass the tag over", async () => {
-  const verdict = await requireReleaseChanges({
-    version: "1.1.1",
-    commit: COMMIT,
-    cwd: "/repo",
-    readTags: async () => ({ ok: true, tags: ["v1.1.0", "v1.0.2"] }),
-    readTagCommit: async () => ({ ok: false, error: "fatal: bad object" }),
-    readChanges: async () => {
-      throw new Error("must not be read");
-    },
-    readChangelog: async () => {
-      throw new Error("must not be read");
-    },
-    readCommits: async () => {
-      throw new Error("must not be read");
-    },
-  });
-  expect(verdict.ok).toBe(false);
-  if (!verdict.ok) {
-    expect(verdict.problem).toContain("v1.1.0");
-    expect(verdict.problem).toContain("could not read the commit");
+  const cwd = await realRepoCwd();
+  try {
+    const verdict = await requireReleaseChanges({
+      version: "1.1.1",
+      commit: COMMIT,
+      cwd,
+      readTags: async () => ({ ok: true, tags: ["v1.1.0", "v1.0.2"] }),
+      readTagCommit: async () => ({ ok: false, error: "fatal: bad object" }),
+      readChanges: async () => {
+        throw new Error("must not be read");
+      },
+      readChangelog: async () => {
+        throw new Error("must not be read");
+      },
+      readCommits: async () => {
+        throw new Error("must not be read");
+      },
+    });
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok) {
+      expect(verdict.problem).toContain("v1.1.0");
+      expect(verdict.problem).toContain("could not read the commit");
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
   }
 });
 
-test("repair 5: a missing file names every task and every id-less commit in one message", () => {
+test("repair 5: a missing file names every task in one message", () => {
   const verdict = checkReleaseChanges(
     facts({
       changesRead: { ok: false, missing: true },
       commitsRead: commitsOf([
         ["b".repeat(40), "fix(OTSK-760): fix the thing"],
-        ["c".repeat(40), "tidy up the internals"],
+        ["c".repeat(40), "fix(OTSK-769): fix another thing"],
       ]),
     }),
   );
   expect(verdict.ok).toBe(false);
   if (!verdict.ok) {
-    expect(verdict.problem).toContain("changes/1.1.0.json is missing");
+    expect(verdict.problem).toContain("these tasks are missing");
     expect(verdict.problem).toContain('{"task":"OTSK-760","line":""}');
+    expect(verdict.problem).toContain('{"task":"OTSK-769","line":""}');
     expect(verdict.problem).toContain("fix(OTSK-760): fix the thing");
-    expect(verdict.problem).toContain("c".repeat(7));
-    expect(verdict.problem).toContain("tidy up the internals");
-    expect(verdict.problem).toContain('"commits"');
+    expect(verdict.problem).toContain("fix(OTSK-769): fix another thing");
   }
 });
 
@@ -1566,6 +1588,666 @@ test("O6: two commits entries for one commit refuse, the second is not silently 
   if (!verdict.ok) expect(verdict.problem).toContain("repeats commit");
 });
 
+// --- OTSK-770 review, second round ---
+
+test("point 1: a list committed after the refused tag no longer blocks every later release", async () => {
+  const work = await mkdtemp(join(tmpdir(), "otsk770-aftertag-"));
+  try {
+    await initRepo(work);
+    await commitFiles(work, "baseline", {
+      "package.json": manifest("1.0.2"),
+      "CHANGELOG.md": "# Changelog\n\n## 1.0.2\n\nOld.\n",
+      "npm/tasks-linux-x64/package.json": npmManifest,
+    });
+    git(work, ["tag", "v1.0.2"]);
+    await commitFiles(work, "feat(OTSK-20): add twenty", {
+      "src/twenty.ts": "export const t = 20;\n",
+    });
+    const tagged = await commitFiles(work, "release 1.1.0 without a list", {
+      "package.json": manifest("1.1.0"),
+      "CHANGELOG.md":
+        "# Changelog\n\n## 1.1.0 - 2026-12-29\n\n- Some notes.\n\n## 1.0.2\n\nOld.\n",
+    });
+    git(work, ["tag", "v1.1.0"]);
+    // Someone follows the refusal's message and commits the list for 1.1.0
+    // -- at a commit AFTER the tag, so the tag's own commit still has no
+    // list and the file exists only on disk for the tag's commit.
+    await commitFiles(work, "add the 1.1.0 list after the tag", {
+      "changes/1.1.0.json": changesFile([
+        { task: "OTSK-20", notForUsers: "internal" },
+      ]),
+    });
+    const head = await commitFiles(work, "release 1.1.1", {
+      "package.json": manifest("1.1.1"),
+      "CHANGELOG.md":
+        "# Changelog\n\n## 1.1.1 - 2026-12-29\n\n- A later note.\n\n## 1.1.0 - 2026-12-29\n\n- Some notes.\n\n## 1.0.2\n\nOld.\n",
+      "changes/1.1.1.json": changesFile(
+        [{ task: "OTSK-20", notForUsers: "internal" }],
+        undefined,
+        "1.1.1",
+      ),
+    });
+    // v1.1.0's own commit has no list, so the walk passes it over ("no
+    // list") and the range starts at v1.0.2; the 1.1.1 list covers the
+    // tasks since then. Before the repair the presence check read the
+    // error message and refused for ever.
+    const verdict = await requireReleaseChanges({
+      version: "1.1.1",
+      commit: head,
+      cwd: work,
+    });
+    expect(verdict.ok).toBe(true);
+    if (verdict.ok) expect(verdict.previous?.tag).toBe("v1.0.2");
+
+    const cli = runGate(work);
+    expect(cli.exitCode).toBe(0);
+    expect(cli.stdout).toContain("changes/1.1.1.json");
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+test("point 2: a tag whose notes still stand under Unreleased is passed over, and the task is asked for again", async () => {
+  const work = await mkdtemp(join(tmpdir(), "otsk770-wrongstart-"));
+  try {
+    await initRepo(work);
+    await commitFiles(work, "baseline", {
+      "package.json": manifest("1.0.2"),
+      "CHANGELOG.md": "# Changelog\n\n## 1.0.2\n\nOld.\n",
+      "npm/tasks-linux-x64/package.json": npmManifest,
+    });
+    git(work, ["tag", "v1.0.2"]);
+    await commitFiles(work, "feat(OTSK-20): add twenty", {
+      "src/twenty.ts": "export const t = 20;\n",
+    });
+    // 1.1.0 with a good list, but its notes stand under ## Unreleased: the
+    // heading check refuses its own commit (the 0.14.1 fault), so the tag
+    // must not start the range.
+    const tagged = await commitFiles(work, "release 1.1.0", {
+      "package.json": manifest("1.1.0"),
+      "CHANGELOG.md":
+        "# Changelog\n\n## Unreleased\n\n- Some notes.\n\n## 1.0.2\n\nOld.\n",
+      "changes/1.1.0.json": changesFile([
+        { task: "OTSK-20", notForUsers: "internal" },
+      ]),
+    });
+    git(work, ["tag", "v1.1.0"]);
+    const head = await commitFiles(work, "release 1.1.1 without a list", {
+      "package.json": manifest("1.1.1"),
+    });
+    const verdict = await requireReleaseChanges({
+      version: "1.1.1",
+      commit: head,
+      cwd: work,
+    });
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok) {
+      expect(verdict.previous?.tag).toBe("v1.0.2");
+      expect(verdict.problem).toContain('{"task":"OTSK-20","line":""}');
+      expect(verdict.problem).toContain("v1.1.0 (no heading)");
+    }
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+test("point 2: a failed read of an earlier tag's commits, list or changelog refuses and names the tag", async () => {
+  const cwd = await realRepoCwd();
+  try {
+    const reads = {
+      version: "1.1.2",
+      commit: COMMIT,
+      cwd,
+      readTags: async () => ({
+        ok: true as const,
+        tags: ["v1.1.1", "v1.1.0", "v1.0.2"],
+      }),
+      readTagCommit: async () => ({
+        ok: true as const,
+        commit: "b".repeat(40),
+      }),
+      readChanges: async (version: string) => ({
+        ok: true as const,
+        text: changesFile(
+          [{ task: "OTSK-20", notForUsers: "internal" }],
+          undefined,
+          version,
+        ),
+      }),
+      readChangelog: async () => ({
+        ok: true as const,
+        text: CHANGELOG_RELEASE,
+      }),
+      readCommits: async () => ({ ok: true as const, commits: [] }),
+    };
+    const commitsFail = await requireReleaseChanges({
+      ...reads,
+      readCommits: async () => ({ ok: false, error: "fatal: bad revision" }),
+    });
+    expect(commitsFail.ok).toBe(false);
+    if (!commitsFail.ok) {
+      expect(commitsFail.problem).toContain("v1.1.0");
+      expect(commitsFail.problem).toContain("could not list the commits");
+    }
+
+    const listFail = await requireReleaseChanges({
+      ...reads,
+      readChanges: async () => ({ ok: false, error: "fatal: bad object" }),
+    });
+    expect(listFail.ok).toBe(false);
+    if (!listFail.ok) {
+      expect(listFail.problem).toContain("v1.1.0");
+      expect(listFail.problem).toContain("changes list");
+    }
+
+    const changelogFail = await requireReleaseChanges({
+      ...reads,
+      readChangelog: async () => ({ ok: false, error: "fatal: bad object" }),
+    });
+    expect(changelogFail.ok).toBe(false);
+    if (!changelogFail.ok) {
+      expect(changelogFail.problem).toContain("v1.1.0");
+      expect(changelogFail.problem).toContain("CHANGELOG.md");
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("point 2: the walk reads each tag once -- eight refused tags cost six times one tag more than two", async () => {
+  const cwd = await realRepoCwd();
+  try {
+    const run = async (count: number) => {
+      let calls = 0;
+      const tags = [
+        "v1.0.2",
+        ...Array.from({ length: count }, (_, i) => `v1.0.${i + 3}`),
+      ];
+      await requireReleaseChanges({
+        version: `1.0.${count + 3}`,
+        commit: COMMIT,
+        cwd,
+        readTags: async () => {
+          calls += 1;
+          return { ok: true as const, tags };
+        },
+        readTagCommit: async () => {
+          calls += 1;
+          return { ok: true as const, commit: "a".repeat(40) };
+        },
+        readCommits: async () => {
+          calls += 1;
+          return { ok: true as const, commits: [] };
+        },
+        readChanges: async (version: string) => {
+          calls += 1;
+          return {
+            ok: true as const,
+            text: changesFile([], undefined, version),
+          };
+        },
+        readChangelog: async () => {
+          calls += 1;
+          return { ok: true as const, text: CHANGELOG_RELEASE };
+        },
+      });
+      return calls;
+    };
+    const two = await run(2);
+    const eight = await run(8);
+    // Four reads per walked tag (commit, commits, list, changelog), plus
+    // the same four for the release's own commit and one for the tags:
+    // the growth is a fixed number of calls per tag, never a doubling.
+    expect(eight - two).toBe(6 * 4);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("point 3: a merge does not ask for the tasks of the start tag, and the merge is listed once", async () => {
+  const work = await mkdtemp(join(tmpdir(), "otsk770-mergestart-"));
+  try {
+    await initRepo(work);
+    await commitFiles(work, "baseline", {
+      "package.json": manifest("1.0.2"),
+      "CHANGELOG.md": "# Changelog\n\n## 1.0.2\n\nOld.\n",
+      "npm/tasks-linux-x64/package.json": npmManifest,
+    });
+    git(work, ["tag", "v1.0.2"]);
+    git(work, ["branch", "dev"]);
+    // dev does its own src work while the side branches off.
+    git(work, ["checkout", "--quiet", "dev"]);
+    await commitFiles(work, "feat(OTSK-30): dev work", {
+      "src/dev.ts": "export const d = 30;\n",
+    });
+    // v1.0.3 is tagged on the side branch, naming OTSK-50 in its commit;
+    // the side moves on after the tag.
+    git(work, ["checkout", "--quiet", "-b", "side", "v1.0.2"]);
+    await commitFiles(work, "feat(OTSK-50): add fifty", {
+      "src/fifty.ts": "export const f = 50;\n",
+      "package.json": manifest("1.0.3"),
+      "CHANGELOG.md":
+        "# Changelog\n\n## 1.0.3 - 2026-12-29\n\n- Fifty.\n\n## 1.0.2\n\nOld.\n",
+      "changes/1.0.3.json": changesFile(
+        [{ task: "OTSK-50", notForUsers: "internal" }],
+        undefined,
+        "1.0.3",
+      ),
+    });
+    git(work, ["tag", "v1.0.3"]);
+    await commitFiles(work, "feat(OTSK-51): add fifty-one", {
+      "src/fiftyone.ts": "export const f = 51;\n",
+    });
+    git(work, ["checkout", "--quiet", "dev"]);
+    git(work, ["merge", "--quiet", "--no-ff", "side", "-m", "Merge side"]);
+    const merged = git(work, ["rev-parse", "HEAD"]);
+    // The inner range of the merge must leave out the start tag -- whose
+    // task OTSK-50 was released already -- and the merge itself; before the
+    // repair the merge was listed twice and OTSK-50 was demanded.
+    const head = await commitFiles(work, "release 1.1.0", {
+      "package.json": manifest("1.1.0"),
+      "CHANGELOG.md":
+        "# Changelog\n\n## 1.1.0 - 2026-12-29\n\n- A later note.\n\n## 1.0.3 - 2026-12-29\n\n- Fifty.\n\n## 1.0.2\n\nOld.\n",
+      "changes/1.1.0.json": changesFile([
+        { task: "OTSK-30", notForUsers: "internal" },
+        { task: "OTSK-51", notForUsers: "merged via side" },
+      ]),
+    });
+    const read = await readReleaseCommits("v1.0.3", head, { cwd: work });
+    expect(read.ok).toBe(true);
+    if (read.ok) {
+      expect(read.commits.filter((row) => row.hash === merged).length).toBe(1);
+      expect(read.commits.map((row) => row.subject)).not.toContain(
+        "feat(OTSK-50): add fifty",
+      );
+      expect(read.commits.map((row) => row.subject)).toContain(
+        "feat(OTSK-51): add fifty-one",
+      );
+    }
+    const verdict = await requireReleaseChanges({
+      version: "1.1.0",
+      commit: head,
+      cwd: work,
+    });
+    expect(verdict.ok).toBe(true);
+    if (verdict.ok) expect(verdict.warnings).toEqual([]);
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+test("point 4: a fence mark inside a comment opens no fence -- a commented heading stays hidden", () => {
+  const changelog = [
+    "# Changelog",
+    "",
+    "## Unreleased",
+    "",
+    "<!--",
+    "```",
+    "-->",
+    "",
+    "<!--",
+    "## 1.1.0 - 2026-12-29",
+    "",
+    "- A hidden note stands here.",
+    "-->",
+    "",
+    "## 1.0.2",
+    "",
+    "Old.",
+  ].join("\n");
+  expect(changelogSection(changelog, VERSION)).toBeNull();
+  expect(changelogVersionHeadings(changelog, VERSION)).toEqual([]);
+  const heading = checkChangelogHeading({
+    version: VERSION,
+    commit: COMMIT,
+    changelogRead: readOf(changelog),
+  });
+  expect(heading.ok).toBe(false);
+  const verdict = checkReleaseChanges(
+    facts({ changelogRead: readOf(changelog) }),
+  );
+  expect(verdict.ok).toBe(false);
+  if (!verdict.ok)
+    expect(verdict.problem).toContain('no non-empty "## 1.1.0" section');
+});
+
+test("point 4: a line that stands only in a comment behind text does not stand", () => {
+  const changelog = [
+    "# Changelog",
+    "",
+    "## 1.1.0 - 2026-12-29",
+    "",
+    "- Else. <!-- The hidden text stands here -->",
+    "",
+    "## 1.0.2",
+    "",
+    "Old.",
+  ].join("\n");
+  const verdict = checkReleaseChanges(
+    facts({
+      changelogRead: readOf(changelog),
+      changesRead: fileOf({
+        version: VERSION,
+        changes: [{ task: "OTSK-760", line: "The hidden text stands here" }],
+      }),
+    }),
+  );
+  expect(verdict.ok).toBe(false);
+  if (!verdict.ok)
+    expect(verdict.problem).toContain("The hidden text stands here");
+});
+
+test("point 5: text behind the closing --> stays in the section, and cannot become a heading", () => {
+  const changelog = [
+    "# Changelog",
+    "",
+    "## 1.1.0 - 2026-12-29",
+    "",
+    "<!-- x --> The real text stands here.",
+    "",
+    "- The thing is fixed now.",
+    "",
+    "## 1.0.2",
+    "",
+    "Old.",
+  ].join("\n");
+  const section = changelogSection(changelog, VERSION);
+  expect(section?.body).toContain("The real text stands here.");
+  const verdict = checkReleaseChanges(
+    facts({
+      changelogRead: readOf(changelog),
+      changesRead: fileOf({
+        version: VERSION,
+        changes: [
+          { task: "OTSK-760", line: "The real text stands here." },
+          { task: "OTSK-760", line: "The thing is fixed" },
+        ],
+      }),
+    }),
+  );
+  expect(verdict.ok).toBe(true);
+
+  // A heading behind a comment is kept as text, with a space in front, so
+  // it never reads as a section boundary.
+  expect(
+    changelogVersionHeadings(
+      "# Changelog\n\n<!-- x --> ## 1.1.0 - hijack\n\n## 1.0.2\n\nOld.\n",
+      VERSION,
+    ),
+  ).toEqual([]);
+});
+
+test("O1: a tab in a subject keeps the whole subject, and an empty subject does not shift the parents", async () => {
+  const read = await readReleaseCommits("v1.0.0", COMMIT, {
+    cwd: "/repo",
+    execFile: async () => ({
+      stdout:
+        `${"b".repeat(40)}\t${"c".repeat(40)}\tfeat(OTSK-20): one\tand OTSK-21\n` +
+        `${"d".repeat(40)}\t${"e".repeat(40)}\t\n`,
+    }),
+  });
+  expect(read.ok).toBe(true);
+  if (read.ok) {
+    expect(read.commits[0]?.subject).toBe("feat(OTSK-20): one\tand OTSK-21");
+    expect(read.commits[1]?.subject).toBe("");
+  }
+  // The whole subject is read, so both tasks are asked for.
+  const verdict = checkReleaseChanges(
+    facts({
+      commitsRead: commitsOf([
+        ["b".repeat(40), "feat(OTSK-20): one\tand OTSK-21"],
+      ]),
+      changesRead: fileOf({
+        version: VERSION,
+        changes: [{ task: "OTSK-20", notForUsers: "internal" }],
+      }),
+    }),
+  );
+  expect(verdict.ok).toBe(false);
+  if (!verdict.ok) {
+    expect(verdict.problem).toContain("OTSK-21");
+    expect(verdict.problem).toContain("OTSK-20");
+  }
+});
+
+test("O2: a checkout whose shallowness cannot be read refuses before anything else", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "otsk770-norepo-"));
+  try {
+    let tagsRead = false;
+    const verdict = await requireReleaseChanges({
+      version: VERSION,
+      commit: COMMIT,
+      cwd: dir,
+      readTags: async () => {
+        tagsRead = true;
+        return { ok: true as const, tags: ["v1.0.0"] };
+      },
+    });
+    expect(tagsRead).toBe(false);
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok)
+      expect(verdict.problem).toContain("could not check whether the checkout");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("O3: a merge whose subject names no task needs a commits entry only when nothing it brings in names a task", async () => {
+  const work = await mkdtemp(join(tmpdir(), "otsk770-mergecovered-"));
+  try {
+    await initRepo(work);
+    await commitFiles(work, "baseline", {
+      "package.json": manifest("1.0.2"),
+      "CHANGELOG.md": "# Changelog\n\n## 1.0.2\n\nOld.\n",
+      "npm/tasks-linux-x64/package.json": npmManifest,
+    });
+    git(work, ["tag", "v1.0.2"]);
+    git(work, ["branch", "dev"]);
+    git(work, ["checkout", "--quiet", "dev"]);
+    await commitFiles(work, "feat(OTSK-20): add twenty", {
+      "src/twenty.ts": "export const t = 20;\n",
+    });
+    git(work, ["checkout", "--quiet", "-b", "release", "v1.0.2"]);
+    await commitFiles(work, "prepare the release", {
+      "CHANGELOG.md": CHANGELOG_RELEASE,
+      "changes/1.1.0.json": changesFile([
+        { task: "OTSK-20", notForUsers: "merged" },
+      ]),
+    });
+    git(work, ["merge", "--quiet", "--no-ff", "dev", "-m", "Merge dev"]);
+    const merged = git(work, ["rev-parse", "HEAD"]);
+    // The merge's own subject names no task, but the commit it brings in
+    // names OTSK-20, so the merge itself needs no commits entry.
+    const verdict = await requireReleaseChanges({
+      version: VERSION,
+      commit: merged,
+      cwd: work,
+    });
+    expect(verdict.ok).toBe(true);
+    if (verdict.ok) expect(verdict.warnings).toEqual([]);
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+// --- comparison against a slow, simple reference ---
+
+/** A small deterministic generator of changelog pieces. */
+function mulberry32(seed: number) {
+  return () => {
+    seed |= 0;
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const PIECES = [
+  "# Changelog",
+  "## 1.1.0 - 2026-12-29",
+  "## 1.0.2",
+  "## Unreleased",
+  "- A note stands here.",
+  "- Another note.",
+  "<!--",
+  "-->",
+  "<!-- x --> text behind",
+  "```",
+  "```html",
+  "~~~",
+  "### Changed (breaking)",
+  "",
+  "  ",
+];
+
+/**
+ * The slow, simple reference for one line, written independently of the
+ * one-pass machine: every query re-walks the whole document from the top,
+ * so it cannot share a state bug with the implementation. Returns what of
+ * the line is visible, and whether it sits inside a fence.
+ */
+function referenceRow(
+  lines: string[],
+  target: number,
+): { text: string; fenced: boolean } {
+  let state = "text";
+  let fenceChar = "";
+  let fenceLen = 0;
+  for (let i = 0; i <= target; i++) {
+    const line = lines[i];
+    if (state === "fence") {
+      if (i === target) return { text: line, fenced: true };
+      if (new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}[ \\t]*$`).test(line))
+        state = "text";
+      continue;
+    }
+    if (state === "comment") {
+      const end = line.indexOf("-->");
+      if (end === -1) {
+        if (i === target) return { text: "", fenced: false };
+        continue;
+      }
+      const after = line.slice(end + 3);
+      if (/^ {0,3}<!--/.test(after)) {
+        if (i === target) return { text: "", fenced: false };
+        continue;
+      }
+      if (i === target)
+        return { text: after === "" ? "" : ` ${after}`, fenced: false };
+      state = "text";
+      continue;
+    }
+    const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence && !(fence[1][0] === "`" && fence[2].includes("`"))) {
+      if (i === target) return { text: line, fenced: true };
+      state = "fence";
+      fenceChar = fence[1][0];
+      fenceLen = fence[1].length;
+      continue;
+    }
+    if (/^ {0,3}<!--/.test(line)) {
+      const end = line.indexOf("-->");
+      if (end === -1) {
+        if (i === target) return { text: "", fenced: false };
+        state = "comment";
+        continue;
+      }
+      const after = line.slice(end + 3);
+      if (/^ {0,3}<!--/.test(after)) {
+        if (i === target) return { text: "", fenced: false };
+        state = "comment";
+        continue;
+      }
+      if (i === target)
+        return { text: after === "" ? "" : ` ${after}`, fenced: false };
+      state = "text";
+      continue;
+    }
+    if (i === target) return { text: line, fenced: false };
+  }
+  return { text: lines[target] ?? "", fenced: false };
+}
+
+const referenceHeading = (version: string) =>
+  new RegExp(
+    `^## \\[?${version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\]?(?:\\s.*)?$`,
+  );
+
+function referenceSection(
+  changelog: string,
+  version: string,
+): { heading: string; body: string } | null {
+  const lines = changelog.replace(/\r\n/g, "\n").split("\n");
+  const rows = lines.map((_, i) => referenceRow(lines, i));
+  const heading = referenceHeading(version);
+  const start = rows.findIndex((row) => !row.fenced && heading.test(row.text));
+  if (start === -1) return null;
+  let end = rows.length;
+  for (let i = start + 1; i < rows.length; i++)
+    if (!rows[i].fenced && rows[i].text.startsWith("## ")) {
+      end = i;
+      break;
+    }
+  const body = rows
+    .slice(start + 1, end)
+    .map((row) => row.text)
+    .join("\n")
+    .trim();
+  return body === "" ? null : { heading: rows[start].text, body };
+}
+
+function referenceHeadings(changelog: string, version: string): string[] {
+  const lines = changelog.replace(/\r\n/g, "\n").split("\n");
+  const heading = referenceHeading(version);
+  return lines
+    .map((_, i) => referenceRow(lines, i))
+    .filter((row) => !row.fenced && heading.test(row.text))
+    .map((row) => row.text.trim());
+}
+
+function referenceHasNotes(body: string): boolean {
+  return body
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
+    .split("\n")
+    .some((line) => {
+      const text = line.trim();
+      if (text === "" || /^#{2,6}\s/.test(text)) return false;
+      if (/^[-*+]$/.test(text)) return false;
+      if (/^([-*_])\1{2,}$/.test(text)) return false;
+      if (text === "_Nothing yet._") return false;
+      return true;
+    });
+}
+
+test("comparison: 2,000 generated changelogs read no heading or note inside a comment or a code block", () => {
+  const random = mulberry32(0x0770);
+  for (let n = 0; n < 2000; n++) {
+    const count = 3 + Math.floor(random() * 6);
+    const parts: string[] = [];
+    for (let i = 0; i < count; i++)
+      parts.push(PIECES[Math.floor(random() * PIECES.length)]);
+    const changelog = parts.join("\n");
+    for (const version of ["1.1.0", "1.0.2", "Unreleased"]) {
+      const reference = referenceSection(changelog, version);
+      const read = changelogSection(changelog, version);
+      expect(read?.heading ?? null, `#${n} ${version}`).toBe(
+        reference?.heading ?? null,
+      );
+      expect(read?.body ?? null, `#${n} ${version}`).toBe(
+        reference?.body ?? null,
+      );
+    }
+    const reference = referenceSection(changelog, "1.1.0");
+    expect(changelogVersionHeadings(changelog, "1.1.0"), `#${n}`).toEqual(
+      referenceHeadings(changelog, "1.1.0"),
+    );
+    const body = reference?.body ?? "";
+    expect(hasNotes(body), `#${n}`).toBe(referenceHasNotes(body));
+  }
+});
+
 test("nothing else changes: this repository's CHANGELOG reads the same with and without the comment helper", () => {
   const real = readFileSync(join(repo, "CHANGELOG.md"), "utf8");
   const versions = [...real.matchAll(/^## (\d+\.\d+\.\d+)/gm)].map((m) => m[1]);
@@ -1703,24 +2385,40 @@ async function importMutant(mutatedSource: string, name: string) {
   }
 }
 
-test("mutant: taking the missing-file refusal out makes the missing-file row flip to accepted", async () => {
-  const needle = 'return refused(remedy.join("\\n"), previous);';
+test("mutant: taking the ls-tree presence check out reads a missing file as a read failure again", async () => {
+  const needle =
+    'if (listing.stdout.trim() === "") return { ok: false, missing: true };';
   expect(releaseSource.split(needle).length - 1).toBe(1);
   const mutatedSource = releaseSource.replace(
     needle,
-    'return { ok: true, problem: null, message: "missing-file check removed", previous, warnings: [] };',
+    "if (false) return { ok: false, missing: true };",
   );
   expect(mutatedSource).not.toBe(releaseSource);
-  const mutant = await importMutant(mutatedSource, "missing");
-  const original = checkReleaseChanges(
-    facts({ changesRead: { ok: false, missing: true } }),
-  );
-  expect(original.ok).toBe(false);
-  expect(
-    mutant.checkReleaseChanges(
-      facts({ changesRead: { ok: false, missing: true } }),
-    ).ok,
-  ).toBe(true);
+  const mutant = await importMutant(mutatedSource, "lstree");
+  const work = await mkdtemp(join(tmpdir(), "otsk770-mutant-lstree-"));
+  try {
+    await initRepo(work);
+    await commitFiles(work, "fix(OTSK-760): fix the thing", {
+      "package.json": manifest(VERSION),
+      "CHANGELOG.md": CHANGELOG_RELEASE,
+      "src/a.ts": "export const a = 2;\n",
+      "changes/1.1.0.json": changesFile([
+        { task: "OTSK-760", line: "The thing is fixed" },
+      ]),
+    });
+    const head = git(work, ["rev-parse", "HEAD"]);
+    const original = await readReleaseChangesFile("1.0.9", head, {
+      cwd: work,
+    });
+    expect(original).toEqual({ ok: false, missing: true });
+    const broken = await mutant.readReleaseChangesFile("1.0.9", head, {
+      cwd: work,
+    });
+    expect(broken.ok).toBe(false);
+    expect("missing" in broken).toBe(false);
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
 });
 
 test("mutant: taking the missing-task refusal out makes the missing-task row flip to accepted", async () => {
@@ -1942,11 +2640,13 @@ async function importGhMutant(mutatedSource: string, name: string) {
 
 test("mutant: taking the comment blanking out of the github-release readers makes the commented section pass as release notes again", async () => {
   const needle =
-    'const lines = blankCommentLines(changelog.replace(/\\r\\n/g, "\\n").split("\\n"));';
+    'const { fenced, blanked } = commentAwareLines(\n    changelog.replace(/\\r\\n/g, "\\n").split("\\n"),\n  );';
   expect(ghSource.split(needle).length - 1).toBe(2);
   const mutatedSource = ghSource
     .split(needle)
-    .join('const lines = changelog.replace(/\\r\\n/g, "\\n").split("\\n");');
+    .join(
+      'const { fenced, blanked } = {\n    fenced: [],\n    blanked: changelog.replace(/\\r\\n/g, "\\n").split("\\n"),\n  };',
+    );
   expect(mutatedSource).not.toBe(ghSource);
   const mutant = await importGhMutant(mutatedSource, "comments");
   expect(changelogSection(COMMENT_HIDDEN, VERSION)).toBeNull();
@@ -1986,34 +2686,39 @@ test("mutant: without the line-start rule, a `<!--` in inline code hides the res
 
 test("mutant: taking the baseline walk out makes the refused tag start the range again", async () => {
   const needle =
-    "if (compareReleaseVersions(candidate.version, PRE_LIST_VERSION) <= 0)";
+    "if (compareReleaseVersions(earlier[i].version, PRE_LIST_VERSION) <= 0) {";
   expect(releaseSource.split(needle).length - 1).toBe(1);
-  const mutatedSource = releaseSource.replace(needle, "if (true)");
+  const mutatedSource = releaseSource.replace(needle, "if (true) {");
   expect(mutatedSource).not.toBe(releaseSource);
   const mutant = await importMutant(mutatedSource, "walk");
-  const reads: Parameters<typeof requireReleaseChanges>[0] = {
-    version: "1.1.1",
-    commit: COMMIT,
-    cwd: "/repo",
-    readTags: async () => ({ ok: true, tags: ["v1.1.0", "v1.0.2"] }),
-    readTagCommit: async () => ({
-      ok: false,
-      error: "fatal: bad object",
-    }),
-    readChanges: async () => ({ ok: false, missing: true }),
-    readChangelog: async () => ({ ok: true, text: "" }),
-    readCommits: async () => ({ ok: true, commits: [] }),
-  };
-  const original = await requireReleaseChanges(reads);
-  expect(original.ok).toBe(false);
-  const walkedOut = await mutant.requireReleaseChanges(reads);
-  expect(walkedOut.ok).toBe(true);
+  const cwd = await realRepoCwd();
+  try {
+    const reads: Parameters<typeof requireReleaseChanges>[0] = {
+      version: "1.1.1",
+      commit: COMMIT,
+      cwd,
+      readTags: async () => ({ ok: true, tags: ["v1.1.0", "v1.0.2"] }),
+      readTagCommit: async () => ({
+        ok: false,
+        error: "fatal: bad object",
+      }),
+      readChanges: async () => ({ ok: false, missing: true }),
+      readChangelog: async () => ({ ok: true, text: "" }),
+      readCommits: async () => ({ ok: true, commits: [] }),
+    };
+    const original = await requireReleaseChanges(reads);
+    expect(original.ok).toBe(false);
+    const walkedOut = await mutant.requireReleaseChanges(reads);
+    expect(walkedOut.ok).toBe(true);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
 });
 
-test("mutant: dropping the pasteable rows from the missing-file message makes it nameless again", async () => {
-  const needle = 'remedy.push(rows.join("\\n"));';
+test("mutant: dropping the pasteable rows from the missing-task message makes it nameless again", async () => {
+  const needle = 'rows.push(`  {"task":"${task}","line":""}  <- ${subject}`);';
   expect(releaseSource.split(needle).length - 1).toBe(1);
-  const mutatedSource = releaseSource.replace(needle, 'remedy.push("");');
+  const mutatedSource = releaseSource.replace(needle, 'rows.push("");');
   expect(mutatedSource).not.toBe(releaseSource);
   const mutant = await importMutant(mutatedSource, "nameless");
   const row = facts({
@@ -2031,9 +2736,9 @@ test("mutant: dropping the pasteable rows from the missing-file message makes it
 });
 
 test("mutant: without the merge expansion the branch's tasks are hidden again", async () => {
-  const needle = "if (parents.split(/\\s+/).length > 1) {";
+  const needle = "if (row.parents.length < 2) {";
   expect(releaseSource.split(needle).length - 1).toBe(1);
-  const mutatedSource = releaseSource.replace(needle, "if (false) {");
+  const mutatedSource = releaseSource.replace(needle, "if (true) {");
   expect(mutatedSource).not.toBe(releaseSource);
   const mutant = await importMutant(mutatedSource, "mergexpand");
   const work = await mkdtemp(join(tmpdir(), "otsk770-mutant-merge-"));
@@ -2082,7 +2787,7 @@ test("mutant: without the merge expansion the branch's tasks are hidden again", 
 });
 
 test("mutant: taking the shallow refusal out lets a shallow clone through", async () => {
-  const needle = "if (shallow.ok && shallow.shallow)";
+  const needle = "if (shallow.shallow)";
   expect(releaseSource.split(needle).length - 1).toBe(1);
   const mutatedSource = releaseSource.replace(needle, "if (false)");
   expect(mutatedSource).not.toBe(releaseSource);
@@ -2116,6 +2821,269 @@ test("mutant: taking the shallow refusal out lets a shallow clone through", asyn
     await rm(origin, { recursive: true, force: true });
     await rm(clone, { recursive: true, force: true });
   }
+});
+
+async function importCommentsMutant(mutatedSource: string, name: string) {
+  const file = join(
+    repo,
+    "scripts",
+    `.otsk770-mutant-${process.pid}-comments-${name}.mjs`,
+  );
+  await writeFile(file, mutatedSource);
+  try {
+    return (await import(pathToFileURL(file).href)) as {
+      blankCommentLines: typeof blankCommentLines;
+    };
+  } finally {
+    await rm(file, { force: true });
+  }
+}
+
+test("mutant: fence marks detected inside comments again make the hidden heading hijack the release", async () => {
+  const needle =
+    'if (state === "comment") {\n      const remainder = commentRemainder(line);';
+  expect(commentsSource.split(needle).length - 1).toBe(1);
+  const mutatedSource = commentsSource.replace(
+    needle,
+    'if (state === "comment") {\n      const openingInComment = FENCE_OPEN.exec(line);\n      if (openingInComment) {\n        state = "fence";\n        fenceChar = openingInComment[1][0];\n        fenceLength = openingInComment[1].length;\n        i += 1;\n        continue;\n      }\n      const remainder = commentRemainder(line);',
+  );
+  expect(mutatedSource).not.toBe(commentsSource);
+  const mutant = await importCommentsMutant(mutatedSource, "fenceincomment");
+  const lines = [
+    "<!--",
+    "```",
+    "-->",
+    "<!--",
+    "## 1.1.0 - 2026-12-29",
+    "- A hidden note stands here.",
+    "-->",
+  ];
+  expect(blankCommentLines(lines)).toEqual(["", "", "", "", "", "", ""]);
+  expect(mutant.blankCommentLines(lines)[4]).toBe("## 1.1.0 - 2026-12-29");
+});
+
+test("mutant: blanking the text behind --> again drops the public text from the section", async () => {
+  const needle = 'blanked[i] = remainder === "" ? "" : ` ${remainder}`;';
+  expect(commentsSource.split(needle).length - 1).toBe(1);
+  const mutatedSource = commentsSource.replace(needle, 'blanked[i] = "";');
+  expect(mutatedSource).not.toBe(commentsSource);
+  const mutant = await importCommentsMutant(mutatedSource, "textbehind");
+  const line = ["<!-- x --> The real text stands here."];
+  expect(blankCommentLines(line)[0]).toContain("The real text stands here.");
+  expect(mutant.blankCommentLines(line)[0]).toBe("");
+});
+
+test("mutant: keeping closed comments in the comparison makes the hidden line stand again", async () => {
+  const needle = "return withoutInlineComments(text)";
+  expect(releaseSource.split(needle).length - 1).toBe(1);
+  const mutatedSource = releaseSource.replace(needle, "return text");
+  expect(mutatedSource).not.toBe(releaseSource);
+  const mutant = await importMutant(mutatedSource, "inlinecomment");
+  const changelog = [
+    "# Changelog",
+    "",
+    "## 1.1.0 - 2026-12-29",
+    "",
+    "- Else. <!-- The hidden text stands here -->",
+    "",
+    "## 1.0.2",
+    "",
+    "Old.",
+  ].join("\n");
+  const row = facts({
+    changelogRead: readOf(changelog),
+    changesRead: fileOf({
+      version: VERSION,
+      changes: [{ task: "OTSK-760", line: "The hidden text stands here" }],
+    }),
+  });
+  expect(checkReleaseChanges(row).ok).toBe(false);
+  expect(mutant.checkReleaseChanges(row).ok).toBe(true);
+});
+
+test("mutant: dropping the heading check from the walk lets a tag whose notes stand under Unreleased start the range", async () => {
+  const needle = "if (verdict.ok && heading.ok) start = candidate;";
+  expect(releaseSource.split(needle).length - 1).toBe(1);
+  const mutatedSource = releaseSource.replace(
+    needle,
+    "if (verdict.ok) start = candidate;",
+  );
+  expect(mutatedSource).not.toBe(releaseSource);
+  const mutant = await importMutant(mutatedSource, "walkheading");
+  const cwd = await realRepoCwd();
+  try {
+    const reads: Parameters<typeof requireReleaseChanges>[0] = {
+      version: "1.1.1",
+      commit: COMMIT,
+      cwd,
+      readTags: async () => ({ ok: true as const, tags: ["v1.1.0", "v1.0.2"] }),
+      readTagCommit: async () => ({
+        ok: true as const,
+        commit: "b".repeat(40),
+      }),
+      readChanges: async (version: string) =>
+        version === "1.1.1"
+          ? ({ ok: false, missing: true } as const)
+          : ({
+              ok: true as const,
+              text: changesFile(
+                [{ task: "OTSK-20", notForUsers: "internal" }],
+                undefined,
+                version,
+              ),
+            } as const),
+      readChangelog: async () => ({
+        ok: true as const,
+        text: "# Changelog\n\n## Unreleased\n\n- Some notes.\n\n## 1.0.2\n\nOld.\n",
+      }),
+      readCommits: async (startTag: string | null) => ({
+        ok: true as const,
+        commits:
+          startTag === "v1.1.0"
+            ? []
+            : [{ hash: "c".repeat(40), subject: "feat(OTSK-20): add twenty" }],
+      }),
+    };
+    const original = await requireReleaseChanges(reads);
+    expect(original.ok).toBe(false);
+    if (!original.ok) expect(original.problem).toContain("OTSK-20");
+    const unguarded = await mutant.requireReleaseChanges(reads);
+    expect(unguarded.ok).toBe(true);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("mutant: leaving the start tag out of the merge's inner range demands its tasks again", async () => {
+  const needle = "`^${previousTag}`,\n";
+  expect(releaseSource.split(needle).length - 1).toBe(1);
+  const mutatedSource = releaseSource.replace(needle, "");
+  expect(mutatedSource).not.toBe(releaseSource);
+  const mutant = await importMutant(mutatedSource, "mergestart");
+  const work = await mkdtemp(join(tmpdir(), "otsk770-mutant-mergestart-"));
+  try {
+    await initRepo(work);
+    await commitFiles(work, "baseline", {
+      "package.json": manifest("1.0.2"),
+      "CHANGELOG.md": "# Changelog\n\n## 1.0.2\n\nOld.\n",
+    });
+    git(work, ["tag", "v1.0.2"]);
+    git(work, ["branch", "dev"]);
+    git(work, ["checkout", "--quiet", "dev"]);
+    await commitFiles(work, "feat(OTSK-30): dev work", {
+      "src/dev.ts": "export const d = 30;\n",
+    });
+    git(work, ["checkout", "--quiet", "-b", "side", "v1.0.2"]);
+    await commitFiles(work, "feat(OTSK-50): add fifty", {
+      "src/fifty.ts": "export const f = 50;\n",
+    });
+    git(work, ["tag", "v1.0.3"]);
+    await commitFiles(work, "feat(OTSK-51): add fifty-one", {
+      "src/fiftyone.ts": "export const f = 51;\n",
+    });
+    git(work, ["checkout", "--quiet", "dev"]);
+    git(work, ["merge", "--quiet", "--no-ff", "side", "-m", "Merge side"]);
+    const head = await commitFiles(work, "release 1.1.0", {
+      "package.json": manifest("1.1.0"),
+    });
+    const original = await readReleaseCommits("v1.0.3", head, { cwd: work });
+    expect(original.ok).toBe(true);
+    if (original.ok)
+      expect(original.commits.map((row) => row.subject)).not.toContain(
+        "feat(OTSK-50): add fifty",
+      );
+    const unguarded = await mutant.readReleaseCommits("v1.0.3", head, {
+      cwd: work,
+    });
+    expect(unguarded.ok).toBe(true);
+    if (unguarded.ok)
+      expect(unguarded.commits.map((row) => row.subject)).toContain(
+        "feat(OTSK-50): add fifty",
+      );
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+test("mutant: cutting the subject at the second separator drops the tasks behind a tab again", async () => {
+  const needle =
+    'parts.length > 2 ? parts.slice(2).join("\\t") : (parts[1] ?? ""),';
+  expect(releaseSource.split(needle).length - 1).toBe(1);
+  const mutatedSource = releaseSource.replace(
+    needle,
+    'parts.length > 2 ? parts[2] : (parts[1] ?? ""),',
+  );
+  expect(mutatedSource).not.toBe(releaseSource);
+  const mutant = await importMutant(mutatedSource, "tabsubject");
+  const run = (read: typeof readReleaseCommits) =>
+    read("v1.0.0", COMMIT, {
+      cwd: "/repo",
+      execFile: async () => ({
+        stdout: `${"b".repeat(40)}\t${"c".repeat(40)}\tfeat(OTSK-20): one\tand OTSK-21\n`,
+      }),
+    });
+  const original = await run(readReleaseCommits);
+  expect(original.ok && original.commits[0]?.subject).toBe(
+    "feat(OTSK-20): one\tand OTSK-21",
+  );
+  const cut = await run(mutant.readReleaseCommits);
+  expect(cut.ok && cut.commits[0]?.subject).toBe("feat(OTSK-20): one");
+});
+
+test("mutant: ignoring the shallow-read failure goes on to read the tags", async () => {
+  const needle = "if (!shallow.ok)";
+  expect(releaseSource.split(needle).length - 1).toBe(1);
+  const mutatedSource = releaseSource.replace(needle, "if (false)");
+  expect(mutatedSource).not.toBe(releaseSource);
+  const mutant = await importMutant(mutatedSource, "shallowread");
+  const dir = await mkdtemp(join(tmpdir(), "otsk770-mutant-norepo-"));
+  try {
+    let tagsRead = false;
+    const reads = {
+      version: VERSION,
+      commit: COMMIT,
+      cwd: dir,
+      readTags: async () => {
+        tagsRead = true;
+        return { ok: true as const, tags: ["v1.0.0"] };
+      },
+    };
+    const original = await requireReleaseChanges(reads);
+    expect(tagsRead).toBe(false);
+    expect(original.ok).toBe(false);
+    if (!original.ok)
+      expect(original.problem).toContain(
+        "could not check whether the checkout",
+      );
+    const unguarded = await mutant.requireReleaseChanges(reads);
+    expect(tagsRead).toBe(true);
+    expect(unguarded.ok).toBe(false);
+    if (!unguarded.ok)
+      expect(unguarded.problem).not.toContain("could not check whether");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("mutant: asking a covered merge for a commits entry again refuses the merge whose branch names its tasks", async () => {
+  const needle = "if (commitRow.mergeCovered) continue;";
+  expect(releaseSource.split(needle).length - 1).toBe(1);
+  const mutatedSource = releaseSource.replace(needle, "if (false) continue;");
+  expect(mutatedSource).not.toBe(releaseSource);
+  const mutant = await importMutant(mutatedSource, "mergecovered");
+  const row = facts({
+    commitsRead: {
+      ok: true as const,
+      commits: [
+        { hash: "b".repeat(40), subject: "Merge dev", mergeCovered: true },
+        { hash: "c".repeat(40), subject: "fix(OTSK-760): fix the thing" },
+      ],
+    },
+  });
+  expect(checkReleaseChanges(row).ok).toBe(true);
+  const unguarded = mutant.checkReleaseChanges(row);
+  expect(unguarded.ok).toBe(false);
+  if (!unguarded.ok) expect(unguarded.problem).toContain("Merge dev");
 });
 
 test("mutant: reading the section body line by line again makes the wrapped entry unfindable", async () => {

@@ -1,11 +1,10 @@
-// OTSK-770: a release is refused unless changes/<version>.json lists every
-// task whose change touches src/ since the previous release, each with its
-// changelog line or a reason why it is not for users, and each line stands
-// in the release's CHANGELOG section. DEC-343 (6) is the ruling that made
-// the release checklist read task by task.
-//
-// The list, one file per release, is read at the release commit through git,
-// never from the working tree:
+// OTSK-770 (DEC-343 (6)): a release is refused unless changes/<version>.json
+// lists every task whose change touches src/ since the previous release,
+// each with its changelog line or a reason it is not for users, and each
+// line stands in the release's CHANGELOG section. One file per release,
+// read at the release commit through git -- never from the working tree;
+// presence is asked of the commit's tree (git ls-tree), never of an error
+// message's wording:
 //
 //   {"version":"1.1.0",
 //    "changes":[{"task":"OTSK-760","line":"<text>"},
@@ -13,51 +12,47 @@
 //    "commits":[{"commit":"<at least 7 hex digits>","task":"OTSK-760"}]}
 //
 // Every changes entry has exactly one of "line" and "notForUsers", not
-// empty. A task may have several entries with "line", but not both kinds.
-// The check reads the subjects of the commits in <previous release
+// empty. The check reads the subjects of the commits in <previous release
 // tag>..<commit> that touch src/, following the first parent only -- and,
 // because a merge on that chain hides the branch it brings in, the src/
-// commits a merge brings in are asked for too. The task ids in them are
-// OTSK-<n> and QCLI-<n>; other words with a number, such as DEC-343, UTF-8
-// or SHA-256, are not task ids. It refuses when the file is missing though
-// at least one commit touches src/ (the one message names every task these
-// commits name, each with a line to paste into the file, and every commit
-// that names no task id), when a task of such a commit is not in the list
-// (one message names every missing task, each with a line to paste into the
-// file and the commit's subject), when a commit names no task (the way out
-// is the file's "commits" list, because a landed subject cannot be changed),
-// when two "commits" entries name the same commit, when a "line" does not
-// stand in the section of this version of CHANGELOG.md at that commit, or in
-// "## Unreleased" while that section does not exist yet, and when a task id
-// stands in that changelog section itself, so the public changelog stays
-// without task numbers. A wrapped changelog entry is joined across its line
-// breaks before a "line" is looked for in it, and subheadings are not
-// compared (they are not notes). A read that fails (git, tags) is refused,
-// never taken for "nothing to do". An entry whose task no commit names is a
-// warning on stderr, not a refusal.
+// commits a merge brings in are asked for too, minus the merge itself and
+// everything up to the start tag, whose tasks were released already. Task
+// ids are OTSK-<n> and QCLI-<n> only. A missing file reads as an empty
+// list, so the missing-task message names every task to add, each with a
+// line to paste into the file. It refuses when a task of a commit is not in
+// the list, when a commit names no task (the way out is the file's
+// "commits" list, because a landed subject cannot be changed; a merge needs
+// an entry only when nothing it brings in names a task), when two "commits"
+// entries name the same commit, when a "line" does not stand in the section
+// of this version of CHANGELOG.md at that commit, or in "## Unreleased"
+// while that section does not exist yet, and when a task id stands in that
+// section itself -- the public changelog stays without task numbers. Lines
+// are compared with closed `<!-- ... -->` parts taken out (not inside
+// inline code), and wrapped entries are joined before comparing. A read
+// that fails is refused, never taken for "nothing to do".
 //
-// The baseline tag is NOT always the newest earlier release tag. A tag that
-// was refused -- tagged but never released, so its own commit does not pass
-// this same check -- must not start the range, or every task between it and
-// the next release slips through unlisted. v1.0.2 and every earlier release
-// predates changes/<version>.json and always counts; a newer tag counts only
-// when its own commit passes this check, otherwise the walk passes it over
-// and takes the tag before it. The message names the tag it starts from and
-// every tag passed over. A read error on the way refuses. A shallow clone
-// also refuses: its cut-off history can hide the same tasks a refused tag
-// hides.
-//
-// Both call sites run the same function: the release gate
+// The range starts from the newest earlier tag whose own commit passes the
+// list check and the heading check (a tag whose notes still stand under
+// "## Unreleased" was never released, the 0.14.1 fault). The walk goes
+// UPWARDS, without recursion: the newest tag up to v1.0.2 -- which predates
+// changes/<version>.json -- is the first start, and every newer earlier tag
+// in rising order is read once (its commit, the commits since the current
+// start, its list, its changelog); both checks pass, it becomes the start,
+// otherwise it is passed over with a short reason (no list, tasks missing,
+// no heading), and a read failure refuses and names the tag. A shallow
+// clone refuses: its cut-off history can hide the same tasks. Both call
+// sites run the same function: the release gate
 // (qualification/release-changelog-baseline.mjs --require) and
-// scripts/publish-release.mjs main(). Full explanation: the
-// package-and-release runbook, step 5.
+// scripts/publish-release.mjs main(); the runbook explains it all.
 
 import { execFile as execFileCallback } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import { withoutInlineComments } from "./changelog-comments.mjs";
 import { changelogSection } from "./github-release.mjs";
 import {
+  checkChangelogHeading,
   compareReleaseVersions,
   previousReleaseTag,
   readChangelogAt,
@@ -80,8 +75,7 @@ const MIN_LINE_LENGTH = 15;
 const TASK_ID = /\b(?:OTSK|QCLI)-\d+\b/g;
 /**
  * The newest release that predates changes/<version>.json: v1.0.2 and every
- * earlier tag always counts as a range start; a newer tag counts only when
- * its own commit passes this same check.
+ * earlier tag always counts as a range start.
  */
 const PRE_LIST_VERSION = "1.0.2";
 
@@ -95,12 +89,14 @@ export function taskIds(subject) {
 }
 
 /**
- * Text prepared for comparison (OTSK-770 AC2): leading markdown list marks
- * are gone and every run of white space is one space. Applied to both sides,
- * so a file line may be a part of one changelog entry.
+ * Text prepared for comparison (OTSK-770 AC2): closed `<!-- ... -->` parts
+ * are gone (a `<!--` inside inline code stays), leading list marks are gone
+ * and every run of white space is one space. Applied to both sides, so a
+ * file line may be a part of one changelog entry, but never a part that
+ * stands only inside a comment.
  */
 function comparable(text) {
-  return text
+  return withoutInlineComments(text)
     .replace(/^\s*(?:(?:[-*+]|\d+[.)])\s+)+/, "")
     .replace(/\s+/g, " ")
     .trim();
@@ -108,11 +104,9 @@ function comparable(text) {
 
 /**
  * The comparable text of every entry of a section body, one string per
- * bullet. A wrapped entry runs over several lines and those lines are
- * joined to their entry before comparing (OTSK-770 repair O3), so a "line"
- * that runs over a line break of its entry is still found. Subheadings
- * (`### ...` and the like) are left out entirely (repair O4): a subheading
- * is not a note, so it must not stand in for one.
+ * bullet. Wrapped entries are joined across their line breaks first, and
+ * subheadings are left out entirely: a subheading is not a note, so it
+ * must not stand in for one.
  */
 function comparableEntries(body) {
   const entries = [];
@@ -144,9 +138,6 @@ function comparableEntries(body) {
 /**
  * The section a "line" must stand in: the section of this version, or
  * "## Unreleased" while that section does not exist yet (OTSK-770 AC2).
- * HTML comments are removed by changelogSection itself (the one shared
- * blankCommentLines rule), so a section that stands inside a comment is not
- * found, and the fenced-heading rule of changelogSection still applies.
  * Null when neither section exists.
  */
 function releaseSection(changelog, version) {
@@ -165,15 +156,12 @@ function commitEntryFor(entries, hash) {
 }
 
 /**
- * The pure verdict for OTSK-770. `tagsRead`, `changesRead`, `commitsRead`
- * and `changelogRead` are the same read shapes the neighbouring checks take;
- * a missing changes file is `{ ok: false, missing: true }`. Refusals name
- * the file, the commit and the remedy, and the missing-task refusal names
- * every missing task in one message. `previous` is the range start; when it
- * is not given it is derived as the newest earlier tag (the unit-test
- * shape). `skippedTags` names the newer tags whose own commit does not pass
- * this same check and which the baseline walk passed over; the messages
- * name them.
+ * The pure verdict for OTSK-770, with the same read shapes the neighbouring
+ * checks take; a missing changes file is `{ ok: false, missing: true }`,
+ * which the check reads as an empty list, so the missing-task message names
+ * everything to add. `previous` is the range start; when it is not given it
+ * is derived as the newest earlier tag (the unit-test shape). `skippedTags`
+ * names the newer tags the walk passed over, each with its short reason.
  */
 export function checkReleaseChanges({
   version,
@@ -199,15 +187,13 @@ export function checkReleaseChanges({
       ? previousReleaseTag(tagsRead.tags, version)
       : previousGiven;
   // The one note appended to every message, so the message always names the
-  // tag the range starts from and every tag the walk passed over.
+  // tag the range starts from and every tag the walk passed over, with its
+  // short reason.
   const skipNote =
     skippedTags.length === 0
       ? ""
-      : `\nStarted from ${previous?.tag ?? "no tag"}; ${skippedTags.length} newer tag(s) passed over, because their own commit does not pass the same check: ${skippedTags
-          .map(
-            (skipped) =>
-              `${skipped.tag} (${String(skipped.reason).split("\n")[0]})`,
-          )
+      : `\nStarted from ${previous?.tag ?? "no tag"}; ${skippedTags.length} newer tag(s) passed over, because their own commit does not pass the same checks: ${skippedTags
+          .map((skipped) => `${skipped.tag} (${skipped.reason})`)
           .join(", ")}.`;
   const refused = (problem, previousForVerdict = null) => ({
     ok: false,
@@ -219,7 +205,7 @@ export function checkReleaseChanges({
   if (previous === null)
     return refused(
       skippedTags.length > 0
-        ? `no earlier release tag counts as the baseline for v${version} at ${commit}: every newer tag's own commit does not pass the same changes check, and no older tag exists; refusing rather than comparing against nothing`
+        ? `no earlier release tag counts as the baseline for v${version} at ${commit}: every newer tag's own commit does not pass the same checks, and no older tag exists; refusing rather than comparing against nothing`
         : `no release tag reachable from ${commit} other than the release's own tag v${version}; the commit list compares against the newest earlier tag, and none exists, so refusing rather than comparing against nothing`,
     );
   if (commitsRead?.ok !== true || !Array.isArray(commitsRead.commits))
@@ -230,9 +216,8 @@ export function checkReleaseChanges({
   const commits = commitsRead.commits;
 
   // The tasks every commit names, and the commits that name none, are read
-  // before the changes file, so the missing-file message can carry the same
-  // pasteable rows the missing-task message carries (one run shows
-  // everything).
+  // before the changes file, so the missing-task message carries pasteable
+  // rows (one run shows everything).
   const required = [];
   const noIdCommits = [];
   for (const commitRow of commits) {
@@ -249,70 +234,49 @@ export function checkReleaseChanges({
     }
   }
 
-  if (changesRead && changesRead.ok !== true && changesRead.missing === true) {
-    if (commits.length === 0)
-      return {
-        ok: true,
-        problem: null,
-        message:
-          `no commit touches src/ between ${previous.tag} and ${commit.slice(0, 7)}, so no ${file} is needed.` +
-          skipNote,
-        previous,
-        warnings: [],
-      };
-    const rows = [];
-    for (const row of required)
-      rows.push(`  {"task":"${row.task}","line":""}  <- ${row.subject}`);
-    const idless = noIdCommits.map(
-      (row) => `  ${row.hash.slice(0, 7)} ${row.subject}`,
-    );
-    const remedy = [
-      `${file} is missing at ${commit} while ${commits.length} commit(s) touch(es) src/ since ${previous.tag}; add it with an entry for every task these commits name:`,
-    ];
-    if (rows.length) remedy.push(rows.join("\n"));
-    if (idless.length)
-      remedy.push(
-        `${idless.length} commit(s) name no task id in their subject; list each in the "commits" field of ${file} (a landed subject cannot be changed):\n${idless.join("\n")}`,
-      );
-    return refused(remedy.join("\n"), previous);
-  }
-  if (changesRead?.ok !== true || typeof changesRead.text !== "string")
-    return refused(
-      `${file} at ${commit} could not be read (${changesRead?.error ?? "the read returned no text"}); refusing rather than assuming it lists the tasks`,
-      previous,
-    );
   let parsed;
-  try {
-    parsed = JSON.parse(changesRead.text);
-  } catch (error) {
-    return refused(
-      `${file} at ${commit} is not valid JSON (${error instanceof Error ? error.message : String(error)}); repair it and commit the repair`,
-      previous,
-    );
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-    return refused(`${file} at ${commit} is not a JSON object`, previous);
-  for (const key of Object.keys(parsed))
-    if (!FILE_KEYS.has(key))
+  if (changesRead?.missing === true) {
+    // A missing file is an empty list: the messages that exist for an
+    // incomplete list name every task to add (OTSK-770 review, point 1).
+    parsed = { version, changes: [] };
+  } else {
+    if (changesRead?.ok !== true || typeof changesRead.text !== "string")
       return refused(
-        `${file} at ${commit} has an unknown top-level field ${JSON.stringify(key)}; a release changes file has version, changes and commits`,
+        `${file} at ${commit} could not be read (${changesRead?.error ?? "the read returned no text"}); refusing rather than assuming it lists the tasks`,
         previous,
       );
-  if (parsed.version !== version)
-    return refused(
-      `${file} at ${commit} carries version ${JSON.stringify(parsed.version)}, not ${JSON.stringify(version)}`,
-      previous,
-    );
-  if (!Array.isArray(parsed.changes))
-    return refused(
-      `${file} at ${commit} has a "changes" field that is not a list`,
-      previous,
-    );
-  if (parsed.commits !== undefined && !Array.isArray(parsed.commits))
-    return refused(
-      `${file} at ${commit} has a "commits" field that is not a list`,
-      previous,
-    );
+    try {
+      parsed = JSON.parse(changesRead.text);
+    } catch (error) {
+      return refused(
+        `${file} at ${commit} is not valid JSON (${error instanceof Error ? error.message : String(error)}); repair it and commit the repair`,
+        previous,
+      );
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return refused(`${file} at ${commit} is not a JSON object`, previous);
+    for (const key of Object.keys(parsed))
+      if (!FILE_KEYS.has(key))
+        return refused(
+          `${file} at ${commit} has an unknown top-level field ${JSON.stringify(key)}; a release changes file has version, changes and commits`,
+          previous,
+        );
+    if (parsed.version !== version)
+      return refused(
+        `${file} at ${commit} carries version ${JSON.stringify(parsed.version)}, not ${JSON.stringify(version)}`,
+        previous,
+      );
+    if (!Array.isArray(parsed.changes))
+      return refused(
+        `${file} at ${commit} has a "changes" field that is not a list`,
+        previous,
+      );
+    if (parsed.commits !== undefined && !Array.isArray(parsed.commits))
+      return refused(
+        `${file} at ${commit} has a "commits" field that is not a list`,
+        previous,
+      );
+  }
 
   const changesByTask = new Map();
   const rejectEntry = (index, why) =>
@@ -420,9 +384,12 @@ export function checkReleaseChanges({
     );
 
   // A "commits" entry resolves the commits that name no task id: it either
-  // assigns them a task or excuses them entirely.
+  // assigns them a task or excuses them entirely. A merge whose brought-in
+  // commits name their tasks needs no entry of its own (OTSK-770 review
+  // O3).
   const unresolved = [];
   for (const commitRow of noIdCommits) {
+    if (commitRow.mergeCovered) continue;
     const found = commitEntryFor(commitEntries, commitRow.hash);
     if (found === null) {
       unresolved.push(commitRow);
@@ -527,10 +494,12 @@ export function checkReleaseChanges({
 
 /**
  * Reads changes/<version>.json at `commit` through git, never from the
- * working tree. A file that does not exist at the commit comes back as
- * `{ ok: false, missing: true }` (git cat-file -e decides presence); any
- * other failed read comes back as `{ ok: false, error }` with its first
- * stderr line.
+ * working tree. Presence is asked of the commit's tree (`git ls-tree
+ * --name-only <commit> -- <path>`; empty output means missing), never of an
+ * error message's wording: git uses other words when the path exists on
+ * disk but not in that commit (OTSK-770 review, point 1). A missing file
+ * comes back as `{ ok: false, missing: true }`; any other failed read as
+ * `{ ok: false, error }` with its first stderr line.
  */
 export async function readReleaseChangesFile(
   version,
@@ -542,13 +511,19 @@ export async function readReleaseChangesFile(
     String(error?.stderr || error?.message || error)
       .trim()
       .split("\n")[0];
+  let listing;
   try {
-    await execFileFn("git", ["cat-file", "-e", `${commit}:${path}`], { cwd });
+    listing = await execFileFn(
+      "git",
+      ["ls-tree", "--name-only", commit, "--", path],
+      {
+        cwd,
+      },
+    );
   } catch (error) {
-    const detail = firstLine(error);
-    if (/does not exist in/.test(detail)) return { ok: false, missing: true };
-    return { ok: false, error: detail || "git cat-file failed" };
+    return { ok: false, error: firstLine(error) || "git ls-tree failed" };
   }
+  if (listing.stdout.trim() === "") return { ok: false, missing: true };
   try {
     const { stdout } = await execFileFn("git", ["show", `${commit}:${path}`], {
       cwd,
@@ -561,14 +536,37 @@ export async function readReleaseChangesFile(
 }
 
 /**
+ * The rows of a `git log` with `%H%x09%P%x09%s`, as { hash, parents,
+ * subject }. Only the line-end `\r` is stripped: an empty subject leaves
+ * its separators in place, and a subject with a tab keeps everything after
+ * the second separator (OTSK-770 review O1).
+ */
+function parseCommitRows(text) {
+  const rows = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/\r$/, "");
+    if (line === "") continue;
+    const parts = line.split("\t");
+    rows.push({
+      hash: parts[0],
+      parents: parts.length > 2 ? parts[1].trim().split(/\s+/) : [],
+      subject: parts.length > 2 ? parts.slice(2).join("\t") : (parts[1] ?? ""),
+    });
+  }
+  return rows;
+}
+
+/**
  * The commits in <previousTag>..<commit> that touch src/, following the
- * first parent only, as { hash, subject } in git order. A merge commit on
- * that chain hides the branch it brings in, so its second-parent side is
- * asked for too (OTSK-770 repair O1): right after each first-parent merge,
- * the src/ commits in `<merge>^1..<merge>` are added, so the tasks of the
- * branch land in the same required list instead of slipping through. A git
- * failure comes back as `{ ok: false, error }`, never thrown and never read
- * as "no commits".
+ * first parent only, as { hash, subject } in git order. A merge hides the
+ * branch it brings in, so its second-parent side is asked for too: right
+ * after each first-parent merge, the src/ commits in
+ * `<merge> ^<merge>^1 ^<previousTag>` are added -- the merge itself and the
+ * commits up to the start tag stay out, because the start tag's tasks were
+ * released already (OTSK-770 review, point 3). The merge's own row carries
+ * `mergeCovered: true` when one of the commits it brings in names a task,
+ * which excuses its own id-less subject. A git failure comes back as
+ * `{ ok: false, error }`, never read as "no commits".
  */
 export async function readReleaseCommits(
   previousTag,
@@ -588,45 +586,37 @@ export async function readReleaseCommits(
       ],
       { cwd, maxBuffer: 16 * 1024 * 1024 },
     );
-    const rows = (text) =>
-      text
-        .split("\n")
-        .map((line) => line.trim())
-        .filter((line) => line !== "")
-        .map((line) => {
-          const parts = line.split("\t");
-          return {
-            hash: parts[0],
-            // `%H%x09%P%x09%s`: three fields for every commit. A two-field
-            // line (a stubbed or hand-made log) has its subject in the
-            // second field and no parents.
-            subject: parts.length > 2 ? parts[2] : (parts[1] ?? ""),
-          };
-        });
     const commits = [];
-    for (const line of stdout.split("\n")) {
-      const trimmed = line.trim();
-      if (trimmed === "") continue;
-      const parts = trimmed.split("\t");
-      commits.push({
-        hash: parts[0],
-        subject: parts.length > 2 ? parts[2] : (parts[1] ?? ""),
-      });
-      const parents = parts.length > 2 ? (parts[1] ?? "").trim() : "";
-      if (parents.split(/\s+/).length > 1) {
-        const brought = await execFileFn(
-          "git",
-          [
-            "log",
-            "--format=%H%x09%s",
-            `${parts[0]}^1..${parts[0]}`,
-            "--",
-            "src",
-          ],
-          { cwd, maxBuffer: 16 * 1024 * 1024 },
-        );
-        commits.push(...rows(brought.stdout));
+    for (const row of parseCommitRows(stdout)) {
+      if (row.parents.length < 2) {
+        commits.push({ hash: row.hash, subject: row.subject });
+        continue;
       }
+      const brought = await execFileFn(
+        "git",
+        [
+          "log",
+          "--format=%H%x09%P%x09%s",
+          row.hash,
+          `^${row.hash}^1`,
+          `^${previousTag}`,
+          "--",
+          "src",
+        ],
+        { cwd, maxBuffer: 16 * 1024 * 1024 },
+      );
+      const broughtRows = parseCommitRows(brought.stdout).filter(
+        (one) => one.hash !== row.hash,
+      );
+      commits.push({
+        hash: row.hash,
+        subject: row.subject,
+        mergeCovered: broughtRows.some(
+          (one) => taskIds(one.subject).length > 0,
+        ),
+      });
+      for (const one of broughtRows)
+        commits.push({ hash: one.hash, subject: one.subject });
     }
     return { ok: true, commits };
   } catch (error) {
@@ -665,11 +655,10 @@ async function readTagCommitAt(
 }
 
 /**
- * Whether the checkout is a shallow clone (OTSK-770 repair O2). A shallow
- * clone can cut off the first-parent commit chain and hide the same tasks a
- * refused tag hides; the release workflow fetches everything
- * (fetch-depth: 0), so a local shallow checkout refuses rather than
- * trusting a range that may be missing commits.
+ * Whether the checkout is a shallow clone (OTSK-770 review O2). A shallow
+ * clone can cut off the commit chain and hide tasks; the release workflow
+ * fetches everything (fetch-depth: 0), so a shallow checkout refuses -- and
+ * so does a checkout whose shallowness could not be read.
  */
 async function readShallowRepository({
   execFile: execFileFn = execFile,
@@ -691,166 +680,58 @@ async function readShallowRepository({
 }
 
 /**
- * The full verdict for one version at one commit, given the tags already
- * read. `readFailed` is true when a git read failed on the way, which is a
- * refusal of the OUTER check, not a reason to pass the tag over: a tag is
- * passed over only when its own commit's check ran and refused.
+ * The short reason a tag was passed over, so the message names the tag
+ * without dragging a cut-off refusal along (OTSK-770 review O4).
  */
-async function assessRelease({
-  version,
-  commit,
-  tags,
-  readTagCommit,
-  readChangesAt,
-  readChangelogAtCommit,
-  readCommitsFrom,
-}) {
-  const walked = await baselineForVersion({
-    version,
-    tags,
-    readTagCommit,
-    readChangesAt,
-    readChangelogAtCommit,
-    readCommitsFrom,
-  });
-  if (walked.error)
-    return {
-      verdict: {
-        ok: false,
-        problem: walked.error,
-        message: null,
-        previous: null,
-        warnings: [],
-      },
-      readFailed: true,
-    };
-  if (walked.baseline === null)
-    return {
-      verdict: checkReleaseChanges({
-        version,
-        commit,
-        tagsRead: { ok: true, tags },
-        changesRead: null,
-        commitsRead: null,
-        changelogRead: null,
-        previous: null,
-        skippedTags: walked.skipped,
-      }),
-      readFailed: false,
-    };
-  const commitsRead = await readCommitsFrom(walked.baseline.tag, commit);
-  const changesRead = await readChangesAt(version, commit);
-  const changelogRead = await readChangelogAtCommit(commit);
-  return {
-    verdict: checkReleaseChanges({
-      version,
-      commit,
-      tagsRead: { ok: true, tags },
-      changesRead,
-      commitsRead,
-      changelogRead,
-      previous: walked.baseline,
-      skippedTags: walked.skipped,
-    }),
-    readFailed:
-      commitsRead?.ok !== true ||
-      (changesRead &&
-        changesRead.ok !== true &&
-        changesRead.missing !== true) ||
-      changelogRead?.ok !== true,
-  };
+function passedOverReason({ changesRead, verdict, heading }) {
+  if (changesRead?.missing === true) return "no list";
+  if (
+    !verdict.ok &&
+    /these tasks are missing|name no task id/.test(verdict.problem)
+  )
+    return "tasks missing";
+  if (!heading.ok) return "no heading";
+  return "does not pass";
 }
 
 /**
- * The tag the range starts from for `version`: the newest reachable earlier
- * tag that counts. v1.0.2 and every earlier tag always counts (it predates
- * changes/<version>.json); a newer tag counts only when its own commit
- * passes the same check, otherwise it is passed over -- a refused tag was
- * never released, and starting the range at it would hide every task
- * between it and the next release. A git read error on the way is an
- * `error`, never a pass-over. Returns `{ baseline, skipped }` or
- * `{ error }`; `skipped` names each tag passed over with the reason its own
- * check refused.
- */
-async function baselineForVersion({
-  version,
-  tags,
-  readTagCommit,
-  readChangesAt,
-  readChangelogAtCommit,
-  readCommitsFrom,
-}) {
-  const candidates = tags
-    .map((tag) => ({ tag, version: releaseTagVersion(tag) }))
-    .filter(
-      (one) =>
-        one.version !== null &&
-        compareReleaseVersions(one.version, version) < 0,
-    )
-    .sort((left, right) => compareReleaseVersions(right.version, left.version));
-  const skipped = [];
-  for (const candidate of candidates) {
-    if (compareReleaseVersions(candidate.version, PRE_LIST_VERSION) <= 0)
-      return { baseline: candidate, skipped };
-    const peeled = await readTagCommit(candidate.tag);
-    if (!peeled.ok)
-      return {
-        error: `could not read the commit that ${candidate.tag} points to (${peeled.error}); refusing rather than guessing whether it counts as the baseline`,
-      };
-    const assessed = await assessRelease({
-      version: candidate.version,
-      commit: peeled.commit,
-      tags,
-      readTagCommit,
-      readChangesAt,
-      readChangelogAtCommit,
-      readCommitsFrom,
-    });
-    if (assessed.readFailed)
-      return {
-        error: `could not check whether ${candidate.tag}'s own commit passes (${assessed.verdict.problem}); refusing rather than passing it over on a read error`,
-      };
-    if (assessed.verdict.ok) return { baseline: candidate, skipped };
-    skipped.push({ tag: candidate.tag, reason: assessed.verdict.problem });
-  }
-  return { baseline: null, skipped };
-}
-
-/**
- * Reads the tags, walks to the baseline tag, then reads the src-touching
- * commits, changes/<version>.json and CHANGELOG.md at `commit` and returns
- * the OTSK-770 verdict. Every read is injectable and defaults to the real
- * git one, like requireReleaseChangelogBaseline; the baseline walk reads
- * other commits than the release's own, so it takes its own readers
- * (`readTagCommit`, `readChangesAt`, `readChangelogAtCommit`,
- * `readCommitsFrom`), which a test can stub. A shallow clone refuses before
- * anything else is read.
+ * Reads the tags once, walks the baseline upwards -- each newer earlier tag
+ * is read once: its commit, the commits since the current start, its list
+ * and its changelog -- and returns the OTSK-770 verdict for `commit`. One
+ * set of readers serves the walk and the release's own commit alike, each
+ * taking the commit as an argument. A read failure refuses and names the
+ * tag; a failed check passes the tag over with its short reason. A shallow
+ * clone refuses before anything else is read.
  */
 export async function requireReleaseChanges({
   version,
   commit,
   cwd = root,
-  readTags = () => readReachableReleaseTags(commit, { cwd }),
-  readChangelog = () => readChangelogAt(commit, { cwd }),
-  readChanges = () => readReleaseChangesFile(version, commit, { cwd }),
-  readCommits = (previous) => readReleaseCommits(previous.tag, commit, { cwd }),
-  readTagCommit = (tag) => readTagCommitAt(tag, { cwd }),
-  readChangesAt = (atVersion, atCommit) =>
+  readTags = (atCommit) => readReachableReleaseTags(atCommit, { cwd }),
+  readChanges = (atVersion, atCommit) =>
     readReleaseChangesFile(atVersion, atCommit, { cwd }),
-  readChangelogAtCommit = (atCommit) => readChangelogAt(atCommit, { cwd }),
-  readCommitsFrom = (previousTag, atCommit) =>
-    readReleaseCommits(previousTag, atCommit, { cwd }),
+  readChangelog = (atCommit) => readChangelogAt(atCommit, { cwd }),
+  readCommits = (startTag, atCommit) =>
+    readReleaseCommits(startTag, atCommit, { cwd }),
+  readTagCommit = (tag) => readTagCommitAt(tag, { cwd }),
 } = {}) {
+  const refused = (problem) => ({
+    ok: false,
+    problem,
+    message: null,
+    previous: null,
+    warnings: [],
+  });
   const shallow = await readShallowRepository({ cwd });
-  if (shallow.ok && shallow.shallow)
-    return {
-      ok: false,
-      problem: `the checkout at ${cwd} is a shallow clone, so the commit range may be cut off and tasks may be missing from it; refuse a shallow clone rather than trusting a partial history (the release workflow fetches everything: fetch-depth: 0)`,
-      message: null,
-      previous: null,
-      warnings: [],
-    };
-  const tagsRead = await readTags();
+  if (!shallow.ok)
+    return refused(
+      `could not check whether the checkout at ${cwd} is a shallow clone (${shallow.error}); refusing rather than trusting a history that may be cut off`,
+    );
+  if (shallow.shallow)
+    return refused(
+      `the checkout at ${cwd} is a shallow clone, so the commit range may be cut off and tasks may be missing from it; refuse a shallow clone rather than trusting a partial history (the release workflow fetches everything: fetch-depth: 0)`,
+    );
+  const tagsRead = await readTags(commit);
   if (tagsRead?.ok !== true || !Array.isArray(tagsRead.tags))
     return checkReleaseChanges({
       version,
@@ -860,26 +741,80 @@ export async function requireReleaseChanges({
       commitsRead: null,
       changelogRead: null,
     });
-  const walked = await baselineForVersion({
-    version,
-    tags: tagsRead.tags,
-    readTagCommit,
-    readChangesAt,
-    readChangelogAtCommit,
-    readCommitsFrom,
-  });
-  if (walked.error)
-    return {
-      ok: false,
-      problem: walked.error,
-      message: null,
-      previous: null,
-      warnings: [],
-    };
-  const previous = walked.baseline;
-  const commitsRead = previous === null ? null : await readCommits(previous);
-  const changesRead = await readChanges();
-  const changelogRead = await readChangelog();
+
+  // The walk: the newest earlier tag up to v1.0.2 is the first start; every
+  // newer earlier tag, in rising order, becomes the start only when its own
+  // commit passes the list check and the heading check.
+  const earlier = tagsRead.tags
+    .map((tag) => ({ tag, version: releaseTagVersion(tag) }))
+    .filter(
+      (one) =>
+        one.version !== null &&
+        compareReleaseVersions(one.version, version) < 0,
+    )
+    .sort((left, right) => compareReleaseVersions(left.version, right.version));
+  let start = null;
+  let first = 0;
+  for (let i = 0; i < earlier.length; i++)
+    if (compareReleaseVersions(earlier[i].version, PRE_LIST_VERSION) <= 0) {
+      start = earlier[i];
+      first = i + 1;
+    }
+  const skipped = [];
+  for (const candidate of earlier.slice(first)) {
+    const peeled = await readTagCommit(candidate.tag);
+    if (!peeled.ok)
+      return refused(
+        `could not read the commit that ${candidate.tag} points to (${peeled.error}); refusing rather than guessing whether it counts as the baseline`,
+      );
+    const commitsRead =
+      start === null ? null : await readCommits(start.tag, peeled.commit);
+    if (
+      start !== null &&
+      (commitsRead?.ok !== true || !Array.isArray(commitsRead.commits))
+    )
+      return refused(
+        `could not list the commits that touch src/ between ${start.tag} and ${candidate.tag}'s commit ${peeled.commit.slice(0, 7)} (${commitsRead?.error ?? "the read returned no commits"}); refusing rather than passing ${candidate.tag} over on a read error`,
+      );
+    const changesRead = await readChanges(candidate.version, peeled.commit);
+    if (
+      !changesRead ||
+      (changesRead.ok !== true && changesRead.missing !== true)
+    )
+      return refused(
+        `could not read ${candidate.tag}'s changes list at ${peeled.commit.slice(0, 7)} (${changesRead?.error ?? "the read returned no text"}); refusing rather than passing ${candidate.tag} over on a read error`,
+      );
+    const changelogRead = await readChangelog(peeled.commit);
+    if (changelogRead?.ok !== true || typeof changelogRead.text !== "string")
+      return refused(
+        `could not read CHANGELOG.md at ${candidate.tag}'s commit ${peeled.commit.slice(0, 7)} (${changelogRead?.error ?? "the read returned no text"}); refusing rather than passing ${candidate.tag} over on a read error`,
+      );
+    const verdict = checkReleaseChanges({
+      version: candidate.version,
+      commit: peeled.commit,
+      tagsRead: { ok: true, tags: tagsRead.tags },
+      changesRead,
+      commitsRead,
+      changelogRead,
+      previous: start,
+    });
+    const heading = checkChangelogHeading({
+      version: candidate.version,
+      commit: peeled.commit,
+      changelogRead,
+    });
+    if (verdict.ok && heading.ok) start = candidate;
+    else
+      skipped.push({
+        tag: candidate.tag,
+        reason: passedOverReason({ changesRead, verdict, heading }),
+      });
+  }
+  const previous = start;
+  const commitsRead =
+    previous === null ? null : await readCommits(previous.tag, commit);
+  const changesRead = await readChanges(version, commit);
+  const changelogRead = await readChangelog(commit);
   return checkReleaseChanges({
     version,
     commit,
@@ -888,6 +823,6 @@ export async function requireReleaseChanges({
     commitsRead,
     changelogRead,
     previous,
-    skippedTags: walked.skipped,
+    skippedTags: skipped,
   });
 }

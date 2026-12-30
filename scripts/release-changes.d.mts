@@ -17,6 +17,8 @@ export type ReleaseCommitsRead =
       readonly commits: readonly {
         readonly hash: string;
         readonly subject: string;
+        /** True when a merge's brought-in commits name their tasks (OTSK-770 O3). */
+        readonly mergeCovered?: boolean;
       }[];
     }
   | { readonly ok: false; readonly error: string };
@@ -78,19 +80,17 @@ export function requireReleaseChanges(options?: {
   version: string;
   commit: string;
   cwd?: string;
-  readTags?: () => Promise<ReleaseTagRead>;
-  readChangelog?: () => Promise<ChangelogRead>;
-  readChanges?: () => Promise<ReleaseChangesRead>;
+  readTags?: (commit: string) => Promise<ReleaseTagRead>;
+  readChanges?: (
+    version: string,
+    commit: string,
+  ) => Promise<ReleaseChangesRead>;
+  readChangelog?: (commit: string) => Promise<ChangelogRead>;
   readCommits?: (
-    previous: { readonly tag: string; readonly version: string },
+    previousTag: string | null,
+    commit: string,
   ) => Promise<ReleaseCommitsRead>;
   readTagCommit?: (
     tag: string,
   ) => Promise<{ readonly ok: true; readonly commit: string } | { readonly ok: false; readonly error: string }>;
-  readChangesAt?: (version: string, commit: string) => Promise<ReleaseChangesRead>;
-  readChangelogAtCommit?: (commit: string) => Promise<ChangelogRead>;
-  readCommitsFrom?: (
-    previousTag: string,
-    commit: string,
-  ) => Promise<ReleaseCommitsRead>;
 }): Promise<ReleaseChangesVerdict>;
