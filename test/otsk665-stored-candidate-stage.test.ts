@@ -56,8 +56,10 @@ const PREFLIGHT_IF =
   "!cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success'";
 const PLAN_IF =
   "!cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success'";
+// OTSK-727: publish additionally requires inputs.publish == true, so a dry run
+// (publish=false) never enters the credential job.
 const PUBLISH_IF =
-  "!cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'";
+  "!cancelled() && startsWith(github.ref, 'refs/tags/v') && inputs.publish == true && needs.gate.result == 'success' && needs.preflight.result == 'success' && needs.plan.result == 'success'";
 const RECORD_IF =
   "!cancelled() && startsWith(github.ref, 'refs/tags/v') && inputs.publish == true && needs.gate.result == 'success' && needs.plan.result == 'success' && needs.publish.result == 'success'";
 const S = "a".repeat(40);
@@ -577,7 +579,9 @@ test("B2: the four jobs downstream of gate run on the ordinary tag route and req
   };
   for (const name of nameList)
     expect(evalJob(name, ordinary), `ordinary tag route: ${name}`).toBe(true);
-  // record still requires inputs.publish == true.
+  // OTSK-727: publish and record still require inputs.publish == true; a dry
+  // run (publish=false) must not enter the credential job at all.
+  expect(evalJob("publish", { ...ordinary, publish: false })).toBe(false);
   expect(evalJob("record", { ...ordinary, publish: false })).toBe(false);
 
   // Candidate route: stage-candidate succeeded and gate succeeded.

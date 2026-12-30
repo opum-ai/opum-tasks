@@ -1,13 +1,146 @@
 # Changelog
 
-Records start here, at 0.5.0. Earlier releases are documented in
-`docs/reference/quest-cli-release-truth.md` and in each release's own PR
-history; this file is the forward-looking record.
+Records start here, at 0.5.0. Earlier releases are documented in each
+release's own PR history; this file is the forward-looking record.
 
 Each version heading is dated with the UTC day the module's npm package reached
 npm (`@opum-ai/quest` before the 1.0.0 rename, `@opum-ai/tasks` from 1.0.0),
 read from the registry's `time` field. 0.6.1, 0.8.0 and 0.14.0 never reached
 npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
+
+## Unreleased
+
+### Added
+
+- `task edit --add-ac <text>` and `--add-dod <text>` add one item to the end of
+  a task's acceptance criteria or definition of done. Both can be repeated. The
+  items that are there keep their text, order and checkmarks.
+- `draft edit` changes an idea's title, description, labels and linked documents, and `draft restore` brings an archived idea back. Both take `--if-revision`, and `draft view --json` now has `revision`.
+- `question answer` and `question withdraw` take `--if-revision`, and
+  `question view --json` carries the `revision` to pass. A changed question is
+  refused with exit 5 and nothing is written.
+- `task list --answered` shows tasks In Progress whose question was answered
+  after the task's last change. Any later edit of the task takes it off.
+- A decision now has the time it was made, `decidedAt`, in UTC. It is set when a decision is accepted, also when `decision create` makes it accepted at once, and `decision view` and `decision list` show it. `--decided-at <time>` on `decision create` and `decision edit` enters an earlier one. Older decisions stay without it. **Everybody who writes to the project needs 1.0.2 or newer:** Quest 0.15.1 and Opum Tasks 1.0.0 and 1.0.1 delete every date in the project when they change a decision or a milestone, without a message.
+- `overview --worktrees` shows the tasks, questions and ideas of every worktree of the repository, uncommitted ones included, each with the worktree, branch and commit it came from. A copy that the main branch already had is left out; copies that still differ are all shown. A record deleted in one worktree is still shown from the others. It writes nothing.
+- `question ask --blocks <task>` (repeatable) asks and blocks the named tasks in
+  one step: all of it is written, or nothing. `doctor` names a task that waits
+  for a question that doesn't exist (`question_missing`).
+
+### Changed
+
+- Since 1.1.0, ids are ordered by one rule wherever they are listed or stored.
+- `task start`, `task edit`, `task edit-batch`, `task complete` and `task close` now tell a delegated agent when the task is assigned to someone else (`warnings` in the JSON reply), and `task complete` and `task close` also name the unfinished tasks that wait for the finished one (`waiting`). A person never gets the warning about the assignment; everyone gets `waiting`. The actor's id is compared with the assignees ignoring letter case and spaces, and a note on stderr carries the waiting list and any read that failed after the write.
+
+### Fixed
+
+- `opum-tasks migrate` keeps the text of every record. In 1.0.0, 1.0.1 and 1.0.2
+  it changed the path in a record's text that quotes a `$schema=` comment line.
+  If a quotation mark or a line break followed the path directly, the record was
+  no longer valid JSON: `opum-tasks task list` then ends with exit code 6, and
+  `opum-tasks doctor` names the file. Before it writes anything, `migrate` now
+  also compares every JSON file it would change, and stops with exit code 5 if
+  more than a `$schema` path would differ.
+
+  If you moved a project with 1.0.0, 1.0.1 or 1.0.2, look for records whose text
+  held such a line before the move. `git log --oneline -- .quest` shows the
+  commit that moved the records first; with its id in place of `<commit>`,
+  `git grep -l -F '$schema=' '<commit>^' -- '.quest/*.json'` names them, and
+  `git show '<commit>^:.quest/tasks/<file>'` prints the old text. No output from
+  `git grep` means nothing was changed.
+
+## 1.0.2
+
+### Changed
+
+- A reader that stops early, as in `opum-tasks task list --json | head -1`, now gets no error text. The exit code is still 1, because the output is incomplete.
+- With both `.quest/` and `.opum/tasks/` (usually an old branch merged after the move), a refused write or `migrate` now names what is only in `.quest/` and what differs, and says how to bring it over.
+- A read in that state names what is only in `.quest/`; with `--json` it carries `bothFolders`.
+- `doctor` now reports what makes `task list --ready` fail (loops, missing tasks, bad blockers and claims, two files with one id, files that can't be opened) and an invalid `taskIdPrefix` or `skill_source`. It only reports.
+- The `opum-tasks` command now looks up helper programs, such as git and Opum Context, outside the project folder. When it runs git, hooks find programs outside the project first; a hook that needs the project's version should name it by path.
+- `draft promote` now refuses (exit 6) if the draft file holds a field that only tasks have, such as `status`. Before, it dropped the field silently. Remove the field from the draft file, then retry.
+- A name, task ID prefix or skill source in `workspace.toml` is now read when a comment follows it, or when it is written with single quotes or a quoted key. New tasks then get this prefix. To keep the old one, correct the line before updating. Opum Tasks 1.0.1 and earlier still ignore such a line, so update everyone who works in the project.
+- Where the task ID prefix in `workspace.toml` isn't valid, a command that would make a new task ID now names the file, the setting and the way out, instead of "Invalid canonical id". This refusal exits 6, also for a preview that could never be applied.
+- The import from Backlog.md also reads files it refused before: with a text block that holds only spaces, or with a byte-order mark directly after the opening `---`. A header with a line that begins with a byte-order mark and a percent sign was imported before and is now refused.
+- A record of a newer version is read, but not written. A record is newer when it has a `schemaVersion` other than the number 1, or a `$schema` that is not a path to one of Opum Tasks' own record schemas. A command that would change, move or delete such a record now exits 6, names the file and writes nothing. If the mark appears only while `migration backlog apply` or `rollback` is running, the message says what was already written. Commands that only read it answer as before, with a warning on stderr; writes to other records work as before. A newer mark on `planning.json` itself blocks every write to that file, and `cleanup` deletes nothing while one of the entries it would delete is newer (`cleanup --dry-run` lists it under `newer`). In `task edit-batch` only that item fails.
+- `migrate` (also with `--dry-run`, except as said below for a minimum version) refuses while a record in `.quest/` is newer, and `init --reconfigure` refuses while `workspace.toml` is.
+- `doctor` reports newer records as `record_newer` and a newer `workspace.toml` as `workspace_newer`.
+- `doctor` now exits 0 with `healthy: false` when a record is broken, and lists the record. Before, it stopped with exit 6. Scripts must read `healthy`, not only the exit code.
+- One broken record no longer hides the healthy ones. A record is broken when it isn't valid JSON or breaks a rule of its kind. `task list`, `search`, `board`, `overview` and the lists of drafts, milestones, decisions and questions print what they can read and then exit 6, so read the exit code, not only stdout; `board export` writes the file, says at the top that it is incomplete, and exits 6. Viewing a healthy record exits 0 with one warning on stderr. The JSON of these commands then carries `recordProblems`, and text output ends with `Incomplete: <n> records can't be read.` when something is left out. `task view --ref` follows the same rules. `task list --ready` treats a task with a dependency it can't find beside a broken task file as not ready, instead of failing.
+- Writes that a broken record stopped before stay stopped. The message now names the file and the field, and says that repairing this file is enough. A command left over after an interruption is no longer finished over a broken record: it is refused and kept.
+- No message, `recordProblems` entry or `doctor` issue shows the content of a broken or newer record. `value` is always null, for newer records too; a `schemaVersion` that is a whole number appears only in the message text.
+- A project can set the lowest version that may write to it: add `[format]` with `minimum = "1.0.2"` to `workspace.toml`. An older version then refuses every command that writes (exit 6), says how to update, and writes nothing; reading still works, and `migrate --dry-run` says that `migrate` would refuse, naming newer records too. A value that isn't a full version also stops writing. So does a `workspace.toml` that can't be read as TOML and seems to set a minimum: it has a `[format]` line (also without the closing bracket) outside multi-line texts, or `format.minimum` or `format = {` before its first table. One that can't be read as TOML and shows no such sign sets no minimum: a write warns on stderr, and `doctor` reports `workspace_unreadable`. A whole number beyond 2^53 is one such case; write it in quotes. `doctor` reports these as `minimum_version_not_met` and `minimum_version_invalid`. A `format` that isn't a table sets no minimum. A `workspace.toml` that can't be opened (for example for lack of rights) sets no minimum: a write warns on stderr that its settings were not read, and `doctor` reports `workspace_unreadable`. `migrate` and `init --reconfigure`, which rewrite that file, still fail on it and write nothing. A build of 1.0.2 made for testing (such as `1.0.2-dev.5`) counts as lower than `1.0.2`. This holds back only Opum Tasks 1.0.2 and later, not 1.0.1 and earlier, which ignore the setting.
+- Updated dependencies: js-yaml from 5.3.0 to 5.4.3 (advisory GHSA-r3ph-w7gj-g6xm), which Opum Tasks uses to read files when it imports a Backlog.md project, and zod from 4.4.3 to 4.6.7 (advisory GHSA-mrhx-c7xc-m3w5).
+- The programs no longer send crash reports.
+
+### Fixed
+
+- `cleanup --confirm` no longer reports success when `planning.json` changed while it ran. It exits 5 and deletes nothing.
+- Opum Tasks keeps fields that it does not know.
+- A write changes only what it must. Linking a milestone to a task rewrites that task and no other, and a failed write puts the files back exactly. `planning.json` keeps the entries you did not change, other top-level keys, indentation and line ends. `init --reconfigure` changes only the lines of the settings you set and, as before, adds the default types and priorities to a file that sets neither, so comments and other settings stay; if it cannot do that, it refuses (exit 6) and writes nothing.
+
+## 1.0.1
+
+### Fixed
+
+- `task list --across-refs` cleans addresses before it shows or stores them,
+  names what failed at a remote in fixed words, and removes its earlier stored
+  results (OTSK-733).
+- **`migrate` refuses where Git and the disk spell a name differently in upper
+  and lower case** (OTSK-723). On a disk that ignores case, such as the default
+  on macOS and Windows, Git can know `.quest/tasks/T-1.json` while the disk has
+  `.quest/Tasks/T-1.json`, with a clean `git status`. In 1.0.0 the moved records
+  could then be missing from the commit. `migrate` now stops before it writes
+  anything (exit 5). Where `git mv` can correct the spelling it prints the
+  commands; run them, then run `migrate` again. It names the paths and prints no
+  command where Git itself holds two spellings (unless the disk has both and
+  `core.ignorecase` is false), where `core.ignorecase` hides a second file,
+  where a folder above `.quest/` differs, where `.quest/` and `.Quest/` exist
+  side by side, and where Git or the disk already holds `.opum/`, `.opum/tasks/`
+  or something below it in another spelling. It renames nothing itself.
+- **`migrate` is no longer affected by the `GIT_*_PATHSPECS` variables**
+  (OTSK-723). With one of them set, it could fail or move the folder without
+  staging it.
+- **A repository that 1.0.0 damaged is now recognised** (OTSK-723). `doctor`,
+  and `migrate` run again (exit 6), name the task records that the move left out
+  of Git: on your disk but not in Git (with the `git add` and `git mv` commands
+  that put them back), in Git under a name that differs in upper/lower case (with
+  `git mv`), or nowhere to be found (named; no command). Where Git holds a
+  record or a record folder under two such names at once, or both names are on
+  the disk, no command is printed: the names are given, because the two files
+  can be different tasks.
+- **A clone too shallow to show the move is reported as not checked, not as
+  damaged** (OTSK-723). `doctor --json`, and `migrate --json` on an
+  already-migrated workspace, carry a new field `recordsInGit`: `checked` is
+  `true`, or `false` with a `reason` and a `hint`.
+- **`browser` answers only requests for 127.0.0.1, localhost and [::1] with
+  its own port** (OTSK-734); the port may be left out on port 80. Other requests
+  are refused with `400 Bad Request`.
+
+### Corrected
+
+- **The 1.0.0 entry names `opum tasks migrate` without saying it needs Opum
+  Core** (OTSK-730). `opum tasks` is the Opum Core dispatcher; a plain
+  `@opum-ai/tasks` install carries only the `opum-tasks` binary, and the
+  alias package installs `quest`. With Opum Tasks alone the command is
+  `opum-tasks migrate` or `quest migrate`; `opum tasks migrate` works only
+  where Opum Core is installed. The published 1.0.0 entry is corrected here
+  rather than edited: it stays byte for byte as published.
+
+- **The 1.0.0 entry omits `task edit --remove-alias`** (OTSK-730).
+  `task edit <id> --remove-alias <alias>` removes one stored alias, the
+  repair for a duplicate alias a merge left on two tasks. Task edit never
+  adds or replaces aliases, and the task's canonical id is not an alias, so
+  it stays resolvable after any alias is removed. The option is advertised
+  in `task edit`'s help and in the manifest.
+
+- **README.md, SECURITY.md and the guides said that records keep who acted**
+  (OTSK-730). That was not true. Tasks refuses a write until the caller says
+  who acts and, for an agent, which person answers for it. In 1.0 this is a
+  check at the moment of writing: most changes to a task record do not keep
+  these names. Two things record who acted: blocking or unblocking a task, and
+  answering or withdrawing a question. No command of 1.0 records the person who
+  answers for an agent.
 
 ## 1.0.0
 
@@ -25,6 +158,11 @@ history before the rename follows in full under "Quest history" below
 
 ### Added
 
+- **`manifest --json` reports `data.buildInputs`**, a digest of the source a
+  program was built from, or `null` when run from source or built without
+  carrying a digest. Packing refuses unless all six platform programs report
+  the digest of the commit being packed.
+
 - **`opum tasks migrate`** (`quest migrate`, OTSK-602, DEC-317 Q3, ADR section 11)
   moves the legacy `.quest/` data directory to `.opum/tasks/`, rewrites every
   `$schema` path inside it and the managed instruction blocks (and nothing else),
@@ -34,8 +172,8 @@ history before the rename follows in full under "Quest history" below
   `outcome: "planned"` rather than claiming a migration (DEC-329 rule 1).
   There is no backup copy: a dirty tree under the touched paths
   refuses with exit 5, as does a workspace holding both directories, which it
-  names and never merges. Inside a Git worktree it stages the move with
-  `git mv` and never commits. A `.quest/` that is a symbolic link is refused
+  names and never merges. Inside a Git worktree it stages the move in one
+  git step after moving the folder, and never commits. A `.quest/` that is a symbolic link is refused
   with exit 5 rather than followed, and a rewrite or a move that fails part way
   is undone, so a failed run leaves the workspace exactly as it was. If the
   move succeeds and staging it does not, it exits 6 naming the `git add` to
@@ -83,9 +221,42 @@ history before the rename follows in full under "Quest history" below
   codex and antigravity targets. A stale `skills/quest` file is reported as a
   leftover and is never deleted: `agents --update-instructions` writes the new
   file but does not remove the old one, so remove it by hand.
+- **Help, guides, skills, the managed block and the README name `opum-tasks`**
+  (OTSK-709, DEC-317 (a70)). The generated managed block, both copies of the
+  `tasks` skill, the `migrate-from-backlog` skill and the README name the new
+  command, with one line saying that where `opum-tasks` is not found the older
+  `quest` command from `@opum-ai/quest` is used in its place. The
+  `migrate-from-backlog` skill now names only commands that exist (`doctor`
+  replaces the bare `check`), finds `.opum/tasks/` beside `.quest/`, and sends
+  a legacy-only `.quest/` workspace through `opum-tasks migrate` first. What a
+  program prints -- help, usage, the guides and bash completion -- names the
+  command it was started under (`opum-tasks`, or `quest` through the alias).
+  **A repository that already carries the pre-1.0.0 managed block reports
+  `drift`: `opum-tasks agents --check` exits 6 until the block is refreshed
+  with `opum-tasks agents --update-instructions`; use the target of the file
+  that holds the block (`--target claude` for CLAUDE.md, `--target codex` for
+  AGENTS.md, `--target antigravity` for GEMINI.md)**;
+  `migrate` alone does not repair it, because it rewrites paths only. If a
+  pre-rename skill file remains at `.claude/skills/quest/SKILL.md` or
+  `.agents/skills/quest/SKILL.md`, `opum-tasks agents --check` still exits 6
+  after the update until it is removed by hand; `--force` does not remove it.
 - **Board view preferences reset once on upgrade**, because the saved keys move
   from `opum-quest.board.*` to `opum-tasks.board.*`. The board's layout, view,
   detail and alert settings return to their defaults one time.
+
+- **Board edits carry your own name** (OTSK-708): from 1.0.0 a board edit carries the plugin's actor option, else git user.name, else the edit is refused. Earlier records may name someone else. Clear the plugin's Quest actor id option if it shows a name you did not enter, then restart the session.
+
+- **Opum Context and Opum Tasks do not read `.env` or `bunfig.toml` from the
+  current folder when Node starts them**, which is what npm sets up (OTSK-720).
+  If Bun starts them (`bunx --bun`, or `bunx` without Node), Bun itself reads
+  those files first.
+
+- **Programs are started by their full path** (OTSK-721).
+
+### Fixed
+
+- **`migrate` records the move in one git step** (OTSK-713): it updates the index with one command after moving the folder, finishes a run that was killed before the move, and, when the index still lists `.quest/` afterwards, exits 6 naming a `git add` command that covers only what migrate changed (or, when git ignores `.opum/tasks/`, the rule to change). The outside files it rewrites in Tasks are the instruction files only, and where git cannot be read it names git's own reason instead of reporting no repository. It looks at the index after that command and never reports "migrated" when the move is not in it; it refuses, before writing anything, a sparse checkout without `.opum/tasks/`, assume-unchanged or skip-worktree entries under `.quest/` or on an instruction file it would rewrite, and a submodule inside `.quest/`, naming the git command that ends each; it says "staged" only when the move is staged; and it names folders git no longer ignores.
+- **An interrupted write leaves no lock, and a held write lock names itself** (OTSK-714): SIGINT, SIGTERM and SIGHUP during a task, planning or question write now defer while the write finishes and the lock is released, then the process ends by that same signal; a signal while waiting for the lock ends the command at once. A lock that cannot be taken (for example, a `.write.lock` folder left by a killed write) exits 5 with `error_type: "conflict"`, `input.reason: "write_lock_held"`, the folder's full path and its creation time (omitted if it vanished), and leaves the folder untouched: nothing was changed. The one exception is `task edit-batch`, which removes a lock that a dead `task edit-batch` on this computer left, when its journal belongs to that lock. Its hint says to try once more and then remove that folder only when no other `opum-tasks` command is running. A journal left by a killed command is settled by the next task write and never replayed over a newer record. `migration backlog rollback` asks for its locks before it removes anything, and a run that stops partway says so and is finished by running it again. When a command's launcher dies, a write that holds the lock has at most 2000 ms to finish before it is killed. Known limit: a SIGKILL of the command while it is stopping its own child processes can leave them stopped. Real revision conflicts keep their message and JSON unchanged.
 
 ## Quest history
 
@@ -352,24 +523,6 @@ release of everything under `## 0.15.0` below, plus this section.
   5) and `migration_approval_digest_mismatch` (validation, exit 6) each say to
   re-run `migration backlog preview` and apply the digest it prints.
 
-- **Draft ids and the ids `cleanup` reports order by number too.** `draft list`
-  put `D-10` and `D-11` between `D-1` and `D-2`, and `cleanup --dry-run` listed
-  `M-10` before `M-2` (and `decisionIds` the same way), because they compared
-  ids as plain strings. They now use `compareTaskIds`, as does the milestone
-  column of `doctor`'s planning issues. Milestone lists and the planning board
-  were already in numeric order. This builds on the task-id change below.
-
-- **Linking a task to a milestone stores the milestone's task ids in numeric
-  order.** Linking re-sorted the milestone's `taskIds` as plain strings, so a
-  milestone with eleven tasks stored `T-10` and `T-11` between `T-1` and `T-2`;
-  the Backlog.md import's milestone rebuild did the same. Both now use
-  `compareTaskIds`. **An existing milestone file keeps its stored order until
-  the next task is linked to it, and that write reorders the whole list**, so
-  expect a one-time diff in `.quest/milestones/` for any milestone with ten or
-  more tasks. Unlinking a task never re-sorts, and `milestone create --task` and
-  `milestone edit --add-task/--replace-task` still store the ids in the order
-  you give them. This builds on the task-id change below.
-
 ## 0.14.1 - 2026-10-20
 
 ### Changed
@@ -452,17 +605,6 @@ release of everything under `## 0.15.0` below, plus this section.
   strings-first bump state must stay green while the binaries are still the
   previous bytes, or CI can never build the new ones. The probe is a capability
   floor, so a release that adds a user-visible surface adds a probe for it.
-
-- **Task ids order by their number, so `T-2` comes before `T-10`.** Every place
-  that ordered tasks by id compared the ids as plain strings, so a workspace
-  with ten or more tasks listed `T-10` between `T-1` and `T-2`. That order
-  reached the default `task list`, `task list --sort id` (both directions), the
-  `--ready` order, `--across-refs`, `task search` with no query, the task ids
-  in `planning board` and the task ids in `doctor`'s planning issues. The
-  comparison now reads each number in the id as a number (`compareTaskIds` in
-  `src/domain/tasks/tasks.ts`). Prefixes still compare as text. Draft ids,
-  milestone ids and the order milestones store their `taskIds` in keep their
-  old order.
 
 - **`task edit` names the edit-side flag for three more create-only spellings,
   and no longer hides another unrecognized flag behind one of them** (QCLI-484;

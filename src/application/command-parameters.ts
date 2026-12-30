@@ -92,6 +92,7 @@ export const BOOLEAN_FLAGS = [
   "--dry-run",
   "--include-archived",
   "--all",
+  "--worktrees",
   "--clear-parent",
   "--clear-milestone",
   "--clear-ac",
@@ -104,6 +105,7 @@ export const BOOLEAN_FLAGS = [
   "--ready",
   "--unassigned",
   "--unresolved-at-completion",
+  "--answered",
   // QCLI-415: selects the continuity check (`quest check --continuity --base
   // <ref>`); a mode selector that carries no value of its own.
   "--continuity",
@@ -143,6 +145,7 @@ export const REPEATABLE_EDIT_FLAGS = [
   "--remove-comment",
   "--add-dependency",
   "--remove-dependency",
+  "--remove-alias",
   "--add-assignee",
   "--remove-assignee",
   "--add-reference",
@@ -220,7 +223,8 @@ const REPEATABLE_BY_COMMAND: Readonly<Record<string, readonly string[]>> = {
   // QCLI-445: `question ask` takes one `--option` per choice (the parser is
   // handed this same list), so the manifest must report it repeatable rather
   // than as a single scalar.
-  "question ask": ["--option"],
+  "question ask": ["--option", "--blocks"],
+  "draft edit": ["--add-label", "--remove-label", "--doc"],
   // QCLI-447: both decision write commands take one id per `--adr` and one
   // per `--supersedes`, and the parser is handed this same list.
   "decision create": REPEATABLE_DECISION_FLAGS,

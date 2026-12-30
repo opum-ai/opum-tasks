@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { realpathSync } from "node:fs";
 import {
   chmod,
-  mkdir,
   mkdtemp,
   readFile,
   realpath,
@@ -30,13 +30,14 @@ let log: string;
 
 beforeEach(async () => {
   root = await realpath(await mkdtemp(join(tmpdir(), "qcli384-")));
-  bin = join(root, ".fake-bin");
+  // Outside the project: programs are not looked up inside it.
+  bin = await mkdtemp(join(realpathSync.native(tmpdir()), "qcli384-bin-"));
   log = join(root, ".fake-calls.log");
-  await mkdir(bin);
   const git = Bun.spawn(["git", "init", "-q"], { cwd: root });
   expect(await git.exited).toBe(0);
 });
 afterEach(async () => {
+  await rm(bin, { recursive: true, force: true });
   await rm(root, { recursive: true, force: true });
 });
 
@@ -110,7 +111,7 @@ test("a bare call names no runtime, and says which call would update it", async 
     state: "installed",
     update: "not-run",
     updateDetail:
-      "this call named no runtime, so it updates none; `quest agents --update-instructions --target codex` updates this one",
+      "this call named no runtime, so it updates none; `opum-tasks agents --update-instructions --target codex` updates this one",
   });
   expect(await calls()).toEqual(["codex plugin list --json"]);
 });
@@ -121,7 +122,7 @@ test("a disabled plugin is never enabled, and the detail says so", async () => {
     state: "disabled",
     update: "not-run",
     updateDetail:
-      "quest agents never enables a disabled plugin; enable it with the remedy, then update",
+      "opum-tasks agents never enables a disabled plugin; enable it with the remedy, then update",
   });
   expect(await calls()).toEqual(["claude plugin list --json"]);
 });
@@ -132,7 +133,7 @@ test("a missing plugin is never installed, and the detail says so", async () => 
     state: "not-installed",
     update: "not-run",
     updateDetail:
-      "quest agents never installs a plugin; install it with the remedy",
+      "opum-tasks agents never installs a plugin; install it with the remedy",
   });
   expect(await calls()).toEqual(["claude plugin list --json"]);
 });

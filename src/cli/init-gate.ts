@@ -1,3 +1,5 @@
+import { COMMAND_NAME } from "../application/legacy-alias.ts";
+
 /**
  * QCLI-543 / ODOC-556: the one place `quest init` decides whether its wizard
  * runs, and what it says when it does not.
@@ -46,5 +48,5 @@ export function nonInteractiveInitNotice(input: {
   readonly stdinIsTty: boolean;
   readonly stdoutIsTty: boolean;
 }): string {
-  return `quest init: no interactive terminal was detected (stdin is a TTY: ${input.stdinIsTty}, stdout is a TTY: ${input.stdoutIsTty}), so the wizard did not run and no agent instructions or skill were written. Re-run in a terminal, or pass the flags: --agent-instructions --target <claude|codex|antigravity> (and --skill-source <repo|plugin|none>).\n`;
+  return `${COMMAND_NAME} init: no interactive terminal was detected (stdin is a TTY: ${input.stdinIsTty}, stdout is a TTY: ${input.stdoutIsTty}), so the wizard did not run and no agent instructions or skill were written. Re-run in a terminal, or pass the flags: --agent-instructions --target <claude|codex|antigravity> (and --skill-source <repo|plugin|none>).\n`;
 }

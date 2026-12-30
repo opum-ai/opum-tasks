@@ -401,7 +401,10 @@ test("a corrupt record is a MISS: the run recomputes and never fails", async () 
 
   const fingerprint = acrossRefsRequestFingerprint(req);
   await writeFile(
-    join(acrossRefsResultsDirectory(fixture.commonDir), `${fingerprint}.json`),
+    join(
+      acrossRefsResultsDirectory(fixture.commonDir),
+      `${fingerprint}.v3.json`,
+    ),
     "{ this is not a result record",
     "utf8",
   );
@@ -412,13 +415,13 @@ test("a corrupt record is a MISS: the run recomputes and never fails", async () 
   const names = await readdir(
     join(acrossRefsResultsDirectory(fixture.commonDir)),
   );
-  expect(names).toContain(`${fingerprint}.json`);
+  expect(names).toContain(`${fingerprint}.v3.json`);
   expect(
     JSON.parse(
       await readFile(
         join(
           acrossRefsResultsDirectory(fixture.commonDir),
-          `${fingerprint}.json`,
+          `${fingerprint}.v3.json`,
         ),
         "utf8",
       ),
@@ -633,20 +636,23 @@ test("the results store is bounded: prune keeps the newest records (plus protect
   ] as const) {
     expect(await store.write(fingerprint, sampleRecord(mtime))).toBeNull();
     const at = new Date(mtime);
-    await utimes(join(directory, `${fingerprint}.json`), at, at);
+    await utimes(join(directory, `${fingerprint}.v3.json`), at, at);
   }
 
   await store.prune(new Set());
 
   const remaining = (await readdir(directory)).sort();
-  expect(remaining).toEqual([`${b}.json`, `${c}.json`]);
+  expect(remaining).toEqual([`${b}.v3.json`, `${c}.v3.json`]);
   expect(await store.read(a)).toBeNull();
   expect((await store.read(c))?.finishedAt).toBe(3_000);
 
   // A protected key survives even past the bound, exactly like the cache's.
   expect(await store.write(a, sampleRecord(500))).toBeNull();
   await store.prune(new Set([a]));
-  expect((await readdir(directory)).sort()).toEqual([`${a}.json`, `${c}.json`]);
+  expect((await readdir(directory)).sort()).toEqual([
+    `${a}.v3.json`,
+    `${c}.v3.json`,
+  ]);
 });
 
 test("the results store writes atomically and only under a strict key", async () => {
@@ -661,9 +667,9 @@ test("the results store writes atomically and only under a strict key", async ()
   // A real write round-trips, leaves no temp residue, and validates its own
   // document (a re-read of a tampered file is a MISS, not a throw).
   expect(await store.write(key, sampleRecord(7))).toBeNull();
-  expect(await readdir(directory)).toEqual([`${key}.json`]);
+  expect(await readdir(directory)).toEqual([`${key}.v3.json`]);
   expect((await store.read(key))?.finishedAt).toBe(7);
-  await writeFile(join(directory, `${key}.json`), "{}", "utf8");
+  await writeFile(join(directory, `${key}.v3.json`), "{}", "utf8");
   expect(await store.read(key)).toBeNull();
 });
 

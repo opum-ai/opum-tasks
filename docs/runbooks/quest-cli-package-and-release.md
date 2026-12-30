@@ -40,22 +40,21 @@ release does not complete.
   exact pin.
 - Package checks that prove root/platform version and SHA-256 agreement,
   platform constraints, license, repository identity, and published-file
-  contents. This is why platform binaries get built **locally, before any
-  commit**, not via a CI dispatch on the branch: `check:packages` runs as
-  part of `source-gates`, and `immutable-candidates` (the job that actually
-  rebuilds the six platforms) `needs: source-gates` — so a commit whose
-  platform packages don't yet match the bumped root version fails the very
-  gate that would let CI fix it. That is expected, not a runbook gap: build
-  locally with the matched Bun version first (previous bullet), commit
-  root and platform changes together as one reviewed commit, and only then
-  let CI validate it.
+  contents. The six platform programs come from the CI build only:
+  `immutable-candidates` builds them with the build digest carried, and
+  `install:platform-candidates` installs its artifacts. An ordinary local
+  build carries no digest and packing refuses it. `check:packages` runs as
+  part of `source-gates`, and `immutable-candidates` `needs: source-gates`,
+  so the version strings move in an earlier commit (see "Why strings first,
+  then bytes" below): a commit whose platform packages don't yet match the
+  bumped root version fails the very gate that would let CI fix it.
 
   **Qualified by "Why strings first, then bytes" below (QCLI-294).** The
-  dependency this bullet describes is real, but "not via a CI dispatch" is
-  too strong: a CI dispatch *can* produce the binaries, provided the version
-  strings are synced in an earlier commit so `source-gates` stays green. On a
-  host that cannot cross-compile all six targets, that is the only available
-  route.
+  dependency this bullet describes is real: a CI dispatch produces the
+  binaries only when the version strings are synced in an earlier commit so
+  `source-gates` stays green. A local build is not a route: its `node_modules`
+  is not checked against `bun.lock`, and packing refuses a program without a
+  digest.
 - A native-execution receipt emitted by the tagged CI run, binding that exact
   commit and version. A receipt made by hand after the fact is not acceptable
   evidence: the one that existed before QCLI-135 outlived the release it
@@ -135,16 +134,16 @@ below, which also reconciles this section with the Prerequisites bullet above.
 - `src/contract/tracker/index.ts`'s `QUEST_ADAPTER_PINNED_VERSION` constant.
   Has its own pinning test, same failure mode as above if skipped.
 - `fixtures/tracker/v1/conformance.json`'s `questVersion` golden value.
-- `.claude-plugin/plugin.json`'s `.version`. **The audit that produced the
+- `plugin/.claude-plugin/plugin.json`'s `.version`. **The audit that produced the
   first version of this list missed this file, and it had already been wrong
   for two releases** -- it read `0.6.0` from the 2026-09-10 repository
   recreation until QCLI-294 moved it, so it was stale through the abortive
   0.6.1 and through the 0.6.2 that actually shipped. QCLI-258 (the 0.6.0
   release) listed it as a hand-edited site, and that knowledge was simply
-  lost. Nothing generates it and no test compares it to `package.json`, which
-  is exactly why it drifted silently; treat its presence on this list as the
-  only thing currently preventing a third occurrence.
-- Root `package.json`'s six `optionalDependencies` pins (`@opum-ai/quest-<platform>`),
+  lost. Nothing generates it. Since OTSK-754,
+  `test/otsk754-plugin-folder.test.ts` fails when it differs from
+  `package.json`.
+- Root `package.json`'s six `optionalDependencies` pins (`@opum-ai/tasks-<platform>`),
   which `check:packages` requires to equal the root version exactly.
 
 **The dev-checkout version suffix is build-derived, and adds no hand-edited
@@ -169,10 +168,10 @@ hand-edited version site is added.**
 **Generated, not hand-edited -- `scripts/build-platform-packages.mjs` is the
 generator:**
 
-- `npm/quest-<platform>/package.json` for all six platforms (`darwin-arm64`,
+- `npm/tasks-<platform>/package.json` for all six platforms (`darwin-arm64`,
   `darwin-x64`, `linux-arm64`, `linux-x64`, `win32-arm64`, `win32-x64`).
-- `npm/quest-<platform>/bin/quest`(`.exe`) for all six.
-- Root `package.json`'s `questPlatformPackages` checksum map.
+- `npm/tasks-<platform>/bin/opum-tasks`(`.exe`) for all six.
+- Root `package.json`'s `taskPlatformPackages` checksum map.
 
 The script reads `version` from root `package.json` -- confirming root as the
 one real source of truth above -- then, in the *same pass*, both writes each
@@ -190,8 +189,8 @@ published") is the normal, correct procedure, not an exception to this rule.
 
 - CLAUDE.md's managed Quest block (the "Quest CLI `<version>`" sentence), via
   `quest agents --update-instructions --target claude`. Run it against the
-  **freshly built local binary** for this machine's own architecture (e.g.
-  `./npm/quest-darwin-arm64/bin/quest agents --update-instructions --target
+  **CI-built binary** for this machine's own architecture (e.g.
+  `./npm/tasks-darwin-arm64/bin/opum-tasks agents --update-instructions --target
   claude`), never the globally installed CLI on `PATH` -- it reads its own
   running version, not `package.json`. Regenerating against a stale global
   install silently reports `state: current` against itself; this exact
@@ -199,7 +198,7 @@ published") is the normal, correct procedure, not an exception to this rule.
 
 **Regenerated by running `bun install`, in the strings commit, on every bump:**
 
-- `bun.lock`'s six `@opum-ai/quest-<platform>` pins, in the root workspace's
+- `bun.lock`'s six `@opum-ai/tasks-<platform>` pins, in the root workspace's
   `optionalDependencies` block (and any resolved `packages` entry bun has
   written for them). Nothing else updates these. Run `bun install` after
   editing `package.json` and commit the lockfile with the strings. It works
@@ -262,25 +261,26 @@ read at the pull-request head that carries its notes. `release.yml` runs the
 `dev` form right after the version-parity gate and before anything is
 published. It fails closed: a 404, an auth failure, a network error, or a
 CHANGELOG with no version section refuses, and never passes on nothing read
-(OTSK-660 tracks the remaining gap: an empty `## Unreleased` currently
-passes). It stays out of the `breaking_bump` source gate on purpose, because a
+(an empty or template-only `## Unreleased` refuses too; OTSK-660, OTSK-686
+N2-N3). It stays out of the `breaking_bump` source gate on purpose, because a
 network read in the required `source-gates` context would make that context
 flaky. Context runs the mirror check against Tasks.
 
 ### Why strings first, then bytes
 
-The Prerequisites bullet above says platform binaries are built "locally,
-before any commit, not via a CI dispatch on the branch," and the first
+The Prerequisites bullet above used to say platform binaries are built
+"locally, before any commit, not via a CI dispatch on the branch," and the first
 version of this section said a CI dispatch was simply the normal procedure.
-**Both were incomplete, and the disagreement was real rather than a wording
-difference** -- recorded here rather than silently resolved, because the
-mechanism underneath is what a bump actually has to obey.
+**The local-build procedure was retired, and the CI dispatch is now the only
+route; the disagreement was real rather than a wording difference** -- recorded
+here rather than silently resolved, because the mechanism underneath is what a
+bump actually has to obey.
 
 `check-package-artifacts.mjs` tests three things *independently*: that every
 version string agrees (root `.version`, each `optionalDependencies` pin, each
 platform manifest's `.version`); that every checksum agrees with the bytes it
-describes (each manifest's `questBinarySha256` and root's
-`questPlatformPackages` entry, both against the actual binary on disk); and,
+describes (each manifest's `taskBinarySha256` and root's
+`taskPlatformPackages` entry, both against the actual binary on disk); and,
 in a release-context run, that the committed host-platform binary actually
 answers commands this source tree implements. A commit can therefore satisfy
 the second while moving only the first, and the second alone cannot see a
@@ -317,8 +317,8 @@ it is correct as far as it goes.
 The way through is two commits:
 
 1. **Strings.** Move every hand-edited site above *and* each platform
-   manifest's `.version` field. Leave the binaries, the `questBinarySha256`
-   fields and the `questPlatformPackages` map untouched -- each still matches
+   manifest's `.version` field. Leave the binaries, the `taskBinarySha256`
+   fields and the `taskPlatformPackages` map untouched -- each still matches
    its own (now-previous-version) bytes, so the checksum half still passes
    while the version half now reads the new number. `check:packages` exits 0
    in this state; verified at the 0.7.0 bump.
@@ -334,11 +334,11 @@ The way through is two commits:
    That script (`scripts/install-platform-candidates.mjs`, QCLI-305) downloads
    the six `quest-package-<target>` artifacts from that run, recomputes each
    binary's sha256 and **refuses, writing nothing, unless it matches that
-   artifact's own `questBinarySha256`** -- the digest check runs over every
+   artifact's own `taskBinarySha256`** -- the digest check runs over every
    artifact before anything is copied. It then writes each manifest, LICENSE
-   and binary into `npm/quest-<target>/`, chmods the binary, and rewrites root
-   `package.json`'s `questPlatformPackages` map to the recomputed digests.
-   `npm/quest-darwin-arm64/bin/quest` is the last thing it writes, and it never
+   and binary into `npm/tasks-<target>/`, chmods the binary, and rewrites root
+   `package.json`'s `taskPlatformPackages` map to the recomputed digests.
+   `npm/tasks-darwin-arm64/bin/opum-tasks` is the last thing it writes, and it never
    executes a downloaded binary (see "A locally-rebuilt darwin-arm64 binary can
    SIGKILL git on this host"). Add `--dry-run` to download and verify a run id
    and write nothing:
@@ -347,25 +347,63 @@ The way through is two commits:
    bun run install:platform-candidates -- --run <qualification-run-id> --dry-run
    ```
 
-   Then commit the real binaries, manifests and checksums.
+   Then commit the real binaries, manifests and checksums, only when
+   `check:packages` reports 6 of 6 platform programs carrying this commit's
+   inputs.
 
-A local `build:packages` run is a legitimate substitute for step 2 on a host
-that can cross-compile all six targets; run it with `QUEST_RELEASE_BUILD=1`, the
-same release signal the candidate build sets, so it embeds the bare version
-rather than a `-dev.<N>.g<sha>` suffix the candidate-version gate would reject.
-It is not available on a host that cannot cross-compile, and on macOS it
-additionally risks the code-signing hazard documented below. Neither route
-changes step 1, which is required either way.
+A local `build:packages` run is no longer a substitute for step 2, because the
+digest hashes `bun.lock` while the bundler compiles whatever is in
+`node_modules`, so a local build cannot prove its inputs match the lockfile.
+The same gap applies to `QUEST_BUN_TARGETS_DIR`, whose foreign Bun runtime also
+cannot be packed; `--carry-build-digest` refuses to run with it. On macOS a
+local build additionally risks the code-signing hazard documented below. The CI
+dispatch does not change step 1, which is required either way.
+
+### The build digest
+
+A release program embeds a SHA-256 `buildInputs` marker computed from
+git objects: `src/**`, `bun.lock`, `scripts/build-platform-packages.mjs`,
+`scripts/derive-build-version.ts`, `scripts/build-input-digest.mjs`,
+`tsconfig.json`, `bunfig.toml`, `package.json` without its
+`taskPlatformPackages` map, and the Bun version (at build time the running
+`Bun.version`; `--carry-build-digest` refuses when `npm_execpath` names
+another program than the running Bun; at packing time the pin in
+`packageManager`). Committed files are read from git objects, never from
+working-tree copies, so a CRLF checkout gives the same digest.
+`manifest --json` reports the marker as `data.buildInputs`, or `null` when run
+from source or built without carrying a digest.
+
+The marker is put into a program only when the build is given the explicit
+`--carry-build-digest` option together with `QUEST_RELEASE_BUILD=1`; the option
+without the release variable is an error. A build without the option prints
+that the program carries no digest and cannot be packed. `deliver:packages`
+and every package script build without the option. **Never pass
+`--carry-build-digest` on your own machine**: a local build with an old
+`node_modules` can still carry a valid digest, and only the CI candidate build
+should carry one.
+
+Packing refuses unless all six platform programs report the digest of the
+commit being packed. When packing committed bytes (`releaseRef` or
+`fromCommitted`), packing also refuses if the committed `taskPlatformPackages`
+checksums disagree with the programs, or if `package.json` on disk differs
+from the committed one. `check:packages` prints one informational line saying
+how many of the six programs report this commit's inputs; in `source-gates` it
+fails if the digest cannot be computed at all. Any change to an input listed
+above requires rebuilding all six platform programs before packing can
+succeed.
 
 ## Steps
 
-1. Build candidates from the reviewed commit. Record the source SHA, Bun
-   version, root checksum, each platform checksum, and every compiler fallback
-   used. A local compiler cache is build infrastructure, never a package
-   payload. Before committing a rebuilt `npm/quest-darwin-arm64/bin/quest`,
-   see "A locally-rebuilt darwin-arm64 binary can SIGKILL git on this host"
-   below -- executing it before the final delete-and-recreate, not after,
-   avoids a real host-level hazard.
+1. Build candidates from the reviewed commit through the qualification
+   workflow's `immutable-candidates` job -- the CI build is the only way --
+   and install its artifacts with `install:platform-candidates` (see "Why
+   strings first, then bytes"). Record the source SHA, Bun version, root
+   checksum, each platform checksum, and every compiler fallback used. A
+   compiler cache is build infrastructure, never a package payload. Before
+   committing the installed `npm/tasks-darwin-arm64/bin/opum-tasks`, see "A
+   locally-rebuilt darwin-arm64 binary can SIGKILL git on this host" below --
+   executing it before the final delete-and-recreate, not after, avoids a
+   real host-level hazard.
 
 2. Run the artifact and packed-tarball gates:
 
@@ -408,6 +446,37 @@ changes step 1, which is required either way.
    refuses rather than shipping the older ones. Finalizing and tagging in the
    same step is what makes the notes true, not merely tidy.
 
+   The release path also gates on notes for this release (OTSK-286, opum-doc
+   ruling B) and, at the tag, on the version heading itself (OTSK-514):
+   `release.yml`'s gate job and `scripts/publish-release.mjs` require the
+   newest `v<semver>` tag reachable from HEAD to exist -- the gate checkout
+   fetches tags explicitly (`fetch-depth: 0`, `fetch-tags: true`; run
+   `git fetch --tags` in a local clone) -- and refuse by name when none is
+   reachable (tags were not fetched or have been lost). A non-empty
+   `## Unreleased` section, or a non-empty `## <version>` section, satisfies
+   the NOTES check; empty or template-only sections do not. Under ruling B(4)
+   the baseline tag is proof that tags were fetched and the name in the
+   message; the notes check compares nothing against it. Separately, the
+   release refuses when the commit's CHANGELOG.md carries no `## <version>`
+   section with notes, or more than one: the GitHub Release is cut from that
+   section, so the tag has to carry exactly one, with notes. Notes left under
+   `## Unreleased` beside the filled section draw a warning, not a refusal.
+
+   DEC-343 (6) adds the staleness rule: with the baseline tag resolved, if
+   any commit in `<baseline>..HEAD` touches a shipped path and
+   `git diff --quiet <baseline> HEAD -- CHANGELOG.md` reports no change, the
+   gate refuses by name (CHANGELOG.md unchanged since `<baseline>` while
+   shipped paths changed). The shipped paths are read from HEAD (the opum-doc
+   widening ruling, "in addition to"): `src/`, the root `package.json` `files`
+   paths, `package.json` itself, and each `npm/<pkg>/package.json` with its
+   own `files` paths; an unreadable manifest, a missing or empty root
+   `files` list, no `npm/<pkg>/package.json` manifest at all, or a root
+   `optionalDependencies` package that no `npm/<pkg>/package.json` declares
+   refuses, fail closed. That comparison does compare against a
+   tag, so it uses the newest reachable `v<semver>` tag OTHER than the
+   release's own `v<package.json version>` tag (at a tag dispatch HEAD is that
+   tag); with no earlier tag it refuses. No note content is parsed.
+
    The empty heading is the step, not a courtesy. Every change that lands
    between this tag and the next one needs somewhere to be written down at
    the moment it lands. What was measured after the 0.7.1 tag, which left no
@@ -415,6 +484,63 @@ changes step 1, which is required either way.
    carries a changelog entry (QCLI-319). Why each author wrote nothing was
    not measured and is not the point -- the heading costs two lines and
    removes the question.
+
+   Before tagging, run the release CHANGELOG gate; it works without the
+   release's own tag and finds every refusal about the changelog before a
+   tag and a qualification run are spent; the bump level is a check of its
+   own:
+
+   ```sh
+   node scripts/qualification/release-changelog-baseline.mjs --require
+   ```
+
+   It requires, at the release commit: a reachable `v<semver>` baseline tag,
+   notes for this release, no unchanged CHANGELOG over a shipped-path change
+   since the previous release tag, and exactly one `## <version>` section
+   with notes for the package.json version. The `## Unreleased` successor
+   heading you just added must be empty, or the gate warns that notes are
+   left outside the version section.
+
+   The same command also gates the release changes list (OTSK-770): one file
+   `changes/<version>.json`, committed before the tag, lists every task whose
+   change touches `src/` since the previous release tag, each with its
+   changelog line or a reason it is not for users:
+
+   ```json
+   {"version":"1.1.0",
+    "changes":[{"task":"OTSK-760","line":"a part of the changelog entry"},
+               {"task":"OTSK-769","notForUsers":"internal refactor"}],
+    "commits":[{"commit":"<at least 7 hex digits>","task":"OTSK-760"}]}
+   ```
+
+   The shape rules the gate checks: a `changes` entry has exactly one of
+   `line` and `notForUsers`, and a `line` needs at least 15 characters, so
+   that a part of a changelog entry can be checked; a `commits` entry names
+   a commit by at least 7 hex digits and carries exactly one of `task` and
+   `notForUsers` -- `notForUsers` excuses a commit whose subject names no
+   task id, and two entries may not name the same commit.
+
+   The gate reads the file at the release commit, never from the working
+   tree, so an uncommitted line cannot satisfy the check for a commit that
+   lacks it; the file's presence is asked of the commit's tree. A missing
+   file reads as an empty list, so the missing-task message names every task
+   these commits name, each with a line to paste into the file; the same
+   message fires when a task named by a commit is not in the list. It also
+   refuses when a commit names no task id in its subject (list it in the
+   `commits` field; a landed subject cannot be changed), when a `line` does
+   not stand in the release's changelog section, and when a task id stands
+   in that section itself -- even inside an HTML comment, which still
+   reaches the release text -- so the public changelog stays without task
+   numbers. A merge asks for the tasks it brings in, except those already in
+   the start tag, and a merge whose own subject names no task needs a
+   `commits` entry only when nothing it brings in names a task. A tag counts
+   as a release when its own commit passes these checks, also if it was
+   stopped later for another reason; the range runs from the newest such
+   tag, and the message names the tag it starts from and every tag passed
+   over, with a short reason (`no list`, `tasks missing`, `no heading`)
+   (v1.0.2 and every earlier tag always counts). An entry whose task no
+   commit names is only a warning. A read that fails is refused, never read
+   as "nothing to do", and a shallow clone is refused too.
 
    Then require the native-execution receipt for this exact commit and
    version, create the release tag, and dispatch the qualification workflow
@@ -441,14 +567,28 @@ changes step 1, which is required either way.
    `native-execution-receipt` artifact. Download it and run the gate:
 
    ```sh
-   bun run receipt:require -- --receipt native-execution-receipt.json
+   bun run receipt:require -- --receipt native-execution-receipt.json --ref "refs/tags/v<version>"
    ```
 
    The gate re-derives every digest from the artifacts on disk rather than
-   trusting the document, and refuses a receipt bound to any other commit or
-   version. A failure here is publication-blocking: without it the run proves
-   only that a binary built from this source executes on each target, not that
-   the bytes about to be published do.
+   trusting the document, and refuses a receipt bound to any other commit,
+   version or ref. A failure here is publication-blocking: without it the run
+   proves only that a binary built from this source executes on each target,
+   not that the bytes about to be published do.
+
+   Before the tag exists, a dispatch on `dev` at the candidate's exact commit
+   with `gh workflow run prepublication-qualification.yml --ref dev -f committed_programs=true`
+   skips the rebuild, attests and executes the committed programs, and emits
+   its own `native-execution-receipt` artifact. After the tag has moved, the
+   tag run makes its own receipt. Compare the two:
+
+   ```sh
+   node scripts/qualification/native-execution-receipt.mjs --compare <dev-receipt.json> <tag-receipt.json>
+   ```
+
+   It prints both runs and refs and exits 0 only when the two receipts name the
+   same source commit and the same six executable digests; a difference means
+   nothing is staged.
 
 6. Immediately before a separately authorized publish, recheck the registry
    name and conflicts, the repository identity, current Lore release gate, and
@@ -474,6 +614,25 @@ changes step 1, which is required either way.
    gh workflow run release.yml --ref v<version> -f publish=false
    gh workflow run release.yml --ref v<version> -f publish=true
    ```
+
+   Since OTSK-727 a dry run (`publish=false`) never enters the `publish` job:
+   it runs the gate, the preflight and the plan, which checks the qualified
+   bundle's binding and every planned tarball (members, manifest, digests) with
+   the runner's own tools, and then stops. A dry run therefore holds no npm
+   token, no OIDC identity, and no `npm-release` environment -- it needs no
+   deployment approval -- while still failing on the tarball defects those
+   token-free checks can see: a malformed tarball, a wrong manifest, a digest
+   mismatch and a plan that disagrees with the producer. What a dry run does
+   NOT check: the credential job's pinned node and npm, and the reading of each
+   tarball with npm's own libraries (pacote/tar, which needs no token but runs
+   only in `publish`). It also no longer runs `npm stage publish --dry-run`.
+   `preflight` does check the policy of the `npm-release` environment, but not
+   its approval and its secret. A fault in what is not checked first appears in
+   the real run, after the tag. The login and the right to upload are proved
+   only in the real run. A refused login stops before the first upload. If a
+   later package is refused, earlier ones are staged but not public: stop,
+   change nothing, and ask. The real run (`publish=true`) is the one that
+   stages, and `record` runs only after its `publish` succeeded.
 
    The workflow fetches the receipt from the qualification run for that exact
    commit rather than accepting one as input, and refuses to publish without
@@ -508,6 +667,18 @@ changes step 1, which is required either way.
    to the receipt. Publish the receipt to the consuming harness only after it
    passes; a receipt that describes a build nobody published is the exact
    failure this step exists to prevent.
+
+## The marketplace entry for the plugin
+
+The plugin lives in `plugin/` (OTSK-754), so the `opum-marketplace` entry names
+that folder. For the first release tagged after the move, once its tag exists:
+
+1. Set the entry to a `git-subdir` source with `path: "plugin"` and
+   `ref: "v<new>"`, without `sha`.
+2. Give the baseline the new folder tree, `git rev-parse v<new>:plugin`.
+
+Never use the older form (`url` plus a tag) for a tag made after the move: the
+repository root holds no plugin there.
 
 ## Promoting dev to main
 
@@ -553,7 +724,7 @@ never checks `main` out.
 ## A locally-rebuilt darwin-arm64 binary can SIGKILL git on this host
 
 Host-specific, not a code defect, confirmed via live kernel log capture
-(QCLI-271): once a freshly built `npm/quest-darwin-arm64/bin/quest` has been
+(QCLI-271): once a freshly built `npm/tasks-darwin-arm64/bin/opum-tasks` has been
 **executed** on a machine that code-signs and validates Mach-O binaries at
 mmap time, any subsequent git operation that reads that exact file --
 `status`, `diff`, `add`, `hash-object`, `commit`, even an unscoped `git
@@ -598,7 +769,7 @@ build step -- see opum-doc's fleet-wide reference,
 `npm/*/bin/` packaging on a build-in-CI, never-commit shape) would remove
 this repository's exposure to it as a side effect, but is not a substitute
 for the execution-ordering discipline above wherever a native binary is
-still built and committed locally.
+still built and committed.
 
 ## Publishing locally when CI cannot
 
@@ -780,6 +951,8 @@ rows by hand, or the release ships having silently skipped them.
 | Gate on release provenance | `release-provenance.mjs --pre` -- tag, commit and `package.json` agree, and the commit is reachable from `main` | **Not run -- run it by hand** (below). |
 | Gate on lore/quest version parity | `version-parity.mjs --require` | Covered: `requireVersionParity`. |
 | Gate the pair's bump level on both CHANGELOGs | `check-breaking-bump.mjs --pair` | **Not run -- run it by hand** (below). |
+| Gate the release CHANGELOG baseline | `release-changelog-baseline.mjs --require` -- a reachable `v<semver>` tag exists, CHANGELOG at the commit carries notes, it did not stay unchanged over a shipped-path change since the previous release tag, and exactly one `## <version>` section with notes exists for the package.json version (OTSK-514) | Covered: `requireChangelogHeading`, then `requireReleaseChangelogBaseline`; run `git fetch --tags` in a local clone first. |
+| Gate the release changes list | Runs inside the same `release-changelog-baseline.mjs --require` step, after the checks above -- `changes/<version>.json` at the commit lists every task whose change touches `src/` since the previous release tag, each with a changelog line or a reason it is not for users; every line stands in the release's changelog section, which itself carries no task id (OTSK-770) | Covered: `requireReleaseChanges`, directly after the two changelog checks. |
 | Preflight the publish credential | `npm whoami` (`continue-on-error`) | Replaced: the local script's `Auth:` line and token shape-check report the credential state instead. |
 | Publish the platform packages | six `npm publish ... --tag release-candidate` | Covered: same staged tarballs, byte-for-byte. |
 | Gate -- all six platform packages must resolve for a consumer | `require-platform-visibility.mjs` | Covered: the script gates the wrapper publish on the same anonymous read. |
@@ -1173,20 +1346,47 @@ LCLI-621, and the receipt fields are opum-cli-e2e's (TASK-126,
    moves `latest` on the six platforms by dist-tag. It runs the download and
    the substitution check again, then runs `npm publish final/<X>.tgz --tag
    latest`. That is the only publish in the pipeline that does not stage, and
-   the qcli385 test holds it to one call site. It passes only when an
-   anonymous re-read shows `latest` at X on all seven and npm serves X with
-   `final/`'s integrity. A rerun after X already landed confirms npm holds
-   those exact bytes, then moves the tag instead of republishing. The record
+   the qcli385 test holds it to one call site. It re-reads `latest` on every
+   release package for a bounded lag window; if the re-read has not settled
+   when the window ends it WARNS, and the run still cuts the GitHub Release
+   and runs the README read-back (OTSK-465, the QCLI-400 shape). The
+   dist-tag read-back writes `settled=true` on the normal path and
+   `settled=false` when it never settles to `$GITHUB_OUTPUT` when that file
+   is set, and emits a `::warning::` annotation so the run summary shows it;
+   the README read-back writes nothing. The run
+   passes only when npm serves X with `final/`'s integrity. A rerun after X
+   already landed confirms npm holds those exact bytes, then moves the tag
+   instead of republishing. The record
    is written once: a rerun reuses it rather than re-reading priors, because
    after a partial move the registry's `latest` is already the new version.
    Keep the file until lore's promotion has also succeeded. After the first
    release under this flow, `npm view @opum-ai/quest readme` should be
    non-empty. That is QCLI-399's AC3, and it can only be measured then.
 
-   Once `latest` is verified, the same run cuts the GitHub Release
+   The warning separates two times. It names what the program did -- its
+   read count and the elapsed wait, computed from the program's own
+   read-back attempts and delay (nine pauses between ten reads) -- and
+   says that wait is over. npm's read lag can outlast it: allow 30
+   minutes from now before running the promotion again. In those 30
+   minutes, repeat the pinned re-check the warning prints now and then,
+   and do not re-run the promote. After the 30 minutes, if the re-check
+   still shows an old or missing value, re-run the same promote command
+   with the same `--record` and `--qualification-run`; a rerun moves the
+   tags that did not move and never re-publishes a version already on
+   npm. If the re-check says "dist-tags unreadable", nothing is known
+   about that tag: repeat the re-check first. The re-check's printed
+   value counts, not its exit code, and lore's promotion waits until it
+   prints `"ok":true`, because exit 0 no longer proves that quest's
+   `latest` moved. Re-publishing, unpublishing and rolling back stay
+   forbidden without a limit.
+
+   The same run cuts the GitHub Release
    `v<version>`, titled `Quest CLI <version>`, from this version's
    `CHANGELOG.md` section **at the commit the tag peels to**, and marks it
-   latest (QCLI-398; read at the tagged commit since QCLI-407). The section is
+   latest (QCLI-398; read at the tagged commit since QCLI-407). It is cut
+   whether or not the dist-tag read-back settled (OTSK-465): the writes
+   returned success, and a lagging read is a warning, not a failure. The
+   section is
    read through the GitHub API at that commit and never from the working tree,
    so an uncommitted edit -- or a line landed on `dev` after the tag -- cannot
    become the body of a release. That is also why step 5 folds the changelog
@@ -1194,11 +1394,14 @@ LCLI-621, and the receipt fields are opum-cli-e2e's (TASK-126,
    refuses before any tag moves, dry run included, if that section is missing
    or empty, or if `gh` cannot read the release (not installed, logged out,
    offline). If only the release step fails, `latest` has still moved. Do not
-   roll back; repair it with `node scripts/github-release.mjs --version
-   <version> --create`. That script never creates a tag and never rewrites an
-   existing release's notes. GitHub Releases had stopped at v0.6.0 because no
-   step cut them. v0.6.1 to v0.11.0 were backfilled on 2026-09-27, so every
-   tag has one.
+   roll back; the printed hint names the command for the step that failed:
+   the mark-latest command when only that step failed,
+   `node scripts/github-release.mjs --version <version> --create` when the
+   release could not be created or read, and no overwriting command when the
+   stored notes differ. That script never creates a tag and never rewrites an
+   existing release's notes. GitHub Releases had stopped at
+   v0.6.0 because no step cut them. v0.6.1 to v0.11.0 were backfilled on
+   2026-09-27, so every tag has one.
 
    **Since QCLI-407, a section that is missing at the tagged commit is not
    repairable by adding one and re-running**: the tag exists and is immutable

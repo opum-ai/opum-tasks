@@ -1,9 +1,26 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { type ExecFile, notesCommitFrom } from "../scripts/github-release.mjs";
-import { repairHint } from "../scripts/promote-release.mjs";
+import {
+  type ExecFile,
+  ensureGitHubRelease,
+  notesCommitFrom,
+} from "../scripts/github-release.mjs";
+import {
+  repairHint,
+  writeNotesBesideRecord,
+} from "../scripts/promote-release.mjs";
 
 /**
  * QCLI-515 (opum-doc DEC-204 (3)): `promote-release.mjs --notes-from <sha>`
@@ -183,18 +200,376 @@ test("wiring: only the notes read moves; the bundle gate stays on the tag peel",
   expect(source).toContain("if (notesFrom !== undefined) {");
 });
 
-test("repair hint: the hand-cut route when notes came from --notes-from, the tool otherwise", () => {
-  const plain = repairHint("0.14.1", undefined);
-  expect(plain).toContain("github-release.mjs --version 0.14.1 --create");
-  const handCut = repairHint("0.14.1", GOOD);
-  expect(handCut).not.toContain("Repair with: node scripts/github-release.mjs");
-  expect(handCut).toContain("Do NOT use github-release.mjs --create");
-  // QCLI-516: host-pinned like the tool, and the notes file is the section BODY
-  // (a heading in it makes every later preflight refuse with "notes differ").
-  expect(handCut).toContain(
-    'gh release create v0.14.1 -R github.com/opum-ai/opum-tasks --verify-tag --title "Quest CLI 0.14.1" --notes-file <the section body, without its ## heading> --latest',
+// ---------------------------------------------------------------------------
+// OTSK-771: the repair hint names the command for the step that failed. Each
+// action's hint is asserted by words that action's branch alone prints, so
+// taking the branch out turns that test red instead of passing on a fallback
+// that happens to look similar. No test here starts the real gh or npm: the
+// hints are strings, and the notes-file writer touches only the filesystem.
+
+const REPO = "github.com/opum-ai/opum-tasks";
+
+const hint = (action: string) => repairHint("0.14.1", action);
+
+test("hint: marking failed names the edit command, not the create command", () => {
+  const text = hint("mark-failed");
+  expect(text).toContain("only the mark-latest step failed");
+  expect(text).toContain(`gh release edit v0.14.1 -R ${REPO} --latest`);
+  expect(text).not.toContain("github-release.mjs");
+});
+
+test("hint: creating failed names the create command", () => {
+  expect(hint("create-failed")).toBe(
+    `Repair with: node scripts/github-release.mjs --version 0.14.1 --create`,
   );
-  expect(handCut).toContain(GOOD);
+});
+
+test("hint: reading failed names the create command too", () => {
+  expect(hint("read-failed")).toBe(
+    `Repair with: node scripts/github-release.mjs --version 0.14.1 --create`,
+  );
+});
+
+test("hint: stored notes that differ get the show command and no overwriting command", () => {
+  const text = hint("notes-differ");
+  expect(text).toContain("exists with other notes");
+  expect(text).toContain("a person decides which notes are right");
+  expect(text).toContain(`gh release view v0.14.1 -R ${REPO}`);
+  expect(text).not.toContain("--create");
+  expect(text).not.toContain("release edit");
+});
+
+test("hint: any other action gets the create command's dry run, which changes nothing", () => {
+  for (const action of ["not-published", "future-step"]) {
+    const text = hint(action);
+    expect(text).toContain("changes nothing and names the trouble");
+    expect(text).toContain(`node scripts/github-release.mjs --version 0.14.1`);
+    expect(text).not.toContain("--create");
+  }
+});
+
+test("hint with --notes-from: the hand cut uses the saved file and the release step's title", () => {
+  const notesFile = "/tmp/otsk/release notes.md";
+  const text = repairHint("1.2.3", "create-failed", {
+    notesFrom: GOOD,
+    notesFile,
+    title: "Opum Tasks 1.2.3",
+    heading: "## 1.2.3 - 2026-12-29",
+  });
+  expect(text).toContain("Do NOT use github-release.mjs --create");
+  expect(text).toContain(GOOD);
+  expect(text).toContain(
+    `The notes this promotion used are saved at ${notesFile}.`,
+  );
+  // The title is the one the release step uses, passed through, not a text of
+  // the hint's own. The path with a space is single-quoted, so the command
+  // runs in a POSIX shell and in PowerShell.
+  expect(text).toContain(
+    `gh release create v1.2.3 -R ${REPO} --verify-tag --title 'Opum Tasks 1.2.3' --notes-file '${notesFile}' --latest`,
+  );
+});
+
+test("hint with --notes-from: stored notes that differ still get the show command and no overwriting command", () => {
+  const text = repairHint("0.14.1", "notes-differ", {
+    notesFrom: GOOD,
+    notesFile: "record.notes.md",
+    title: "Quest CLI 0.14.1",
+    heading: "## 0.14.1",
+  });
+  expect(text).toContain("exists with other notes");
+  expect(text).toContain("a person decides which notes are right");
+  expect(text).toContain(`gh release view v0.14.1 -R ${REPO}`);
+  expect(text).toContain("saved at record.notes.md");
+  expect(text).not.toContain("--create");
+  expect(text).not.toContain("release edit");
+});
+
+test("hint with --notes-from: marking failed keeps the edit command and names the file", () => {
+  const text = repairHint("0.14.1", "mark-failed", {
+    notesFrom: GOOD,
+    notesFile: "record.notes.md",
+    title: "Quest CLI 0.14.1",
+    heading: "## 0.14.1",
+  });
+  expect(text).toContain(`gh release edit v0.14.1 -R ${REPO} --latest`);
+  expect(text).toContain("saved at record.notes.md");
+});
+
+test("hint with --notes-from: when the save failed there is no command, only the commit and heading", () => {
+  const text = repairHint("0.14.1", "create-failed", {
+    notesFrom: GOOD,
+    notesWriteError: "EACCES: permission denied",
+    title: "Quest CLI 0.14.1",
+    heading: "## 0.14.1 - 2026-09-30",
+  });
+  expect(text).toContain(
+    "could not be saved to a file (EACCES: permission denied)",
+  );
+  expect(text).toContain(
+    `Take them from the "## 0.14.1 - 2026-09-30" section at commit ${GOOD}.`,
+  );
+  expect(text).toContain("without its ## heading");
+  expect(text).not.toContain("gh release create");
+  expect(text).not.toContain("--notes-file");
+  expect(text).not.toContain("node scripts");
+});
+
+test("hint: a path with a single quote gets no command, only words", () => {
+  const text = repairHint("0.14.1", "create-failed", {
+    notesFrom: GOOD,
+    notesFile: "it's notes.md",
+    title: "Quest CLI 0.14.1",
+    heading: "## 0.14.1",
+  });
+  expect(text).toContain("Cut the release by hand.");
+  expect(text).not.toContain("gh release create");
+  expect(text).not.toContain("--notes-file 'it");
+});
+
+test("every command in every hint carries no < or > placeholder", () => {
+  const options = [
+    {},
+    {
+      notesFrom: GOOD,
+      notesFile: "/tmp/otsk/release notes.md",
+      title: "Quest CLI 0.14.1",
+      heading: "## 0.14.1",
+    },
+    {
+      notesFrom: GOOD,
+      notesWriteError: "EACCES",
+      title: "Quest CLI 0.14.1",
+      heading: "## 0.14.1",
+    },
+  ];
+  for (const action of [
+    "mark-failed",
+    "create-failed",
+    "read-failed",
+    "notes-differ",
+    "not-published",
+  ])
+    for (const option of options) {
+      const text = repairHint("0.14.1", action, option);
+      expect(text).not.toContain("<");
+      expect(text).not.toContain(">");
+    }
+});
+
+// OTSK-771 repair: with --notes-from every printed command stands last or on
+// a line of its own, a draft/prerelease gets the view command, and a failed
+// create or read also names the edit command.
+const savedOptions = {
+  notesFrom: GOOD,
+  notesFile: "/tmp/otsk/release notes.md",
+  title: "Quest CLI 0.14.1",
+  heading: "## 0.14.1",
+};
+const editCommand = `gh release edit v0.14.1 -R ${REPO} --latest`;
+const viewCommand = `gh release view v0.14.1 -R ${REPO}`;
+const createCommand = `gh release create v0.14.1 -R ${REPO} --verify-tag --title 'Quest CLI 0.14.1' --notes-file '/tmp/otsk/release notes.md' --latest`;
+
+test("with --notes-from every command stands last or on its own line and the last line is a command", () => {
+  const expectedLast: Record<string, string> = {
+    "mark-failed": editCommand,
+    "create-failed": editCommand,
+    "read-failed": editCommand,
+    "notes-differ": viewCommand,
+    "not-published": viewCommand,
+    "future-step": viewCommand,
+  };
+  const commands = [editCommand, viewCommand, createCommand];
+  for (const [action, last] of Object.entries(expectedLast)) {
+    const text = repairHint("0.14.1", action, savedOptions);
+    expect(text).not.toContain("<");
+    expect(text).not.toContain(">");
+    const lines = text.trim().split("\n");
+    expect({ action, last: lines.at(-1) }).toEqual({ action, last });
+    for (const line of lines) {
+      if (
+        line.includes("gh release ") ||
+        line.startsWith("node scripts/github-release.mjs")
+      )
+        expect({ action, line, allowed: commands.includes(line) }).toEqual({
+          action,
+          line,
+          allowed: true,
+        });
+    }
+  }
+});
+
+test("with --notes-from a failed create or read names the edit command last, after the exists sentence", () => {
+  const sentence =
+    "If it says the release already exists, compare its notes with the saved file, then run:";
+  for (const action of ["create-failed", "read-failed"]) {
+    const text = repairHint("0.14.1", action, savedOptions);
+    const createAt = text.indexOf(createCommand);
+    const sentenceAt = text.indexOf(sentence);
+    const editAt = text.indexOf(editCommand);
+    expect(createAt).toBeGreaterThan(-1);
+    expect(sentenceAt).toBeGreaterThan(createAt);
+    expect(editAt).toBeGreaterThan(sentenceAt);
+    expect(text.trimEnd().split("\n").at(-1)).toBe(editCommand);
+  }
+});
+
+test("with --notes-from a draft, prerelease or unknown action gets the view command, not the dry run", () => {
+  for (const action of ["not-published", "future-step"]) {
+    const text = repairHint("0.14.1", action, savedOptions);
+    expect(text).toContain(viewCommand);
+    expect(text).not.toContain("github-release.mjs");
+  }
+});
+
+const releaseState = {
+  tagName: "v1.2.3",
+  body: "Notes.",
+  isDraft: false,
+  isPrerelease: false,
+};
+
+test("ensureGitHubRelease: an edit failure reports mark-failed", async () => {
+  const execFile: ExecFile = async (_file, args) => {
+    if (args[1] === "view") return { stdout: JSON.stringify(releaseState) };
+    throw Object.assign(new Error("boom"), { stderr: "gh: edit refused\n" });
+  };
+  const out = await ensureGitHubRelease({
+    version: "1.2.3",
+    notes: "Notes.",
+    execFile,
+  });
+  expect(out).toMatchObject({ ok: false, action: "mark-failed" });
+});
+
+test("ensureGitHubRelease: a create failure reports create-failed", async () => {
+  const execFile: ExecFile = async (_file, args) => {
+    if (args[1] === "view")
+      throw Object.assign(new Error("boom"), {
+        stderr: "gh: release not found\n",
+      });
+    throw Object.assign(new Error("boom"), { stderr: "gh: create refused\n" });
+  };
+  const out = await ensureGitHubRelease({
+    version: "1.2.3",
+    notes: "Notes.",
+    execFile,
+  });
+  expect(out).toMatchObject({ ok: false, action: "create-failed" });
+});
+
+test("ensureGitHubRelease: a view that fails to run reports read-failed", async () => {
+  const execFile: ExecFile = async () => {
+    throw Object.assign(new Error("boom"), { stderr: "gh: HTTP 500\n" });
+  };
+  const out = await ensureGitHubRelease({
+    version: "1.2.3",
+    notes: "Notes.",
+    execFile,
+  });
+  expect(out).toMatchObject({ ok: false, action: "read-failed" });
+});
+
+test("ensureGitHubRelease: a view with an unusable state reports read-failed", async () => {
+  const execFile: ExecFile = async () => ({ stdout: "not json" });
+  const out = await ensureGitHubRelease({
+    version: "1.2.3",
+    notes: "Notes.",
+    execFile,
+  });
+  expect(out).toMatchObject({ ok: false, action: "read-failed" });
+});
+
+test("wiring: the failed cut's action reaches the hint, and the notes are saved beside the record first", () => {
+  const source = readFileSync(
+    new URL("../scripts/promote-release.mjs", import.meta.url),
+    "utf8",
+  );
+  expect(source).toContain(
+    "repairHint(record.version, cut.action, hintOptions)",
+  );
+  expect(source).toContain("writeNotesBesideRecord(recordPath, release.notes)");
+  // The hint's title and heading are the release step's, not texts of the
+  // hint's own, and the save runs only on the failed cut.
+  expect(source).toContain("hintOptions.title = release.title;");
+  expect(source).toContain("hintOptions.heading = release.heading;");
+});
+
+// OTSK-771: the notes file beside the record, on the failed-cut path.
+const withDir = async (fn: (dir: string) => Promise<void>) => {
+  const dir = await mkdtemp(join(tmpdir(), "otsk771-notes-"));
+  try {
+    await fn(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+};
+
+test("notes file: written beside the record, with one newline like the create tool writes", async () => {
+  await withDir(async (dir) => {
+    const record = join(dir, "record.json");
+    const out = await writeNotesBesideRecord(record, "The notes.");
+    if (!out.ok) throw new Error("expected the write to succeed");
+    expect(out.path).toBe(`${record}.notes.md`);
+    expect(await readFile(out.path, "utf8")).toBe("The notes.\n");
+  });
+});
+
+test("notes file: an existing file with other content gets a free name and stays untouched", async () => {
+  await withDir(async (dir) => {
+    const record = join(dir, "record.json");
+    await writeFile(`${record}.notes.md`, "Other.\n");
+    const out = await writeNotesBesideRecord(record, "The notes.");
+    if (!out.ok) throw new Error("expected a free name");
+    expect(out.path).toBe(`${record}.notes-2.md`);
+    expect(await readFile(out.path, "utf8")).toBe("The notes.\n");
+    expect(await readFile(`${record}.notes.md`, "utf8")).toBe("Other.\n");
+  });
+});
+
+test("notes file: a file that already holds exactly these notes is reused as is", async () => {
+  await withDir(async (dir) => {
+    const record = join(dir, "record.json");
+    await writeFile(`${record}.notes.md`, "The notes.\n");
+    const out = await writeNotesBesideRecord(record, "The notes.");
+    if (!out.ok) throw new Error("expected the same file back");
+    expect(out.path).toBe(`${record}.notes.md`);
+    expect(await readFile(out.path, "utf8")).toBe("The notes.\n");
+  });
+});
+
+test("notes file: a folder that cannot be written to is a returned failure, never thrown", async () => {
+  await withDir(async (dir) => {
+    const locked = join(dir, "locked");
+    await mkdir(locked);
+    await chmod(locked, 0o555);
+    try {
+      const out = await writeNotesBesideRecord(
+        join(locked, "record.json"),
+        "The notes.",
+      );
+      expect(out.ok).toBe(false);
+      if (!out.ok) expect(out.error).toContain("EACCES");
+    } finally {
+      await chmod(locked, 0o755);
+    }
+  });
+});
+
+test("notes file: a record path with a space lands beside the record and quotes in the hint", async () => {
+  await withDir(async (dir) => {
+    const record = join(dir, "my record.json");
+    const out = await writeNotesBesideRecord(record, "The notes.");
+    if (!out.ok) throw new Error("expected the write to succeed");
+    expect(out.path).toBe(`${record}.notes.md`);
+    const text = repairHint("0.14.1", "create-failed", {
+      notesFrom: GOOD,
+      notesFile: out.path,
+      title: "Quest CLI 0.14.1",
+      heading: "## 0.14.1",
+    });
+    expect(text).toContain(`--notes-file '${out.path}'`);
+  });
 });
 
 // DEC-204 (3a): the net range may be CHANGELOG.md plus tracker records under

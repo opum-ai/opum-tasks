@@ -16,7 +16,6 @@ import {
   LEGACY_DATA_DIRECTORY,
   NEW_DATA_DIRECTORY,
 } from "../../domain/data-directory.ts";
-import { compareTaskIds } from "../../domain/tasks/tasks.ts";
 import type { GitPort } from "../../ports/git.ts";
 
 /**
@@ -221,7 +220,7 @@ export function allocationLockTimeoutHint(
   // round 1, NIT) -- only that this machine can still see it.
   const holderGoneWhen =
     error.holderPid === null
-      ? "no quest process is running"
+      ? "no `opum-tasks` or `quest` process is running"
       : `no process with pid ${error.holderPid} is running`;
   const breakStaleSeconds = Math.round(BREAK_FILE_STALE_MILLISECONDS / 1000);
   const breakAge =
@@ -241,8 +240,8 @@ export function allocationLockTimeoutHint(
     ? `No break file exists at ${error.breakPath}.`
     : error.breakHolderPid === null
       ? breakIsSettling
-        ? `A break file EXISTS at ${error.breakPath} and its holder cannot be determined (${breakAgeClause}); a breaker creates the file and writes its pid a moment later, so an empty or unreadable file this new may be a LIVE breaker mid-write. While it is there a stale lock cannot be broken, and this command never removes or clears it: retry shortly, and remove ${error.breakPath} yourself only once no quest process is running and the file is older than ${breakStaleSeconds}s. Removing ${error.lockPath} is NOT safe until it is gone.`
-        : `A break file EXISTS at ${error.breakPath} and its holder cannot be determined (${breakAgeClause}); an empty or unreadable file may be a breaker killed before writing its pid, and it blocks breaking a stale lock. This command never removes or clears it: remove ${error.breakPath} yourself only if no quest process is running and the file is older than ${breakStaleSeconds}s. Removing ${error.lockPath} is NOT safe until it is gone.`
+        ? `A break file EXISTS at ${error.breakPath} and its holder cannot be determined (${breakAgeClause}); a breaker creates the file and writes its pid a moment later, so an empty or unreadable file this new may be a LIVE breaker mid-write. While it is there a stale lock cannot be broken, and this command never removes or clears it: retry shortly, and remove ${error.breakPath} yourself only once no \`opum-tasks\` or \`quest\` process is running and the file is older than ${breakStaleSeconds}s. Removing ${error.lockPath} is NOT safe until it is gone.`
+        : `A break file EXISTS at ${error.breakPath} and its holder cannot be determined (${breakAgeClause}); an empty or unreadable file may be a breaker killed before writing its pid, and it blocks breaking a stale lock. This command never removes or clears it: remove ${error.breakPath} yourself only if no \`opum-tasks\` or \`quest\` process is running and the file is older than ${breakStaleSeconds}s. Removing ${error.lockPath} is NOT safe until it is gone.`
       : error.breakHolderAlive
         ? `A break file EXISTS at ${error.breakPath}, held by LIVE pid ${error.breakHolderPid}. Removing ${error.lockPath} is NOT safe while that breaker is running, and this command never removes or clears the break file.`
         : `A break file EXISTS at ${error.breakPath}, held by pid ${error.breakHolderPid}, which is not running. Remove ${error.breakPath} first if it still names pid ${error.breakHolderPid} -- a reused pid would make that file another process's, so check the file itself; while it is there a stale lock cannot be broken, and this command never clears it.`;
@@ -250,7 +249,7 @@ export function allocationLockTimeoutHint(
   // holder it must carry the AGE as well as process quiescence.
   const breakRemovalCondition =
     error.breakFilePresent && error.breakHolderPid === null
-      ? `no quest process is running and ${error.breakPath} is older than ${breakStaleSeconds}s`
+      ? `no \`opum-tasks\` or \`quest\` process is running and ${error.breakPath} is older than ${breakStaleSeconds}s`
       : "no live break holder exists";
   // QCLI-526 (QCLI-520 round-2 N5): this hint is reachable from `migration
   // backlog apply` as well as from the create commands, so it addresses the
@@ -287,26 +286,17 @@ function sequenceOfId(id: string, marker: string): number | null {
   return Number.isSafeInteger(sequence) ? sequence : null;
 }
 
-/**
- * QCLI-495 AC 8, and DEC-181's ordering: this is the ONE comparison the
- * allocator uses to decide which of two ids is higher, and it is #604's
- * `compareTaskIds` -- numeric on the id's sequence, never on its characters,
- * so `P-10` outranks `P-9` and `P-100` outranks `P-99`. A second comparator
- * here would be a second place for the digit-boundary defect to live; the
- * test for this criterion mutates the CALL below into a bare `.sort()`, which
- * is the string sort the criterion names.
- */
-function highestId(ids: readonly string[], marker: string): string | null {
-  const family = ids.filter((id) => sequenceOfId(id, marker) !== null);
-  if (family.length === 0) return null;
-  return [...family].sort(compareTaskIds).at(-1) ?? null;
+/** The highest sequence among this family's ids, or 0 where it has none. */
+function highestSequence(ids: readonly string[], marker: string): number {
+  return ids.reduce(
+    (highest, id) => Math.max(highest, sequenceOfId(id, marker) ?? 0),
+    0,
+  );
 }
 
 /** One above the highest id visible anywhere, or the family's first id. */
 function candidateId(ids: readonly string[], marker: string): string {
-  const highest = highestId(ids, marker);
-  const sequence = highest === null ? 0 : (sequenceOfId(highest, marker) ?? 0);
-  return `${marker}${sequence + 1}`;
+  return `${marker}${highestSequence(ids, marker) + 1}`;
 }
 
 /** Whether a pid names a process this machine can still see. `EPERM` means it
@@ -771,8 +761,7 @@ function blockIds(
   marker: string,
   count: number,
 ): readonly string[] {
-  const highest = highestId(ids, marker);
-  const base = highest === null ? 0 : (sequenceOfId(highest, marker) ?? 0);
+  const base = highestSequence(ids, marker);
   return Array.from(
     { length: count },
     (_, index) => `${marker}${base + index + 1}`,

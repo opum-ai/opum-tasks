@@ -8,7 +8,14 @@ import type {
   GitPort,
   GitPush,
   GitSynchronization,
+  ListedWorktree,
+  PathBlob,
+  WorktreeReadPort,
 } from "../../ports/git.ts";
+import { cleanAddresses } from "../../domain/clean-addresses.ts";
+import { remoteFailure } from "../../domain/remote-failure.ts";
+import { planStart } from "../../ports/process/start-program.ts";
+import type { OriginRemote } from "../../ports/ref-discovery.ts";
 
 const preparationQueues = new Map<string, Promise<void>>();
 
@@ -30,6 +37,37 @@ interface CommandResult {
   readonly code: number;
   readonly stdout: string;
   readonly stderr: string;
+  readonly signal: string | null;
+}
+
+/**
+ * `owner/repo` from a GitHub remote address, or null for any other host. Handles
+ * the three shapes Git writes: `git@github.com:owner/repo.git` (scp-like),
+ * `https://github.com/owner/repo.git`, and `ssh://git@github.com/owner/repo.git`.
+ * A name outside GitHub's own characters is not a repository name.
+ */
+function githubSlug(url: string): string | null {
+  const trimmed = url.trim();
+  const scp = /^(?:[^@/]+@)?github\.com:(?<path>.+)$/u.exec(trimmed);
+  if (scp?.groups?.path) return normalizeRepoPath(scp.groups.path);
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.hostname.toLowerCase() !== "github.com") return null;
+  return normalizeRepoPath(parsed.pathname);
+}
+
+function normalizeRepoPath(path: string): string | null {
+  const slug = path
+    .replace(/\/{2,}/gu, "/")
+    .replace(/^\//u, "")
+    .replace(/\/$/u, "")
+    .replace(/\.git$/u, "")
+    .replace(/\/$/u, "");
+  return /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/u.test(slug) ? slug : null;
 }
 
 async function git(
@@ -38,22 +76,59 @@ async function git(
   options: {
     readonly env?: Record<string, string>;
     readonly stdin?: string;
+    /** Keep stdout untrimmed, one character for each byte (latin1). */
+    readonly exact?: boolean;
   } = {},
 ): Promise<CommandResult> {
-  const child = Bun.spawn(["git", "-C", repositoryPath, ...args], {
+  const planned = planStart("git", ["-C", repositoryPath, ...args], {
+    ...Bun.env,
+    ...options.env,
+  });
+  const child = Bun.spawn(planned.argv, {
     stdin:
       options.stdin === undefined
         ? "ignore"
         : new TextEncoder().encode(options.stdin),
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...Bun.env, ...options.env },
+    env: planned.env,
+    ...(planned.windowsVerbatimArguments
+      ? { windowsVerbatimArguments: true }
+      : {}),
   });
+  const stdout = new Response(child.stdout);
+  const text = options.exact
+    ? Buffer.from(await stdout.arrayBuffer()).toString("latin1")
+    : (await stdout.text()).trim();
   return {
     code: await child.exited,
-    stdout: (await new Response(child.stdout).text()).trim(),
-    stderr: (await new Response(child.stderr).text()).trim(),
+    stdout: text,
+    stderr: cleanAddresses((await new Response(child.stderr).text()).trim()),
+    signal: child.signalCode,
   };
+}
+
+/** A git command that contacts a remote: Git's text about it is dropped here. */
+async function remoteGit(
+  repositoryPath: string,
+  args: readonly string[],
+): Promise<string> {
+  const result = await git(repositoryPath, args);
+  if (result.code !== 0)
+    throw new GitPreparationError(remoteGitFailure(args, result));
+  return result.stdout;
+}
+
+function remoteGitFailure(
+  args: readonly string[],
+  result: CommandResult,
+): string {
+  return remoteFailure(
+    `git ${args[0]} failed`,
+    { exitCode: result.code, signal: result.signal },
+    result.stderr,
+    { command: "git ls-remote origin", whose: "Git's" },
+  );
 }
 
 async function requiredGit(
@@ -62,9 +137,22 @@ async function requiredGit(
   options?: { readonly env?: Record<string, string>; readonly stdin?: string },
 ): Promise<string> {
   const result = await git(repositoryPath, args, options);
-  if (result.code !== 0)
-    throw new GitPreparationError(result.stderr || "Git failed.");
-  return result.stdout;
+  if (result.code === 0) return result.stdout;
+  // A `rev-parse` of a plain name reads no tree, so it asks no remote.
+  const mayFetch = args[0] !== "rev-parse" || args.at(-1)?.includes(":");
+  if (mayFetch && (await isPartialClone(repositoryPath)))
+    throw new GitPreparationError(remoteGitFailure(args, result));
+  throw new GitPreparationError(result.stderr || "Git failed.");
+}
+
+/** In such a clone Git fetches a missing object by itself. */
+async function isPartialClone(repositoryPath: string): Promise<boolean> {
+  const result = await git(repositoryPath, [
+    "config",
+    "--get-regexp",
+    "^(extensions\\.partialclone|remote\\..*\\.promisor)$",
+  ]);
+  return result.code === 0;
 }
 
 function digest(value: unknown): string {
@@ -173,7 +261,308 @@ function parseOperationCommit(
   return undefined;
 }
 
-export class LocalGitPort implements GitPort {
+/**
+ * OTSK-765: a read in some worktree. The variables a hook sets would answer
+ * about another repository, and `status` would otherwise refresh the index.
+ * Git is asked with fixed settings, so a read answers the same whatever the
+ * project's fsmonitor says.
+ */
+async function worktreeRead(
+  path: string,
+  args: readonly string[],
+  stdin?: string,
+  exact = false,
+): Promise<string> {
+  const result = await git(
+    path,
+    ["--no-optional-locks", "-c", "core.fsmonitor=false", ...args],
+    {
+      env: {
+        GIT_DIR: undefined,
+        GIT_WORK_TREE: undefined,
+        GIT_INDEX_FILE: undefined,
+        // A partial clone would fetch what it lacks. Git before 2.45 doesn't
+        // know the first; the second then leaves no way to a remote.
+        GIT_NO_LAZY_FETCH: "1",
+        GIT_ALLOW_PROTOCOL: "",
+      } as unknown as Record<string, string>,
+      ...(stdin === undefined ? {} : { stdin }),
+      exact,
+    },
+  );
+  if (result.code !== 0)
+    throw new GitPreparationError(result.stderr || "Git failed.");
+  return result.stdout;
+}
+
+const filterSettingsCache = new Map<string, Promise<readonly string[]>>();
+
+/**
+ * OTSK-765: the `-c` settings that ask Git, with fixed settings, to leave the
+ * project's content filters alone. `status` would otherwise start a clean
+ * filter; with the settings fixed, a file that then counts as changed is
+ * compared by its own bytes. A name that cannot be written safely as `-c`
+ * rejects, so the caller names the worktree as unread.
+ */
+async function filterSettings(path: string): Promise<readonly string[]> {
+  const known =
+    filterSettingsCache.get(path) ??
+    (async () => {
+      // `--list` answers with exit 0 also when no filter is set.
+      const listed = await worktreeRead(path, [
+        "config",
+        "--null",
+        "--name-only",
+        "--list",
+      ]);
+      const names = new Set<string>();
+      for (const key of listed.split("\0")) {
+        if (!key.startsWith("filter.")) continue;
+        const rest = key.slice("filter.".length);
+        const cut = rest.lastIndexOf(".");
+        names.add(cut > 0 ? rest.slice(0, cut) : rest);
+      }
+      const settings: string[] = [];
+      for (const name of names)
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(name))
+          throw new GitPreparationError(
+            `the filter name ${JSON.stringify(name)} can't be given to Git`,
+          );
+        else
+          settings.push(
+            "-c",
+            `filter.${name}.clean=`,
+            "-c",
+            `filter.${name}.process=`,
+            "-c",
+            `filter.${name}.required=false`,
+          );
+      return settings;
+    })();
+  filterSettingsCache.set(path, known);
+  return known;
+}
+
+const nulList = (text: string) => text.split("\0").filter(Boolean);
+
+/** One block of `git worktree list --porcelain`, one line per field. */
+function parseWorktree(lines: readonly string[]): ListedWorktree {
+  const value = (key: string) =>
+    lines.find((line) => line.startsWith(`${key} `))?.slice(key.length + 1);
+  const head = value("HEAD");
+  return {
+    path: value("worktree") ?? "",
+    head: head && !/^0+$/u.test(head) ? head : null,
+    branch: value("branch")?.replace(/^refs\/heads\//u, "") ?? null,
+    bare: lines.includes("bare"),
+  };
+}
+
+export class LocalGitPort implements GitPort, WorktreeReadPort {
+  async locate(path: string) {
+    const [top = "", prefix = ""] = (
+      await worktreeRead(path, [
+        "rev-parse",
+        "--show-toplevel",
+        "--show-prefix",
+      ])
+    ).split("\n");
+    return { top, prefix };
+  }
+  async worktreeDetails(path: string): Promise<readonly ListedWorktree[]> {
+    // `-z` ends each line with NUL, so a path with a line break survives.
+    const text = await worktreeRead(path, [
+      "worktree",
+      "list",
+      "--porcelain",
+      "-z",
+    ]);
+    const listed: ListedWorktree[] = [];
+    let block: string[] = [];
+    for (const line of text.split("\0")) {
+      if (line !== "") {
+        block.push(line);
+        continue;
+      }
+      if (block.length > 0) listed.push(parseWorktree(block));
+      block = [];
+    }
+    if (block.length > 0) listed.push(parseWorktree(block));
+    return listed;
+  }
+  async commitOf(path: string, ref: string): Promise<string | null> {
+    const result = await git(path, [
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      "--end-of-options",
+      `${ref}^{commit}`,
+    ]);
+    return result.code === 0 ? result.stdout : null;
+  }
+  async refName(path: string, ref: string): Promise<string | null> {
+    const result = await git(path, [
+      "rev-parse",
+      "--symbolic-full-name",
+      "--quiet",
+      ref,
+    ]);
+    // A plain commit answers "" with exit 0; a name Git doesn't know exits
+    // non-zero. Both are "no branch" here.
+    return result.code === 0 && result.stdout ? result.stdout : null;
+  }
+  async originHead(path: string): Promise<string | null> {
+    const result = await git(path, [
+      "symbolic-ref",
+      "--quiet",
+      "refs/remotes/origin/HEAD",
+    ]);
+    return result.code === 0 ? result.stdout : null;
+  }
+  async isShallow(path: string): Promise<boolean> {
+    return (
+      (await worktreeRead(path, ["rev-parse", "--is-shallow-repository"])) ===
+      "true"
+    );
+  }
+  async indexBlobs(
+    worktree: string,
+    paths: readonly string[],
+  ): Promise<readonly PathBlob[]> {
+    const text = await worktreeRead(worktree, [
+      "ls-files",
+      "--stage",
+      "-z",
+      "--",
+      ...paths,
+    ]);
+    return nulList(text).map((line) => {
+      const [meta = "", path = ""] = line.split("\t");
+      return { path, oid: meta.split(" ")[1] ?? "" };
+    });
+  }
+  async dirtyPaths(
+    worktree: string,
+    paths: readonly string[],
+  ): Promise<readonly string[]> {
+    const text = await worktreeRead(worktree, [
+      ...(await filterSettings(worktree)),
+      "status",
+      "--porcelain=v2",
+      "-z",
+      "--untracked-files=all",
+      "--ignored=traditional",
+      // Git would run a second `status` there, with that repository's settings.
+      "--ignore-submodules=all",
+      "--no-renames",
+      "--",
+      ...paths,
+    ]);
+    // `?` and `!` have one field before the path, `1` has eight and `u` ten.
+    const fields: Record<string, number> = { "?": 1, "!": 1, "1": 8, u: 10 };
+    return nulList(text).flatMap((line) => {
+      const skip = fields[line[0] ?? ""];
+      return skip ? [line.split(" ").slice(skip).join(" ")] : [];
+    });
+  }
+  async hashFiles(
+    worktree: string,
+    paths: readonly string[],
+  ): Promise<readonly string[]> {
+    if (paths.length === 0) return [];
+    const text = await worktreeRead(
+      worktree,
+      [...(await filterSettings(worktree)), "hash-object", "--stdin-paths"],
+      paths.map((path) => `${path}\n`).join(""),
+    );
+    return text.split("\n");
+  }
+  async historyBlobs(
+    path: string,
+    revision: string,
+    paths: readonly string[],
+  ): Promise<readonly PathBlob[]> {
+    const text = await worktreeRead(path, [
+      "log",
+      revision,
+      "--no-show-signature",
+      "--full-history",
+      "-m",
+      "--raw",
+      "--no-abbrev",
+      "--no-renames",
+      "-z",
+      "--format=",
+      "--",
+      ...paths,
+    ]);
+    const parts = nulList(text);
+    const found: PathBlob[] = [];
+    for (let index = 0; index + 1 < parts.length; index++) {
+      const change = /^\s*:\d+ \d+ ([0-9a-f]+) ([0-9a-f]+) [A-Z]$/u.exec(
+        parts[index] as string,
+      );
+      if (!change) continue;
+      const file = parts[++index] as string;
+      for (const oid of [change[1], change[2]] as string[])
+        if (!/^0+$/u.test(oid)) found.push({ path: file, oid });
+    }
+    return found;
+  }
+  async treeBlobs(
+    path: string,
+    revision: string,
+    paths: readonly string[],
+  ): Promise<readonly PathBlob[]> {
+    if (paths.length === 0) return [];
+    const text = await worktreeRead(path, [
+      "ls-tree",
+      "-r",
+      "-z",
+      "--full-tree",
+      revision,
+      "--",
+      ...paths,
+    ]);
+    return nulList(text).map((line) => {
+      const tab = line.indexOf("\t");
+      return {
+        path: line.slice(tab + 1),
+        oid: line.slice(0, tab).split(" ")[2] ?? "",
+      };
+    });
+  }
+  async blobTexts(
+    repositoryPath: string,
+    oids: readonly string[],
+  ): Promise<ReadonlyMap<string, string>> {
+    const answers = new Map<string, string>();
+    if (oids.length === 0) return answers;
+    const text = await worktreeRead(
+      repositoryPath,
+      ["cat-file", "--batch"],
+      `${oids.join("\n")}\n`,
+      true,
+    ).catch(() => "");
+    // Each answer is `<oid> blob <size>\n` + that many bytes + one newline.
+    // Anything else (missing, not a blob) answers no content.
+    let at = 0;
+    for (const oid of oids) {
+      const end = text.indexOf("\n", at);
+      if (end < 0) return answers;
+      const size = /^[0-9a-f]+ blob (\d+)$/u.exec(text.slice(at, end))?.[1];
+      at = end + 1;
+      if (size === undefined) continue;
+      const next = at + Number(size);
+      if (next > text.length) return answers;
+      answers.set(
+        oid,
+        Buffer.from(text.slice(at, next), "latin1").toString("utf8"),
+      );
+      at = next + 1;
+    }
+    return answers;
+  }
   async readRevision(repositoryPath: string, ref: string): Promise<string> {
     return requiredGit(repositoryPath, ["rev-parse", "--verify", ref]);
   }
@@ -357,11 +746,7 @@ export class LocalGitPort implements GitPort {
     remote: string,
     ref: string,
   ): Promise<string | null> {
-    const output = await requiredGit(repositoryPath, [
-      "ls-remote",
-      remote,
-      ref,
-    ]);
+    const output = await remoteGit(repositoryPath, ["ls-remote", remote, ref]);
     for (const line of output.split("\n")) {
       const [sha, name] = line.split("\t");
       if (name === ref && sha && /^[0-9a-f]{40}$/.test(sha)) return sha;
@@ -383,7 +768,7 @@ export class LocalGitPort implements GitPort {
     remote: string,
     ref: string,
   ): Promise<void> {
-    await requiredGit(repositoryPath, [
+    await remoteGit(repositoryPath, [
       "fetch",
       "--no-tags",
       "--refmap=",
@@ -408,14 +793,18 @@ export class LocalGitPort implements GitPort {
     return result.code === 0;
   }
 
-  /** QCLI-417. A missing remote is a null answer, not a throw: "there is no
-   * origin here" is one of the view's own reportable outcomes. */
-  async remoteUrl(
+  /** QCLI-417. A missing remote is an `absent` answer, not a throw: "there is
+   * no origin here" is one of the view's own reportable outcomes. The address
+   * itself stays in this file. */
+  async remoteForge(
     repositoryPath: string,
     remote: string,
-  ): Promise<string | null> {
+  ): Promise<OriginRemote> {
     const result = await git(repositoryPath, ["remote", "get-url", remote]);
-    return result.code === 0 && result.stdout.length > 0 ? result.stdout : null;
+    if (result.code !== 0 || result.stdout.length === 0)
+      return { kind: "absent" };
+    const slug = githubSlug(result.stdout);
+    return slug === null ? { kind: "unsupported" } : { kind: "github", slug };
   }
 
   async commit(operation: GitOperation): Promise<GitOperationResult> {

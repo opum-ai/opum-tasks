@@ -201,6 +201,20 @@ test("flag transport prints the exact closed-key public v1 envelope", async () =
   expect(response.repositoryId).toBe(repositoryId);
 });
 
+test("with both data folders the binding answer keeps its closed key set", async () => {
+  await mkdir(join(workspace, ".quest", "tasks"), { recursive: true });
+  try {
+    const result = await quest(bindingArguments());
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain("warning: both .quest/");
+    expect(Object.keys(JSON.parse(result.stdout)).sort()).toEqual(
+      EXPECTED_KEYS,
+    );
+  } finally {
+    await rm(join(workspace, ".quest"), { recursive: true, force: true });
+  }
+});
+
 test("binds a live claim through its current generation, surviving renewal", async () => {
   const claimsDirectory = join(workspace, ".opum/tasks", "claims");
   await mkdir(claimsDirectory, { recursive: true });

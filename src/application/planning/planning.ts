@@ -1,3 +1,5 @@
+import { orderIds } from "../../domain/id-order.ts";
+import { COMMAND_NAME } from "../../domain/command-name.ts";
 import {
   type Decision,
   decision,
@@ -6,12 +8,15 @@ import {
 } from "../../domain/planning/planning.ts";
 import {
   aliasKey,
+  assertNoneNewer,
   RecordConflictError,
+  type RecordProblem,
   RecordValidationError,
 } from "../../domain/records.ts";
 import type { PlanningRepository } from "../../ports/planning.ts";
+import type { Question } from "../../domain/questions/questions.ts";
 import {
-  compareTaskIds,
+  allTerminalStatuses,
   defaultLifecyclePolicy,
   isOffFlowStatus,
   isRetiredPausedStatus,
@@ -25,6 +30,8 @@ import {
   type TaskVocabulary,
   vocabularyDrift,
 } from "../../domain/tasks/vocabulary.ts";
+import { cleanRecordForDisplay } from "../clean-record.ts";
+import { graphDoctorIssues } from "../doctor-graph.ts";
 import type { TaskReader } from "../tasks/tasks.ts";
 
 export type {
@@ -176,6 +183,8 @@ export interface PlanningDoctorReport {
         readonly normalizesTo?: string;
         readonly hint: string;
       }
+    /** OTSK-745: what `task list --ready` refuses; see `doctor-graph.ts`. */
+    | ReturnType<typeof graphDoctorIssues>[number]
   )[];
 }
 
@@ -183,18 +192,20 @@ export interface PlanningCleanupPlan {
   readonly milestoneIds: readonly string[];
   readonly decisionIds: readonly string[];
   readonly dryRun: boolean;
+  /** OTSK-740: in a dry run only, and only when there is something to name. */
+  readonly newer?: readonly RecordProblem[];
 }
 
 function byIdentifier<T extends { readonly id: string }>(
   left: T,
   right: T,
 ): number {
-  const [leftPrefix, leftNumber] = left.id.split("-");
-  const [rightPrefix, rightNumber] = right.id.split("-");
-  return (
-    leftPrefix.localeCompare(rightPrefix) ||
-    Number(leftNumber).valueOf() - Number(rightNumber).valueOf()
-  );
+  return orderIds(left.id, right.id);
+}
+
+/** ODOC-764: a milestone as it is written, its task ids in the order of ids. */
+function withOrderedTasks(record: Milestone): Milestone {
+  return { ...record, taskIds: [...record.taskIds].sort(orderIds) };
 }
 
 function sortedCounts(
@@ -217,7 +228,7 @@ function vocabularyIssues(
   vocabulary: TaskVocabulary,
 ): PlanningDoctorReport["issues"] {
   const issues: PlanningDoctorReport["issues"][number][] = [];
-  for (const task of [...tasks].sort((a, b) => compareTaskIds(a.id, b.id)))
+  for (const task of [...tasks].sort((a, b) => orderIds(a.id, b.id)))
     for (const drift of vocabularyDrift(task, vocabulary)) {
       const allowed =
         (drift.field === "type" ? vocabulary.types : vocabulary.priorities) ??
@@ -233,8 +244,8 @@ function vocabularyIssues(
         hint:
           `${task.id} has ${drift.field} ${JSON.stringify(drift.value)}, outside the configured set (${allowed.join(", ")}). ` +
           (drift.normalizesTo === undefined
-            ? `Nothing rewrites it. \`quest task edit ${task.id} --${drift.field} <value>\` sets an allowed one, or add the value to [tasks] in workspace.toml.`
-            : `Only case differs; \`quest task edit ${task.id} --${drift.field} ${drift.normalizesTo}\` stores the configured spelling. Nothing rewrites it for you.`),
+            ? `Nothing rewrites it. \`${COMMAND_NAME} task edit ${task.id} --${drift.field} <value>\` sets an allowed one, or add the value to [tasks] in workspace.toml.`
+            : `Only case differs; \`${COMMAND_NAME} task edit ${task.id} --${drift.field} ${drift.normalizesTo}\` stores the configured spelling. Nothing rewrites it for you.`),
       });
     }
   return issues;
@@ -252,12 +263,16 @@ function vocabularyIssues(
 function resolutionIssues(
   tasks: readonly TaskState[],
   lifecycle: LifecyclePolicy,
+  /** OTSK-742: ids of broken task files, which exist all the same. */
+  broken: readonly string[],
 ): PlanningDoctorReport["issues"] {
   const known = new Set(
-    tasks.flatMap((task) => [task.id, ...task.aliases].map(aliasKey)),
+    [...broken, ...tasks.flatMap((task) => [task.id, ...task.aliases])].map(
+      aliasKey,
+    ),
   );
   const issues: PlanningDoctorReport["issues"][number][] = [];
-  for (const task of [...tasks].sort((a, b) => compareTaskIds(a.id, b.id))) {
+  for (const task of [...tasks].sort((a, b) => orderIds(a.id, b.id))) {
     const problem = resolutionProblem(task, lifecycle);
     if (problem !== undefined) {
       issues.push({
@@ -266,12 +281,15 @@ function resolutionIssues(
         status: task.status,
         ...(task.resolution === undefined
           ? {}
-          : { resolution: task.resolution }),
+          : {
+              // OTSK-738: unknown fields in it may hold a login.
+              resolution: cleanRecordForDisplay(task, "task").resolution,
+            }),
         hint:
           `${task.id} ${problem}. ` +
           (task.status === lifecycle.closedStatus
-            ? `Reopen it with \`quest task demote ${task.id} --to "${lifecycle.statuses[0]}"\`, then close it again with \`quest task close ${task.id} --resolution <duplicate|superseded|wont-do>\`.`
-            : "Only `quest task close` writes a resolution; the field was edited by hand, and doctor does not guess which half is right."),
+            ? `Reopen it with \`${COMMAND_NAME} task demote ${task.id} --to "${lifecycle.statuses[0]}"\`, then close it again with \`${COMMAND_NAME} task close ${task.id} --resolution <duplicate|superseded|wont-do>\`.`
+            : `Only \`${COMMAND_NAME} task close\` writes a resolution; the field was edited by hand, and doctor does not guess which half is right.`),
       });
       continue;
     }
@@ -282,7 +300,7 @@ function resolutionIssues(
         taskId: task.id,
         status: task.status,
         survivor,
-        hint: `${task.id}'s survivor ${survivor} names no task in any location. Reopen it with \`quest task demote ${task.id} --to "${lifecycle.statuses[0]}"\` and close it again naming a survivor that exists.`,
+        hint: `${task.id}'s survivor ${survivor} names no task in any location. Reopen it with \`${COMMAND_NAME} task demote ${task.id} --to "${lifecycle.statuses[0]}"\` and close it again naming a survivor that exists.`,
       });
   }
   return issues;
@@ -292,6 +310,14 @@ function resolutionIssues(
 export class PlanningService {
   constructor(private readonly repository: PlanningRepository) {}
 
+  /**
+   * OTSK-740: asked before an id is reserved, so a create that `planning.json`
+   * itself would refuse reserves none. The write checks again under its lock.
+   */
+  async assertFileNotNewer(): Promise<void> {
+    const snapshot = await this.repository.read();
+    assertNoneNewer((await this.repository.newerMarks?.(snapshot, true)) ?? []);
+  }
   async listMilestones(includeArchived = false): Promise<readonly Milestone[]> {
     return [...(await this.repository.read()).milestones]
       .filter((item) => includeArchived || item.archived !== true)
@@ -316,7 +342,7 @@ export class PlanningService {
   }
   async createMilestone(value: Milestone, operationId: string) {
     const snapshot = await this.repository.read();
-    const record = milestone(value);
+    const record = withOrderedTasks(milestone(value));
     if (snapshot.milestones.some((item) => item.id === record.id))
       throw new RecordValidationError("milestone_already_exists");
     return persistedPlanningRecord(
@@ -346,7 +372,7 @@ export class PlanningService {
   }
   async updateMilestone(value: Milestone, operationId: string) {
     const snapshot = await this.repository.read();
-    const record = milestone(value);
+    const record = withOrderedTasks(milestone(value));
     if (!snapshot.milestones.some((item) => item.id === record.id))
       throw new RecordValidationError("milestone_not_found");
     return persistedPlanningRecord(
@@ -391,7 +417,7 @@ export class PlanningService {
       throw new RecordValidationError(
         "milestone_lifecycle_already_at_destination",
       );
-    const record = milestone({ ...existing, archived: true });
+    const record = withOrderedTasks(milestone({ ...existing, archived: true }));
     return persistedPlanningRecord(
       record,
       this.repository.write({
@@ -545,13 +571,13 @@ export class PlanningService {
         .sort(([left], [right]) => left.localeCompare(right))
         .map(([status, taskIds]) => ({
           status,
-          taskIds: taskIds.sort(compareTaskIds),
+          taskIds: taskIds.sort(orderIds),
         })),
       milestones: [...planning.milestones].sort(byIdentifier).map((item) => ({
         id: item.id,
         title: item.title,
         status: item.status,
-        taskIds: [...item.taskIds].sort(compareTaskIds),
+        taskIds: [...item.taskIds].sort(orderIds),
       })),
     };
   }
@@ -570,10 +596,9 @@ export class PlanningService {
     tasks: TaskReader,
     statuses: readonly string[],
   ): Promise<string> {
-    const [rendered, snapshot] = await Promise.all([
-      this.board(tasks),
-      tasks.readAll(),
-    ]);
+    // OTSK-742: the folders are read once, for the columns and the titles.
+    const snapshot = await tasks.readAll();
+    const rendered = await this.board({ readAll: async () => snapshot });
     const titles = new Map(
       snapshot.tasks.map((task) => [String(task.id), task.title]),
     );
@@ -612,29 +637,37 @@ export class PlanningService {
     return `${lines.join("\n").trimEnd()}\n`;
   }
   /**
-   * QCLI-249: this deliberately checks only milestone-task references, not
-   * the task dependency/parent graph -- it never calls validateTaskGraph, so
-   * a broken parent or dependency edge (e.g. one pointing at an archived
-   * task) can leave `doctor` reporting healthy while `task list --ready`
-   * throws on the exact same workspace. `--ready`/evaluateReadySet is the
-   * actual graph-closure validator; `doctor` and `--ready` are not
-   * reconciled here, since making `doctor` also validate the graph is new
-   * surface, not this bug's fix. See QCLI-249's notes for the reasoning.
+   * OTSK-745: whatever `task list --ready` refuses because of the data is
+   * reported here too (`doctor-graph.ts`); a test holds the two together.
    */
   async doctor(
     tasks: TaskReader,
     lifecycle: LifecyclePolicy = defaultLifecyclePolicy,
     vocabulary: TaskVocabulary = {},
     vocabularyProblem?: string,
+    /** OTSK-742: asked after the reads, for the broken task files they met. */
+    brokenTaskIds: () => readonly string[] = () => [],
+    /** OTSK-745: the file each task was read from. */
+    fileOf: (id: string) => string = (id) => `${id}.json`,
+    /** OTSK-745: asked after the reads, for what the ready list goes by. */
+    readiness: () => Promise<{
+      readonly unlisted: boolean;
+      readonly questions: readonly Question[];
+    }> = async () => ({ unlisted: false, questions: [] }),
   ): Promise<PlanningDoctorReport> {
     const [planning, taskSnapshot] = await Promise.all([
       this.repository.read(),
       tasks.readAll(),
     ]);
     const records = taskSnapshot.taskRecords ?? taskSnapshot.tasks;
-    const known = new Set(
-      records.map((record) => ("task" in record ? record.task.id : record.id)),
-    );
+    const broken = brokenTaskIds();
+    const { unlisted, questions } = await readiness();
+    const known = new Set([
+      ...broken,
+      ...records.map((record) =>
+        "task" in record ? record.task.id : record.id,
+      ),
+    ]);
     const milestoneIssues = planning.milestones
       .flatMap((item) =>
         item.taskIds
@@ -647,8 +680,8 @@ export class PlanningService {
       )
       .sort(
         (left, right) =>
-          compareTaskIds(left.milestoneId, right.milestoneId) ||
-          compareTaskIds(left.taskId, right.taskId),
+          orderIds(left.milestoneId, right.milestoneId) ||
+          orderIds(left.taskId, right.taskId),
       );
     // QCLI-302: only ACTIVE records are checked, because the repair the hint
     // names (`task start`) reaches active records alone. A retained record
@@ -668,10 +701,10 @@ export class PlanningService {
         status: task.status,
         hint: isRetiredPausedStatus(task.status, lifecycle)
           ? `"${task.status}" is the paused status of an earlier release; ` +
-            `\`quest task start ${task.id} --actor <name> --actor-kind human\` ` +
+            `\`${COMMAND_NAME} task start ${task.id} --actor <name> --actor-kind human\` ` +
             `resumes it` +
             (lifecycle.pausedStatus
-              ? `, and \`quest task pause ${task.id}\` then parks it at "${lifecycle.pausedStatus}".`
+              ? `, and \`${COMMAND_NAME} task pause ${task.id}\` then parks it at "${lifecycle.pausedStatus}".`
               : ".")
           : `"${task.status}" is on neither the configured status ladder ` +
             `(${lifecycle.statuses.join(", ")})` +
@@ -680,13 +713,29 @@ export class PlanningService {
               : "") +
             `; no transition command can leave it.`,
       }))
-      .sort((left, right) => compareTaskIds(left.taskId, right.taskId));
+      .sort((left, right) => orderIds(left.taskId, right.taskId));
     const issues = [
+      ...graphDoctorIssues(
+        records.map((record) => ("task" in record ? record.task : record)),
+        {
+          now: new Date(),
+          initialStatus: lifecycle.statuses[0] as string,
+          broken,
+          brokenTasks: taskSnapshot.brokenTasks === true,
+          unlisted,
+          finished: allTerminalStatuses(lifecycle),
+          questionStatuses: new Map(
+            questions.map((question) => [question.id, question.status]),
+          ),
+          fileOf,
+        },
+      ),
       ...milestoneIssues,
       ...offFlowIssues,
       ...resolutionIssues(
         records.map((record) => ("task" in record ? record.task : record)),
         lifecycle,
+        broken,
       ),
       ...vocabularyIssues(
         records.map((record) => ("task" in record ? record.task : record)),
@@ -722,28 +771,39 @@ export class PlanningService {
           item.taskIds.length === 0,
       )
       .map((item) => item.id)
-      .sort(compareTaskIds);
+      .sort(orderIds);
     const decisionIds = snapshot.decisions
       .filter((item) => item.status === "superseded")
       .map((item) => item.id)
-      .sort(compareTaskIds);
+      .sort(orderIds);
     const plan: PlanningCleanupPlan = {
       milestoneIds,
       decisionIds,
       dryRun: request.dryRun ?? true,
     };
-    if (plan.dryRun) return plan;
-    if (!request.confirmed)
-      throw new RecordValidationError("cleanup_confirmation_required");
-    return this.repository.write({
-      expectedRevision: snapshot.revision,
+    const remaining = {
       milestones: snapshot.milestones.filter(
         (item) => !milestoneIds.includes(item.id),
       ),
       decisions: snapshot.decisions.filter(
         (item) => !decisionIds.includes(item.id),
       ),
+    };
+    if (plan.dryRun) {
+      // OTSK-740: the preview names what would make the confirmed run refuse.
+      const newer = (await this.repository.newerMarks?.(remaining)) ?? [];
+      return newer.length === 0 ? plan : { ...plan, newer };
+    }
+    if (!request.confirmed)
+      throw new RecordValidationError("cleanup_confirmation_required");
+    const result = await this.repository.write({
+      expectedRevision: snapshot.revision,
+      ...remaining,
       operationId,
     });
+    // A conflict is exit 5, as for every other planning write.
+    if (result.kind === "conflict")
+      throw new RecordConflictError("planning_snapshot_conflict");
+    return result;
   }
 }

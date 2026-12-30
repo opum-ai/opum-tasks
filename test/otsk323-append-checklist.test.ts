@@ -422,6 +422,54 @@ test("foldEditPatch appends unchecked entries at the end and preserves existing 
   ]);
 });
 
+test("foldEditPatch keeps an unknown field on an existing checklist entry when appending", () => {
+  const current = currentTask([
+    { index: 0, text: "first", checked: false, extra: "kept" },
+  ] as unknown as TaskState["acceptanceCriteria"]);
+  const resolve = (status: string) => status;
+
+  // Append alone: the existing entry keeps its extra field as it stands.
+  const appended = foldEditPatch(
+    current,
+    { addAcceptanceCriteria: ["second"] },
+    resolve,
+  );
+  expect(appended.acceptanceCriteria).toEqual([
+    { index: 0, text: "first", checked: false, extra: "kept" },
+    { index: 1, text: "second", checked: false },
+  ]);
+
+  // Replacement plus append: the restated entry keeps its extra field too,
+  // and the appended entry follows it.
+  const replaced = foldEditPatch(
+    current,
+    {
+      acceptanceCriteria: ["first"],
+      addAcceptanceCriteria: ["second"],
+    },
+    resolve,
+  );
+  expect(replaced.acceptanceCriteria).toEqual([
+    { index: 0, text: "first", checked: false, extra: "kept" },
+    { index: 1, text: "second", checked: false },
+  ]);
+});
+
+test("foldEditPatch appends repeated and empty texts as given, also to a list of plain texts", () => {
+  const plain = ["first"] as unknown as TaskState["acceptanceCriteria"];
+  const appended = foldEditPatch(
+    currentTask(plain),
+    { addAcceptanceCriteria: ["first", "", "first"] },
+    (status: string) => status,
+  );
+  expect(appended.acceptanceCriteria).toEqual([
+    { index: 0, text: "first", checked: false },
+    { index: 1, text: "first", checked: false },
+    { index: 2, text: "", checked: false },
+    { index: 3, text: "first", checked: false },
+  ]);
+});
+
 test("foldEditPatch refuses replacement with index operations and clear with append", () => {
   const current = currentTask([
     { index: 0, text: "first", checked: false },

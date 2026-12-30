@@ -24,6 +24,7 @@ export const trackerManifestFixture: TrackerManifest = {
       kind: "task.list",
       mutates: false,
       filters: [
+        "answered",
         "assignee",
         "exclude-status",
         "fields",
@@ -228,6 +229,7 @@ export const trackerManifestFixture: TrackerManifest = {
         "plan",
         "priority",
         "removeAcceptanceCriteria",
+        "removeAliases",
         "removeAssignees",
         "removeComments",
         "removeDefinitionOfDone",

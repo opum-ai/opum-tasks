@@ -56,7 +56,8 @@ test("the body comes from the tagged commit, so a working-tree edit cannot reach
   expect(notes).toEqual({
     ok: true,
     notes: "The bytes at the tagged commit.",
-    title: "Quest CLI 9.9.9",
+    title: "Opum Tasks 9.9.9",
+    heading: "## 9.9.9",
   });
   const call = calls[0].join(" ");
   expect(calls[0][0]).toBe("gh");

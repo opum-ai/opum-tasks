@@ -1,5 +1,7 @@
+import { orderIds } from "../id-order.ts";
 import { z } from "zod";
 
+import { COMMAND_NAME } from "../command-name.ts";
 import {
   blockingGatesSatisfied,
   type GateEvent,
@@ -260,6 +262,42 @@ export interface TaskGate {
   readonly satisfiedBy?: string;
 }
 
+/** The fields this version has a name for on a gate (OTSK-738). */
+const GATE_FIELDS = [
+  "id",
+  "title",
+  "blocking",
+  "state",
+  "evidence",
+  "satisfiedBy",
+] as const;
+
+/** A gate reduced to its known fields in one fixed order, so two gates
+ * compare equal when their known fields agree (OTSK-738: an unknown field on
+ * a stored gate must not read as `gate_materialization_drift`). */
+export function knownGateFields(gate: TaskGate): TaskGate {
+  return {
+    id: gate.id,
+    title: gate.title,
+    blocking: gate.blocking,
+    state: gate.state,
+    evidence: gate.evidence,
+    ...(gate.satisfiedBy ? { satisfiedBy: gate.satisfiedBy } : {}),
+  };
+}
+
+/** The fields of a stored gate this version has no name for (OTSK-738). */
+export function unknownGateFields(
+  gate: TaskGate | undefined,
+): Record<string, unknown> {
+  if (gate === undefined) return {};
+  return Object.fromEntries(
+    Object.entries(gate).filter(
+      ([key]) => !(GATE_FIELDS as readonly string[]).includes(key),
+    ),
+  );
+}
+
 export interface TaskState {
   readonly id: CanonicalId;
   readonly aliases: readonly string[];
@@ -369,14 +407,17 @@ export interface DraftInput
 }
 
 const statusSchema = z.string().min(1);
-const checkItemSchema = z.object({
+const checkItemSchema = z.looseObject({
   index: z.number().int().min(0),
   text: z.string(),
   checked: z.boolean(),
 });
 const checkListSchema = z.array(z.union([z.string(), checkItemSchema]));
 const draftIdSchema = z.string().regex(/^D-[1-9][0-9]*$/) as z.ZodType<DraftId>;
-const draftSchema = z.object({
+// OTSK-738: every object in the record schemas is loose, on every level, so a
+// field this version has no name for parses, round-trips and is written back
+// instead of being dropped by the check.
+export const draftSchema = z.looseObject({
   id: draftIdSchema,
   title: z.string().min(1),
   description: z.string().optional(),
@@ -384,14 +425,14 @@ const draftSchema = z.object({
   documentation: z.array(z.string()),
   createdAt: z.string().optional(),
   source: z
-    .object({
+    .looseObject({
       system: z.string().min(1),
       reference: z.string().min(1),
       importedAt: z.string().optional(),
     })
     .optional(),
 });
-const taskSchema = z.object({
+export const taskSchema = z.looseObject({
   id: canonicalIdSchema,
   aliases: z.array(z.string().min(1)),
   title: z.string().min(1),
@@ -406,7 +447,7 @@ const taskSchema = z.object({
   plan: z.array(z.string()),
   implementationNotes: z.array(z.string()),
   comments: z.array(
-    z.object({
+    z.looseObject({
       id: z.string().min(1),
       authorId: z.string().min(1),
       body: z.string(),
@@ -425,7 +466,7 @@ const taskSchema = z.object({
   finalSummary: z.string().optional(),
   milestoneId: z.string().regex(milestoneIdPattern).optional(),
   blockers: z.array(
-    z.object({
+    z.looseObject({
       kind: z.enum(["opened", "cleared"]),
       blockId: z.string().min(1),
       actorId: z.string().min(1),
@@ -435,7 +476,7 @@ const taskSchema = z.object({
     }),
   ),
   gates: z.array(
-    z.object({
+    z.looseObject({
       id: z.string().min(1),
       title: z.string().min(1),
       blocking: z.boolean().optional(),
@@ -446,32 +487,32 @@ const taskSchema = z.object({
   ),
   gateEvents: z.array(z.unknown()),
   claim: z
-    .object({
+    .looseObject({
       holderId: z.string().min(1),
       leaseGeneration: z.string().min(1),
       expiresAt: z.string().min(1),
     })
     .optional(),
   source: z
-    .object({
+    .looseObject({
       system: z.string().min(1),
       reference: z.string().min(1),
       importedAt: z.string().optional(),
     })
     .optional(),
   unresolvedAtCompletion: z
-    .object({
+    .looseObject({
       acceptanceCriteria: z.array(
-        z.object({ index: z.number().int().min(0), text: z.string() }),
+        z.looseObject({ index: z.number().int().min(0), text: z.string() }),
       ),
       definitionOfDone: z.array(
-        z.object({ index: z.number().int().min(0), text: z.string() }),
+        z.looseObject({ index: z.number().int().min(0), text: z.string() }),
       ),
     })
     .optional(),
   // Lenient on read by design; see TaskResolution for why.
   resolution: z
-    .object({
+    .looseObject({
       kind: z.string().min(1),
       survivor: z.string().min(1).optional(),
     })
@@ -504,7 +545,7 @@ export function resolveConfiguredStatus(
     statusKey(configured.closedStatus) === statusKey(requested)
   )
     throw new RecordValidationError(
-      `"${configured.closedStatus}" is reached only through \`quest task close <id> --resolution <${taskResolutionKinds.join("|")}>\`, never a status edit.`,
+      `"${configured.closedStatus}" is reached only through \`${COMMAND_NAME} task close <id> --resolution <${taskResolutionKinds.join("|")}>\`, never a status edit.`,
     );
   if (!match) throw new RecordValidationError("Task status is not configured.");
   return match;
@@ -617,6 +658,11 @@ export function taskState(value: TaskState): TaskState {
     if (replayed.taskId !== state.id)
       throw new RecordValidationError("gate_task_mismatch");
     const gates: readonly TaskGate[] = replayed.gates.map((gate) => ({
+      // OTSK-738: unknown fields on a stored gate ride the rebuilt projection,
+      // matched by id, so a gate written by a later version keeps its fields.
+      ...unknownGateFields(
+        state.gates.find((candidate) => candidate.id === gate.id),
+      ),
       id: gate.id,
       title: gate.title,
       blocking: gate.blocking,
@@ -624,8 +670,13 @@ export function taskState(value: TaskState): TaskState {
       evidence: gate.evidence.map((item) => item.reference),
       ...(gate.satisfiedBy ? { satisfiedBy: gate.satisfiedBy } : {}),
     }));
-    // A projection is never separately authored when a gate event stream exists.
-    if (JSON.stringify(state.gates) !== JSON.stringify(gates))
+    // A projection is never separately authored when a gate event stream
+    // exists. Known fields only (OTSK-738): an unknown field on a stored gate
+    // must not read as drift.
+    if (
+      JSON.stringify(state.gates.map(knownGateFields)) !==
+      JSON.stringify(gates.map(knownGateFields))
+    )
       throw new RecordValidationError("gate_materialization_drift");
     state = { ...state, gates };
   }
@@ -700,13 +751,13 @@ export function transitionTask(
       isRetiredPausedStatus(task.status, configured))
   )
     throw new RecordValidationError(
-      `Task ${task.id} is "${task.status}", ${task.status === configured.pausedStatus ? "the paused status" : "a retired paused status"}, which is off the status ladder. Bring it back with \`quest task start ${task.id}\`, then retry.`,
+      `Task ${task.id} is "${task.status}", ${task.status === configured.pausedStatus ? "the paused status" : "a retired paused status"}, which is off the status ladder. Bring it back with \`${COMMAND_NAME} task start ${task.id}\`, then retry.`,
     );
   // QCLI-331: the closed status is terminal and off the ladder; demote is
   // its one exit, exactly as start is the paused status's.
   if (position < 0 && task.status === configured.closedStatus)
     throw new RecordValidationError(
-      `Task ${task.id} is "${task.status}", a terminal status reached by \`quest task close\`, which is off the status ladder. Reopen it with \`quest task demote ${task.id} --to "${configured.statuses[0]}"\`, then retry.`,
+      `Task ${task.id} is "${task.status}", a terminal status reached by \`${COMMAND_NAME} task close\`, which is off the status ladder. Reopen it with \`${COMMAND_NAME} task demote ${task.id} --to "${configured.statuses[0]}"\`, then retry.`,
     );
   if (position < 0)
     throw new RecordValidationError(
@@ -721,7 +772,7 @@ export function transitionTask(
         // In-Progress-then-Done workaround, so name the real way out here.
         (configured.terminalStatuses.includes(resolved) &&
         configured.closedStatus !== undefined
-          ? ` To retire a task that was never worked (a duplicate, superseded, or won't-do), use \`quest task close ${task.id} --resolution <${taskResolutionKinds.join("|")}>\`.`
+          ? ` To retire a task that was never worked (a duplicate, superseded, or won't-do), use \`${COMMAND_NAME} task close ${task.id} --resolution <${taskResolutionKinds.join("|")}>\`.`
           : ""),
     );
   if (
@@ -821,8 +872,8 @@ export function closeTask(
   if (allTerminalStatuses(configured).includes(task.status))
     throw new RecordValidationError(
       task.status === closed
-        ? `Task ${task.id} is already "${closed}". To change its resolution, reopen it with \`quest task demote ${task.id} --to "${configured.statuses[0]}"\`, then close it again.`
-        : `Task ${task.id} is "${task.status}", a terminal status that asserts its outcome happened; \`quest task close\` retires only a task that has not finished. If it should not have been completed, reopen it with \`quest task demote ${task.id} --to "<status>"\` first.`,
+        ? `Task ${task.id} is already "${closed}". To change its resolution, reopen it with \`${COMMAND_NAME} task demote ${task.id} --to "${configured.statuses[0]}"\`, then close it again.`
+        : `Task ${task.id} is "${task.status}", a terminal status that asserts its outcome happened; \`${COMMAND_NAME} task close\` retires only a task that has not finished. If it should not have been completed, reopen it with \`${COMMAND_NAME} task demote ${task.id} --to "<status>"\` first.`,
     );
   const onLadder =
     configured.statuses.includes(task.status) ||
@@ -998,10 +1049,146 @@ export interface ReadySet {
   readonly excluded: readonly ReadinessReason[];
 }
 
-function resolver(tasks: readonly TaskState[]): Map<string, CanonicalId> {
+export type DependencyEdgeField = "dependencies" | "parentId";
+/** Whether a failing edge was already stored (repair by removing it) or is the
+ * edge this write proposes (a forward reference the caller has to create). */
+export type DependencyEdgeOrigin = "existing" | "proposed";
+
+export interface DependencyCycleDetails {
+  readonly code: "dependency_cycle";
+  /** Closed cycle in dependency direction: each entry depends on the next. */
+  readonly cycle: readonly CanonicalId[];
+  /** Every distinct task id taking part in the cycle, sorted. */
+  readonly tasks: readonly CanonicalId[];
+  /** The one deterministic edge removal that breaks this cycle. */
+  readonly repair: {
+    readonly taskId: CanonicalId;
+    readonly dependencyId: CanonicalId;
+  };
+}
+
+export interface DependencyTargetNotFoundDetails {
+  readonly code: "dependency_target_not_found";
+  readonly holderId: CanonicalId;
+  readonly field: DependencyEdgeField;
+  readonly targetId: string;
+  readonly origin: DependencyEdgeOrigin;
+}
+
+/** One task's claim on an identity key: the stored string that produces the
+ * folded `key` and whether it came from the task's canonical id or its
+ * `aliases` list (OTSK-691: alias keys fold case, removal matches text, so the
+ * refusal hint must print every colliding task's stored spelling). */
+export interface DependencyAmbiguousClaim {
+  readonly taskId: string;
+  readonly value: string;
+  readonly source: "id" | "alias";
+}
+
+export interface DependencyTargetAmbiguousDetails {
+  readonly code: "dependency_target_ambiguous";
+  readonly key: string;
+  /** The STORED spelling that claims `key` on `aliasOwnerId` (or the
+   * duplicated canonical id for "duplicate-id"). */
+  readonly alias: string;
+  readonly taskIds: readonly string[];
+  readonly kind: "alias" | "duplicate-id";
+  /** The task whose `aliases` list holds `alias` -- the exact target of
+   * `quest task edit <id> --remove-alias <alias>`. Absent for "duplicate-id",
+   * which an alias removal cannot repair (OTSK-691). */
+  readonly aliasOwnerId?: CanonicalId;
+  /** For kind "alias": both colliding claims in first-claim order, each with
+   * its stored spelling and source. Absent for "duplicate-id". */
+  readonly claims?: readonly DependencyAmbiguousClaim[];
+}
+
+export type TaskGraphRefusalDetails =
+  | DependencyCycleDetails
+  | DependencyTargetNotFoundDetails
+  | DependencyTargetAmbiguousDetails;
+
+function dependencyCycleError(
+  cycle: readonly CanonicalId[],
+): RecordValidationError<DependencyCycleDetails> {
+  const nodes = cycle.slice(0, -1);
+  const tasks = [...nodes].sort(orderIds);
+  const first = tasks[0];
+  const start = first === undefined ? 0 : nodes.indexOf(first);
+  const rotated = [...nodes.slice(start), ...nodes.slice(0, start)];
+  const repairTaskId = rotated[0];
+  const repairDependencyId = rotated[1];
+  // A self edge is refused earlier as dependency_self_edge, so a real cycle
+  // always has two or more distinct nodes and one removable edge.
+  if (repairTaskId === undefined || repairDependencyId === undefined)
+    throw new RecordValidationError("dependency_cycle");
+  return new RecordValidationError("dependency_cycle", {
+    code: "dependency_cycle",
+    cycle,
+    tasks,
+    repair: { taskId: repairTaskId, dependencyId: repairDependencyId },
+  });
+}
+
+function dependencyTargetNotFoundError(
+  holderId: CanonicalId,
+  field: DependencyEdgeField,
+  targetId: string,
+  origin: DependencyEdgeOrigin,
+): RecordValidationError<DependencyTargetNotFoundDetails> {
+  return new RecordValidationError("dependency_target_not_found", {
+    code: "dependency_target_not_found",
+    holderId,
+    field,
+    targetId,
+    origin,
+  });
+}
+
+function dependencyTargetAmbiguousError(
+  key: string,
+  alias: string,
+  taskIds: readonly string[],
+  kind: DependencyTargetAmbiguousDetails["kind"],
+  aliasOwnerId?: CanonicalId,
+  claims?: readonly DependencyAmbiguousClaim[],
+): RecordValidationError<DependencyTargetAmbiguousDetails> {
+  return new RecordValidationError("dependency_target_ambiguous", {
+    code: "dependency_target_ambiguous",
+    key,
+    alias,
+    taskIds,
+    kind,
+    ...(aliasOwnerId === undefined ? {} : { aliasOwnerId }),
+    ...(claims === undefined ? {} : { claims }),
+  });
+}
+
+interface IdentityClaimScan {
+  readonly resolved: Map<string, CanonicalId>;
+  readonly collision?: DependencyTargetAmbiguousDetails;
+}
+
+/** First-claim-wins identity scan shared by the graph resolver and the
+ * committed-store duplicate probe (OTSK-691, DEC-317 (a54)). */
+function scanIdentityClaims(tasks: readonly TaskState[]): IdentityClaimScan {
   const resolved = new Map<string, CanonicalId>();
-  for (const task of tasks) {
-    for (const value of [task.id, ...task.aliases]) {
+  const claimed = new Map<string, DependencyAmbiguousClaim>();
+  // In the one order of ids, so the first clash found never depends on the
+  // order in which the records were read.
+  for (const task of [...tasks].sort((left, right) =>
+    orderIds(left.id, right.id),
+  )) {
+    const entries: readonly {
+      readonly value: string;
+      readonly source: DependencyAmbiguousClaim["source"];
+    }[] = [
+      { value: task.id, source: "id" },
+      ...task.aliases.map((value) => ({
+        value,
+        source: "alias" as const,
+      })),
+    ];
+    for (const { value, source } of entries) {
       const key = aliasKey(value);
       // Only a DIFFERENT task already claiming this key is ambiguous; a
       // task's own id legitimately reappearing among its own aliases (e.g.
@@ -1009,42 +1196,109 @@ function resolver(tasks: readonly TaskState[]): Map<string, CanonicalId> {
       // minted canonical id) is redundant, not a collision. This mirrors
       // createTaskLinkSession's indexIdentity below, which already gets
       // this right (QCLI-157).
-      const claimedBy = resolved.get(key);
-      if (claimedBy !== undefined && claimedBy !== task.id)
-        throw new RecordValidationError("dependency_target_ambiguous");
-      resolved.set(key, task.id);
+      const existing = claimed.get(key);
+      if (existing !== undefined && existing.taskId !== task.id) {
+        const mine: DependencyAmbiguousClaim = {
+          taskId: task.id,
+          value,
+          source,
+        };
+        // Remove from whichever task's `aliases` list holds the colliding
+        // value: usually this task's own alias; when this task's canonical
+        // id collides with an earlier task's alias, the earlier task owns it.
+        const ownerClaim = source === "alias" ? mine : existing;
+        return {
+          resolved,
+          collision: {
+            code: "dependency_target_ambiguous",
+            key,
+            alias: ownerClaim.value,
+            taskIds: [existing.taskId, task.id],
+            kind: "alias",
+            aliasOwnerId: ownerClaim.taskId,
+            claims: [existing, mine],
+          },
+        };
+      }
+      if (existing === undefined) {
+        claimed.set(key, { taskId: task.id, value, source });
+        resolved.set(key, task.id);
+      }
     }
   }
+  return { resolved };
+}
+
+function resolver(tasks: readonly TaskState[]): Map<string, CanonicalId> {
+  const { resolved, collision } = scanIdentityClaims(tasks);
+  if (collision !== undefined)
+    throw new RecordValidationError("dependency_target_ambiguous", collision);
   return resolved;
+}
+
+/**
+ * OTSK-691 (DEC-317 (a54)): the committed-store duplicate-alias scan the CLI
+ * runs on the dependency_target_ambiguous refusal path only. Returns the same
+ * details the resolver refuses with for the first colliding claim, including
+ * each task's stored spelling (`claims`).
+ */
+export function findDuplicateAliasClaim(
+  tasks: readonly TaskState[],
+): DependencyTargetAmbiguousDetails | undefined {
+  return scanIdentityClaims(tasks).collision;
 }
 
 /** Validates all dependency and parent links as one authoritative workspace graph. */
 export function validateTaskGraph(
   tasks: readonly TaskState[],
+  /**
+   * OTSK-742: set only by `--ready` beside a broken task file. A dependency
+   * that does not resolve is reported here instead of stopping, and a parent
+   * that does not resolve is ignored.
+   */
+  unresolved?: (taskId: CanonicalId) => void,
 ): Map<CanonicalId, readonly CanonicalId[]> {
   const byId = new Map<CanonicalId, TaskState>();
   for (const task of tasks) {
     taskState(task);
     activeBlockers(task.blockers);
     if (byId.has(task.id))
-      throw new RecordValidationError("dependency_target_ambiguous");
+      throw dependencyTargetAmbiguousError(
+        aliasKey(task.id),
+        task.id,
+        [task.id],
+        "duplicate-id",
+      );
     byId.set(task.id, task);
   }
   const aliases = resolver(tasks);
-  const resolve = (raw: string): CanonicalId => {
+  const resolve = (
+    raw: string,
+    holder: CanonicalId,
+    field: DependencyEdgeField,
+  ): CanonicalId => {
     const id = aliases.get(aliasKey(raw));
-    if (!id) throw new RecordValidationError("dependency_target_not_found");
+    if (!id)
+      throw dependencyTargetNotFoundError(holder, field, raw, "existing");
     return id;
   };
   const links = new Map<CanonicalId, readonly CanonicalId[]>();
+  const parentIsKnown = (task: TaskState): boolean =>
+    !unresolved || aliases.has(aliasKey(task.parentId as string));
   for (const task of tasks) {
-    const dependencies = task.dependencies.map(resolve);
+    const dependencies = task.dependencies.flatMap((raw) => {
+      if (unresolved && !aliases.has(aliasKey(raw))) {
+        unresolved(task.id);
+        return [];
+      }
+      return [resolve(raw, task.id, "dependencies")];
+    });
     if (dependencies.some((id) => id === task.id))
       throw new RecordValidationError("dependency_self_edge");
     if (new Set(dependencies).size !== dependencies.length)
       throw new RecordValidationError("dependency_duplicate_edge");
-    if (task.parentId) {
-      const parent = resolve(task.parentId);
+    if (task.parentId && parentIsKnown(task)) {
+      const parent = resolve(task.parentId, task.id, "parentId");
       if (parent === task.id)
         throw new RecordValidationError("parent_self_edge");
     }
@@ -1053,7 +1307,8 @@ export function validateTaskGraph(
   // A parent cycle is also invalid even though parenthood is not a readiness edge.
   const parentOf = new Map<CanonicalId, CanonicalId>();
   for (const task of tasks)
-    if (task.parentId) parentOf.set(task.id, resolve(task.parentId));
+    if (task.parentId && parentIsKnown(task))
+      parentOf.set(task.id, resolve(task.parentId, task.id, "parentId"));
   for (const task of tasks) {
     const seen = new Set<CanonicalId>();
     let current: CanonicalId | undefined = task.id;
@@ -1065,34 +1320,89 @@ export function validateTaskGraph(
   }
   const visited = new Set<CanonicalId>();
   const visiting = new Set<CanonicalId>();
+  const path: CanonicalId[] = [];
   const walk = (id: CanonicalId): void => {
-    if (visiting.has(id)) throw new RecordValidationError("dependency_cycle");
+    if (visiting.has(id)) {
+      const start = path.indexOf(id);
+      throw dependencyCycleError([...path.slice(start), id]);
+    }
     if (visited.has(id)) return;
     visiting.add(id);
+    path.push(id);
     for (const dependency of links.get(id) ?? []) walk(dependency);
+    path.pop();
     visiting.delete(id);
     visited.add(id);
   };
-  for (const id of [...byId.keys()].sort()) walk(id);
+  for (const id of [...byId.keys()].sort(orderIds)) walk(id);
   return links;
+}
+
+/** The row a write proposes, so a missing target on one of its edges is
+ * reported as a forward reference rather than as stored corruption. */
+export interface ProposedLinkRow {
+  readonly taskId: string;
+  readonly previous?: {
+    readonly dependencies: readonly string[];
+    readonly parentId?: string;
+  };
+}
+
+export interface CanonicalizeTaskLinksOptions {
+  readonly proposed?: readonly ProposedLinkRow[];
 }
 
 /** Canonicalizes aliases before an authored record is persisted. */
 export function canonicalizeTaskLinks(
   tasks: readonly TaskState[],
+  options: CanonicalizeTaskLinksOptions = {},
 ): readonly TaskState[] {
   for (const task of tasks) taskState(task);
   const aliases = resolver(tasks);
-  const resolve = (raw: string): CanonicalId => {
+  const proposedById = new Map(
+    (options.proposed ?? []).map((row) => [row.taskId, row]),
+  );
+  const originFor = (
+    task: TaskState,
+    field: DependencyEdgeField,
+    raw: string,
+  ): DependencyEdgeOrigin => {
+    const proposed = proposedById.get(task.id);
+    if (proposed === undefined) return "existing";
+    const previousValues =
+      field === "dependencies"
+        ? proposed.previous?.dependencies
+        : proposed.previous?.parentId === undefined
+          ? undefined
+          : [proposed.previous.parentId];
+    return previousValues?.some((value) => aliasKey(value) === aliasKey(raw))
+      ? "existing"
+      : "proposed";
+  };
+  const resolve = (
+    raw: string,
+    task: TaskState,
+    field: DependencyEdgeField,
+  ): CanonicalId => {
     const id = aliases.get(aliasKey(raw));
-    if (!id) throw new RecordValidationError("dependency_target_not_found");
+    if (!id)
+      throw dependencyTargetNotFoundError(
+        task.id,
+        field,
+        raw,
+        originFor(task, field, raw),
+      );
     return id;
   };
   const canonical = tasks.map((task) =>
     taskState({
       ...task,
-      dependencies: task.dependencies.map(resolve),
-      parentId: task.parentId ? resolve(task.parentId) : undefined,
+      dependencies: task.dependencies.map((raw) =>
+        resolve(raw, task, "dependencies"),
+      ),
+      parentId: task.parentId
+        ? resolve(task.parentId, task, "parentId")
+        : undefined,
     }),
   );
   validateTaskGraph(canonical);
@@ -1112,32 +1422,82 @@ export function canonicalizeTaskLinks(
 export function createTaskLinkSession(initial: readonly TaskState[]) {
   const byId = new Map<string, TaskState>();
   const aliases = new Map<string, CanonicalId>();
+  // The first claim on each key, with its stored spelling and source (OTSK-691:
+  // the repair command must match the owning record's alias exactly, and the
+  // hint prints both colliding tasks' stored spellings).
+  const aliasClaims = new Map<string, DependencyAmbiguousClaim>();
   const dependenciesMap = new Map<CanonicalId, readonly CanonicalId[]>();
   const parentOf = new Map<CanonicalId, CanonicalId>();
-  const resolveFromAliases = (raw: string): CanonicalId => {
+  const resolveFromAliases = (
+    raw: string,
+    holderId: CanonicalId,
+    field: DependencyEdgeField,
+    origin: DependencyEdgeOrigin,
+  ): CanonicalId => {
     const id = aliases.get(aliasKey(raw));
-    if (!id) throw new RecordValidationError("dependency_target_not_found");
+    if (!id) throw dependencyTargetNotFoundError(holderId, field, raw, origin);
     return id;
   };
   // Phase one seeds identities only; phase two resolves every pre-existing
   // edge once the alias map is complete so nothing is silently dropped.
   const indexIdentity = (task: TaskState): void => {
     if (byId.has(task.id))
-      throw new RecordValidationError("dependency_target_ambiguous");
+      throw dependencyTargetAmbiguousError(
+        aliasKey(task.id),
+        task.id,
+        [task.id],
+        "duplicate-id",
+      );
     byId.set(task.id, task);
-    for (const value of [task.id, ...task.aliases]) {
+    const entries: readonly {
+      readonly value: string;
+      readonly source: DependencyAmbiguousClaim["source"];
+    }[] = [
+      { value: task.id, source: "id" },
+      ...task.aliases.map((value) => ({
+        value,
+        source: "alias" as const,
+      })),
+    ];
+    for (const { value, source } of entries) {
       const key = aliasKey(value);
       const existing = aliases.get(key);
-      if (existing !== undefined && existing !== task.id)
-        throw new RecordValidationError("dependency_target_ambiguous");
-      aliases.set(key, task.id);
+      if (existing !== undefined && existing !== task.id) {
+        const existingClaim = aliasClaims.get(key);
+        const mine: DependencyAmbiguousClaim = {
+          taskId: task.id,
+          value,
+          source,
+        };
+        const ownerClaim = source === "alias" ? mine : (existingClaim ?? mine);
+        const claims =
+          existingClaim === undefined ? [mine] : [existingClaim, mine];
+        throw dependencyTargetAmbiguousError(
+          key,
+          ownerClaim.value,
+          [existing, task.id],
+          "alias",
+          ownerClaim.taskId,
+          claims,
+        );
+      }
+      if (existing === undefined) {
+        aliases.set(key, task.id);
+        aliasClaims.set(key, { taskId: task.id, value, source });
+      }
     }
   };
   for (const task of initial) indexIdentity(task);
   const indexEdges = (task: TaskState): void => {
-    const resolvedDependencies = task.dependencies.map(resolveFromAliases);
+    const resolvedDependencies = task.dependencies.map((raw) =>
+      resolveFromAliases(raw, task.id, "dependencies", "existing"),
+    );
     dependenciesMap.set(task.id, resolvedDependencies);
-    if (task.parentId) parentOf.set(task.id, resolveFromAliases(task.parentId));
+    if (task.parentId)
+      parentOf.set(
+        task.id,
+        resolveFromAliases(task.parentId, task.id, "parentId", "existing"),
+      );
   };
   for (const task of initial) indexEdges(task);
   // The initial collection must arrive already validated (snapshot() does
@@ -1149,7 +1509,10 @@ export function createTaskLinkSession(initial: readonly TaskState[]) {
     byId.delete(task.id);
     for (const value of [task.id, ...task.aliases]) {
       const key = aliasKey(value);
-      if (aliases.get(key) === task.id) aliases.delete(key);
+      if (aliases.get(key) === task.id) {
+        aliases.delete(key);
+        aliasClaims.delete(key);
+      }
     }
     dependenciesMap.delete(task.id);
     parentOf.delete(task.id);
@@ -1162,14 +1525,21 @@ export function createTaskLinkSession(initial: readonly TaskState[]) {
     unindexRow(previous);
     try {
       indexIdentity(next);
-      const canonicalDependencies = next.dependencies.map(resolveFromAliases);
+      const canonicalDependencies = next.dependencies.map((raw) =>
+        resolveFromAliases(raw, next.id, "dependencies", "proposed"),
+      );
       if (canonicalDependencies.some((id) => id === next.id))
         throw new RecordValidationError("dependency_self_edge");
       if (new Set(canonicalDependencies).size !== canonicalDependencies.length)
         throw new RecordValidationError("dependency_duplicate_edge");
       let parentResolved: CanonicalId | undefined;
       if (next.parentId) {
-        parentResolved = resolveFromAliases(next.parentId);
+        parentResolved = resolveFromAliases(
+          next.parentId,
+          next.id,
+          "parentId",
+          "proposed",
+        );
         if (parentResolved === next.id)
           throw new RecordValidationError("parent_self_edge");
       }
@@ -1195,12 +1565,17 @@ export function createTaskLinkSession(initial: readonly TaskState[]) {
       // through this row's subgraph. A single rooted DFS therefore matches
       // the authoritative full walk while keeping per-operation cost local.
       const visiting = new Set<CanonicalId>();
+      const path: CanonicalId[] = [];
       const walkDependencies = (id: CanonicalId): void => {
-        if (visiting.has(id))
-          throw new RecordValidationError("dependency_cycle");
+        if (visiting.has(id)) {
+          const start = path.indexOf(id);
+          throw dependencyCycleError([...path.slice(start), id]);
+        }
         visiting.add(id);
+        path.push(id);
         for (const dependency of dependenciesMap.get(id) ?? [])
           walkDependencies(dependency);
+        path.pop();
         visiting.delete(id);
       };
       walkDependencies(next.id);
@@ -1251,7 +1626,7 @@ export function closeMilestoneReference(
       ? [...milestone.taskIds]
       : [...milestone.taskIds, task.id];
     // Deterministic ordering: canonical id order, duplicates fail closed.
-    nextTaskIds.sort(compareTaskIds);
+    nextTaskIds.sort(orderIds);
     if (new Set(nextTaskIds).size !== nextTaskIds.length)
       throw new RecordValidationError("milestone_task_duplicate");
     return {
@@ -1265,7 +1640,7 @@ export function closeMilestoneReference(
     task: taskState({ ...task, milestoneId: undefined }),
     milestone: {
       ...milestone,
-      taskIds: milestone.taskIds.filter((id) => id !== task.id),
+      taskIds: milestone.taskIds.filter((id) => id !== task.id).sort(orderIds),
     },
   };
 }
@@ -1298,20 +1673,36 @@ export function validateMilestoneClosure(
 }
 
 /**
- * A sort key that reads the number in a task, draft, milestone or decision id
- * as a number: `SM-2` sorts before `SM-10`, where a plain string comparison
- * puts `SM-10` first.
+ * Why a task in the initial status is not ready, before its claim is read; the
+ * claim of such a task is never looked at. `doctor` asks this too (OTSK-745).
  */
-export function taskIdSortKey(id: string): string {
-  return id.replace(/\d+/g, (digits) => digits.padStart(20, "0"));
-}
-
-/** Ids that differ only in leading zeros (`T-7`, `T-007`) fall back to the raw text, so the order stays total. */
-export function compareTaskIds(left: string, right: string): number {
-  return (
-    taskIdSortKey(left).localeCompare(taskIdSortKey(right)) ||
-    left.localeCompare(right)
-  );
+export function heldBeforeClaim(
+  task: TaskState,
+  /** `waiting` is a dependency that isn't there; `dependencies` are the rest. */
+  graph: {
+    readonly waiting: boolean;
+    readonly dependencies: readonly (TaskState | undefined)[];
+  },
+  finished: readonly TaskStatus[],
+  questionStatuses?: QuestionStatusIndex,
+): "dependency_incomplete" | "explicitly_blocked" | "pending_gate" | undefined {
+  if (
+    graph.waiting ||
+    graph.dependencies.some(
+      (dependency) => !dependency || !finished.includes(dependency.status),
+    )
+  )
+    return "dependency_incomplete";
+  if (
+    (questionStatuses === undefined
+      ? activeBlockers(task.blockers)
+      : activeBlockersForReadiness(task.blockers, questionStatuses)
+    ).length
+  )
+    return "explicitly_blocked";
+  if (task.gates.some((gate) => gate.state === "pending"))
+    return "pending_gate";
+  return undefined;
 }
 
 /** Pure, deterministic ready-set evaluation; validates the whole graph before returning anything. */
@@ -1326,40 +1717,37 @@ export function evaluateReadySet(
    * blockers existed, which callers with no question store keep.
    */
   questionStatuses?: QuestionStatusIndex,
+  /** OTSK-742: true beside a broken task file; see {@link validateTaskGraph}. */
+  brokenTasks = false,
 ): ReadySet {
   const configured = lifecyclePolicy(policy);
-  const links = validateTaskGraph(tasks);
+  const waiting = new Set<CanonicalId>();
+  const links = validateTaskGraph(
+    tasks,
+    brokenTasks ? (taskId) => waiting.add(taskId) : undefined,
+  );
   const byId = new Map(tasks.map((task) => [task.id, task]));
   // A dependency is satisfied by ANY terminal status, closed included: the
   // ADR has consumers read terminal membership, never a Done literal (QCLI-331).
   const finished = allTerminalStatuses(configured);
   const ready: CanonicalId[] = [];
   const excluded: ReadinessReason[] = [];
-  for (const task of [...tasks].sort((a, b) => compareTaskIds(a.id, b.id))) {
+  for (const task of [...tasks].sort((a, b) => orderIds(a.id, b.id))) {
     if (task.status !== configured.statuses[0]) {
       excluded.push({ taskId: task.id, reason: "lifecycle_ineligible" });
       continue;
     }
-    if (
-      (links.get(task.id) ?? []).some((id) => {
-        const dependency = byId.get(id);
-        return !dependency || !finished.includes(dependency.status);
-      })
-    ) {
-      excluded.push({ taskId: task.id, reason: "dependency_incomplete" });
-      continue;
-    }
-    if (
-      (questionStatuses === undefined
-        ? activeBlockers(task.blockers)
-        : activeBlockersForReadiness(task.blockers, questionStatuses)
-      ).length
-    ) {
-      excluded.push({ taskId: task.id, reason: "explicitly_blocked" });
-      continue;
-    }
-    if (task.gates.some((gate) => gate.state === "pending")) {
-      excluded.push({ taskId: task.id, reason: "pending_gate" });
+    const held = heldBeforeClaim(
+      task,
+      {
+        waiting: waiting.has(task.id),
+        dependencies: (links.get(task.id) ?? []).map((id) => byId.get(id)),
+      },
+      finished,
+      questionStatuses,
+    );
+    if (held) {
+      excluded.push({ taskId: task.id, reason: held });
       continue;
     }
     if (claimState(task, now) === "live") {
@@ -1376,7 +1764,7 @@ export function searchTasks(
   query: string,
 ): readonly TaskState[] {
   const needle = query.trim().toLocaleLowerCase();
-  if (!needle) return [...tasks].sort((a, b) => compareTaskIds(a.id, b.id));
+  if (!needle) return [...tasks].sort((a, b) => orderIds(a.id, b.id));
   return tasks
     .filter((task) =>
       [
@@ -1391,7 +1779,7 @@ export function searchTasks(
         .toLocaleLowerCase()
         .includes(needle),
     )
-    .sort((a, b) => compareTaskIds(a.id, b.id));
+    .sort((a, b) => orderIds(a.id, b.id));
 }
 
 export function findTask(

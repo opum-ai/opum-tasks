@@ -28,6 +28,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { blankCommentLines, commentAwareLines } from "./changelog-comments.mjs";
 import { resolveTagCommit } from "./qualification/pair-receipt.mjs";
 
 const execFile = promisify(execFileCallback);
@@ -39,54 +40,18 @@ const REPOSITORY_PATH = RELEASE_REPOSITORY.replace(/^github\.com\//, "");
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/**
- * An opening fence, per CommonMark: up to three spaces of indent, then at
- * least three backticks or tildes, then the rest of the line. The character
- * and the run length are remembered, because a fence closes only on its own
- * character at at least that length (QCLI-407 / LCLI-639, agreed with
- * lore-cli -- both sides implement exactly this, so a change here is a
- * divergence to agree before landing).
- */
-const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-
-/**
- * Which lines of a document sit inside a fenced block, computed over the
- * WHOLE document before anything else is decided, so a fenced heading can
- * neither start nor end a section.
- *
- * Deliberate limit, agreed with lore-cli so neither side rediscovers it as an
- * omission: this implements the fence state and nothing else of CommonMark --
- * no indented-code-block interaction, no lazy continuation, no container or
- * list scoping. An unclosed fence runs to EOF.
- */
-function fencedLines(lines) {
-  const fenced = new Array(lines.length).fill(false);
-  let open = null;
-  for (let i = 0; i < lines.length; i++) {
-    if (open === null) {
-      const opening = FENCE_OPEN.exec(lines[i]);
-      // A backtick fence's info string may not itself contain a backtick, so
-      // "```a`b" opens nothing; tilde fences take any info string.
-      if (!opening) continue;
-      if (opening[1][0] === "`" && opening[2].includes("`")) continue;
-      open = { char: opening[1][0], length: opening[1].length };
-      fenced[i] = true;
-      continue;
-    }
-    fenced[i] = true;
-    const closing = new RegExp(`^ {0,3}${open.char}{${open.length},}[ \\t]*$`);
-    if (closing.test(lines[i])) open = null;
-  }
-  return fenced;
-}
+export { blankCommentLines };
 
 /**
  * The body of `## <version>` in CHANGELOG.md, up to the next `## ` heading
  * that is not inside a fence, trimmed. The heading may carry a suffix
- * (`## 0.11.0 - 2026-09-27`), but `0.1.0` never matches `0.1.01`. Returns
- * null when there is no such section, when it is empty, or when the only
- * matching heading is inside a fence: a release with no notes is refused,
- * not cut.
+ * (`## 0.11.0 - 2026-09-27`) or Keep a Changelog brackets (`## [0.11.0]` /
+ * `## [0.11.0] - 2026-09-27`), the form opum-context writes and
+ * check-breaking-bump.mjs already accepts (VERSION_HEADING), but `0.1.0`
+ * never matches `0.1.01`. Returns null when there is no such section, when
+ * it is empty, or when the only matching heading is inside a fence or an
+ * HTML comment (blankCommentLines): a release with no notes is refused, not
+ * cut.
  *
  * Line endings are normalised to LF before anything is split, so the same
  * bytes give the same body whatever the file's line endings are, and the
@@ -101,9 +66,19 @@ function fencedLines(lines) {
  * stopping early ships a short body silently.
  */
 export function changelogSection(changelog, version) {
-  const heading = new RegExp(`^## ${escapeRegExp(version)}(?:\\s.*)?$`);
-  const lines = changelog.replace(/\r\n/g, "\n").split("\n");
-  const fenced = fencedLines(lines);
+  // OTSK-286: bracketed headings (`## [Unreleased]`, `## [1.0.1] - date`) are
+  // the Keep a Changelog form opum-context writes; check-breaking-bump.mjs
+  // VERSION_HEADING / UNRELEASED_HEADING accept both spellings, and this
+  // reader must agree with them or a valid bracketed CHANGELOG would be
+  // refused at release time.
+  const heading = new RegExp(`^## \\[?${escapeRegExp(version)}\\]?(?:\\s.*)?$`);
+  // The fence state and the comment blanking come out of the ONE shared
+  // pass (changelog-comments.mjs), so a fence mark inside a comment cannot
+  // disagree with a comment inside a fence.
+  const { fenced, blanked } = commentAwareLines(
+    changelog.replace(/\r\n/g, "\n").split("\n"),
+  );
+  const lines = blanked;
   const start = lines.findIndex((line, i) => !fenced[i] && heading.test(line));
   if (start === -1) return null;
   let end = lines.length;
@@ -120,11 +95,31 @@ export function changelogSection(changelog, version) {
   return body === "" ? null : { heading: lines[start], body };
 }
 
-/** "Quest CLI 0.11.0", matching lore-cli's "Lore CLI <v>". */
+/**
+ * Every non-fenced `## <version>` heading line, in file order, normalised to
+ * LF and with HTML comments blanked like `changelogSection` (OTSK-514: more
+ * than one refuses, because only the first reaches the GitHub Release; a
+ * commented-out heading is not one, OTSK-770).
+ */
+export function changelogVersionHeadings(changelog, version) {
+  const heading = new RegExp(`^## \\[?${escapeRegExp(version)}\\]?(?:\\s.*)?$`);
+  const { fenced, blanked } = commentAwareLines(
+    changelog.replace(/\r\n/g, "\n").split("\n"),
+  );
+  return blanked
+    .filter((line, i) => !fenced[i] && heading.test(line))
+    .map((line) => line.trim());
+}
+
+/**
+ * "Opum Tasks 1.0.0", as opum-context has "Opum Context <v>". The 0.x releases
+ * keep the name they were cut with, "Quest CLI <v>".
+ */
 export function releaseTitle(version, heading = "") {
+  const name = version.startsWith("0.") ? "Quest CLI" : "Opum Tasks";
   return /never published/i.test(heading)
-    ? `Quest CLI ${version} (tagged, never published)`
-    : `Quest CLI ${version}`;
+    ? `${name} ${version} (tagged, never published)`
+    : `${name} ${version}`;
 }
 
 /** Notes compared as GitHub may store them: CRLF line ends, outer whitespace. */
@@ -219,7 +214,9 @@ export function recordedLegacyVersions() {
  * asked for and the release already exists, it is marked latest, because that
  * is the state a finished release must leave behind. Returns {ok, action, detail}; every failure is returned,
  * never thrown, so a caller that has already moved npm `latest` can report it
- * without a stack trace that reads like the promotion failed.
+ * without a stack trace that reads like the promotion failed. Each failing
+ * result carries its own action naming the step that failed (OTSK-771), so
+ * the repair hint can name the command for that step.
  */
 export async function ensureGitHubRelease({
   version,
@@ -255,7 +252,7 @@ export async function ensureGitHubRelease({
     )
       return {
         ok: false,
-        action: "none",
+        action: "read-failed",
         detail: `could not read release ${tag}: gh release view did not return its state`,
       };
     exists = true;
@@ -267,7 +264,7 @@ export async function ensureGitHubRelease({
     if (!/release not found/i.test(detail))
       return {
         ok: false,
-        action: "none",
+        action: "read-failed",
         detail: `could not read release ${tag}: ${detail.trim().split("\n")[0]}`,
       };
     exists = false;
@@ -279,7 +276,7 @@ export async function ensureGitHubRelease({
     if (state.isDraft !== false || state.isPrerelease !== false)
       return {
         ok: false,
-        action: "none",
+        action: "not-published",
         detail: `release ${tag} exists but is a ${state.isDraft !== false ? "draft" : "prerelease"}; publish or delete it by hand, then re-run`,
       };
     if (normaliseNotes(state.body) !== normaliseNotes(notes)) {
@@ -295,7 +292,7 @@ export async function ensureGitHubRelease({
         };
       return {
         ok: false,
-        action: "none",
+        action: "notes-differ",
         // QCLI-407 re-sourced `notes` from the checkout to the tagged commit,
         // so the comparison target moved with it: a release cut or backfilled
         // from a working tree that differed from its tag (0.6.1, 0.6.2, 0.7.0
@@ -330,7 +327,7 @@ export async function ensureGitHubRelease({
         .split("\n")[0];
       return {
         ok: false,
-        action: "none",
+        action: "mark-failed",
         detail: `release ${tag} exists but could not be marked latest: ${detail}`,
       };
     }
@@ -371,7 +368,7 @@ export async function ensureGitHubRelease({
       .split("\n")[0];
     return {
       ok: false,
-      action: "none",
+      action: "create-failed",
       detail: `could not create release ${tag}: ${detail}`,
     };
   } finally {
@@ -573,6 +570,9 @@ export async function releaseNotesFor(
     ok: true,
     notes: section.body,
     title: releaseTitle(version, section.heading),
+    // OTSK-771: the heading is the address of the section, printed by the
+    // repair hint when the notes could not be saved beside the record.
+    heading: section.heading,
   };
 }
 

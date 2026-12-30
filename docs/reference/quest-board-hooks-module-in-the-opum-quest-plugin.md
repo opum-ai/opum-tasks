@@ -33,11 +33,11 @@ repository and nothing else.
 
 | Path | What it holds |
 |---|---|
-| `hooks/register.tsx` | The pane: list and kanban tabs, search, status picker, detail with acceptance criteria, comments and the latest note, collapse. |
-| `hooks/quest.ts` | Argv building, both `task list` parsers, coverage parsing, and the session's own repository name — split out so they are testable without a surface. |
-| `types/index.d.ts` | The module's state contract and its drawn shapes. |
+| `plugin/hooks/register.tsx` | The pane: list and kanban tabs, search, status picker, detail with acceptance criteria, comments and the latest note, collapse. |
+| `plugin/hooks/quest.ts` | Argv building, both `task list` parsers, coverage parsing, and the session's own repository name — split out so they are testable without a surface. |
+| `plugin/types/index.d.ts` | The module's state contract and its drawn shapes. |
 | `tests/` | Three engine test files, run by Claude Code's own runner. |
-| `.claude-plugin/plugin.json` | The manifest: the types contract and the actor option. |
+| `plugin/.claude-plugin/plugin.json` | The manifest: the types contract and the actor option. |
 | `scripts/mod-test.mjs` | Stages what the plugin ships and runs the three tools against the stage. |
 
 ## Auto-start, the clocks, and what a refresh does (QCLI-490, DEC-172 (4bg) item 1)
@@ -77,17 +77,25 @@ The counts this rests on — real processes spawned and watched, both ways, with
 the gate removed as a control and an eight-process soak — are in
 [QCLI-490](../../.quest/completed/QCLI-490.json).
 
-## The plugin root stays the repository root
+## The plugin has its own folder
 
-The engine's runner takes every `*.test.ts`/`*.test.tsx` under the directory it
-is given, and this repository's own suite lives in `test/`. Moving the plugin
-into a subdirectory would give the runner a clean folder — but it restructures a
-shipped plugin and changes `opum-marketplace`'s entry shape from a ref pin to a
-`git-subdir` source. Rejected for that reason, not because it does not work.
+Since [OTSK-754](../../.quest/tasks/OTSK-754.json) everything the plugin ships is
+in `plugin/`: the manifest, the hooks module, its types, the two skills and a
+copy of `LICENSE`. This replaces the earlier choice to keep the plugin root at
+the repository root. That choice avoided restructuring a shipped plugin and
+changing its marketplace entry from a ref pin to a `git-subdir` source. The
+reason to change it: with the root as the plugin, every install downloaded the
+whole repository, platform programs included, for a plugin of seven files. The
+plugin has its own folder; installs are smaller.
 
-The cost accepted instead: the module is tested against a **stage**, a temp
-directory `scripts/mod-test.mjs` builds from the files the plugin ships. That is
-also the benefit — the tests exercise exactly what ships, and nothing else.
+- `tests/` stays at the repository root. The engine's runner takes every
+  `*.test.ts`/`*.test.tsx` under the directory it is given, so the module is
+  tested against a **stage**, a temp directory `scripts/mod-test.mjs` builds from
+  the contents of `plugin/` with `tests/` beside them.
+- `test/otsk754-plugin-folder.test.ts` holds the folder to its file list, the
+  licence to the root `LICENSE` and the manifest's version to `package.json`.
+- `scripts/check-plugin-folder.mjs <commit>` proves, once per commit pin, that
+  the folder holds the same bytes and modes as the plugin of `v1.0.2`.
 
 This is recorded as an execution choice, not an ADR. Under the operating
 model's design authority every ADR is the operator's, including one about a
@@ -99,19 +107,31 @@ single component.
 
 - **`claude plugin validate --strict`** — real everywhere, including CI.
   `--strict` is the validator's CI arm: it fails on unrecognized fields and
-  missing metadata that the runtime merely tolerates.
+  missing metadata that the runtime merely tolerates. Since OTSK-451 (Claude
+  Code 2.1.353) it also typechecks the hooks module and the mod's tests with
+  the engine's own types, and its TypeScript diagnostics are the mod's CI
+  typecheck. The runner reads its `--json` report and judges it through
+  `scripts/mod-validate-report.mjs`: every manifest, content and directory
+  finding fails except `ICON_MISSING`, allowed by that exact code only until
+  the Opum Tasks icon exists (opum-doc ruling Q2 B, OTSK-451; OTSK-705 drops
+  the allowance). It also plants two invalid probes — `hooks/typecheck-probe.ts`
+  and `tests/typecheck-probe.test.tsx` — and requires BOTH to come back as TS
+  diagnostics, so a validator that reports zero TypeScript files checked, or
+  checks only hooks/ or only `.ts` files, fails rather than passing by absence.
+  `README.md` is staged with the plugin, since the plugin directory reads it
+  and its absence is `README_MISSING`.
 - **`claude plugin test`** — real everywhere, including CI. Measured on a clean
   `HOME` with no credentials: both this and `validate` run and need neither, so
   the CI job installs only the CLI.
 - **`tsc` against the engine's TypeScript declaration** — **machine-local**.
+  (The validator's own TypeScript diagnostics above are what CI gates on; the
+  `tsc` arm remains the local extra check.)
 
-Validated at the repository root as well as against the stage, and the two
-differ in one respect worth recording: the root passes with a warning that
-`CLAUDE.md` at the plugin root is not loaded as project context, so the root
-would **fail** under `--strict` while the stage passes it. That is not a defect
-to fix here — the warning is about a file the plugin does not ship, and shipping
-context is a skill's job — but it is why the gate runs `--strict` against the
-stage rather than against the checkout.
+The gate runs `--strict` against the stage rather than against the checkout, so
+it reads exactly the plugin's files and the module's tests. It also runs the
+tools from the stage: measured with Claude Code 2.1.358, `claude plugin test` is
+refused in an untrusted folder that holds both `plugin` and `test`, as the
+repository root now does. A person running it by hand starts it elsewhere.
 
 The typecheck is machine-local by construction, not by preference. The engine
 writes its declaration beside a module only when a **session** loads that module
@@ -120,21 +140,27 @@ directly: after `claude plugin test` ran against a stage, the stage's
 `.claude-plugin/` held `plugin.json` and nothing else. The runner therefore uses
 the copy the `plugin-authoring` skill leaves in the machine's temp directory,
 preferring one whose own first line names the running Claude Code version, and
-when neither exists it prints `NOT TYPECHECKED` and **says so in its closing
-line** rather than printing the same sentence it prints on success — the
-difference between the two is invisible in an exit code, and an exit code is
-what CI reads.
+when neither exists only that extra step is skipped: the closing line says
+`Typecheck: checked by "claude plugin validate" <version>; the extra local tsc
+step did not run (no declaration on this machine)`, naming the check that did
+run and the version whose own declaration it used, rather than printing the
+same sentence it prints on success. The difference between the states is
+invisible in an exit code, and an exit code is what CI reads.
 
 **What would change this: the engine writing its declaration under
-`claude plugin test`.** Then the typecheck becomes gateable in CI with no
-change here.
+`claude plugin test`.** Then the `tsc` arm becomes gateable in CI with no
+change here. Since OTSK-451 the CLI's own `claude plugin validate --strict`
+typechecks the module and its tests with the engine's types (Claude Code
+2.1.353), and that is what CI gates on — a positive probe keeps it from
+passing by absence — while the `tsc` arm above still needs a declaration.
 
 **The alternative rejected** is vendoring the declaration into the repository: a
 746 KB, 20,112-line file whose own header says *"EARLY ACCESS: this surface may
 change between releases without notice"*. Its lifecycle would move with every
 CLI version, against a fleet that is deliberately frozen on one — a maintenance
 cost larger than the coverage it buys. So the typecheck's guarantee in CI is
-`validate`'s reading of the module's source, which is real but narrower.
+`validate`'s own TypeScript diagnostics on the module and its tests, which is
+real but narrower.
 
 ## The id-collision window, and what the pane owes
 
@@ -169,8 +195,7 @@ and silently wrong for a genuine collision. See
 - **Editing from a view of other repositories** is not reached, and can no
   longer arise: fleet mode went with QCLI-490, so the board only ever draws the
   one repository the pane may write in.
-- **The actor identity for pane edits** is the operator's, and is the one thing
-  in the build that is not this repository's to settle.
+- **The actor identity for pane edits** is the operator's: the plugin's `actor` option, else `git config user.name`, else the edit is refused (OTSK-708).
 
 ## Where the module meets the repository's own gates
 
@@ -184,5 +209,10 @@ So the repository's gates name it explicitly: `bun run check` ends with
 `test:mod`, `scripts/qualification/prepublish.mjs` carries a `mod` gate (which
 is what makes it a CI result rather than a local habit), and the
 prepublication-qualification workflow installs the pinned Claude Code CLI and
-watches `hooks/**`, `types/**`, `tests/**`, `.claude-plugin/**` and
-`scripts/mod-test.mjs`.
+watches `plugin/**`, `tests/**` and `scripts/mod-test.mjs`. Since OTSK-451 the
+pin is `@anthropic-ai/claude-code` **2.1.358**, written in ONE place —
+`scripts/mod-claude-version.mjs`, which the workflow's install step reads —
+with the sha256 of the linux-x64 binary the runner installs recorded beside it
+and asserted in the job; a pinned version without a recorded hash is refused
+unrun. 2.1.287 did not typecheck the module at all; the mod gate inside
+source-gates now runs the validator's TypeScript diagnostics.

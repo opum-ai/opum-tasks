@@ -1,20 +1,31 @@
+import { orderIds } from "../../domain/id-order.ts";
+import { COMMAND_NAME } from "../../domain/command-name.ts";
 import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
-import { RecordValidationError } from "../../domain/records.ts";
+import {
+  assertNoneNewer,
+  RecordNewerError,
+  RecordUnreadableError,
+  RecordValidationError,
+  TASK_FILES_WRITTEN,
+} from "../../domain/records.ts";
+import { newerRecordMessage } from "../record-newer.ts";
 import {
   activeBlockers,
   canonicalizeTaskLinks,
   closeMilestoneReference,
   closeTask,
-  compareTaskIds,
   createDraft,
   createTask,
   createTaskLinkSession,
   demoteTask,
+  type DependencyTargetAmbiguousDetails,
   type DraftInput,
   type DraftLocation,
   type DraftState,
   defaultLifecyclePolicy,
+  draftSchema,
   evaluateReadySet,
+  findDuplicateAliasClaim,
   findTask,
   type LifecyclePolicy,
   pauseTask,
@@ -28,8 +39,8 @@ import {
   type TaskResolutionKind,
   type TaskState,
   type TaskStatus,
-  taskIdSortKey,
   taskResolutionKinds,
+  taskSchema,
   taskState,
   transitionTask,
   unresolvedAtCompletion,
@@ -44,6 +55,10 @@ import type { QuestionRepository } from "../../ports/questions.ts";
  * application). Before this, the migration kept its own copy of this list and
  * the CLI's id scanner held another, so either could drift from the domain. */
 export { TASK_LOCATIONS } from "../../domain/tasks/tasks.ts";
+export {
+  WriteLockHeldError,
+  writeLockHeldHint,
+} from "../../ports/write-lock.ts";
 import type { MigrationTransactionRepository } from "../../ports/backlog-import.ts";
 import type { PlanningRepository } from "../../ports/planning.ts";
 import {
@@ -62,6 +77,36 @@ export {
 } from "../../domain/tasks/vocabulary.ts";
 /** Re-exported so the CLI can validate `--resolution` without importing the domain. */
 export { taskResolutionKinds, type TaskResolutionKind };
+/** Re-exported so the CLI boundary can read structured graph-refusal details
+ * without importing `domain/` directly. */
+export { RecordValidationError };
+/** Re-exported so the CLI can order ids without importing the domain. */
+export { orderIds };
+export type {
+  DependencyAmbiguousClaim,
+  DependencyCycleDetails,
+  DependencyTargetAmbiguousDetails,
+  DependencyTargetNotFoundDetails,
+  TaskGraphRefusalDetails,
+} from "../../domain/tasks/tasks.ts";
+
+/**
+ * OTSK-691 (DEC-317 (a54)): the committed-store duplicate-ALIAS probe the CLI
+ * runs on the dependency_target_ambiguous refusal path only. `tasks` is every
+ * task record from a fresh read; returns the first alias/key claim collision
+ * with both tasks' stored spellings (`claims`), or undefined when none.
+ * Duplicate canonical ids are deliberately NOT reported here: `readAll()`
+ * throws `RecordDuplicateIdentityError` for them first, and a lifecycle move
+ * (destination written before the source is removed, no lock on reads) can
+ * present a mid-move pair transiently, which must stay the retryable exit-5
+ * conflict rather than exit-6 "hand-edit to remove the duplicate record"
+ * (verdict-tasks113 B1).
+ */
+export function findCommittedDuplicateClaim(
+  tasks: readonly TaskState[],
+): DependencyTargetAmbiguousDetails | undefined {
+  return findDuplicateAliasClaim(tasks);
+}
 
 /**
  * `task close --survivor <id>` named no task in any location (QCLI-331).
@@ -94,6 +139,8 @@ export interface TaskReadSnapshot {
   /** All task records, including retention locations. Omitted by legacy readers. */
   readonly taskRecords?: readonly LocatedTask[];
   readonly drafts?: readonly LocatedDraft[];
+  /** OTSK-742: a partial read left a broken task file out. */
+  readonly brokenTasks?: boolean;
 }
 export interface LocatedTask {
   readonly task: TaskState;
@@ -190,7 +237,6 @@ export interface BatchTaskRepository extends LifecycleTaskRepository {
         readonly expectedRevision: string;
         readonly actualRevision: string;
       }
-    | { readonly kind: "unrecoverable_lock"; readonly message: string }
   >;
 }
 export type TaskMutationResult =
@@ -332,15 +378,17 @@ const TASK_LIST_PRIORITY_RANK = new Map([
   ["low", 2],
 ]);
 
-/** Case-folded comparison key for the free-form authored selection fields. */
-function fold(value: string | undefined): string {
+/** Case-folded comparison key for the free-form authored selection fields.
+ * Also the rule OTSK-766's assignee comparison reads (notices.ts), so the
+ * warning and `task list --assignee` never disagree about who is assigned. */
+export function fold(value: string | undefined): string {
   return (value ?? "").trim().toLocaleLowerCase();
 }
 
 function taskListSortValue(task: TaskState, field: string): string | number {
   switch (field) {
     case "id":
-      return taskIdSortKey(task.id);
+      return task.id;
     case "title":
       return task.title;
     case "status":
@@ -375,14 +423,32 @@ function sortTasksBy(
   if (!TASK_LIST_SORT_FIELDS.has(sort.field))
     throw new RecordValidationError("task_list_sort_field_invalid");
   const direction = sort.direction === "desc" ? -1 : 1;
+  if (sort.field === "id")
+    return [...tasks].sort((a, b) => direction * orderIds(a.id, b.id));
   return [...tasks].sort((a, b) => {
     const left = taskListSortValue(a, sort.field);
     const right = taskListSortValue(b, sort.field);
     if (left < right) return -1 * direction;
     if (left > right) return 1 * direction;
     // Ties always break by ascending id, independent of sort direction.
-    return compareTaskIds(a.id, b.id);
+    return orderIds(a.id, b.id);
   });
+}
+
+/**
+ * OTSK-738: `draft promote` refuses a draft that holds a field only tasks
+ * know -- promoting would drop it, which is exactly the silent loss this
+ * work exists to stop. The field is named in the message; nothing is written.
+ */
+export class DraftPromotionFieldError extends RecordValidationError<{
+  readonly field: string;
+}> {
+  constructor(readonly field: string) {
+    super(
+      `The draft carries ${JSON.stringify(field)}, a field only tasks know. Nothing was written.`,
+      { field },
+    );
+  }
 }
 
 export class TaskService {
@@ -573,7 +639,11 @@ export class TaskService {
     // unresolvable and broke every subsequent create, not just this one.
     const tasks = located.map((record) => record.task);
     // Validation before persistence makes bad references and alias conflicts non-mutating.
-    const canonical = canonicalizeTaskLinks([...tasks, task]);
+    // The candidate is named as proposed so a missing target is reported as
+    // the forward reference it is (create it), not as a stored dangling edge.
+    const canonical = canonicalizeTaskLinks([...tasks, task], {
+      proposed: [{ taskId: task.id }],
+    });
     const persisted = canonical.at(-1);
     if (!persisted) throw new Error("task_canonicalization_failed");
     if (persisted.milestoneId !== undefined)
@@ -596,7 +666,7 @@ export class TaskService {
   }
   async list(): Promise<readonly TaskState[]> {
     return [...(await this.repository.readAll()).tasks].sort((a, b) =>
-      compareTaskIds(a.id, b.id),
+      orderIds(a.id, b.id),
     );
   }
   /**
@@ -655,7 +725,7 @@ export class TaskService {
     );
     const listed = located
       .map((record) => record.task)
-      .sort((a, b) => compareTaskIds(a.id, b.id));
+      .sort((a, b) => orderIds(a.id, b.id));
     // Readiness is evaluated over the whole collection before any filter: a
     // dependency excluded by --label must still count against its dependent.
     // QCLI-249: graph resolution needs the FULL closure, archive/tasks
@@ -680,6 +750,7 @@ export class TaskService {
             // them is the same benign point-in-time skew every readiness
             // answer has, never a second task write.
             await this.questionStatuses(),
+            snapshot.brokenTasks,
           ).ready,
         )
       : undefined;
@@ -734,7 +805,7 @@ export class TaskService {
     const snapshot = await this.repository.readAll();
     return this.taskRecords(snapshot)
       .map((record) => record.task)
-      .sort((a, b) => compareTaskIds(a.id, b.id));
+      .sort((a, b) => orderIds(a.id, b.id));
   }
   /** QCLI-330: the configured type/priority sets doctor and the manifest report. */
   get vocabulary(): TaskVocabulary {
@@ -747,6 +818,43 @@ export class TaskService {
   /** The configured lifecycle policy; status-flow reports it, never a hardcoded copy. */
   get lifecycle(): LifecyclePolicy {
     return this.lifecyclePolicy;
+  }
+  /**
+   * OTSK-740: asked before an id is reserved, so a write that would be refused
+   * reserves none. The writes check again under their lock.
+   */
+  async assertNotNewerBeforeId(
+    changing: { readonly draftId?: string; readonly milestoneId?: string } = {},
+  ): Promise<void> {
+    const { draftId, milestoneId } = changing;
+    const repository = this
+      .repository as Partial<MigrationTransactionRepository>;
+    const found = [
+      ...((await repository.newerRecords?.(
+        // Only an id of a draft's own form names a file.
+        draftId !== undefined && /^D-[1-9][0-9]*$/u.test(draftId)
+          ? [
+              { id: draftId, location: "drafts" },
+              { id: draftId, location: "archive/drafts" },
+            ]
+          : [],
+      )) ?? []),
+    ];
+    if (milestoneId !== undefined && this.planning) {
+      const { milestones, decisions } = await this.planning.read();
+      found.push(
+        ...((await this.planning.newerMarks?.({
+          decisions,
+          // Any new member stands for the task still to get its id.
+          milestones: milestones.map((entry) =>
+            entry.id === milestoneId
+              ? { ...entry, taskIds: [...entry.taskIds, "?"] }
+              : entry,
+          ),
+        })) ?? []),
+      );
+    }
+    assertNoneNewer(found);
   }
   private lifecycleRepository(): LifecycleTaskRepository {
     if (!("writeLifecycle" in this.repository))
@@ -1079,7 +1187,7 @@ export class TaskService {
     return (
       (await this.repository.readAll()).drafts
         ?.filter((record) => includeArchived || record.location === "drafts")
-        .sort((a, b) => compareTaskIds(a.draft.id, b.draft.id)) ?? []
+        .sort((a, b) => orderIds(a.draft.id, b.draft.id)) ?? []
     );
   }
   async viewDraft(id: string): Promise<LocatedDraft> {
@@ -1133,6 +1241,18 @@ export class TaskService {
     const allTasks = this.taskRecords(snapshot);
     if (allTasks.some((record) => record.task.id === taskId))
       throw new RecordValidationError("task_already_exists");
+    // OTSK-738: a draft field only tasks know would be dropped by the mapping
+    // below, so promoting it is refused before anything is written. Fields
+    // neither schema knows ride along; the version marks never do.
+    const carried = Object.entries(current.draft).filter(
+      ([key]) =>
+        !Object.hasOwn(draftSchema.shape, key) &&
+        key !== "schemaVersion" &&
+        key !== "$schema",
+    );
+    for (const [key] of carried)
+      if (Object.hasOwn(taskSchema.shape, key))
+        throw new DraftPromotionFieldError(key);
     // Promotion creates a task, so it stamps like `create` does. Without
     // this the record could never acquire a createdAt: nothing backfills.
     const task = this.stamped(
@@ -1144,6 +1264,7 @@ export class TaskService {
           labels: current.draft.labels,
           documentation: current.draft.documentation,
           source: current.draft.source,
+          ...Object.fromEntries(carried),
         },
         this.lifecycle,
       ),
@@ -1169,6 +1290,28 @@ export class TaskService {
       this.taskRecords(snapshot).map((record) => record.task),
       reference,
     );
+  }
+  /**
+   * OTSK-766: the task of every reference in ONE read, each resolved by the
+   * same rule as {@link view} -- id, alias, or letter case, over the same
+   * records as `view` (finished and archived ones too). A reference
+   * that can't be resolved is absent from the result, not an error: the
+   * write that follows decides what a bad reference means.
+   */
+  async viewReferences(
+    references: readonly string[],
+  ): Promise<ReadonlyMap<string, TaskState>> {
+    const snapshot = await this.repository.readAll();
+    const tasks = this.taskRecords(snapshot).map((record) => record.task);
+    const byReference = new Map<string, TaskState>();
+    for (const reference of references) {
+      try {
+        byReference.set(reference, findTask(tasks, reference));
+      } catch {
+        // Absent: no warning; the write says why.
+      }
+    }
+    return byReference;
   }
   /**
    * Presentation-boundary variant of {@link view} for `task view --json`
@@ -1360,6 +1503,19 @@ export class TaskService {
     );
     const canonical = canonicalizeTaskLinks(
       allTasks.map((item) => (item.id === task.id ? next : item)),
+      {
+        proposed: [
+          {
+            taskId: task.id,
+            previous: {
+              dependencies: task.dependencies,
+              ...(task.parentId === undefined
+                ? {}
+                : { parentId: task.parentId }),
+            },
+          },
+        ],
+      },
     );
     const persisted = findTask(canonical, task.id);
     if (persisted.milestoneId !== task.milestoneId) {
@@ -1649,19 +1805,11 @@ export class TaskService {
         ownedPaths: [],
       };
     // Blocker #3: bounded error receipt instead of recursion.
-    if (opened.kind === "unrecoverable_lock")
-      return {
-        kind: "conflict",
-        expectedRevision: initial.revision,
-        actualRevision: initial.revision,
-        operationId: "task-edit-batch",
-        ownedPaths: [],
-      };
     const session = opened.session;
     try {
       if (opened.recovered?.appliedOperationIds.length)
         console.error(
-          `[quest] recovered ${opened.recovered.appliedOperationIds.length} journaled operations from crashed batch ${opened.recovered.sessionId}`,
+          `[${COMMAND_NAME}] recovered ${opened.recovered.appliedOperationIds.length} journaled operations from crashed batch ${opened.recovered.sessionId}`,
         );
       // CAS proved the store unchanged since the entry snapshot; everything
       // below evolves from that exact state (blocker #4: repeated edits to
@@ -1787,18 +1935,24 @@ export class TaskService {
             reference,
             operationId,
             message:
-              error instanceof Error
-                ? error.message
-                : "unknown_batch_item_error",
+              error instanceof RecordNewerError
+                ? newerRecordMessage(error.records)
+                : error instanceof Error
+                  ? error.message
+                  : "unknown_batch_item_error",
           });
         }
         void index;
-        void appliedCount;
       }
 
       await session.finish();
       // Terminal revision ONLY after every durable write completed.
-      const terminal = await this.repository.readAll();
+      // OTSK-742: a file broken during the run stops it after the writes.
+      const terminal = await this.repository.readAll().catch((error) => {
+        throw error instanceof RecordUnreadableError && appliedCount > 0
+          ? error.after(TASK_FILES_WRITTEN)
+          : error;
+      });
       return { kind: "success", items: results, revision: terminal.revision };
     } finally {
       await session.finish();

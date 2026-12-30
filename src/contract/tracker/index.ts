@@ -20,7 +20,7 @@ export const DEFAULT_TIMEOUT_MS = 5_000;
  * what the boundary was built and qualified against; it is not a version
  * consumers are required to match.
  */
-export const QUEST_ADAPTER_PINNED_VERSION = "1.0.0" as const;
+export const QUEST_ADAPTER_PINNED_VERSION = "1.0.2" as const;
 
 /**
  * The schema-1 manifest descriptors the adapter boundary requires from the
@@ -303,6 +303,13 @@ export interface TrackerEditPatch {
   readonly clearDefinitionOfDone?: boolean;
   readonly addDependencies?: readonly string[];
   readonly removeDependencies?: readonly string[];
+  /**
+   * OTSK-691 (DEC-317 (a53)(ii)): remove one stored alias by exact text --
+   * the repair for a duplicate alias a merge left on two tasks. Matches the
+   * stored string exactly and fails loud on a miss, like every other
+   * by-value removal; the task's canonical id stays resolvable.
+   */
+  readonly removeAliases?: readonly string[];
   readonly parentId?: string;
   readonly clearParent?: boolean;
   readonly milestoneId?: string;
@@ -609,6 +616,7 @@ export class QuestTrackerClient {
         kind: "task.list",
         mutates: false,
         filters: [
+          "answered",
           "assignee",
           "exclude-status",
           "fields",
@@ -812,6 +820,7 @@ export class QuestTrackerClient {
           "plan",
           "priority",
           "removeAcceptanceCriteria",
+          "removeAliases",
           "removeAssignees",
           "removeComments",
           "removeDefinitionOfDone",
@@ -998,6 +1007,7 @@ export class QuestTrackerClient {
     if (patch.clearDefinitionOfDone === true) argv.push("--clear-dod");
     appendRepeated(argv, "--add-dependency", patch.addDependencies);
     appendRepeated(argv, "--remove-dependency", patch.removeDependencies);
+    appendRepeated(argv, "--remove-alias", patch.removeAliases);
     if (patch.parentId !== undefined) argv.push("--parent", patch.parentId);
     if (patch.clearParent === true) argv.push("--clear-parent");
     if (patch.milestoneId !== undefined)

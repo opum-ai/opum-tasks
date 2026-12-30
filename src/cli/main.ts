@@ -1,15 +1,33 @@
 #!/usr/bin/env bun
 // OTSK-571: first, so its launch-parent capture runs before the import graph.
 import { armLifeline } from "./lifeline.ts";
+import { quietBrokenPipe } from "./broken-pipe.ts";
 import { Database } from "bun:sqlite";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { Command } from "commander";
 import {
   bothPresentReadNotice,
+  isWriteCommand,
   LEGACY_WRITE_GUARD_ACTIVE,
   legacyOnlyWriteRefusal,
 } from "../application/legacy-write-guard.ts";
+import {
+  bothFoldersNotice,
+  bothFoldersRefusal,
+  sameFolder,
+} from "../application/both-folders.ts";
+import {
+  assertMinimumVersion,
+  MinimumVersionError,
+  minimumVersionDoctorIssues,
+  minimumVersionHint,
+  minimumVersionInput,
+  minimumVersionMessage,
+  minimumVersionProblem,
+  unreadDoctorIssues,
+  unreadWarning,
+} from "../application/minimum-version.ts";
 import {
   agentInstructionPathForTarget,
   type AgentInstructionCheck,
@@ -54,7 +72,10 @@ import {
   selectOutputMode,
 } from "../application/command-contract.ts";
 import { commandHelp } from "../application/command-help.ts";
-import { consumeLegacyMarker } from "../application/legacy-alias.ts";
+import {
+  COMMAND_NAME,
+  consumeLegacyMarker,
+} from "../application/legacy-alias.ts";
 import {
   BOOLEAN_FLAGS,
   describeFlag,
@@ -74,12 +95,27 @@ import type {
   DecisionStatus,
   PlanningService,
 } from "../application/planning/planning.ts";
-import type { QuestionService } from "../application/questions/questions.ts";
+import {
+  type Decision,
+  readDecidedAt,
+  withDecidedAt,
+} from "../application/planning/decided-at.ts";
+import {
+  FOLDER_GONE,
+  startFolderGone,
+} from "../application/process/start-program.ts";
+import {
+  QuestionRevisionError,
+  type QuestionService,
+  questionRevision,
+} from "../application/questions/questions.ts";
+import { answeredSinceLastChange } from "../application/tasks/answered.ts";
 import type {
   AcrossRefsCoverage,
   AcrossRefsFilter,
   AcrossRefsUnreadable,
 } from "../application/refs/across-refs.ts";
+import { cleanAddresses } from "../application/refs/across-refs.ts";
 import {
   allocateId,
   allocationLockTimeoutHint,
@@ -92,9 +128,19 @@ import {
   type DuplicateIdentityRecord,
   LocalTaskRepository,
   RecordDuplicateIdentityError,
+  RestoreFailedError,
 } from "../application/tasks/local-task-repository.ts";
 import { RemovalValueNotFoundError } from "../application/tasks/edit-patch.ts";
 import { dataDirectoryAtRevision } from "../application/tasks/data-directory-at-ref.ts";
+import { draftRevision } from "../application/tasks/record-revision.ts";
+import {
+  assignedToOthers,
+  changesAssignees,
+  onlyComments,
+  type TaskNotices,
+  taskNotices,
+  waitingFor,
+} from "../application/tasks/notices.ts";
 import {
   readTaskAtRef,
   RefNotResolvableError,
@@ -103,14 +149,25 @@ import {
   TaskNotFoundAtRefError,
 } from "../application/tasks/read-at-ref.ts";
 import {
+  type DependencyCycleDetails,
+  type DependencyTargetAmbiguousDetails,
+  type DependencyTargetNotFoundDetails,
+  DraftPromotionFieldError,
+  findCommittedDuplicateClaim,
   type LocatedDraft,
+  RecordValidationError,
   SurvivorNotFoundError,
+  type TaskGraphRefusalDetails,
   type TaskResolutionKind,
   type TaskService,
   type TaskVocabularyContext,
+  defaultTaskLifecyclePolicy,
+  orderIds,
   TASK_LOCATIONS,
   taskResolutionKinds,
   VocabularyValueError,
+  WriteLockHeldError,
+  writeLockHeldHint,
 } from "../application/tasks/tasks.ts";
 import {
   type AgentSkillSource,
@@ -119,18 +176,60 @@ import {
   reconfigureWorkspace,
   resolveInitializedWorkspace,
   resolveWorkspaceConfiguration,
+  taskIdPrefixProblem,
   WorkspaceError,
 } from "../application/workspaces/workspaces.ts";
+import {
+  BaseNotFoundError,
+  overviewWorktrees,
+} from "../application/overview/worktrees.ts";
+import {
+  newerDoctorIssues,
+  newerRecordHint,
+  newerRecordMessage,
+  RecordNewerError,
+} from "../application/record-newer.ts";
+import {
+  type AllowedValues,
+  DRAFT_FOLDERS,
+  incompleteBoardNote,
+  inFolders,
+  planningEntries,
+  RecordReport,
+  type RecordScope,
+  type RecordSink,
+  RecordUnreadableError,
+  shownRecordPath,
+  TASK_FOLDERS,
+  unreadableDoctorIssues,
+  unreadableRefusal,
+} from "../application/record-report.ts";
 import { QUEST_VERSION } from "../application/version.ts";
+import {
+  COMPARE_DUPLICATES,
+  duplicateDoctorIssues,
+  KEEP_DIFFERENT_RECORDS,
+  questionMissingDoctorIssues,
+  settingDoctorIssues,
+} from "../application/doctor-graph.ts";
+import {
+  settleWorkJournal,
+  takeWorkNotices,
+  unfinishedQuestion,
+  WORK_JOURNAL,
+} from "../application/work/write-set.ts";
+import { cleanRecordForDisplay } from "../application/clean-record.ts";
 import {
   dispatchTrackerTaskCommand,
   recordFromMutation,
   TrackerWriteConflictError,
   withCheckPositions,
   withNoteCap,
+  withoutComputedFields,
 } from "./commands/task/index.ts";
 import {
   createAcrossRefsService,
+  createAskAndBlock,
   createAgentInstructionPort,
   createAgentPluginPort,
   createBacklogImportService,
@@ -139,6 +238,7 @@ import {
   createPlanningService,
   createQuestionService,
   createTaskBindingModel,
+  createDraftService,
   createTaskService,
   createWorkspacePort,
   hasDataDirectory,
@@ -152,7 +252,12 @@ import {
   MigrationConflict,
   MigrationStagingFailure,
   migrateDataDirectory,
+  assertGitReadable,
 } from "../application/migration/data-directory-migrate.ts";
+import {
+  recordsInGit,
+  type RecordsCheck,
+} from "../application/migration/records-in-git.ts";
 import { migrationSmokeResult } from "./migration-smoke.ts";
 import { renderHumanPayload, renderTabSeparatedRows } from "./render.ts";
 
@@ -162,7 +267,7 @@ const VERSION = QUEST_VERSION;
 export function createQuestProgram(): Command {
   return new Command()
     .name("quest")
-    .description("Quest tracker CLI")
+    .description("Opum Tasks tracker CLI")
     .version(VERSION);
 }
 
@@ -177,12 +282,56 @@ function failure(
   message: string,
   options: Parameters<typeof diagnostic>[2] = {},
 ): InvocationResult {
-  const error = diagnostic(errorType, message, options);
+  // Every string of an error envelope is cleaned before it is written.
+  const error = JSON.parse(
+    JSON.stringify(diagnostic(errorType, message, options)),
+    (_key, value: unknown) =>
+      typeof value === "string" ? cleanAddresses(value) : value,
+  ) as ReturnType<typeof diagnostic>;
   return {
     stdout: "",
     stderr: `${JSON.stringify(error)}\n`,
     exitCode: exitCodeFor(error.error_type),
   };
+}
+
+/** OTSK-762: `--decided-at`, read before anything is written. */
+function decidedAtInput(
+  value: string | undefined,
+  now: Date,
+): { readonly at?: string } | { readonly refusal: InvocationResult } {
+  if (value === undefined) return {};
+  const read = readDecidedAt(value, now);
+  if ("at" in read) return read;
+  return {
+    refusal: failure(
+      "usage",
+      read.problem === "future"
+        ? "--decided-at can't be in the future. Nothing was written."
+        : "--decided-at needs a date, a time and a zone, such as 2026-12-29T15:00:00Z or 2026-12-29T17:00:00+02:00. Nothing was written.",
+      { input: { decidedAt: value } },
+    ),
+  };
+}
+
+function decidedAtStatusRefusal(): InvocationResult {
+  return failure(
+    "validation",
+    "--decided-at is only for a decision that is accepted or superseded. Nothing was written.",
+  );
+}
+
+const REF_IS_AN_ADDRESS = "--ref takes the name of a ref, not an address.";
+
+/** `scheme://`, or an `@` with `:` before it or `host:` after it: no ref name can
+ *  hold a `:`. A name such as `pkg@2.0.0-rc.next` or `jeremy@corp.com/fix`, and
+ *  `user@{upstream}`, is none of these. */
+function isAddress(value: string): boolean {
+  return (
+    value.includes("://") ||
+    /:.*@(?!\{)/u.test(value) ||
+    /@(\[|[\p{L}\p{N}.-]+:)/u.test(value)
+  );
 }
 
 /**
@@ -220,6 +369,11 @@ interface EnvelopeExtras {
    * `principal` stays last. Absent on every read that did not name a ref.
    */
   readonly ref?: TaskRefProvenance;
+  /** OTSK-766: what a task write tells the caller besides its result. */
+  readonly warnings?: TaskNotices["extras"]["warnings"];
+  readonly waiting?: TaskNotices["extras"]["waiting"];
+  /** OTSK-764: the tasks `question ask --blocks` blocked. */
+  readonly blocks?: readonly string[];
 }
 
 /**
@@ -231,6 +385,65 @@ interface EnvelopeExtras {
 interface TaskRefProvenance {
   readonly ref: string;
   readonly sha: string;
+}
+
+/** The part of an `edit-batch` item's answer that OTSK-766 reads. */
+interface BatchReply {
+  readonly kind: string;
+  readonly task?: { readonly id: string; readonly assignees?: string[] };
+}
+
+/** OTSK-766: the notices' lines in front of whatever stderr already says. */
+function withNotices(
+  result: InvocationResult,
+  notices: TaskNotices,
+): InvocationResult {
+  if (notices.stderr === "") return result;
+  return { ...result, stderr: `${notices.stderr}${result.stderr ?? ""}` };
+}
+
+/** OTSK-766: who the task was assigned to before an edit that moves it. A
+ * reference that can't be read gets no warning; the write says why. */
+async function assignedBefore(
+  tasks: Awaited<ReturnType<typeof createTaskService>>,
+  reference: string,
+) {
+  try {
+    return await tasks.view(reference);
+  } catch {
+    return undefined;
+  }
+}
+
+/** OTSK-766: who the tasks of a batch were assigned to before the items that
+ * move their assignment. ONE read for the whole batch; a reference that
+ * can't be resolved names nobody, and a failed read leaves the refusal to
+ * the write. */
+async function assignedBeforeBatch(
+  tasks: Awaited<ReturnType<typeof createTaskService>>,
+  references: readonly string[],
+): Promise<ReadonlyMap<string, Awaited<ReturnType<typeof assignedBefore>>>> {
+  try {
+    return await tasks.viewReferences(references);
+  } catch {
+    return new Map(references.map((reference) => [reference, undefined]));
+  }
+}
+
+/** OTSK-766: who waits for a task that just ended. The write has happened, so
+ * a failed read is said, not thrown. */
+async function waitingOn(
+  tasks: Awaited<ReturnType<typeof createTaskService>>,
+  finished: Parameters<typeof waitingFor>[0],
+) {
+  try {
+    return { waiting: waitingFor(finished, await tasks.list()), unread: "" };
+  } catch {
+    return {
+      waiting: [],
+      unread: `Note: The tasks that wait for ${finished.id} could not be read.\n`,
+    };
+  }
 }
 
 function output(
@@ -268,6 +481,9 @@ function output(
     ...(extras.scope === undefined ? {} : { scope: extras.scope }),
     ...(extras.coverage === undefined ? {} : { coverage: extras.coverage }),
     ...(extras.ref === undefined ? {} : { ref: extras.ref }),
+    ...(extras.warnings === undefined ? {} : { warnings: extras.warnings }),
+    ...(extras.waiting === undefined ? {} : { waiting: extras.waiting }),
+    ...(extras.blocks === undefined ? {} : { blocks: extras.blocks }),
     principal: null,
   };
   return {
@@ -284,6 +500,28 @@ function output(
     stderr: "",
     exitCode: 0,
   };
+}
+
+/** OTSK-723: `recordsInGit` is for programs. Text stays as it was, plus one
+ * line where a shallow clone left the records unchecked. */
+function outputWithRecordsCheck(
+  kind: string,
+  data: object,
+  check: RecordsCheck,
+  mode: OutputMode,
+): InvocationResult {
+  return output(
+    { schemaVersion: 1, kind, data: { ...data, recordsInGit: check } },
+    mode,
+    [],
+    {},
+    () =>
+      `${renderHumanPayload(data)}${
+        !check.checked && check.reason === "shallow-clone"
+          ? `Records in Git: not checked. ${check.hint}\n`
+          : ""
+      }`,
+  );
 }
 
 /** What a `--across-refs` listing was able to read, in prose (QCLI-417 AC5).
@@ -453,6 +691,8 @@ async function acrossRefsListing(
       "usage",
       "task list --assignee and --unassigned cannot be combined.",
     );
+  if (parsed.values.get("--ref")?.some(isAddress))
+    return failure("usage", REF_IS_AN_ADDRESS);
   // `--ready` is deliberately absent from the list above rather than
   // implemented approximately: readiness is evaluated over one coherent
   // dependency graph, and a PR head may carry a task whose dependency is not
@@ -494,7 +734,9 @@ async function acrossRefsListing(
   // path contributes nothing.
   const notes: string[] = [];
   const outcome = await (async () => {
-    const view = createAcrossRefsService((line) => notes.push(line));
+    const view = createAcrossRefsService((line) =>
+      notes.push(cleanAddresses(line)),
+    );
     try {
       return await view.view({
         repositoryPath: root,
@@ -528,7 +770,7 @@ async function acrossRefsListing(
   if (outcome.kind === "absent")
     return finish(
       failure("not_found", outcome.message, {
-        hint: "`quest task list` without --across-refs answers about this checkout alone and still works.",
+        hint: `\`${COMMAND_NAME} task list\` without --across-refs answers about this checkout alone and still works.`,
       }),
     );
 
@@ -631,7 +873,7 @@ async function taskRecordIdsOnOtherRefs(
     for (const ref of refs) {
       for (const id of await idsOn(ref)) if (!here.has(id)) unseen.add(id);
     }
-    return [...unseen].sort();
+    return [...unseen].sort(orderIds);
   } catch {
     // Same degradation as the allocator: a `.quest` directory with no Git
     // behind it keeps today's local-only behaviour exactly, and a listing is
@@ -700,7 +942,7 @@ function completionWarning(
       unresolved.definitionOfDone,
     ),
   ].filter((part): part is string => part !== undefined);
-  return `Warning: task ${task.id} completed with unresolved checklist items -- ${parts.join("; ")}. This does not block completion; see quest instructions task-finalization.`;
+  return `Warning: task ${task.id} completed with unresolved checklist items -- ${parts.join("; ")}. This does not block completion; see ${COMMAND_NAME} instructions task-finalization.`;
 }
 
 /**
@@ -772,7 +1014,15 @@ function withHelp(entries: ReturnType<typeof manifestCommandsFor>) {
 class FlagUsageError extends Error {}
 
 /** OTSK-601: a write the DEC-317 guard refuses; carried to the catch below. */
-class LegacyWriteRefusal extends Error {}
+class LegacyWriteRefusal extends Error {
+  constructor(
+    message: string,
+    /** OTSK-736: with two folders, the hint and what differs. */
+    readonly details?: Parameters<typeof diagnostic>[2],
+  ) {
+    super(message);
+  }
+}
 
 function resolveOutputModes(argv: readonly string[]): {
   readonly arguments: readonly string[];
@@ -963,15 +1213,15 @@ function flagShapedPositional(
   if (!first?.startsWith("--")) return undefined;
   return failure(
     "usage",
-    `quest ${command} takes the ${placeholder} as its first argument, but got the flag-shaped ${JSON.stringify(first)}. Nothing was run. Usage: quest ${command} <${placeholder}> [flags].`,
+    `${COMMAND_NAME} ${command} takes the ${placeholder} as its first argument, but got the flag-shaped ${JSON.stringify(first)}. Nothing was run. Usage: ${COMMAND_NAME} ${command} <${placeholder}> [flags].`,
   );
 }
 
 /**
  * QCLI-283 / DEC-172 (4ak). `task create` and `task edit` spell the same list
  * fields differently: create sets a list WHOLESALE with `--label`/`--reference`
- * (and `--assignee`/`--dependency`/`--modified-file`), while edit MUTATES it
- * with the `--add-*`/`--remove-*` flags and, for labels, a wholesale
+ * (and `--assignee`/`--dependency`/`--modified-file`/`--alias`), while edit
+ * MUTATES it with the `--add-*`/`--remove-*` flags and, for labels, a wholesale
  * `--labels`. A caller moving from create to edit met the generic
  * "Unrecognized flag" failure from `usageFailure` below, which named the
  * offending flag but never the edit-side spelling that replaces it -- so the
@@ -991,6 +1241,10 @@ const EDIT_FLAG_REDIRECTS: Readonly<Record<string, string>> = {
   "--assignee": "--add-assignee or --remove-assignee",
   "--dependency": "--add-dependency or --remove-dependency",
   "--modified-file": "--add-modified-file or --remove-modified-file",
+  // OTSK-691: edit gained --remove-alias, so the create-only --alias now
+  // redirects to it (removal only; edit never adds or replaces aliases).
+  "--alias":
+    "--remove-alias (task edit removes aliases; it cannot add or replace them)",
 };
 
 /**
@@ -1095,10 +1349,18 @@ function checkListValue(
       )
     )
       throw new Error("not a check list");
-    return items as (
-      | string
-      | { index: number; text: string; checked: boolean }
-    )[];
+    // OTSK-738: only the known fields of a typed item are stored. A shown
+    // record carries the presentation-only `position`, and passing shown
+    // criteria back must not persist it -- or any other key the caller typed.
+    return items.map((item) =>
+      typeof item === "string"
+        ? item
+        : {
+            index: (item as { index: number }).index,
+            text: (item as { text: string }).text,
+            checked: (item as { checked: boolean }).checked,
+          },
+    ) as (string | { index: number; text: string; checked: boolean })[];
   } catch {
     throw new FlagUsageError(
       `${name} must be a JSON array of strings or {index,text,checked} items.`,
@@ -1151,7 +1413,18 @@ function commentsValue(
       )
     )
       throw new Error("not a comment array");
-    return items as {
+    // OTSK-738: only the known fields of a typed comment are stored; keys the
+    // caller typed alongside them are not. Stored extras return through the
+    // fold, matched by id, never through this input.
+    return items.map((item) => {
+      const comment = item as Record<string, unknown>;
+      return {
+        id: comment.id,
+        authorId: comment.authorId,
+        body: comment.body,
+        createdAt: comment.createdAt,
+      };
+    }) as {
       id: string;
       authorId: string;
       body: string;
@@ -1434,10 +1707,73 @@ function updatedMilestoneTaskIds(
   return result;
 }
 
-async function createTaskReader(root: string): Promise<LocalTaskRepository> {
+async function createTaskReader(
+  root: string,
+  /** OTSK-742: given for a read command only; without it the read is strict. */
+  partial?: RecordSink,
+): Promise<LocalTaskRepository> {
   return new LocalTaskRepository(
     join(root, await resolveActiveDataDirectory(root), "tasks"),
+    undefined,
+    partial,
   );
+}
+
+/**
+ * OTSK-742: adds what a read command's partial reads met to its answer: the
+ * `recordProblems` key or the footer, the warning or the exit code 6.
+ */
+function withRecordProblems(
+  result: InvocationResult,
+  report: RecordReport,
+  json: boolean,
+): InvocationResult & { readonly quiet?: boolean } {
+  // A healthy record of the wanted id does not stand in for a broken one.
+  const wanted = report.wanted(result.exitCode === 0);
+  if (wanted.length > 0 && result.exitCode !== exitCodeFor("usage")) {
+    const refusal = unreadableRefusal(wanted, { allowed: report.allowed });
+    return failure("validation", refusal.message, {
+      hint: refusal.hint,
+      input: refusal.input,
+    });
+  }
+  if (result.exitCode !== 0) {
+    const files = report.problems()?.files ?? [];
+    if (result.exitCode !== exitCodeFor("not_found") || files.length === 0)
+      return result;
+    const error = JSON.parse(result.stderr) as { hint?: string };
+    const hint = `These files can't be read: ${files.join(", ")}.`;
+    return {
+      ...result,
+      stderr: `${JSON.stringify({ ...error, hint: error.hint ? `${error.hint} ${hint}` : hint })}\n`,
+    };
+  }
+  const found = report.problems();
+  if (!found) return result;
+  let stdout = `${result.stdout}${found.footer}`;
+  if (json) {
+    // The key goes after `data` and its neighbours; `principal` stays last.
+    const { principal, ...rest } = JSON.parse(result.stdout) as Record<
+      string,
+      unknown
+    >;
+    stdout = `${JSON.stringify({ ...rest, recordProblems: found.recordProblems, principal })}\n`;
+  }
+  if (found.failure)
+    return {
+      ...failure("validation", found.failure.message, {
+        hint: found.failure.hint,
+        input: found.failure.input,
+      }),
+      stdout,
+      quiet: true,
+    };
+  if (report.scope.kind === "doctor") return { ...result, stdout };
+  return {
+    ...result,
+    stdout,
+    stderr: `${result.stderr}${found.warning}\n`,
+  };
 }
 
 async function taskStoreRoot(): Promise<string> {
@@ -1623,6 +1959,15 @@ function flattenLocatedDraft(
   return { ...located.draft, location: located.location };
 }
 
+/** OTSK-738: `location` is computed for draft list and view, so a field of that
+ * name from the file is not shown in the reply to a write either. */
+function shownDraft(record: LocatedDraft["draft"]) {
+  const { location: _location, ...shown } = record as typeof record & {
+    readonly location?: unknown;
+  };
+  return cleanRecordForDisplay(shown, "draft");
+}
+
 /**
  * QCLI-290: drafts carry the identical collision shape {@link nextTaskId}
  * was fixed for in QCLI-279, and are storage-identical to tasks -- one
@@ -1660,6 +2005,16 @@ async function nextDraftId(
  * storage-identical to a draft, so id allocation reuses the same refs-aware
  * filename scan against this family's own directory. */
 const QUESTION_RECORD_SUBDIRECTORIES = ["questions"];
+
+/** `question view`'s record, with the revision `--if-revision` takes. */
+function questionViewData(
+  record: Awaited<ReturnType<QuestionService["view"]>>,
+) {
+  return {
+    ...cleanRecordForDisplay(record, "question"),
+    revision: questionRevision(record),
+  };
+}
 
 async function nextQuestionId(
   questions: QuestionService,
@@ -2021,8 +2376,7 @@ async function nextPlanningId(
  * QCLI-261/QCLI-424's static duplicate-identity guidance. QCLI-429 (DEC-92 A)
  * appends one detected-shape sentence to it; the prose itself is unchanged.
  */
-const DUPLICATE_IDENTITY_HINT =
-  "Every quest command fails closed while a task or draft id exists under more than one of tasks/completed/archive/tasks (or drafts/archive/drafts). Two common causes. (1) A partial `git add` that staged a move's addition but not its deletion. (2) A lifecycle move (complete/archive) made on a branch and left uncommitted -- the tasks/<id>.json deletion unstaged or staged beside an untracked completed/<id>.json -- and then an operation that discards the tracked deletion (`git switch -f`, `git reset --hard`, `git restore`/`git checkout` of the data directory) while the untracked completed/ copy survives. Compare the listed paths yourself (diff, updatedAt, status): if they are the same record duplicated, keep the one reflecting the record's actual current state and remove the other(s) directly with `rm`/`git rm` -- quest cannot run any command to do this for you while the duplicate exists, so this is a sanctioned exception to editing the data directory by hand. For cause (2) the completed/ copy is the true current state, so removing the stale tasks/<id>.json is only half the recovery: land the move as well -- commit the deletion and the addition -- because removing the stale copy alone leaves the next restoring operation free to recreate the duplicate. If the records genuinely differ (two unrelated tasks collided on the same id), this is not a stale copy -- do not delete either without reconciling which one keeps the id.";
+const DUPLICATE_IDENTITY_HINT = `Every ${COMMAND_NAME} command fails closed while a task or draft id exists under more than one of tasks/completed/archive/tasks (or drafts/archive/drafts). Two common causes. (1) A partial \`git add\` that staged a move's addition but not its deletion. (2) A lifecycle move (complete/archive) made on a branch and left uncommitted -- the tasks/<id>.json deletion unstaged or staged beside an untracked completed/<id>.json -- and then an operation that discards the tracked deletion (\`git switch -f\`, \`git reset --hard\`, \`git restore\`/\`git checkout\` of the data directory) while the untracked completed/ copy survives. ${COMPARE_DUPLICATES} -- ${COMMAND_NAME} cannot run any command to do this for you while the duplicate exists, so this is a sanctioned exception to editing the data directory by hand. For cause (2) the completed/ copy is the true current state, so removing the stale tasks/<id>.json is only half the recovery: land the move as well -- commit the deletion and the addition -- because removing the stale copy alone leaves the next restoring operation free to recreate the duplicate. ${KEEP_DIFFERENT_RECORDS}`;
 
 /**
  * QCLI-429 (DEC-92 A): ONE sentence naming the branch-switch/restore shape --
@@ -2077,6 +2431,138 @@ async function duplicateIdentityShapeSentence(
   }
 }
 
+/** Structured graph-refusal facts travel on `RecordValidationError.details`;
+ * only those three messages attach them, so anything else stays the plain
+ * message-only shape it always was. */
+function graphRefusalDetails(
+  error: unknown,
+): TaskGraphRefusalDetails | undefined {
+  if (!(error instanceof RecordValidationError)) return undefined;
+  const details: unknown = error.details;
+  if (details === undefined || details === null || typeof details !== "object")
+    return undefined;
+  return details as TaskGraphRefusalDetails;
+}
+
+/** OTSK-691: the cycle names every task in it and the one deterministic edge
+ * removal (`--remove-dependency` on an edge that exists in the cycle) that
+ * breaks it. */
+function dependencyCycleFailure(details: DependencyCycleDetails) {
+  return {
+    hint: `Dependency cycle among ${details.tasks.join(", ")}: ${details.cycle.join(" -> ")}. Remove one edge to break it: \`${COMMAND_NAME} task edit ${details.repair.taskId} --remove-dependency ${details.repair.dependencyId}\`.`,
+    input: {
+      tasks: details.tasks,
+      cycle: details.cycle,
+      repair: details.repair,
+    },
+  };
+}
+
+/** OTSK-691: a missing dependency/parent target is either a forward reference
+ * the caller just proposed (create the target first) or a stored dangling edge
+ * locking the workspace (remove the edge). The ids and field are always
+ * echoed; QCLI-163's forward-reference wording stays for the proposed case. */
+function dependencyTargetNotFoundFailure(
+  details: DependencyTargetNotFoundDetails,
+) {
+  const { holderId, field, targetId, origin } = details;
+  const input = { holderId, field, targetId, origin };
+  if (origin === "proposed") {
+    return {
+      hint:
+        field === "dependencies"
+          ? `Task ${holderId} names missing dependency target ${JSON.stringify(targetId)}. The dependency/parent target must already exist -- forward references are not deferred. Create the target first with \`${COMMAND_NAME} task create\`, then set the edge: --dependency at creation, or \`${COMMAND_NAME} task edit ${holderId} --add-dependency ${targetId}\` afterward.`
+          : `Task ${holderId} names missing parentId target ${JSON.stringify(targetId)}. The dependency/parent target must already exist -- forward references are not deferred. Create the target first with \`${COMMAND_NAME} task create\`, then set the edge: --parent at creation, or \`${COMMAND_NAME} task edit ${holderId} --parent ${targetId}\` afterward.`,
+      input,
+    };
+  }
+  if (field === "dependencies") {
+    return {
+      hint: `Task ${holderId} has a dangling dependency on missing task ${JSON.stringify(targetId)}. Repair the stored edge with \`${COMMAND_NAME} task edit ${holderId} --remove-dependency ${targetId}\`.`,
+      input,
+    };
+  }
+  return {
+    hint: `Task ${holderId} has a dangling parentId naming missing task ${JSON.stringify(targetId)}. Repair the stored edge with \`${COMMAND_NAME} task edit ${holderId} --clear-parent\`.`,
+    input,
+  };
+}
+
+/** OTSK-691: an alias/key claim clash names both task ids, each task's STORED
+ * spelling (alias uniqueness folds case; removal matches text exactly, so
+ * both spellings must be visible), and the task holding the removable alias
+ * (`aliasOwnerId`), with the one CLI repair command in `hint`:
+ * `task edit <id> --remove-alias <alias>` (DEC-317 (a53)(ii)). A duplicated
+ * canonical id is a different corruption an alias removal cannot fix, and
+ * says so. */
+function dependencyTargetAmbiguousFailure(
+  details: DependencyTargetAmbiguousDetails,
+) {
+  const { key, alias, taskIds, kind, aliasOwnerId, claims } = details;
+  const input = {
+    key,
+    alias,
+    taskIds,
+    kind,
+    ...(aliasOwnerId === undefined ? {} : { aliasOwnerId }),
+    ...(claims === undefined ? {} : { claims }),
+  };
+  if (kind === "duplicate-id") {
+    return {
+      hint: `Two task records share the canonical id ${taskIds.join(", ")} (identity key ${JSON.stringify(key)}). A canonical id is not an alias: \`--remove-alias\` cannot remove or change it. ${COMPARE_DUPLICATES}. ${KEEP_DIFFERENT_RECORDS}`,
+      input,
+    };
+  }
+  const described =
+    claims
+      ?.map(
+        (claim) =>
+          `${claim.taskId} (${claim.source === "id" ? "canonical id" : "alias"} ${JSON.stringify(claim.value)})`,
+      )
+      .join(" and ") ?? taskIds.join(" and ");
+  const owner = aliasOwnerId ?? taskIds.at(-1) ?? taskIds[0] ?? "<id>";
+  return {
+    hint: `Tasks ${described} claim the same identity key ${JSON.stringify(key)}. Remove the duplicate alias with \`${COMMAND_NAME} task edit ${owner} --remove-alias ${JSON.stringify(alias)}\`. Removing only that alias leaves every canonical id resolvable.`,
+    input,
+  };
+}
+
+/** OTSK-691 (DEC-317 (a54)): re-read the committed store on the
+ * dependency_target_ambiguous refusal path ONLY. A committed duplicate ALIAS
+ * is settled graph corruption -- each record is written by atomic rename
+ * under `.write.lock` with the revision CAS, so it cannot be a transient
+ * point-in-time state -- and maps to exit 6 validation. Anything else keeps
+ * the retryable exit-5 conflict byte-for-byte as before.
+ *
+ * A fresh-read `RecordDuplicateIdentityError` is deliberately NOT exit 6
+ * (verdict-tasks113 B1): a lifecycle move writes its destination before it
+ * removes its source, and `readAll()` takes no lock, so an auto-id create
+ * racing a `task complete` can see a mid-move pair transiently. (a54) names
+ * duplicate ALIAS only, and telling that caller to hand-remove a record that
+ * is merely mid-move would be wrong and dangerous. */
+async function committedDuplicateClaim(): Promise<
+  DependencyTargetAmbiguousDetails | undefined
+> {
+  try {
+    // OTSK-742: partial, so a broken record does not hide a real clash.
+    const reader = await createTaskReader(await taskStoreRoot(), {
+      add: () => {},
+    });
+    const snapshot = await reader.readAll();
+    const records =
+      snapshot.taskRecords ??
+      snapshot.tasks.map((task) => ({ task, location: "tasks" as const }));
+    return findCommittedDuplicateClaim(records.map((record) => record.task));
+  } catch {
+    return undefined;
+  }
+}
+
+const GRAPH_RETRY_MESSAGE =
+  "Task state changed concurrently; the operation was not applied.";
+const GRAPH_RETRY_HINT = "Read the latest task state and retry the operation.";
+const FORWARD_REFERENCE_HINT = `The dependency/parent target must already exist -- forward references are not deferred. Create the target first with \`${COMMAND_NAME} task create\`, then set the edge: --dependency/--parent at creation, or \`${COMMAND_NAME} task edit <id> --add-dependency <target-id>\` (or --parent <target-id>) afterward.`;
+
 /** Executes the stable public tracker CLI against repository-local task storage. */
 export async function runQuest(
   input: readonly string[],
@@ -2084,19 +2570,77 @@ export async function runQuest(
   stdinIsTty: boolean = process.stdin.isTTY === true,
   options: { readonly legacyWriteGuard?: boolean } = {},
 ): Promise<InvocationResult> {
-  const state: { stderrNotice: string | null } = { stderrNotice: null };
-  const result = await runQuestInvocation(
+  const state: InvocationNotices = {
+    stderrNotice: null,
+    stderrWarning: null,
+  };
+  let result = await runQuestInvocation(
     input,
     stdoutIsTty,
     stdinIsTty,
     options,
     state,
   );
+  // OTSK-764: before the rest of stderr, so an error envelope stays last.
+  const dropped = takeWorkNotices();
+  if (dropped.length > 0)
+    result = { ...result, stderr: `${dropped.join("\n")}\n${result.stderr}` };
+  // OTSK-742: beside an incomplete list, the error is all of stderr.
+  if (state.records) {
+    // The settings start `git`, so only a problem loads them.
+    if (state.records.broken().length > 0)
+      state.records.allowed = (await state.allowedValues?.()) ?? {};
+    const { quiet, ...reported } = withRecordProblems(
+      result,
+      state.records,
+      input.includes("--json"),
+    );
+    result = reported;
+    // OTSK-737: the both-folders warning follows a failed read, too.
+    if (quiet && state.bothFolders === undefined) return result;
+  }
+  const json = input.includes("--json");
+  if (state.bothFolders) {
+    if (json) result = withBothFolders(result, state.bothFolders);
+    // With --json, stderr of a failed read stays one JSON object.
+    if (json && result.exitCode !== 0) return result;
+  }
   // DEC-317 (a9): the both-present read notice goes to stderr, after anything
   // the command wrote there, and never to stdout.
+  // OTSK-741: a warning goes first, so an error envelope stays the last line.
+  const warned =
+    state.stderrWarning === null
+      ? result
+      : { ...result, stderr: `${state.stderrWarning}\n${result.stderr}` };
   return state.stderrNotice === null
-    ? result
-    : { ...result, stderr: `${result.stderr}${state.stderrNotice}\n` };
+    ? warned
+    : { ...warned, stderr: `${warned.stderr}${state.stderrNotice}\n` };
+}
+
+/** OTSK-737: `bothFolders` in a `--json` envelope, `principal` staying last;
+ * not in an error or in the bare answer of `task binding`. */
+function withBothFolders(
+  result: InvocationResult,
+  bothFolders: object,
+): InvocationResult {
+  if (result.stdout === "") return result;
+  const answer = JSON.parse(result.stdout) as Record<string, unknown>;
+  if (!("contractVersion" in answer && "data" in answer)) return result;
+  const { principal, ...rest } = answer;
+  return {
+    ...result,
+    stdout: `${JSON.stringify({ ...rest, bothFolders, principal })}\n`,
+  };
+}
+
+interface InvocationNotices {
+  bothFolders?: object;
+  stderrNotice: string | null;
+  stderrWarning: string | null;
+  /** OTSK-742: what a read command's partial reads met. */
+  records?: RecordReport;
+  /** The project's fixed lists, for messages about broken records. */
+  allowedValues?: () => Promise<AllowedValues>;
 }
 
 async function runQuestInvocation(
@@ -2104,7 +2648,7 @@ async function runQuestInvocation(
   stdoutIsTty: boolean,
   stdinIsTty: boolean,
   options: { readonly legacyWriteGuard?: boolean },
-  state: { stderrNotice: string | null },
+  state: InvocationNotices,
 ): Promise<InvocationResult> {
   try {
     // OTSK-594: the alias launcher's marker, consumed before anything reads
@@ -2125,7 +2669,13 @@ async function runQuestInvocation(
         stdoutIsTty,
       });
     let root: Promise<string> | undefined;
+    // One port, so workspace.toml is read once however much is asked of it.
+    const workspacePort = createWorkspacePort();
     const unguardedRoot = () => (root ??= taskStoreRoot());
+    const warnIfUnread = async (at: string) => {
+      const unread = await workspacePort.unreadConfiguration?.(at);
+      if (unread) state.stderrWarning = unreadWarning(unread);
+    };
     // OTSK-600 / DEC-317 Q3 and (a9): a write on a legacy-only data directory,
     // or with both present, refuses (exit 6 drift); a read with both present
     // takes the new directory and prints one stderr line.
@@ -2138,6 +2688,12 @@ async function runQuestInvocation(
     let guardChecked: Promise<void> | undefined;
     const checkGuard = (): Promise<void> =>
       (guardChecked ??= (async () => {
+        // OTSK-741: the project's minimum version comes before every other
+        // refusal of a write. It is read from the store the command writes to.
+        if (isWriteCommand(arguments_)) {
+          await assertMinimumVersion(workspacePort, await unguardedRoot());
+          await warnIfUnread(await unguardedRoot());
+        }
         if (!(options.legacyWriteGuard ?? LEGACY_WRITE_GUARD_ACTIVE)) return;
         let guardRoot: string | undefined;
         try {
@@ -2156,12 +2712,36 @@ async function runQuestInvocation(
         if (guardRoot === undefined) return;
         const kind = await resolveDataDirectory(guardRoot);
         const refusal = legacyOnlyWriteRefusal(arguments_, kind);
-        if (refusal !== null) throw new LegacyWriteRefusal(refusal);
+        // OTSK-736: two real folders are compared; one folder under two
+        // names keeps the plain texts.
+        const two = kind === "both" && !(await sameFolder(guardRoot));
+        if (refusal !== null) {
+          if (!two) throw new LegacyWriteRefusal(refusal);
+          const { message, ...details } = await bothFoldersRefusal(
+            guardRoot,
+            "this command writes nothing",
+          );
+          throw new LegacyWriteRefusal(message, details);
+        }
         state.stderrNotice = bothPresentReadNotice(arguments_, kind);
+        if (two && state.stderrNotice !== null) {
+          const { line, key } = await bothFoldersNotice(guardRoot);
+          state.stderrNotice = line;
+          state.bothFolders = key;
+        }
       })());
+    // OTSK-764: a write first finishes what a dead command left, so that it
+    // reads settled records and picks no id the journal holds.
+    let settled: Promise<void> | undefined;
     const resolvedRoot = async () => {
       const resolved = await unguardedRoot();
       await checkGuard();
+      if (isWriteCommand(arguments_)) {
+        settled ??= resolveActiveDataDirectory(resolved).then((directory) =>
+          settleWorkJournal(join(resolved, directory)),
+        );
+        await settled;
+      }
       return resolved;
     };
     // QCLI-495: read once per invocation, like the root above -- a create
@@ -2188,7 +2768,7 @@ async function runQuestInvocation(
           return { vocabulary: {} };
         try {
           const configuration = await resolveWorkspaceConfiguration(
-            createWorkspacePort(),
+            workspacePort,
             process.cwd(),
           );
           return { vocabulary: configuration.taskVocabulary ?? {} };
@@ -2209,20 +2789,41 @@ async function runQuestInvocation(
       let made: Promise<T> | undefined;
       return () => (made ??= make());
     };
-    const taskService = async () =>
-      createTaskService(await resolvedRoot(), await configuredTaskVocabulary());
-    const taskReader = async () => createTaskReader(await resolvedRoot());
-    const planningService = async () =>
-      createPlanningService(await resolvedRoot());
-    const questionService = async () =>
-      createQuestionService(await resolvedRoot());
+    // OTSK-742: a `partial` sink is passed by the read commands only.
+    const taskService = async (partial?: RecordSink) =>
+      createTaskService(
+        await resolvedRoot(),
+        await configuredTaskVocabulary(),
+        partial,
+      );
+    const taskReader = async (partial?: RecordSink) =>
+      createTaskReader(await resolvedRoot(), partial);
+    const planningService = async (partial?: RecordSink) =>
+      createPlanningService(await resolvedRoot(), partial);
+    const questionService = async (partial?: RecordSink) =>
+      createQuestionService(await resolvedRoot(), partial);
+    state.allowedValues = async () => {
+      const { statuses, pausedStatus, closedStatus } =
+        defaultTaskLifecyclePolicy;
+      const { vocabulary }: TaskVocabularyContext =
+        await configuredTaskVocabulary();
+      return {
+        status: [...statuses, pausedStatus, closedStatus].filter(
+          (value): value is string => value !== undefined,
+        ),
+        priority: vocabulary.priorities,
+        type: vocabulary.types,
+      };
+    };
+    const reading = async (scope: RecordScope) =>
+      (state.records = new RecordReport(scope));
     let taskIdPrefix: Promise<string> | undefined;
     const configuredTaskIdPrefix = () =>
       (taskIdPrefix ??= (async () => {
         if (taskStoreOverride() !== undefined) return "T";
         try {
           const configuration = await resolveWorkspaceConfiguration(
-            createWorkspacePort(),
+            workspacePort,
             process.cwd(),
           );
           return configuration.taskIdPrefix ?? "T";
@@ -2230,6 +2831,19 @@ async function runQuestInvocation(
           return "T";
         }
       })());
+    // OTSK-739: asked before an id is made, so a refusal reserves no number.
+    const configuredPrefixProblem = async () =>
+      taskIdPrefixProblem(
+        workspacePort,
+        process.cwd(),
+        await configuredTaskIdPrefix(),
+        COMMAND_NAME,
+      );
+    const usableTaskIdPrefix = async () => {
+      const problem = await configuredPrefixProblem();
+      if (problem !== undefined) throw new RecordValidationError(problem);
+      return configuredTaskIdPrefix();
+    };
     if (arguments_.length === 0) {
       return output(
         {
@@ -2275,19 +2889,17 @@ async function runQuestInvocation(
           "Use --flag=<value> to pass a value that begins with --; the value is preserved exactly after the first =.",
         ...(helpTarget === "agents"
           ? {
-              usage:
-                "quest agents --check [--require-installed] [--target claude|codex|antigravity] | --update-instructions [--target claude|codex|antigravity] [--force]",
+              usage: `${COMMAND_NAME} agents --check [--require-installed] [--target claude|codex|antigravity] | --update-instructions [--target claude|codex|antigravity] [--force]`,
               check:
                 "--check reports missing without failing unless --require-installed is present; strict missing exits 6.",
               drift: "Drift or malformed managed markers exit 6.",
               target:
-                "--target selects codex (AGENTS.md, the default), claude (CLAUDE.md), or antigravity (GEMINI.md); each call checks or updates exactly one file. A --check with no --target checks AGENTS.md only, and exits 6 naming the --target to use when AGENTS.md has no Quest block but CLAUDE.md or GEMINI.md carries one.",
+                "--target selects codex (AGENTS.md, the default), claude (CLAUDE.md), or antigravity (GEMINI.md); each call checks or updates exactly one file. A --check with no --target checks AGENTS.md only, and exits 6 naming the --target to use when AGENTS.md has no Opum Tasks block but CLAUDE.md or GEMINI.md carries one.",
               force:
                 'When this workspace\'s agents.skill_source is "plugin" or "none", a leftover skill file at the target\'s own path (.agents/skills/tasks/SKILL.md for codex and antigravity, .claude/skills/tasks/SKILL.md for claude) reports as drift; --force removes it only if its bytes exactly match the generated content, never a hand-edited file. A .claude/skills/tasks/SKILL.md left in a workspace with no Claude target reports as drift under --check --target codex or antigravity and is never removed, --force included; in repo mode only, a workspace with a Quest block in CLAUDE.md still uses it, so it stays green; GEMINI.md alone does not. A skill file the pre-rename release wrote at .claude/skills/quest/SKILL.md or .agents/skills/quest/SKILL.md is reported as a leftover and never removed in any skill-source mode or for any target, --force included: --check reports it and names the path (ODOC-556).',
               plugin:
                 'QCLI-371: with the claude or codex target, data.plugin reports the opum-tasks marketplace plugin through that runtime\'s own `plugin list --json`: "installed", "disabled" (installed with enabled:false, never reported as installed), "not-installed", or "not-detectable" (the runtime CLI is absent or unreadable). --check only reports it and prints the remedy. --update-instructions with an explicit --target runs the update for an installed plugin (`claude plugin update opum-tasks@opum --scope <scope>`, or `codex plugin marketplace upgrade opum` then `codex plugin add opum-tasks@opum`, which refreshes every opum plugin for Codex) and never installs or enables one; with no --target it names no runtime, so it only reports and prints the update command. Claude rows for other projects are ignored, and the most specific applicable scope decides enablement. Neither changes the exit code. OPUM_TASKS_AGENT_PLUGINS=off skips detection entirely; the pre-rebrand QUEST_AGENT_PLUGINS name is still honoured until at least 2027-04-01.',
-              skillSource:
-                'WHICH skill file follows --target (codex and antigravity: .agents/skills/tasks/SKILL.md; claude: .claude/skills/tasks/SKILL.md), but WHETHER one is generated is governed by agents.skill_source, not --target: "repo" (default) generates it, "plugin" declares it ships from the opum-tasks Claude Code plugin, "none" declares this workspace has no quest skill file at all. Set it with `quest init --skill-source <value>`, or on an existing workspace with `quest init --reconfigure --skill-source <value>`.',
+              skillSource: `WHICH skill file follows --target (codex and antigravity: .agents/skills/tasks/SKILL.md; claude: .claude/skills/tasks/SKILL.md), but WHETHER one is generated is governed by agents.skill_source, not --target: "repo" (default) generates it, "plugin" declares it ships from the opum-tasks Claude Code plugin, "none" declares this workspace has no tasks skill file at all. Set it with \`${COMMAND_NAME} init --skill-source <value>\`, or on an existing workspace with \`${COMMAND_NAME} init --reconfigure --skill-source <value>\`.`,
               coverage:
                 "Up to two lines in the human and --plain output only, never in --json, and only on a run that reports plugin state; the override line exists only for a disabled, non-managed row. `agents-coverage <state> covers the managed block and the skill file only, not plugin enablement` states what the state verdict is about. `plugin-claude-override <file> (<scope> scope) sets opum-tasks@opum to disabled, and is the effective setting in this checkout` (the committed .claude/settings.json row reads `sets opum-tasks@opum to disabled for every collaborator, and is...`, DEC-238 (a10)) names the settings file that disables the plugin and prints BEFORE the dump that carries the remedy; the remedy is always `--scope local`, and no command that writes a settings file is ever executed (DEC-238 (a6), (a9), QCLI-532).",
             }
@@ -2321,16 +2933,37 @@ async function runQuestInvocation(
         const migrateRoot = async () => {
           const override = taskStoreOverride();
           if (override !== undefined) return override;
-          return (await createWorkspacePort().inspect(process.cwd()))
-            .worktreePath;
+          try {
+            return (await createWorkspacePort().inspect(process.cwd()))
+              .worktreePath;
+          } catch (error) {
+            assertGitReadable(process.cwd());
+            throw error;
+          }
         };
-        const report = await migrateDataDirectory(await migrateRoot(), {
+        const root = await migrateRoot();
+        const report = await migrateDataDirectory(root, {
           dryRun: parsed.values.has("--dry-run"),
+          minimumVersion: async () => {
+            await warnIfUnread(root);
+            return minimumVersionProblem(workspacePort, root);
+          },
         });
-        const result = output(
-          { schemaVersion: 1, kind: "data-directory.migrated", data: report },
-          modeFor(parsed),
-        );
+        // OTSK-723: "already migrated" is not all well if records are not in
+        // Git. The last hint ends with the commands, so they stay last.
+        const records =
+          report.outcome === "already-migrated"
+            ? await recordsInGit(root, process.cwd())
+            : undefined;
+        if (records && records.issues.length > 0)
+          return failure(
+            "drift",
+            `Already migrated, and nothing was written. ${[...new Set(records.issues.map((issue) => issue.hint))].join(" ")}`,
+          );
+        const kind = "data-directory.migrated";
+        const result = records
+          ? outputWithRecordsCheck(kind, report, records.check, modeFor(parsed))
+          : output({ schemaVersion: 1, kind, data: report }, modeFor(parsed));
         const lines = leftoverSkillLines(report);
         const withLeftovers =
           lines.length === 0 || modeFor(parsed) === "json"
@@ -2345,9 +2978,10 @@ async function runQuestInvocation(
           : withLeftovers;
       } catch (error) {
         if (error instanceof MigrationConflict)
-          return failure("conflict", error.message);
-        // Exit 6: the workspace moved and was rewritten, and only the index is
-        // behind. A retry reports already-migrated and never repairs it.
+          return failure("conflict", error.message, error.details);
+        // Exit 6: the workspace moved and was rewritten and only the index is
+        // behind, git ignores the new folder, or git could not be asked. A
+        // retry asks again rather than reporting already-migrated.
         if (error instanceof MigrationStagingFailure)
           return failure("drift", error.message);
         throw error;
@@ -2455,7 +3089,7 @@ async function runQuestInvocation(
           `Task ID prefix must start with a letter and contain only letters and digits: ${taskIdPrefix}`,
         );
       const workspace = reconfigure
-        ? await reconfigureWorkspace(createWorkspacePort(), process.cwd(), {
+        ? await reconfigureWorkspace(workspacePort, process.cwd(), {
             name,
             taskIdPrefix,
             agentSkillSource,
@@ -2573,7 +3207,7 @@ async function runQuestInvocation(
             // Deliberately no "all" guide (QCLI-141): guides exist to be
             // loaded one at a time, and --list already covers discovery.
             {
-              hint: `Run \`quest instructions --list\` to see the guides. There is no "all" guide; read the one that matches the work.`,
+              hint: `Run \`${COMMAND_NAME} instructions --list\` to see the guides. There is no "all" guide; read the one that matches the work.`,
             },
           );
         return output(
@@ -2660,12 +3294,14 @@ async function runQuestInvocation(
             agentInstructionPort,
             skillPath,
             agentSkillSource,
+            target,
           )
         : await updateQuestSkillFile(
             agentInstructionPort,
             skillPath,
             agentSkillSource,
             force,
+            target,
           );
       // A skill file left behind in a workspace is reported, never deleted
       // (opum-doc ruling, ODOC-556). The current Claude path is a leftover for
@@ -2727,7 +3363,7 @@ async function runQuestInvocation(
         )
           return failure(
             "validation",
-            `Quest agent instruction block is missing. Run quest agents --update-instructions${target ? ` --target ${target}` : ""}.`,
+            `Quest agent instruction block is missing. Run ${COMMAND_NAME} agents --update-instructions${target ? ` --target ${target}` : ""}.`,
           );
       }
       // QCLI-371: --check only detects and reports (ruling 19); the manual
@@ -2781,7 +3417,7 @@ async function runQuestInvocation(
           kind: "completion.script",
           data: {
             shell: "bash",
-            script: `complete -W '${[...new Set(manifestCommandsFor(legacy).flatMap((entry) => entry.name.split(" ")))].join(" ")}' quest`,
+            script: `complete -W '${[...new Set(manifestCommandsFor(legacy).flatMap((entry) => entry.name.split(" ")))].join(" ")}' ${COMMAND_NAME}`,
           },
         },
         modeFor(parsed),
@@ -2910,6 +3546,7 @@ async function runQuestInvocation(
                 backlogDirectory,
                 await configuredTaskIdPrefix(),
                 backlogAllocation(),
+                await configuredPrefixProblem(),
               )
             ).preview(preservation),
           },
@@ -2951,6 +3588,7 @@ async function runQuestInvocation(
               allocationNotice.brokeStaleLock = true;
               allocationNotice.lockPath = block.lockPath;
             }),
+            await configuredPrefixProblem(),
           )
         ).apply(digest, preservation);
         return withAllocationNotice(
@@ -3037,12 +3675,17 @@ async function runQuestInvocation(
         return failure("conflict", `${target} already exists.`, {
           hint: "Pass --force to overwrite it.",
         });
-      const planning = await planningService();
+      const report = await reading({
+        kind: "list",
+        reads: inFolders(...TASK_FOLDERS, "planning.json"),
+      });
+      const planning = await planningService(report);
       const tasks = await taskService();
-      const content = await planning.boardMarkdown(
-        await taskReader(),
+      const board = await planning.boardMarkdown(
+        await taskReader(report),
         tasks.lifecycle.statuses,
       );
+      const content = `${incompleteBoardNote(report)}${board}`;
       try {
         await writeFile(target, content, "utf8");
       } catch (error) {
@@ -3063,6 +3706,50 @@ async function runQuestInvocation(
         modeFor(parsed),
       );
     }
+    // OTSK-765: its own read; plain `overview` stays as it is.
+    if (arguments_[0] === "overview" && arguments_.includes("--worktrees")) {
+      const parsed = flags(arguments_.slice(1));
+      const allowed = ["--worktrees", "--base"];
+      if (!parsed || !only(parsed, allowed))
+        return usageFailure(
+          parsed,
+          allowed,
+          "overview --worktrees takes --base <ref> (plus --json and --plain).",
+        );
+      const base = one(parsed, "--base");
+      try {
+        const data = await overviewWorktrees({
+          git: createGitPort(),
+          root: await resolvedRoot(),
+          ...(base === undefined ? {} : { base }),
+        });
+        const result = output(
+          { schemaVersion: 1, kind: "project.overview-worktrees", data },
+          modeFor(parsed),
+        );
+        const notes = data.coverage.unread.map((item) =>
+          cleanAddresses(
+            `not read: ${item.worktree ?? base ?? "main"}${item.file ? `/${item.file}` : ""}: ${item.reason}\n`,
+          ),
+        );
+        if (
+          data.coverage.history === "no-main" &&
+          [...data.tasks, ...data.questions, ...data.drafts].some(
+            (item) => item.differs,
+          )
+        )
+          notes.unshift(
+            "no main branch was found, so no copy counts as older; use --base <ref> to name one\n",
+          );
+        return { ...result, stderr: `${result.stderr}${notes.join("")}` };
+      } catch (error) {
+        if (error instanceof BaseNotFoundError)
+          return failure("not_found", error.message, {
+            input: { base: error.base },
+          });
+        throw error;
+      }
+    }
     if (["overview", "board", "doctor"].includes(arguments_[0] ?? "")) {
       const parsed = flags(arguments_.slice(1));
       if (!parsed || !only(parsed, []))
@@ -3071,24 +3758,118 @@ async function runQuestInvocation(
           [],
           `${arguments_[0]} accepts only --json and --plain.`,
         );
-      const planning = await planningService();
+      // OTSK-742: `doctor` reads every store, the questions too.
+      const met = await reading(
+        arguments_[0] === "doctor"
+          ? { kind: "doctor", reads: () => true }
+          : {
+              kind: "list",
+              reads: inFolders(...TASK_FOLDERS, "planning.json"),
+            },
+      );
+      const planning = await planningService(met);
+      if (arguments_[0] === "doctor") {
+        const report = await planning.doctor(
+          await taskReader(met),
+          (await taskService()).lifecycle,
+          (await taskService()).vocabulary,
+          (await taskService()).vocabularyProblem,
+          () =>
+            met
+              .broken()
+              .filter(inFolders(...TASK_FOLDERS))
+              .flatMap((problem) => problem.id ?? []),
+          (id) => met.files.get(id) ?? `${id}.json`,
+          async () => ({
+            unlisted: met.unlisted.some((folder) => !/drafts$/u.test(folder)),
+            questions: await (await questionService(met)).list(),
+          }),
+        );
+        const records = await recordsInGit(await resolvedRoot(), process.cwd());
+        // OTSK-740: an override names a raw store, so no configuration is read.
+        const newer = newerDoctorIssues(
+          met.newer(),
+          taskStoreOverride() === undefined
+            ? ((await workspacePort.newerMarks?.(await resolvedRoot())) ?? [])
+            : [],
+        );
+        // OTSK-741: an override store's [format] counts.
+        const minimum = minimumVersionDoctorIssues(
+          await minimumVersionProblem(workspacePort, await resolvedRoot()),
+        );
+        const workDirectory = join(
+          await resolvedRoot(),
+          await resolveActiveDataDirectory(await resolvedRoot()),
+        );
+        // OTSK-764: the tasks are read first and the questions last, so an
+        // ask that runs wholly in between cannot read as a question missing.
+        const tasks = (await (await taskReader(met)).readAll()).tasks;
+        const unfinished = await unfinishedQuestion(workDirectory);
+        const storedQuestions = await (await questionService(met)).list();
+        const issues = [
+          ...report.issues,
+          ...(unfinished === null
+            ? []
+            : [
+                {
+                  code: "work_unfinished",
+                  file: shownRecordPath(join(workDirectory, WORK_JOURNAL)),
+                  ...(unfinished ? { question: unfinished } : {}),
+                  problem: unfinished
+                    ? `the command that asked ${unfinished} was cut off, or still runs`
+                    : "isn't a journal this version can finish, so every write is refused",
+                  hint: unfinished
+                    ? "The next command that writes finishes it. Don't ask it again."
+                    : "Update Opum Tasks if a newer version wrote it; otherwise move the file away.",
+                },
+              ]),
+          ...(met
+            .broken()
+            .some(
+              (problem) =>
+                problem.id === null && /questions$/u.test(problem.file),
+            )
+            ? []
+            : questionMissingDoctorIssues(
+                tasks,
+                // A broken question file is its own issue, not a missing one.
+                new Set([
+                  ...storedQuestions.map((question) => question.id as string),
+                  ...(unfinished ? [unfinished] : []),
+                  ...met.broken().flatMap((problem) => problem.id ?? []),
+                ]),
+                (id) => met.files.get(id) ?? `${id}.json`,
+              )),
+          ...records.issues,
+          ...duplicateDoctorIssues(met.duplicates),
+          ...(taskStoreOverride() === undefined
+            ? settingDoctorIssues(
+                await workspacePort.writtenSettings?.(await resolvedRoot()),
+              )
+            : []),
+          ...unreadableDoctorIssues(
+            met.broken(),
+            met.broken().length > 0 ? await state.allowedValues!() : {},
+          ),
+          ...newer,
+          ...minimum,
+          ...unreadDoctorIssues(
+            await workspacePort.unreadConfiguration?.(await resolvedRoot()),
+          ),
+        ];
+        return outputWithRecordsCheck(
+          "project.doctor",
+          { healthy: issues.length === 0, issues },
+          records.check,
+          modeFor(parsed),
+        );
+      }
       const data =
         arguments_[0] === "overview"
-          ? await planning.overview(await taskReader())
-          : arguments_[0] === "board"
-            ? await planning.board(await taskReader())
-            : await planning.doctor(
-                await taskReader(),
-                (await taskService()).lifecycle,
-                (await taskService()).vocabulary,
-                (await taskService()).vocabularyProblem,
-              );
+          ? await planning.overview(await taskReader(met))
+          : await planning.board(await taskReader(met));
       const kind =
-        arguments_[0] === "overview"
-          ? "project.overview"
-          : arguments_[0] === "board"
-            ? "project.board"
-            : "project.doctor";
+        arguments_[0] === "overview" ? "project.overview" : "project.board";
       return output({ schemaVersion: 1, kind, data }, modeFor(parsed));
     }
     if (arguments_[0] === "check") {
@@ -3251,6 +4032,12 @@ async function runQuestInvocation(
           },
         },
       );
+      // OTSK-747: the open server keeps the process running, so close it when
+      // nobody reads the address any more.
+      process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+        if (error.code !== "EPIPE") throw error;
+        void started.close();
+      });
       return output(
         {
           schemaVersion: 1,
@@ -3311,11 +4098,20 @@ async function runQuestInvocation(
       if (action === "list") {
         if (!only(parsed, listFlags))
           return usageFailure(parsed, listFlags, planningFallback);
-        const data = isMilestone
-          ? await (await planning()).listMilestones(
-              parsed.values.has("--include-archived"),
-            )
-          : await (await planning()).listDecisions();
+        const kind = isMilestone ? "milestone" : "decision";
+        const stored = await planningService(
+          await reading({
+            kind: "list",
+            reads: planningEntries(isMilestone ? "milestones" : "decisions"),
+          }),
+        );
+        const data = (
+          isMilestone
+            ? await stored.listMilestones(
+                parsed.values.has("--include-archived"),
+              )
+            : await stored.listDecisions()
+        ).map((record) => cleanRecordForDisplay(record, kind));
         return output(
           {
             schemaVersion: 1,
@@ -3328,9 +4124,20 @@ async function runQuestInvocation(
       if (action === "view" && rest[0]) {
         if (!only(parsed, []))
           return usageFailure(parsed, [], planningFallback);
-        const data = isMilestone
-          ? await (await planning()).viewMilestone(rest[0])
-          : await (await planning()).viewDecision(rest[0]);
+        const kind = isMilestone ? "milestone" : "decision";
+        const stored = await planningService(
+          await reading({
+            kind: "view",
+            reads: planningEntries(isMilestone ? "milestones" : "decisions"),
+            wanted: rest[0],
+          }),
+        );
+        const data = cleanRecordForDisplay(
+          isMilestone
+            ? await stored.viewMilestone(rest[0])
+            : await stored.viewDecision(rest[0]),
+          kind,
+        );
         return output(
           {
             schemaVersion: 1,
@@ -3353,7 +4160,14 @@ async function runQuestInvocation(
           // unrecognized flag rather than a silently discarded one.
           ...(isMilestone
             ? []
-            : ["--source", "--decided-by", "--scope", "--adr", "--supersedes"]),
+            : [
+                "--source",
+                "--decided-by",
+                "--decided-at",
+                "--scope",
+                "--adr",
+                "--supersedes",
+              ]),
           "--actor",
           "--actor-kind",
           "--accountable-human",
@@ -3366,6 +4180,28 @@ async function runQuestInvocation(
             "denied",
             `${group} writes require an explicit actor declaration.`,
           );
+        // OTSK-762: refused before an id is reserved.
+        const now = new Date();
+        const decided = decidedAtInput(one(parsed, "--decided-at"), now);
+        if ("refusal" in decided) return decided.refusal;
+        const createStatus = one(parsed, "--status");
+        // The date rules read the status only; the id comes later.
+        const dated = isMilestone
+          ? undefined
+          : withDecidedAt(
+              undefined,
+              {
+                id: "DEC-0" as `DEC-${number}`,
+                title: rest[0],
+                outcome: "Undecided",
+                status: (createStatus ?? "proposed") as DecisionStatus,
+              },
+              decided.at,
+              now,
+            );
+        if (!isMilestone && !dated) return decidedAtStatusRefusal();
+        // OTSK-740: before an id is reserved.
+        await (await planning()).assertFileNotNewer();
         const allocation = await idForCreate(one(parsed, "--id"), async () =>
           nextPlanningId(
             await planning(),
@@ -3393,9 +4229,7 @@ async function runQuestInvocation(
                 id: id as `M-${number}`,
                 title: rest[0],
                 description: one(parsed, "--description"),
-                status: (one(parsed, "--status") ?? "open") as
-                  | "open"
-                  | "closed",
+                status: (createStatus ?? "open") as "open" | "closed",
                 taskIds: parsed.values.get("--task") ?? [],
               },
               crypto.randomUUID(),
@@ -3406,8 +4240,10 @@ async function runQuestInvocation(
                 title: rest[0],
                 context: one(parsed, "--context"),
                 outcome: one(parsed, "--outcome") ?? "Undecided",
-                status: (one(parsed, "--status") ??
-                  "proposed") as DecisionStatus,
+                status: (createStatus ?? "proposed") as DecisionStatus,
+                ...(dated?.decidedAt === undefined
+                  ? {}
+                  : { decidedAt: dated.decidedAt }),
                 ...(source === undefined ? {} : { source }),
                 ...(decidedBy === undefined ? {} : { decidedBy }),
                 ...(scope === undefined ? {} : { scope }),
@@ -3423,7 +4259,10 @@ async function runQuestInvocation(
               kind: isMilestone ? "milestone.created" : "decision.created",
               // QCLI-265: the record itself, not {record, result}. `result` is
               // the same mutation wrapper QCLI-264 unwrapped elsewhere.
-              data: result.record,
+              data: cleanRecordForDisplay(
+                result.record,
+                isMilestone ? "milestone" : "decision",
+              ),
             },
             modeFor(parsed),
           ),
@@ -3453,7 +4292,10 @@ async function runQuestInvocation(
           {
             schemaVersion: 1,
             kind: isMilestone ? "milestone.deleted" : "decision.deleted",
-            data: data.record,
+            data: cleanRecordForDisplay(
+              data.record,
+              isMilestone ? "milestone" : "decision",
+            ),
           },
           modeFor(parsed),
         );
@@ -3467,7 +4309,14 @@ async function runQuestInvocation(
           "--outcome",
           ...(isMilestone
             ? ["--add-task", "--remove-task", "--replace-task"]
-            : ["--source", "--decided-by", "--scope", "--adr", "--supersedes"]),
+            : [
+                "--source",
+                "--decided-by",
+                "--decided-at",
+                "--scope",
+                "--adr",
+                "--supersedes",
+              ]),
           "--actor",
           "--actor-kind",
           "--accountable-human",
@@ -3496,6 +4345,33 @@ async function runQuestInvocation(
         const scope = one(parsed, "--scope") as DecisionScope | undefined;
         const adrs = parsed.values.get("--adr");
         const supersedes = parsed.values.get("--supersedes");
+        const now = new Date();
+        const decided = decidedAtInput(one(parsed, "--decided-at"), now);
+        if ("refusal" in decided) return decided.refusal;
+        const existingDecision = isMilestone
+          ? undefined
+          : await (await planning()).viewDecision(rest[0]);
+        const editedDecision =
+          existingDecision &&
+          withDecidedAt(
+            existingDecision,
+            {
+              ...existingDecision,
+              ...(title ? { title } : {}),
+              ...(context !== undefined ? { context } : {}),
+              ...(outcome ? { outcome } : {}),
+              ...(status ? { status: status as DecisionStatus } : {}),
+              ...(source === undefined ? {} : { source }),
+              ...(decidedBy === undefined ? {} : { decidedBy }),
+              ...(scope === undefined ? {} : { scope }),
+              ...(adrs === undefined ? {} : { adrs }),
+              ...(supersedes === undefined ? {} : { supersedes }),
+            },
+            decided.at,
+            now,
+          );
+        if (existingDecision && !editedDecision)
+          return decidedAtStatusRefusal();
         const existingMilestone = isMilestone
           ? await (await planning()).viewMilestone(rest[0])
           : undefined;
@@ -3519,25 +4395,17 @@ async function runQuestInvocation(
               crypto.randomUUID(),
             )
           : await (await planning()).updateDecision(
-              {
-                ...(await (await planning()).viewDecision(rest[0])),
-                ...(title ? { title } : {}),
-                ...(context !== undefined ? { context } : {}),
-                ...(outcome ? { outcome } : {}),
-                ...(status ? { status: status as DecisionStatus } : {}),
-                ...(source === undefined ? {} : { source }),
-                ...(decidedBy === undefined ? {} : { decidedBy }),
-                ...(scope === undefined ? {} : { scope }),
-                ...(adrs === undefined ? {} : { adrs }),
-                ...(supersedes === undefined ? {} : { supersedes }),
-              },
+              editedDecision as Decision,
               crypto.randomUUID(),
             );
         return output(
           {
             schemaVersion: 1,
             kind: isMilestone ? "milestone.updated" : "decision.updated",
-            data: data.record,
+            data: cleanRecordForDisplay(
+              data.record,
+              isMilestone ? "milestone" : "decision",
+            ),
           },
           modeFor(parsed),
         );
@@ -3556,11 +4424,14 @@ async function runQuestInvocation(
           {
             schemaVersion: 1,
             kind: "milestone.archived",
-            data: (
-              await (
-                await planning()
-              ).archiveMilestone(rest[0], crypto.randomUUID())
-            ).record,
+            data: cleanRecordForDisplay(
+              (
+                await (
+                  await planning()
+                ).archiveMilestone(rest[0], crypto.randomUUID())
+              ).record,
+              "milestone",
+            ),
           },
           modeFor(parsed),
         );
@@ -3575,26 +4446,41 @@ async function runQuestInvocation(
           ["--all"],
           "search accepts --all, --json, and --plain.",
         );
+      const found = await reading({
+        kind: "list",
+        reads: inFolders(
+          ...TASK_FOLDERS,
+          ...(parsed.values.has("--all") ? ["planning.json"] : []),
+        ),
+      });
       if (!parsed.values.has("--all"))
         return output(
-          await dispatchTrackerTaskCommand(await taskService(), {
+          await dispatchTrackerTaskCommand(await taskService(found), {
             command: "search",
             query: arguments_[1],
           }),
           modeFor(parsed),
         );
       const [tasks, planning] = await Promise.all([
-        dispatchTrackerTaskCommand(await taskService(), {
+        dispatchTrackerTaskCommand(await taskService(found), {
           command: "search",
           query: arguments_[1],
         }),
-        (await planningService()).search(arguments_[1]),
+        (await planningService(found)).search(arguments_[1]),
       ]);
       return output(
         {
           schemaVersion: 1,
           kind: "search.results",
-          data: { tasks: tasks.data, ...planning },
+          data: {
+            tasks: tasks.data,
+            milestones: planning.milestones.map((record) =>
+              cleanRecordForDisplay(record, "milestone"),
+            ),
+            decisions: planning.decisions.map((record) =>
+              cleanRecordForDisplay(record, "decision"),
+            ),
+          },
         },
         modeFor(parsed),
       );
@@ -3602,7 +4488,15 @@ async function runQuestInvocation(
     if (arguments_[0] === "draft") {
       const action = arguments_[1];
       const rest = arguments_.slice(2);
-      if (["create", "view", "promote", "archive"].includes(action ?? "")) {
+      const draftActions = [
+        "create",
+        "view",
+        "edit",
+        "promote",
+        "archive",
+        "restore",
+      ];
+      if (draftActions.includes(action ?? "")) {
         const refused = flagShapedPositional(
           `draft ${action}`,
           rest[0],
@@ -3611,15 +4505,12 @@ async function runQuestInvocation(
         if (refused) return refused;
       }
       const parsed = flags(
-        rest.slice(
-          action === "create" ||
-            action === "view" ||
-            action === "promote" ||
-            action === "archive"
-            ? 1
-            : 0,
-        ),
-        action === "create" ? ["--label", "--doc"] : [],
+        rest.slice(draftActions.includes(action ?? "") ? 1 : 0),
+        action === "create"
+          ? ["--label", "--doc"]
+          : action === "edit"
+            ? ["--add-label", "--remove-label", "--doc"]
+            : [],
       );
       if (!action || !parsed)
         return failure("usage", "draft requires a valid action.");
@@ -3629,26 +4520,47 @@ async function runQuestInvocation(
       if (action === "list") {
         if (!only(parsed, ["--include-archived"]))
           return usageFailure(parsed, ["--include-archived"], draftFallback);
+        const listed = parsed.values.has("--include-archived")
+          ? DRAFT_FOLDERS
+          : (["drafts"] as const);
+        const stored = await taskService(
+          await reading({
+            kind: "list",
+            reads: inFolders(...DRAFT_FOLDERS),
+            lists: inFolders(...listed),
+          }),
+        );
         return output(
           {
             schemaVersion: 1,
             kind: "draft.list",
             data: (
-              await (
-                await tasks()
-              ).listDrafts(parsed.values.has("--include-archived"))
-            ).map(flattenLocatedDraft),
+              await stored.listDrafts(parsed.values.has("--include-archived"))
+            ).map((record) =>
+              cleanRecordForDisplay(flattenLocatedDraft(record), "draft"),
+            ),
           },
           modeFor(parsed),
         );
       }
       if (action === "view" && rest[0]) {
         if (!only(parsed, [])) return usageFailure(parsed, [], draftFallback);
+        const stored = await taskService(
+          await reading({
+            kind: "view",
+            reads: inFolders(...DRAFT_FOLDERS),
+            wanted: rest[0],
+          }),
+        );
+        const viewed = await stored.viewDraft(rest[0]);
         return output(
           {
             schemaVersion: 1,
             kind: "draft.view",
-            data: flattenLocatedDraft(await (await tasks()).viewDraft(rest[0])),
+            data: {
+              ...cleanRecordForDisplay(flattenLocatedDraft(viewed), "draft"),
+              revision: draftRevision(viewed),
+            },
           },
           modeFor(parsed),
         );
@@ -3671,6 +4583,7 @@ async function runQuestInvocation(
             "denied",
             "Draft writes require an explicit actor declaration.",
           );
+        await (await tasks()).assertNotNewerBeforeId();
         const allocation = await idForCreate(one(parsed, "--id"), async () =>
           nextDraftId(
             await tasks(),
@@ -3694,10 +4607,75 @@ async function runQuestInvocation(
         );
         return withAllocationNotice(
           output(
-            { schemaVersion: 1, kind: "draft.created", data },
+            {
+              schemaVersion: 1,
+              kind: "draft.created",
+              data: cleanRecordForDisplay(data, "draft"),
+            },
             modeFor(parsed),
           ),
           allocation,
+        );
+      }
+      if ((action === "edit" || action === "restore") && rest[0]) {
+        const editFlags =
+          action === "edit"
+            ? [
+                "--title",
+                "--description",
+                "--add-label",
+                "--remove-label",
+                "--doc",
+              ]
+            : [];
+        const draftWriteFlags = [
+          ...editFlags,
+          "--if-revision",
+          "--actor",
+          "--actor-kind",
+          "--accountable-human",
+        ];
+        if (!only(parsed, draftWriteFlags))
+          return usageFailure(parsed, draftWriteFlags, draftFallback);
+        if (
+          action === "edit" &&
+          !editFlags.some((flag) => parsed.values.has(flag))
+        )
+          return failure(
+            "usage",
+            `Nothing to change: give at least one of ${editFlags.join(", ")}.`,
+          );
+        if (!actor(parsed))
+          return failure(
+            "denied",
+            "Draft writes require an explicit actor declaration.",
+          );
+        const drafts = await createDraftService(await resolvedRoot());
+        const ifRevision = one(parsed, "--if-revision");
+        const data = recordFromMutation(
+          action === "edit"
+            ? await drafts.edit(
+                rest[0],
+                {
+                  title: one(parsed, "--title"),
+                  description: one(parsed, "--description"),
+                  addLabels: parsed.values.get("--add-label"),
+                  removeLabels: parsed.values.get("--remove-label"),
+                  documentation: parsed.values.get("--doc"),
+                },
+                crypto.randomUUID(),
+                ifRevision,
+              )
+            : await drafts.restore(rest[0], crypto.randomUUID(), ifRevision),
+          "draft",
+        );
+        return output(
+          {
+            schemaVersion: 1,
+            kind: action === "edit" ? "draft.updated" : "draft.restored",
+            data: shownDraft(data),
+          },
+          modeFor(parsed),
         );
       }
       if (action === "promote" && rest[0]) {
@@ -3715,12 +4693,13 @@ async function runQuestInvocation(
             "denied",
             "Draft writes require an explicit actor declaration.",
           );
+        await (await tasks()).assertNotNewerBeforeId({ draftId: rest[0] });
         const allocation = await idForCreate(
           one(parsed, "--task-id"),
           async () =>
             nextTaskId(
               await tasks(),
-              await configuredTaskIdPrefix(),
+              await usableTaskIdPrefix(),
               git,
               await resolvedRoot(),
               await resolvedCommonDirectory(),
@@ -3736,7 +4715,11 @@ async function runQuestInvocation(
         );
         return withAllocationNotice(
           output(
-            { schemaVersion: 1, kind: "draft.promoted", data },
+            {
+              schemaVersion: 1,
+              kind: "draft.promoted",
+              data: cleanRecordForDisplay(withoutComputedFields(data), "task"),
+            },
             modeFor(parsed),
           ),
           allocation,
@@ -3757,7 +4740,11 @@ async function runQuestInvocation(
           "draft",
         );
         return output(
-          { schemaVersion: 1, kind: "draft.archived", data },
+          {
+            schemaVersion: 1,
+            kind: "draft.archived",
+            data: shownDraft(data),
+          },
           modeFor(parsed),
         );
       }
@@ -3777,7 +4764,7 @@ async function runQuestInvocation(
       const positional = ["answer", "withdraw", "view"].includes(action ?? "");
       const parsed = flags(
         positional ? rest.slice(1) : rest,
-        action === "ask" ? ["--option"] : [],
+        action === "ask" ? ["--option", "--blocks"] : [],
       );
       if (!action || !parsed)
         return failure("usage", "question requires a valid action.");
@@ -3788,11 +4775,16 @@ async function runQuestInvocation(
         const listFlags = ["--status"];
         if (!only(parsed, listFlags))
           return usageFailure(parsed, listFlags, questionFallback);
+        const stored = await questionService(
+          await reading({ kind: "list", reads: inFolders("questions") }),
+        );
         return output(
           {
             schemaVersion: 1,
             kind: "question.list",
-            data: await (await questions()).list(one(parsed, "--status")),
+            data: (await stored.list(one(parsed, "--status"))).map((record) =>
+              cleanRecordForDisplay(record, "question"),
+            ),
           },
           modeFor(parsed),
         );
@@ -3800,11 +4792,18 @@ async function runQuestInvocation(
       if (action === "view" && rest[0]) {
         if (!only(parsed, []))
           return usageFailure(parsed, [], questionFallback);
+        const stored = await questionService(
+          await reading({
+            kind: "view",
+            reads: inFolders("questions"),
+            wanted: rest[0],
+          }),
+        );
         return output(
           {
             schemaVersion: 1,
             kind: "question.view",
-            data: await (await questions()).view(rest[0]),
+            data: questionViewData(await stored.view(rest[0])),
           },
           modeFor(parsed),
         );
@@ -3816,6 +4815,7 @@ async function runQuestInvocation(
           "--context",
           "--option",
           "--recommend",
+          "--blocks",
           "--actor",
           "--actor-kind",
           "--accountable-human",
@@ -3839,23 +4839,42 @@ async function runQuestInvocation(
             await resolvedCommonDirectory(),
           ),
         );
-        const data = await (await questions()).ask(
-          allocation.id,
-          {
-            title,
-            context: one(parsed, "--context"),
-            options: (parsed.values.get("--option") ?? []).map(
-              parseQuestionOption,
-            ),
-            recommended: one(parsed, "--recommend"),
-            createdAt: new Date().toISOString(),
-          },
-          explicitId !== undefined,
-        );
+        const blocks = parsed.values.get("--blocks");
+        const askInput = {
+          title,
+          context: one(parsed, "--context"),
+          options: (parsed.values.get("--option") ?? []).map(
+            parseQuestionOption,
+          ),
+          recommended: one(parsed, "--recommend"),
+          createdAt: new Date().toISOString(),
+        };
+        const asked = blocks
+          ? await (await createAskAndBlock(await resolvedRoot()))({
+              id: allocation.id,
+              explicit: explicitId !== undefined,
+              input: askInput,
+              blocks,
+              actorId: writeActor.id,
+            })
+          : {
+              question: await (await questions()).ask(
+                allocation.id,
+                askInput,
+                explicitId !== undefined,
+              ),
+              blocks: undefined,
+            };
         return withAllocationNotice(
           output(
-            { schemaVersion: 1, kind: "question.asked", data },
+            {
+              schemaVersion: 1,
+              kind: "question.asked",
+              data: cleanRecordForDisplay(asked.question, "question"),
+            },
             modeFor(parsed),
+            [],
+            { blocks: asked.blocks },
           ),
           allocation,
         );
@@ -3865,6 +4884,7 @@ async function runQuestInvocation(
           "--choice",
           "--text",
           "--via",
+          "--if-revision",
           "--actor",
           "--actor-kind",
           "--accountable-human",
@@ -3884,21 +4904,30 @@ async function runQuestInvocation(
         if (choice === undefined && text === undefined)
           return failure("usage", questionFallback);
         const via = one(parsed, "--via");
-        const data = await (await questions()).answer(rest[0], {
-          ...(choice !== undefined ? { choice } : {}),
-          ...(text !== undefined ? { text } : {}),
-          actor: writeActor.id,
-          ...(via !== undefined ? { via } : {}),
-          answeredAt: new Date().toISOString(),
-        });
+        const data = await (await questions()).answer(
+          rest[0],
+          {
+            ...(choice !== undefined ? { choice } : {}),
+            ...(text !== undefined ? { text } : {}),
+            actor: writeActor.id,
+            ...(via !== undefined ? { via } : {}),
+            answeredAt: new Date().toISOString(),
+          },
+          one(parsed, "--if-revision"),
+        );
         return output(
-          { schemaVersion: 1, kind: "question.answered", data },
+          {
+            schemaVersion: 1,
+            kind: "question.answered",
+            data: cleanRecordForDisplay(data, "question"),
+          },
           modeFor(parsed),
         );
       }
       if (action === "withdraw" && rest[0]) {
         const withdrawFlags = [
           "--reason",
+          "--if-revision",
           "--actor",
           "--actor-kind",
           "--accountable-human",
@@ -3913,20 +4942,28 @@ async function runQuestInvocation(
           );
         const reason = one(parsed, "--reason");
         if (!reason) return failure("usage", questionFallback);
-        const data = await (await questions()).withdraw(rest[0], {
-          reason,
-          actor: writeActor.id,
-          withdrawnAt: new Date().toISOString(),
-        });
+        const data = await (await questions()).withdraw(
+          rest[0],
+          {
+            reason,
+            actor: writeActor.id,
+            withdrawnAt: new Date().toISOString(),
+          },
+          one(parsed, "--if-revision"),
+        );
         return output(
-          { schemaVersion: 1, kind: "question.withdrawn", data },
+          {
+            schemaVersion: 1,
+            kind: "question.withdrawn",
+            data: cleanRecordForDisplay(data, "question"),
+          },
           modeFor(parsed),
         );
       }
       return failure("usage", questionFallback);
     }
     if (arguments_[0] !== "task")
-      return failure("usage", "Unknown or missing Quest command.");
+      return failure("usage", `Unknown or missing ${COMMAND_NAME} command.`);
     const command = arguments_[1];
     const rest = arguments_.slice(2);
     if (
@@ -4027,7 +5064,20 @@ async function runQuestInvocation(
       const unresolved =
         command === "complete" ? data.unresolvedAtCompletion : undefined;
       const mode = modeFor(parsed);
-      const result = output({ schemaVersion: 1, kind, data }, mode);
+      const ended =
+        command === "complete" ? await waitingOn(tasks, data) : undefined;
+      const notices = taskNotices(
+        command === "start" || command === "complete"
+          ? [assignedToOthers(data, writeActor)]
+          : [],
+        ended && { taskId: data.id, waiting: ended.waiting },
+      );
+      const result = output(
+        { schemaVersion: 1, kind, data },
+        mode,
+        [],
+        notices.extras,
+      );
       // QCLI-311 / QCLI-412: guidance for whoever writes the commit that
       // carries the move, so it rides the human surface only -- the JSON
       // envelope keeps its exact shape with no added field. Driven by the
@@ -4040,9 +5090,13 @@ async function runQuestInvocation(
               stdout: `${result.stdout}${await relocationStagingHint(await resolvedRoot(), data, mutation.relocatedTo, RELOCATION_LEAD[command] ?? command)}`,
             }
           : result;
-      return unresolved
-        ? { ...rendered, stderr: `${completionWarning(data, unresolved)}\n` }
-        : rendered;
+      return withNotices(
+        {
+          ...rendered,
+          stderr: `${ended?.unread ?? ""}${unresolved ? `${completionWarning(data, unresolved)}\n` : ""}`,
+        },
+        notices,
+      );
     }
     if (command === "close" && rest[0]) {
       // QCLI-331: the second terminal status. Built outside the shared
@@ -4110,20 +5164,27 @@ async function runQuestInvocation(
       );
       const data = withCheckPositions(recordFromMutation(mutation, "task"));
       const mode = modeFor(parsed);
+      const ended = await waitingOn(tasks, data);
+      const notices = taskNotices([assignedToOthers(data, writeActor)], {
+        taskId: data.id,
+        waiting: ended.waiting,
+      });
       const result = output(
         { schemaVersion: 1, kind: "task.closed", data },
         mode,
+        [],
+        notices.extras,
       );
       // QCLI-412: `close` relocates into .quest/completed/, so it carries the
       // same rename hazard `complete` does. Human surface only, as above.
-      return mode !== "json" &&
-        mutation.kind === "success" &&
-        mutation.relocatedTo
-        ? {
-            ...result,
-            stdout: `${result.stdout}${await relocationStagingHint(await resolvedRoot(), data, mutation.relocatedTo, RELOCATION_LEAD[command] ?? command)}`,
-          }
-        : result;
+      const rendered =
+        mode !== "json" && mutation.kind === "success" && mutation.relocatedTo
+          ? {
+              ...result,
+              stdout: `${result.stdout}${await relocationStagingHint(await resolvedRoot(), data, mutation.relocatedTo, RELOCATION_LEAD[command] ?? command)}`,
+            }
+          : result;
+      return withNotices({ ...rendered, stderr: ended.unread }, notices);
     }
     if ((command === "block" || command === "unblock") && rest[0]) {
       // QCLI-448: a task names a question id as its blocker. The block is
@@ -4156,7 +5217,7 @@ async function runQuestInvocation(
           {
             hint:
               command === "block"
-                ? "Ask the question first with `quest question ask`; --question names its Q-N id."
+                ? `Ask the question first with \`${COMMAND_NAME} question ask\`; --question names its Q-N id.`
                 : "Name the question whose block is being cleared; --reason says why the block no longer applies.",
           },
         );
@@ -4285,6 +5346,7 @@ async function runQuestInvocation(
         "--sort",
         "--include-archived",
         "--unresolved-at-completion",
+        "--answered",
         // QCLI-312 / DEC-161: the one projection mechanism.
         "--fields",
       ];
@@ -4308,25 +5370,57 @@ async function runQuestInvocation(
         declaredFields("task list"),
         "--fields",
       );
-      const listing = await dispatchTrackerTaskCommand(await taskService(), {
-        command,
-        status: one(parsed, "--status"),
-        labels: parsed.values.get("--label"),
-        ready: parsed.values.has("--ready") || undefined,
-        excludeStatuses: csvValues(parsed, "--exclude-status"),
-        assignees: csvValues(parsed, "--assignee"),
-        unassigned: parsed.values.has("--unassigned") || undefined,
-        milestoneId: one(parsed, "--milestone"),
-        parentId: one(parsed, "--parent"),
-        priority: one(parsed, "--priority"),
-        types: csvValues(parsed, "--type"),
-        search: one(parsed, "--search"),
-        limit: limitValue(one(parsed, "--limit")),
-        sort: sortValue(one(parsed, "--sort")),
-        includeArchived: parsed.values.has("--include-archived") || undefined,
-        unresolvedAtCompletion:
-          parsed.values.has("--unresolved-at-completion") || undefined,
+      // OTSK-742: a plain list counts only the folders it lists; `--ready`
+      // reads every task folder and the questions.
+      const ready = parsed.values.has("--ready");
+      const answered = parsed.values.has("--answered");
+      const partly = await reading({
+        kind: "list",
+        reads: inFolders(
+          ...TASK_FOLDERS,
+          ...(ready || answered ? ["questions"] : []),
+        ),
+        lists:
+          ready || parsed.values.has("--include-archived")
+            ? () => true
+            : answered
+              ? inFolders("tasks", "completed", "questions")
+              : inFolders("tasks", "completed"),
       });
+      const limit = limitValue(one(parsed, "--limit"));
+      let listing = await dispatchTrackerTaskCommand(
+        await taskService(partly),
+        {
+          command,
+          status: one(parsed, "--status"),
+          labels: parsed.values.get("--label"),
+          ready: parsed.values.has("--ready") || undefined,
+          excludeStatuses: csvValues(parsed, "--exclude-status"),
+          assignees: csvValues(parsed, "--assignee"),
+          unassigned: parsed.values.has("--unassigned") || undefined,
+          milestoneId: one(parsed, "--milestone"),
+          parentId: one(parsed, "--parent"),
+          priority: one(parsed, "--priority"),
+          types: csvValues(parsed, "--type"),
+          search: one(parsed, "--search"),
+          // `--answered` filters here, so its limit is applied after it.
+          limit: answered ? undefined : limit,
+          sort: sortValue(one(parsed, "--sort")),
+          includeArchived: parsed.values.has("--include-archived") || undefined,
+          unresolvedAtCompletion:
+            parsed.values.has("--unresolved-at-completion") || undefined,
+        },
+      );
+      if (answered && listing.kind === "task.list") {
+        const questions = await (await questionService(partly)).list();
+        listing = {
+          ...listing,
+          data: answeredSinceLastChange(listing.data, questions).slice(
+            0,
+            limit,
+          ),
+        };
+      }
       // QCLI-316 / DEC-6. The cross-ref difference is read ONLY when this
       // listing came back empty, and that is a deliberate line rather than a
       // cost dodge. A non-empty list already tells the reader that records
@@ -4397,10 +5491,17 @@ async function runQuestInvocation(
       );
       const maxNotes = maxNotesValue(one(parsed, "--max-notes"));
       const ref = one(parsed, "--ref");
+      if (ref !== undefined && isAddress(ref))
+        return failure("usage", REF_IS_AN_ADDRESS);
       let extras: EnvelopeExtras = {};
       let response: Awaited<ReturnType<typeof dispatchTrackerTaskCommand>>;
       if (ref === undefined) {
-        response = await dispatchTrackerTaskCommand(await taskService(), {
+        const one = await reading({
+          kind: "view",
+          reads: inFolders(...TASK_FOLDERS),
+          wanted: rest[0],
+        });
+        response = await dispatchTrackerTaskCommand(await taskService(one), {
           command,
           reference: rest[0],
           maxNotes,
@@ -4423,11 +5524,16 @@ async function runQuestInvocation(
             repositoryPath: await resolvedRoot(),
             reference: rest[0],
             ref,
+            report: await reading({
+              kind: "view",
+              reads: inFolders(...TASK_FOLDERS),
+              wanted: rest[0],
+            }),
           });
         } catch (error) {
           if (error instanceof RefNotResolvableError)
             return failure("not_found", error.message, {
-              hint: "Name a ref this repository holds. The read does not fetch, so a ref that exists only on the remote must be fetched first (or read through `quest task list --across-refs`).",
+              hint: `Name a ref this repository holds. The read does not fetch, so a ref that exists only on the remote must be fetched first (or read through \`${COMMAND_NAME} task list --across-refs\`).`,
               // QCLI-519 round 1 (MINOR 2): both not_founds share
               // `error_type`, and the distinguishing token used to live only
               // in prose. `code` lets a caller branch without parsing it.
@@ -4435,7 +5541,7 @@ async function runQuestInvocation(
             });
           if (error instanceof TaskNotFoundAtRefError)
             return failure("not_found", error.message, {
-              hint: "Check the id against that ref: `quest task view <id> --ref <ref>` reads only the records the ref carries, so a task created in this checkout and not yet committed there is absent.",
+              hint: `Check the id against that ref: \`${COMMAND_NAME} task view <id> --ref <ref>\` reads only the records the ref carries, so a task created in this checkout and not yet committed there is absent.`,
               input: {
                 reference: error.reference,
                 ref: error.ref,
@@ -4467,7 +5573,11 @@ async function runQuestInvocation(
         // a sha.
         extras = { ref: { ref, sha: atRef.sha } };
         const recorded = withNoteCap(
-          { ...withCheckPositions(atRef.task), revision: atRef.revision },
+          {
+            ...withCheckPositions(atRef.task),
+            path: atRef.task.path,
+            revision: atRef.revision,
+          },
           maxNotes,
         );
         response = { schemaVersion: 1, kind: "task.view", data: recorded };
@@ -4722,10 +5832,14 @@ async function runQuestInvocation(
       // `create()` receives an already-resolved id, so the distinction is
       // drawn here rather than in the application layer.
       const explicitId = one(parsed, "--id");
+      // OTSK-740: before an id is reserved.
+      await tasks.assertNotNewerBeforeId({
+        milestoneId: one(parsed, "--milestone"),
+      });
       const allocation = await idForCreate(explicitId, async () =>
         nextTaskId(
           tasks,
-          await configuredTaskIdPrefix(),
+          await usableTaskIdPrefix(),
           git,
           await resolvedRoot(),
           await resolvedCommonDirectory(),
@@ -4784,7 +5898,7 @@ async function runQuestInvocation(
           `Task id ${explicitId} is already in use.`,
           {
             hint: heldAt
-              ? `It is held by the record at ${heldAt}. A completed or archived record is not shown by \`quest task list\`, so the id can be taken in a workspace that looks empty. Choose a different id, or omit --id to have one allocated.`
+              ? `It is held by the record at ${heldAt}. A completed or archived record is not shown by \`${COMMAND_NAME} task list\`, so the id can be taken in a workspace that looks empty. Choose a different id, or omit --id to have one allocated.`
               : "Choose a different id, or omit --id to have one allocated.",
             input: { id: explicitId, ...(heldAt ? { heldAt } : {}) },
           },
@@ -5014,6 +6128,18 @@ async function runQuestInvocation(
                 "usage",
                 `Patch key ${patchKey} must be a string or {index,text,checked} list in operations item at line ${index + 1}.`,
               );
+            // OTSK-738: only the known fields of a typed item are stored, the
+            // same rule as the flag path's parser (shown-only `position`
+            // included); stored extras return through the fold by text.
+            patchObject[patchKey] = fieldValue.map((entry) =>
+              typeof entry === "string"
+                ? entry
+                : {
+                    index: (entry as { index: number }).index,
+                    text: (entry as { text: string }).text,
+                    checked: (entry as { checked: boolean }).checked,
+                  },
+            );
           } else if (commentFields.has(patchKey)) {
             if (
               !Array.isArray(fieldValue) ||
@@ -5029,6 +6155,19 @@ async function runQuestInvocation(
                 "usage",
                 `Patch key ${patchKey} must be a comment object list in operations item at line ${index + 1}.`,
               );
+            // OTSK-738: typed comment keys are not stored; stored extras
+            // return through the fold by id.
+            patchObject[patchKey] = fieldValue.map((entry) => {
+              // A null stays, so that only its own item fails.
+              if (entry === null) return entry;
+              const comment = entry as Record<string, unknown>;
+              return {
+                id: comment.id,
+                authorId: comment.authorId,
+                body: comment.body,
+                createdAt: comment.createdAt,
+              };
+            });
           } else if (isListField) {
             if (!Array.isArray(fieldValue))
               return failure(
@@ -5059,7 +6198,7 @@ async function runQuestInvocation(
                 {
                   // QCLI-331: the two off-ladder statuses each have one
                   // command that reaches them; a batch patch is neither.
-                  hint: 'A batch patch sets only a ladder status ("To Do", "In Progress", "Done"). "Paused" is reached only by `quest task pause <id>`, and "Closed" only by `quest task close <id> --resolution <duplicate|superseded|wont-do>`.',
+                  hint: `A batch patch sets only a ladder status ("To Do", "In Progress", "Done"). "Paused" is reached only by \`${COMMAND_NAME} task pause <id>\`, and "Closed" only by \`${COMMAND_NAME} task close <id> --resolution <duplicate|superseded|wont-do>\`.`,
                 },
               );
           } else if (patchKey === "ordinal") {
@@ -5079,18 +6218,50 @@ async function runQuestInvocation(
         }
         items.push(record);
       }
-      return output(
-        await dispatchTrackerTaskCommand(await taskService(), {
-          command,
-          actor: writeActor,
-          items: items as {
-            reference: string;
-            operationId?: string;
-            patch?: Record<string, unknown>;
-            ifRevision?: string;
-          }[],
-        }),
-        modeFor(parsed),
+      const batch = items as {
+        reference: string;
+        operationId?: string;
+        patch?: Record<string, unknown>;
+        ifRevision?: string;
+      }[];
+      const tasks = await taskService();
+      const before = new Map<
+        number,
+        Awaited<ReturnType<typeof assignedBefore>>
+      >();
+      // OTSK-766: ONE store read for the whole batch, and only when an item
+      // moves an assignment and the actor can be warned at all -- a person
+      // is never warned, so nothing is read for one.
+      const moved = batch.filter((item) => changesAssignees(item.patch ?? {}));
+      if (moved.length > 0 && writeActor.kind !== "human") {
+        const snapshot = await assignedBeforeBatch(
+          tasks,
+          moved.map((item) => item.reference),
+        );
+        for (const [index, item] of batch.entries())
+          if (changesAssignees(item.patch ?? {}))
+            before.set(index, snapshot.get(item.reference));
+      }
+      const edited = await dispatchTrackerTaskCommand(tasks, {
+        command,
+        actor: writeActor,
+        items: batch,
+      });
+      // One entry per task, however many items of the batch changed it.
+      const warnings = new Map<string, ReturnType<typeof assignedToOthers>>();
+      const applied = (edited.data as { items: readonly BatchReply[] }).items;
+      for (const [index, item] of applied.entries()) {
+        const patch = batch[index]?.patch ?? {};
+        if (item.kind !== "updated" || onlyComments(patch)) continue;
+        const task = before.has(index) ? before.get(index) : item.task;
+        const warning = task && assignedToOthers(task, writeActor);
+        if (warning && !warnings.has(warning.taskId))
+          warnings.set(warning.taskId, warning);
+      }
+      const notices = taskNotices([...warnings.values()]);
+      return withNotices(
+        output(edited, modeFor(parsed), [], notices.extras),
+        notices,
       );
     }
     if (command === "edit" && rest[0]) {
@@ -5140,6 +6311,7 @@ async function runQuestInvocation(
         "--clear-dod",
         "--add-dependency",
         "--remove-dependency",
+        "--remove-alias",
         "--parent",
         "--clear-parent",
         "--milestone",
@@ -5179,6 +6351,7 @@ async function runQuestInvocation(
         "--doc",
         "--add-dependency",
         "--remove-dependency",
+        "--remove-alias",
         "--add-assignee",
         "--remove-assignee",
         "--add-reference",
@@ -5207,78 +6380,128 @@ async function runQuestInvocation(
           "denied",
           "Tracker writes require an explicit actor declaration.",
         );
-      return output(
-        await dispatchTrackerTaskCommand(await taskService(), {
-          command,
-          reference,
-          operationId: crypto.randomUUID(),
-          actor: writeActor,
-          ifRevision: one(parsed, "--if-revision"),
-          patch: {
-            status: one(parsed, "--status"),
-            title: one(parsed, "--title"),
-            priority: one(parsed, "--priority"),
-            type: one(parsed, "--type"),
-            // Same parser create uses, so the two paths cannot diverge.
-            ordinal: ordinalValue(one(parsed, "--ordinal")),
-            summary: one(parsed, "--summary"),
-            description: one(parsed, "--description"),
-            finalSummary: one(parsed, "--final-summary"),
-            clearFinalSummary:
-              parsed.values.has("--clear-final-summary") || undefined,
-            appendFinalSummary: parsed.values.get("--append-final-summary"),
-            labels: stringValue(parsed, "--labels"),
-            addLabels: parsed.values.get("--add-label"),
-            removeLabels: parsed.values.get("--remove-label"),
-            documentation: parsed.values.get("--doc"),
-            plan: stringValue(parsed, "--plan"),
-            addPlan: parsed.values.get("--add-plan"),
-            removePlan: parsed.values.get("--remove-plan"),
-            implementationNotes:
-              stringValue(parsed, "--notes") ??
-              // QCLI-344: same field, the spelling `task create` uses.
-              stringValue(parsed, "--implementation-notes"),
-            addNotes: parsed.values.get("--add-note"),
-            removeNotes: parsed.values.get("--remove-note"),
-            comments: commentsValue(parsed, "--comments"),
-            addComments: commentsValue(parsed, "--add-comment"),
-            removeComments: parsed.values.get("--remove-comment"),
-            acceptanceCriteria: checkListValue(parsed, "--acceptance-criteria"),
-            definitionOfDone: checkListValue(parsed, "--definition-of-done"),
-            addAcceptanceCriteria: parsed.values.get("--add-ac"),
-            addDefinitionOfDone: parsed.values.get("--add-dod"),
-            checkAcceptanceCriteria: indexListValue(parsed, "--check-ac"),
-            uncheckAcceptanceCriteria: indexListValue(parsed, "--uncheck-ac"),
-            removeAcceptanceCriteria: indexListValue(parsed, "--remove-ac"),
-            clearAcceptanceCriteria:
-              parsed.values.has("--clear-ac") || undefined,
-            checkDefinitionOfDone: indexListValue(parsed, "--check-dod"),
-            uncheckDefinitionOfDone: indexListValue(parsed, "--uncheck-dod"),
-            removeDefinitionOfDone: indexListValue(parsed, "--remove-dod"),
-            clearDefinitionOfDone:
-              parsed.values.has("--clear-dod") || undefined,
-            addDependencies: parsed.values.get("--add-dependency"),
-            removeDependencies: parsed.values.get("--remove-dependency"),
-            parentId: one(parsed, "--parent"),
-            clearParent: parsed.values.has("--clear-parent") || undefined,
-            milestoneId: one(parsed, "--milestone"),
-            clearMilestone: parsed.values.has("--clear-milestone") || undefined,
-            addAssignees: parsed.values.get("--add-assignee"),
-            removeAssignees: parsed.values.get("--remove-assignee"),
-            addReferences: parsed.values.get("--add-reference"),
-            removeReferences: parsed.values.get("--remove-reference"),
-            addModifiedFiles: parsed.values.get("--add-modified-file"),
-            removeModifiedFiles: parsed.values.get("--remove-modified-file"),
-          },
-        }),
-        modeFor(parsed),
+      const edit = {
+        command: "edit" as const,
+        reference,
+        operationId: crypto.randomUUID(),
+        actor: writeActor,
+        ifRevision: one(parsed, "--if-revision"),
+        patch: {
+          status: one(parsed, "--status"),
+          title: one(parsed, "--title"),
+          priority: one(parsed, "--priority"),
+          type: one(parsed, "--type"),
+          // Same parser create uses, so the two paths cannot diverge.
+          ordinal: ordinalValue(one(parsed, "--ordinal")),
+          summary: one(parsed, "--summary"),
+          description: one(parsed, "--description"),
+          finalSummary: one(parsed, "--final-summary"),
+          clearFinalSummary:
+            parsed.values.has("--clear-final-summary") || undefined,
+          appendFinalSummary: parsed.values.get("--append-final-summary"),
+          labels: stringValue(parsed, "--labels"),
+          addLabels: parsed.values.get("--add-label"),
+          removeLabels: parsed.values.get("--remove-label"),
+          documentation: parsed.values.get("--doc"),
+          plan: stringValue(parsed, "--plan"),
+          addPlan: parsed.values.get("--add-plan"),
+          removePlan: parsed.values.get("--remove-plan"),
+          implementationNotes:
+            stringValue(parsed, "--notes") ??
+            // QCLI-344: same field, the spelling `task create` uses.
+            stringValue(parsed, "--implementation-notes"),
+          addNotes: parsed.values.get("--add-note"),
+          removeNotes: parsed.values.get("--remove-note"),
+          comments: commentsValue(parsed, "--comments"),
+          addComments: commentsValue(parsed, "--add-comment"),
+          removeComments: parsed.values.get("--remove-comment"),
+          acceptanceCriteria: checkListValue(parsed, "--acceptance-criteria"),
+          definitionOfDone: checkListValue(parsed, "--definition-of-done"),
+          addAcceptanceCriteria: parsed.values.get("--add-ac"),
+          addDefinitionOfDone: parsed.values.get("--add-dod"),
+          checkAcceptanceCriteria: indexListValue(parsed, "--check-ac"),
+          uncheckAcceptanceCriteria: indexListValue(parsed, "--uncheck-ac"),
+          removeAcceptanceCriteria: indexListValue(parsed, "--remove-ac"),
+          clearAcceptanceCriteria: parsed.values.has("--clear-ac") || undefined,
+          checkDefinitionOfDone: indexListValue(parsed, "--check-dod"),
+          uncheckDefinitionOfDone: indexListValue(parsed, "--uncheck-dod"),
+          removeDefinitionOfDone: indexListValue(parsed, "--remove-dod"),
+          clearDefinitionOfDone: parsed.values.has("--clear-dod") || undefined,
+          addDependencies: parsed.values.get("--add-dependency"),
+          removeDependencies: parsed.values.get("--remove-dependency"),
+          removeAliases: parsed.values.get("--remove-alias"),
+          parentId: one(parsed, "--parent"),
+          clearParent: parsed.values.has("--clear-parent") || undefined,
+          milestoneId: one(parsed, "--milestone"),
+          clearMilestone: parsed.values.has("--clear-milestone") || undefined,
+          addAssignees: parsed.values.get("--add-assignee"),
+          removeAssignees: parsed.values.get("--remove-assignee"),
+          addReferences: parsed.values.get("--add-reference"),
+          removeReferences: parsed.values.get("--remove-reference"),
+          addModifiedFiles: parsed.values.get("--add-modified-file"),
+          removeModifiedFiles: parsed.values.get("--remove-modified-file"),
+        },
+      };
+      const tasks = await taskService();
+      // A person is never warned, so the read that names who had the task
+      // before is skipped for one (OTSK-766).
+      const before =
+        changesAssignees(edit.patch) && writeActor.kind !== "human"
+          ? await assignedBefore(tasks, reference)
+          : undefined;
+      const edited = await dispatchTrackerTaskCommand(tasks, edit);
+      const notices = taskNotices(
+        onlyComments(edit.patch)
+          ? []
+          : [
+              assignedToOthers(
+                changesAssignees(edit.patch)
+                  ? (before ?? { id: reference })
+                  : (edited.data as { id: string; assignees?: string[] }),
+                writeActor,
+              ),
+            ],
+      );
+      return withNotices(
+        output(edited, modeFor(parsed), [], notices.extras),
+        notices,
       );
     }
-    return failure("usage", "Unknown or missing Quest command.");
+    return failure("usage", `Unknown or missing ${COMMAND_NAME} command.`);
   } catch (error) {
     if (error instanceof FlagUsageError) return failure("usage", error.message);
+    // OTSK-742: a strict read, a write's or another's, met broken records.
+    if (error instanceof RecordUnreadableError) {
+      const refusal = unreadableRefusal(error.records, {
+        allowed: await state.allowedValues?.(),
+        done: error.done,
+        journal: error.journal,
+      });
+      return failure("validation", refusal.message, {
+        hint: refusal.hint,
+        input: refusal.input,
+      });
+    }
+    // OTSK-740: a write on a record of a newer version.
+    if (error instanceof RecordNewerError)
+      return failure("drift", newerRecordMessage(error.records, error.done), {
+        input: { reason: "record_newer", records: error.records },
+        hint: newerRecordHint(error.records),
+      });
+    // OTSK-741: the project asks for a newer version. Nothing was written.
+    if (error instanceof MinimumVersionError)
+      return failure("drift", minimumVersionMessage(error.problem), {
+        input: minimumVersionInput(error.problem),
+        hint: minimumVersionHint(error.problem),
+      });
     if (error instanceof LegacyWriteRefusal)
-      return failure("drift", error.message);
+      return failure("drift", error.message, error.details);
+    // OTSK-739: an undo that failed must never read as "nothing was changed".
+    if (error instanceof RestoreFailedError)
+      return failure("drift", error.message, {
+        input: { reason: "restore_failed", files: error.files },
+        hint: "Compare the named files with Git and repair them, then retry.",
+      });
     const message =
       error instanceof Error
         ? error.message
@@ -5309,11 +6532,11 @@ async function runQuestInvocation(
       );
     if (error instanceof WorkspaceError && error.code === "already_initialized")
       return failure("validation", error.message, {
-        hint: "To change name or task-id-prefix on an existing workspace, use `quest init --reconfigure` -- do not delete .opum/tasks/ and re-run init, which discards every task record it is not tracked in git.",
+        hint: `To change name or task-id-prefix on an existing workspace, use \`${COMMAND_NAME} init --reconfigure\` -- do not delete .opum/tasks/ and re-run init, which discards every task record it is not tracked in git.`,
       });
     if (error instanceof WorkspaceError && error.code === "stray_content")
       return failure("validation", error.message, {
-        hint: "Use `quest init --reconfigure` to adopt this directory's existing task records under a new configuration, or remove .opum/tasks/ yourself if you are certain you want to discard them.",
+        hint: `Use \`${COMMAND_NAME} init --reconfigure\` to adopt this directory's existing task records under a new configuration, or remove .opum/tasks/ yourself if you are certain you want to discard them.`,
       });
     // Carries the itemized collision/unpreservable-record report; the
     // generic `kind === "conflict"` fallback below would keep only the
@@ -5361,9 +6584,16 @@ async function runQuestInvocation(
         `task close --survivor ${JSON.stringify(error.survivor)} names no task in any location (active, completed, or archived). Nothing was written.`,
         {
           input: { survivor: error.survivor },
-          hint: "Pass the id of the task that carries the work forward; `quest search` or `quest task list --include-archived` finds it.",
+          hint: `Pass the id of the task that carries the work forward; \`${COMMAND_NAME} search\` or \`${COMMAND_NAME} task list --include-archived\` finds it.`,
         },
       );
+    // OTSK-738: promoting a draft that holds a field only tasks know is
+    // refused before anything is written; the draft file stays as it is.
+    if (error instanceof DraftPromotionFieldError)
+      return failure("validation", error.message, {
+        input: { field: error.field },
+        hint: "Remove the field from the draft file, then retry.",
+      });
     // QCLI-330: exit 6 like any other value the record's own rules refuse,
     // with the allowed set in `input` so a caller can correct the value
     // without a second round trip to `quest manifest`.
@@ -5377,7 +6607,7 @@ async function runQuestInvocation(
             value: error.value,
             allowed: error.allowed,
           },
-          hint: `Use one of: ${error.allowed.join(", ")}. A value differing only in case is accepted and stored in the configured spelling. The set is the [tasks] table in workspace.toml; \`quest manifest --json\` reports it as data.taskVocabulary.`,
+          hint: `Use one of: ${error.allowed.join(", ")}. A value differing only in case is accepted and stored in the configured spelling. The set is the [tasks] table in workspace.toml; \`${COMMAND_NAME} manifest --json\` reports it as data.taskVocabulary.`,
         },
       );
     if (error instanceof RemovalValueNotFoundError)
@@ -5484,6 +6714,19 @@ async function runQuestInvocation(
             : {}),
         },
       });
+    // OTSK-714: a busy `.write.lock` is contention, not a stale record: the
+    // typed error says nothing was changed and names the lock folder and its
+    // mtime. A real revision conflict never reaches here and keeps the
+    // TrackerWriteConflictError wording and JSON below.
+    if (error instanceof WriteLockHeldError)
+      return failure("conflict", error.message, {
+        hint: writeLockHeldHint(error),
+        input: {
+          reason: "write_lock_held",
+          lockPath: error.lockPath,
+          ...(error.lockSince !== null ? { lockSince: error.lockSince } : {}),
+        },
+      });
     // QCLI-495 round 1, finding 5: an empty worktree list is a failed read, and
     // the CLI's existing code for "a read came back empty or incomplete" is
     // `drift` (exit 6), the one `task list --across-refs` uses for the same
@@ -5492,13 +6735,27 @@ async function runQuestInvocation(
       return failure("drift", error.message, {
         hint: "Nothing was written. Run `git worktree list` in this repository: if it answers, retry; if it fails, fix that first.",
       });
-    if (error instanceof TrackerWriteConflictError)
+    if (error instanceof QuestionRevisionError)
+      return failure(
+        "conflict",
+        "The revision sent as --if-revision does not match the question's current revision; the operation was not applied. Nothing was written.",
+        {
+          hint: `Re-read the question with \`${COMMAND_NAME} question view <id> --json\` and retry with its current revision; the value sent is echoed as input.sentRevision beside input.actualRevision.`,
+          input: {
+            sentRevision: error.sentRevision,
+            actualRevision: error.actualRevision,
+          },
+        },
+      );
+    if (error instanceof TrackerWriteConflictError) {
+      const typed = resolveOutputModes(consumeLegacyMarker(input).argv);
+      const reread = typed.arguments[0] === "draft" ? "draft" : "task";
       return error.sentRevision !== undefined
         ? failure(
             "conflict",
             "The revision sent as --if-revision does not match the record's current revision; the operation was not applied. Nothing was written.",
             {
-              hint: "Re-read the record with `quest task view <id> --json` and retry with its current revision; the value sent is echoed as input.sentRevision beside input.actualRevision.",
+              hint: `Re-read the record with \`${COMMAND_NAME} ${reread} view <id> --json\` and retry with its current revision; the value sent is echoed as input.sentRevision beside input.actualRevision.`,
               input: {
                 sentRevision: error.sentRevision,
                 ...(error.actualRevision !== undefined
@@ -5517,32 +6774,63 @@ async function runQuestInvocation(
                 : {}),
             },
           );
+    }
+    // OTSK-691: a dependency cycle is validation (exit 6), and the domain
+    // attaches the cycle's exact task ids and the deterministic edge removal
+    // that breaks it.
+    if (message === "dependency_cycle") {
+      const details = graphRefusalDetails(error);
+      if (details?.code === "dependency_cycle")
+        return failure("validation", message, dependencyCycleFailure(details));
+    }
+    // OTSK-691 (DEC-317 (a54)): on dependency_target_ambiguous ONLY, re-read
+    // the committed store. A committed duplicate ALIAS is settled corruption,
+    // so it is exit 6 validation naming both tasks' stored spellings and the
+    // --remove-alias repair; anything else (a transient race, a mid-move
+    // duplicate-identity pair, or a proposed create colliding with a live
+    // alias) keeps today's retryable exit-5 conflict byte-for-byte.
+    // tracker_write_conflict and task_already_exists below are unchanged.
+    if (message === "dependency_target_ambiguous") {
+      const duplicate = await committedDuplicateClaim();
+      if (duplicate?.kind === "alias")
+        return failure(
+          "validation",
+          message,
+          dependencyTargetAmbiguousFailure(duplicate),
+        );
+      return failure("conflict", GRAPH_RETRY_MESSAGE, {
+        hint: GRAPH_RETRY_HINT,
+      });
+    }
     if (
       message === "tracker_write_conflict" ||
-      message === "dependency_target_ambiguous" ||
       // An auto-allocated id (nextTaskId) racing another writer for the same
       // id surfaces here as task_already_exists (QCLI-223): create() now
       // validates against every location, including one a concurrent
-      // sibling just committed to. That is the same symptom as
-      // dependency_target_ambiguous above, just caught earlier -- retrying
-      // recomputes a fresh id and succeeds.
+      // sibling just committed to. Retrying recomputes a fresh id and
+      // succeeds, so it keeps the retry hint.
       message === "task_already_exists"
     )
-      return failure(
-        "conflict",
-        "Task state changed concurrently; the operation was not applied.",
-        {
-          hint: "Read the latest task state and retry the operation.",
-        },
-      );
+      return failure("conflict", GRAPH_RETRY_MESSAGE, {
+        hint: GRAPH_RETRY_HINT,
+      });
     // QCLI-163: task create's dependency/parent validation runs synchronously
     // at creation, and forward references (naming a not-yet-created task) are
     // deliberately fail-closed (QCLI-62) rather than deferred -- this only
     // adds a next step to that stop, it does not relax the validation.
-    if (message === "dependency_target_not_found")
-      return failure("validation", message, {
-        hint: "The dependency/parent target must already exist -- forward references are not deferred. Create the target first with `quest task create`, then set the edge: --dependency/--parent at creation, or `quest task edit <id> --add-dependency <target-id>` (or --parent <target-id>) afterward.",
-      });
+    // OTSK-691: the domain now names the holder, field and missing target, and
+    // distinguishes a proposed forward reference from a stored dangling edge,
+    // whose one repair command is --remove-dependency / --clear-parent.
+    if (message === "dependency_target_not_found") {
+      const details = graphRefusalDetails(error);
+      if (details?.code === "dependency_target_not_found")
+        return failure(
+          "validation",
+          message,
+          dependencyTargetNotFoundFailure(details),
+        );
+      return failure("validation", message, { hint: FORWARD_REFERENCE_HINT });
+    }
     // QCLI-520 round 1 (MINOR 3): the approved plan's ids moved between this
     // run's peek and its reservation. That is contention, not bad input --
     // nothing was written and a fresh preview resolves it -- so it exits as a
@@ -5550,7 +6838,7 @@ async function runQuestInvocation(
     // lock timeout above does.
     if (message.startsWith("migration_id_block_moved"))
       return failure("conflict", message, {
-        hint: "Nothing was written. Re-run `quest migration backlog preview` and apply the digest it prints.",
+        hint: `Nothing was written. Re-run \`${COMMAND_NAME} migration backlog preview\` and apply the digest it prints.`,
       });
     // QCLI-526 (QCLI-520 round-2 N3): this is the refusal an operator meets
     // most often -- the approved digest was recomputed from a source that has
@@ -5560,9 +6848,10 @@ async function runQuestInvocation(
     // retryable without a fresh preview (DEC-2).
     if (message === "migration_approval_digest_mismatch")
       return failure("validation", message, {
-        hint: "Nothing was written. Re-run `quest migration backlog preview` and apply the digest it prints -- a source or allocation change since the earlier preview is what makes the approved digest differ.",
+        hint: `Nothing was written. Re-run \`${COMMAND_NAME} migration backlog preview\` and apply the digest it prints -- a source or allocation change since the earlier preview is what makes the approved digest differ.`,
       });
     if (kind === "conflict") return failure("conflict", message);
+    if (startFolderGone()) return failure("validation", FOLDER_GONE);
     if (message === "task_not_found") return failure("not_found", message);
     if (
       [
@@ -5589,6 +6878,8 @@ async function runQuestInvocation(
 }
 
 if (import.meta.main) {
+  quietBrokenPipe(process.stdout);
+  quietBrokenPipe(process.stderr);
   armLifeline();
   const result = await runQuest(
     process.argv.slice(2),
@@ -5596,5 +6887,6 @@ if (import.meta.main) {
   );
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
-  process.exitCode = result.exitCode;
+  // A pipe that broke while the command ran has already set 1.
+  process.exitCode ||= result.exitCode;
 }

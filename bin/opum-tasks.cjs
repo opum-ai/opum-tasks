@@ -7,6 +7,18 @@ const { isatty } = require("node:tty");
 const { existsSync } = require("node:fs");
 const { join } = require("node:path");
 
+// OTSK-714: touch stderr now, while the terminal is still open, so a closed
+// terminal does not leave this launcher behind for ever. Without this line,
+// when the terminal's master closes, the lifeline pipe on fd 3 closes, and
+// `Socket._destroy` in Node (node:net) reads `process.stderr`; its getter
+// makes a tty stream and `uv_tty_init` opens the terminal's device again, but
+// macOS blocks `open` of a terminal whose other end is gone, so the launcher
+// hangs. Creating the stream here, before the spawn, avoids that later open.
+// Measured: 0 of 32 hang (Tasks 16, Context 16, closed 40 to 340 ms after the
+// start); the launcher ends by SIGHUP or, when done already, exit 0. stdin and
+// stdout are not touched by Node here.
+if (process.platform !== "win32" && isatty(2)) void process.stderr;
+
 const platform = process.platform;
 const arch = process.arch;
 const packageName = `@opum-ai/tasks-${platform}-${arch}`;
@@ -110,6 +122,21 @@ function sweepGroup() {
 // left answers ESRCH, which is the normal case.
 process.on("exit", sweepGroup);
 
+/**
+ * The environment the program is started with. The programs send no crash reports: the two settings
+ * that control this are set here, over any value the caller has, on Windows under any spelling.
+ *
+ * @param {Record<string, string>} extra further settings of this launcher
+ */
+function programEnvironment(extra) {
+  const env = { ...process.env };
+  for (const name of Object.keys(env)) {
+    const key = process.platform === "win32" ? name.toUpperCase() : name;
+    if (key === "BUN_ENABLE_CRASH_REPORTING" || key === "BUN_CRASH_REPORT_URL") delete env[name];
+  }
+  return { ...env, BUN_ENABLE_CRASH_REPORTING: "0", ...extra };
+}
+
 function startFailed(error) {
   spawnFailed = true;
   console.error(`Opum Tasks could not start ${packageName}: ${error.message}`);
@@ -122,9 +149,11 @@ try {
   child = spawn(binary, process.argv.slice(2), {
     stdio: lifelineArmed ? ["inherit", "inherit", "inherit", "pipe"] : "inherit",
     detached: ownGroup,
-    env: lifelineArmed
-      ? { ...process.env, OPUM_TASKS_LIFELINE: `${process.pid}:${ownGroup ? "own" : "shared"}` }
-      : process.env,
+    env: programEnvironment(
+      lifelineArmed
+        ? { OPUM_TASKS_LIFELINE: `${process.pid}:${ownGroup ? "own" : "shared"}` }
+        : {},
+    ),
   });
   // Held for the wrapper's lifetime and never closed by it: the native reads EOF
   // on fd 3 only when this process dies, by any signal including SIGKILL.

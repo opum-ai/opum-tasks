@@ -160,5 +160,92 @@ export function verifyTags(options: {
   sleep?: (ms: number) => Promise<void>;
 }): Promise<{ ok: boolean; attempts: number; wrong: string[] }>;
 
-/** QCLI-515: what to tell the operator when the GitHub Release did not cut. */
-export function repairHint(version: string, notesFrom?: string): string;
+/** OTSK-465: the bounded read-back window, named in the WARNING text. */
+export const READ_BACK_ATTEMPTS: number;
+export const READ_BACK_DELAY_MS: number;
+
+/** OTSK-465: how long to allow for npm's read lag after that window, before re-running the promote; named in the WARNING text. */
+export const RERUN_WAIT_MINUTES: number;
+
+/** OTSK-465 / QCLI-465: the manual dist-tag re-measure the WARNING prints. */
+export function tagsRecheck(version: string): string;
+
+/** OTSK-465 / QCLI-465: the warning printed when the dist-tag read-back lags. */
+export function tagReadBackWarning(
+  version: string,
+  check: { ok: boolean; attempts: number; wrong: string[] },
+): string;
+
+/** OTSK-465: the Promoted summary, truthful about an unsettled read-back. */
+export function promotedSummary(options: {
+  record: PromotionRecord;
+  final: { filename: string };
+  aliasFinal: { filename: string };
+  check: { ok: boolean; attempts: number; wrong: string[] };
+  recordPath: string;
+}): string;
+
+/** OTSK-465 / B1: post-cut wording, truthful about an unsettled read-back. */
+export function postCutWording(check: { ok: boolean }): {
+  cutLead: string;
+  readmeLead: string;
+};
+
+/** OTSK-465 ruling 2026-12-20: the single-line ::warning:: annotation. */
+export function distTagWarningAnnotation(
+  version: string,
+  check: { ok: boolean; attempts: number; wrong: string[] },
+): string;
+
+/**
+ * OTSK-465 ruling 2026-12-20: write settled=true/false to $GITHUB_OUTPUT when
+ * set and emit the warning annotation when unsettled; returns the value.
+ */
+export function recordDistTagSettlement(
+  version: string,
+  check: { ok: boolean; attempts: number; wrong: string[] },
+  options?: {
+    env?: Record<string, string | undefined>;
+    append?: (path: string, data: string) => void;
+    log?: (line: string) => void;
+    warn?: (line: string) => void;
+  },
+): "true" | "false";
+
+/** OTSK-465: the closing line at the very end of a run whose read-back never settled. */
+export function unsettledClosingLine(): string;
+
+/**
+ * OTSK-771: what to tell the operator when the GitHub Release did not cut.
+ * The hint names the command for the step that failed (`action`).
+ */
+export function repairHint(
+  version: string,
+  action: string,
+  options?: {
+    /** QCLI-515: the descendant commit the notes were read from; absent means the repair-tool route. */
+    notesFrom?: string;
+    /** The file main() saved the notes to; absent means the save failed. */
+    notesFile?: string;
+    /** Why the notes file could not be saved. */
+    notesWriteError?: string;
+    /** The title the release step uses (releaseTitle), for the hand-cut command. */
+    title?: string;
+    /** The changelog section heading, for the save-failed words. */
+    heading?: string;
+  },
+): string;
+
+/** OTSK-771: save the notes beside the record for the hand-cut hint, never over a file with other content. */
+export function writeNotesBesideRecord(
+  recordPath: string,
+  notes: string,
+  options?: {
+    readFileFn?: (path: string, encoding: string) => Promise<string>;
+    writeFileFn?: (
+      path: string,
+      data: string,
+      options?: { flag: string },
+    ) => Promise<void>;
+  },
+): Promise<{ ok: true; path: string } | { ok: false; error: string }>;

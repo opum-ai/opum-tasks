@@ -1,13 +1,14 @@
-import type { TaskVocabularyContext } from "../domain/tasks/vocabulary.ts";
-import { commandHelp } from "./command-help.ts";
-import { flagParameter, positionalParameters } from "./command-parameters.ts";
-import { LEGACY_ONLY_COMMANDS } from "./legacy-alias.ts";
 import {
   type DiagnosticEnvelope,
   type ExitCode,
   exitCodes,
   type ResultEnvelope,
 } from "../domain/command-contract.ts";
+import type { TaskVocabularyContext } from "../domain/tasks/vocabulary.ts";
+import { commandHelp } from "./command-help.ts";
+import { flagParameter, positionalParameters } from "./command-parameters.ts";
+import { LEGACY_ONLY_COMMANDS } from "./legacy-alias.ts";
+import { BUILD_INPUTS } from "./version.ts";
 
 export type OutputMode = "json" | "plain" | "pretty";
 
@@ -96,8 +97,10 @@ export interface CommandManifestEntry {
     | "draft create"
     | "draft list"
     | "draft view"
+    | "draft edit"
     | "draft promote"
     | "draft archive"
+    | "draft restore"
     | "milestone list"
     | "milestone view"
     | "milestone create"
@@ -115,6 +118,7 @@ export interface CommandManifestEntry {
     | "question list"
     | "question view"
     | "overview"
+    | "overview --worktrees"
     | "board"
     | "board export"
     | "doctor"
@@ -206,6 +210,7 @@ export const commandManifest = {
         "message",
         "moves",
         "outcome",
+        "recordsInGit",
         "rewrites",
         "staged",
         "to",
@@ -293,6 +298,7 @@ export const commandManifest = {
       kind: "task.list",
       mutates: false,
       filters: [
+        "answered",
         "assignee",
         "exclude-status",
         "fields",
@@ -556,6 +562,7 @@ export const commandManifest = {
         "plan",
         "priority",
         "removeAcceptanceCriteria",
+        "removeAliases",
         "removeAssignees",
         "removeComments",
         "removeDefinitionOfDone",
@@ -611,6 +618,7 @@ export const commandManifest = {
         "plan",
         "priority",
         "removeAcceptanceCriteria",
+        "removeAliases",
         "removeAssignees",
         "removeComments",
         "removeDefinitionOfDone",
@@ -708,6 +716,13 @@ export const commandManifest = {
       fields: ["description", "documentation", "labels", "title"],
     },
     {
+      name: "draft edit",
+      schemaVersion: 1,
+      kind: "draft.updated",
+      mutates: true,
+      fields: ["description", "documentation", "labels", "title"],
+    },
+    {
       name: "draft promote",
       schemaVersion: 1,
       kind: "draft.promoted",
@@ -717,6 +732,12 @@ export const commandManifest = {
       name: "draft archive",
       schemaVersion: 1,
       kind: "draft.archived",
+      mutates: true,
+    },
+    {
+      name: "draft restore",
+      schemaVersion: 1,
+      kind: "draft.restored",
       mutates: true,
     },
     {
@@ -767,10 +788,11 @@ export const commandManifest = {
       kind: "decision.list",
       mutates: false,
       // QCLI-447: the complete top-level key set of a decision record, widened
-      // with source, decidedBy, scope, adrs and supersedes.
+      // with source, decidedBy, scope, adrs and supersedes; OTSK-762 adds decidedAt.
       fields: [
         "adrs",
         "context",
+        "decidedAt",
         "decidedBy",
         "outcome",
         "scope",
@@ -788,6 +810,7 @@ export const commandManifest = {
       fields: [
         "adrs",
         "context",
+        "decidedAt",
         "decidedBy",
         "outcome",
         "scope",
@@ -806,6 +829,7 @@ export const commandManifest = {
       fields: [
         "adrs",
         "context",
+        "decidedAt",
         "decidedBy",
         "outcome",
         "scope",
@@ -823,6 +847,7 @@ export const commandManifest = {
       fields: [
         "adrs",
         "context",
+        "decidedAt",
         "decidedBy",
         "outcome",
         "scope",
@@ -846,7 +871,7 @@ export const commandManifest = {
       schemaVersion: 1,
       kind: "question.asked",
       mutates: true,
-      fields: ["context", "options", "recommended", "title"],
+      fields: ["blocks", "context", "options", "recommended", "title"],
     },
     {
       name: "question answer",
@@ -896,11 +921,19 @@ export const commandManifest = {
         "id",
         "options",
         "recommended",
+        "revision",
         "status",
         "title",
         "updatedAt",
         "withdrawal",
       ],
+    },
+    {
+      name: "overview --worktrees",
+      schemaVersion: 1,
+      kind: "project.overview-worktrees",
+      mutates: false,
+      fields: ["coverage", "drafts", "questions", "tasks", "worktrees"],
     },
     {
       name: "overview",
@@ -1003,6 +1036,7 @@ export function manifestResult(
             types: context.vocabulary.types ?? null,
             priorities: context.vocabulary.priorities ?? null,
           },
+    buildInputs: BUILD_INPUTS,
   });
 }
 

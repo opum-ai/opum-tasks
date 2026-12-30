@@ -1,14 +1,245 @@
 import { caseFold } from "unicode-case-folding";
 import { z } from "zod";
 
+import { printable } from "./agent-plugins.ts";
+import { cleanAddresses } from "./clean-addresses.ts";
+import { LEGACY_DATA_DIRECTORY, NEW_DATA_DIRECTORY } from "./data-directory.ts";
+
 export const RECORD_SCHEMA_VERSION = 1 as const;
+
+/** One thing wrong with one stored record. */
+export interface RecordProblem {
+  readonly file: string;
+  /** Null for a file as a whole, such as `planning.json` itself. */
+  readonly id: string | null;
+  /** The path of the field, or null when the file as a whole is the problem. */
+  readonly field: string | null;
+  /** OTSK-742: always null. A record's content is never shown; a newer
+   * record's whole-number `schemaVersion` stands in message texts only. */
+  readonly value: null;
+  readonly problem: string;
+}
+
+/** OTSK-742: what texts need and no output shows as a field. */
+export interface ProblemOrigin {
+  /** The entry of `planning.json` the problem is in, as `decisions[2]`. */
+  readonly entry?: string;
+  /** A newer record's whole-number `schemaVersion`. */
+  readonly version?: string;
+}
+
+const origins = new WeakMap<RecordProblem, ProblemOrigin>();
+
+export function originOf(problem: RecordProblem): ProblemOrigin {
+  return origins.get(problem) ?? {};
+}
+
+export function noteOrigin(
+  problem: RecordProblem,
+  origin: ProblemOrigin,
+): void {
+  origins.set(problem, { ...originOf(problem), ...origin });
+}
+
+/**
+ * OTSK-742: what a partial read met: each broken record, and each newer mark
+ * of a record that was still read (`broken` false). A reader given no sink is
+ * strict.
+ */
+export interface RecordSink {
+  add(problem: RecordProblem, broken: boolean): void;
+  /** OTSK-745: only `doctor` has this. It is told what other reads stop at. */
+  readonly doctor?: {
+    /** The file a healthy task or draft was read from. */
+    located(id: string, file: string): void;
+    duplicate(code: string, id: string, files: readonly string[]): void;
+    /** A folder of tasks or drafts that can't be opened. */
+    unlisted(folder: string): void;
+  };
+}
+
+/** The form of an id in `planning.json`. */
+export const PLANNING_ID_FORM = /^(?:M|DEC)-[1-9][0-9]*$/u;
+
+/**
+ * OTSK-742: the id to show for a record that may not be valid. It is content,
+ * so it is null unless it has the form of an id.
+ */
+export function shownId(
+  id: unknown,
+  form: RegExp = canonicalIdPattern,
+): string | null {
+  return typeof id === "string" && form.test(id) ? id : null;
+}
+
+/** What a refusal had done when it met a record after a command's write. */
+export const TASK_FILES_WRITTEN = "The task files were written";
+
+/** Ends a read: broken records stop a strict one and go to a partial one's sink. */
+export function reportBroken(
+  broken: readonly RecordProblem[],
+  sink: RecordSink | undefined,
+): void {
+  if (broken.length === 0) return;
+  if (!sink) throw new RecordUnreadableError(broken);
+  for (const problem of broken) sink.add(problem, true);
+}
+
+/**
+ * OTSK-742: a strict read met broken records, or a view asked for one. The
+ * message is a stable code; the CLI builds the sentence shown.
+ */
+export class RecordUnreadableError extends Error {
+  readonly kind = "validation" as const;
+  constructor(
+    readonly records: readonly RecordProblem[],
+    /** The records are targets of a dead command's journal, which is kept. */
+    readonly journal = false,
+    /** What the command had done when it met them. */
+    readonly done: string = "Nothing was written",
+  ) {
+    super("record_unreadable");
+  }
+
+  /** The same refusal, met after the command had already written `done`. */
+  after(done: string): RecordUnreadableError {
+    return new RecordUnreadableError(this.records, this.journal, done);
+  }
+}
+
+/**
+ * OTSK-740: a write would change, move or delete a record that carries a
+ * version mark this version does not know. The message is a stable code; the
+ * sentence shown is built in the application layer, which knows the running
+ * version.
+ */
+export class RecordNewerError extends Error {
+  constructor(
+    readonly records: readonly RecordProblem[],
+    /** What the command had done. A command that wrote before it met the mark
+     * says so here. */
+    readonly done: string = "Nothing was written",
+  ) {
+    super("record_newer");
+  }
+
+  /** The same refusal, met after the command had already written `done`. */
+  after(done: string): RecordNewerError {
+    return new RecordNewerError(this.records, done);
+  }
+}
+
+const KNOWN_SCHEMA_PATH =
+  /(?:^|[\\/])schemas[\\/](?:task|draft|question|planning)\.json$/u;
+
+/** A stored file as messages name it: from the data directory on. */
+export function shownRecordPath(path: string): string {
+  const slashed = path.replaceAll("\\", "/");
+  for (const directory of [NEW_DATA_DIRECTORY, LEGACY_DATA_DIRECTORY]) {
+    const at = `/${slashed}`.lastIndexOf(`/${directory}/`);
+    if (at !== -1) return slashed.slice(at);
+  }
+  return slashed;
+}
+
+/** A stored text as messages show it: cleaned and cut short. */
+export function shownText(text: string): string {
+  return cleanAddresses(printable(text)).slice(0, 80);
+}
+
+/**
+ * OTSK-740: the version marks of one stored record that this version does not
+ * know, read from the content as it is, before any check of its shape. Known:
+ * no `schemaVersion` or the number 1, and no `$schema` or a path to one of this
+ * tool's own record schemas.
+ */
+export function newerMarks(
+  raw: unknown,
+  file: string,
+  id: string | null,
+): RecordProblem[] {
+  if (raw === null || typeof raw !== "object") return [];
+  const record = raw as Readonly<Record<string, unknown>>;
+  const found: RecordProblem[] = [];
+  const add = (field: string) => {
+    const mark = {
+      file,
+      id,
+      field,
+      value: null,
+      problem: "newer_version",
+    };
+    if (
+      field === "schemaVersion" &&
+      Number.isSafeInteger(record[field]) &&
+      (record[field] as number) >= 0
+    )
+      noteOrigin(mark, { version: String(record[field]) });
+    found.push(mark);
+  };
+  if (
+    Object.hasOwn(record, "schemaVersion") &&
+    record.schemaVersion !== RECORD_SCHEMA_VERSION
+  )
+    add("schemaVersion");
+  if (Object.hasOwn(record, "$schema")) {
+    const schema = record.$schema;
+    if (
+      typeof schema !== "string" ||
+      schema.includes("://") ||
+      !KNOWN_SCHEMA_PATH.test(schema)
+    )
+      add("$schema");
+  }
+  return found;
+}
+
+/** A leading byte-order mark, which the question store reads past and
+ * `JSON.parse` does not. */
+export function withoutByteOrderMark(text: string): string {
+  return text.replace(/^\uFEFF/u, "");
+}
+
+/** {@link newerMarks} of a file's text. Text that is not JSON is broken, not
+ * newer. */
+export function newerMarksInText(
+  text: string,
+  file: string,
+  id: string | null,
+): RecordProblem[] {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(withoutByteOrderMark(text));
+  } catch {
+    return [];
+  }
+  return newerMarks(raw, file, id);
+}
+
+/** The one refusal: throws when a write's records hold any newer mark. */
+export function assertNoneNewer(problems: readonly RecordProblem[]): void {
+  if (problems.length > 0) throw new RecordNewerError(problems);
+}
 
 export class RecordConflictError extends Error {
   readonly kind = "conflict" as const;
 }
 
-export class RecordValidationError extends Error {
+/**
+ * A validation refusal. The message stays the stable machine code callers
+ * branch on; `details`, when present, carries structured facts (the ids and
+ * edge a refusal is about) for the CLI boundary to report in `input`/`hint`
+ * without widening or renaming the message.
+ */
+export class RecordValidationError<
+  Details = Record<string, unknown>,
+> extends Error {
   readonly kind = "validation" as const;
+  readonly details?: Details;
+  constructor(message: string, details?: Details) {
+    super(message);
+    if (details !== undefined) this.details = details;
+  }
 }
 
 /** ASCII-only `<prefix>-<sequence>`. The prefix is workspace-configurable and

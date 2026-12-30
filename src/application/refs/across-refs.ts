@@ -1,3 +1,4 @@
+import { orderIds } from "../../domain/id-order.ts";
 import { createHash } from "node:crypto";
 
 import {
@@ -6,18 +7,18 @@ import {
   LEGACY_DATA_DIRECTORY,
   NEW_DATA_DIRECTORY,
 } from "../../domain/data-directory.ts";
+import { cleanAddresses } from "../../domain/clean-addresses.ts";
 import { aliasKey, RecordValidationError } from "../../domain/records.ts";
 import {
-  compareTaskIds,
   defaultLifecyclePolicy,
   type LifecyclePolicy,
   resolveConfiguredStatus,
   searchTasks,
   statusKey,
   type TaskState,
-  taskState,
 } from "../../domain/tasks/tasks.ts";
 import type { GitPort } from "../../ports/git.ts";
+import { taskFromText } from "../record-report.ts";
 import type { RefDiscoveryPort } from "../../ports/ref-discovery.ts";
 import { CONTINUITY_TASK_LOCATIONS } from "../checks/continuity.ts";
 import { dataDirectoryAtRevision } from "../tasks/data-directory-at-ref.ts";
@@ -234,7 +235,7 @@ export type AcrossRefsPlan =
  * Bumped when the canonical request form or the plan identity changes shape:
  * a record written by an older form must not be compared with a newer one.
  */
-const RESULT_KEY_VERSION = 1;
+const RESULT_KEY_VERSION = 2;
 
 /** A JSON value with object keys in a fixed, sorted order, so two requests
  *  that mean the same thing hash the same. Arrays are ALWAYS order-preserving
@@ -363,8 +364,9 @@ export function acrossRefsPlanIdentity(plan: AcrossRefsPlan): string {
  * and is left alone.
  */
 export function sanitizeReason(text: string): string {
+  // Addresses first: the path rule below would cut one in half.
   const line =
-    text
+    cleanAddresses(text)
       .split("\n")
       .map((value) => value.trim())
       .find((value) => value.length > 0) ?? "unreadable";
@@ -381,6 +383,9 @@ export function sanitizeReason(text: string): string {
     .split(/\s+/u)
     .join(" ");
 }
+
+/** For the command layer, which reads the domain through this module. */
+export { cleanAddresses };
 
 function describe(error: unknown): string {
   return sanitizeReason(error instanceof Error ? error.message : String(error));
@@ -493,8 +498,11 @@ type Materialized =
   | { readonly kind: "records"; readonly records: readonly RefRecord[] }
   | { readonly kind: "missing" }
   | { readonly kind: "unavailable"; readonly path: string }
-  | { readonly kind: "malformed"; readonly path: string }
-  | { readonly kind: "invalid"; readonly path: string }
+  | {
+      readonly kind: "broken";
+      readonly path: string;
+      readonly fault: string;
+    }
   | {
       readonly kind: "duplicate";
       readonly id: string;
@@ -518,18 +526,10 @@ function materialize(locations: AcrossRefsCachedLocations): Materialized {
       // R2-2: this build's filter selects the path, but the entry was written by
       // a build that did not read it. That is a MISS, not an empty record.
       if (file.text === null) return { kind: "unavailable", path: file.path };
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(file.text);
-      } catch {
-        return { kind: "malformed", path: file.path };
-      }
-      let task: TaskState;
-      try {
-        task = taskState(parsed as TaskState);
-      } catch {
-        return { kind: "invalid", path: file.path };
-      }
+      // OTSK-742: the reason names the field, never the record's content.
+      const read = taskFromText(file.text, file.path);
+      const task = read.task;
+      if (!task) return { kind: "broken", path: file.path, fault: read.fault };
       // A duplicate id inside one ref is NOT resolved by keeping the first
       // (QCLI-417 F4). Every other command fails closed on it, so the ref goes
       // unreadable and names both paths.
@@ -992,7 +992,7 @@ export class AcrossRefsViewService {
     });
     if (origin.kind !== "github")
       return noDiscovery(
-        `the origin remote is not a GitHub remote, so open pull requests into dev cannot be listed (${origin.url})`,
+        `the origin remote is not a GitHub remote, so open pull requests into dev cannot be listed`,
       );
 
     let pullRequests: readonly {
@@ -1255,13 +1255,9 @@ export class AcrossRefsViewService {
         // Unreachable on a fresh read: every location was populated and every
         // selected path was read just above.
         return unreadable(`${planned.ref} could not be read at ${planned.sha}`);
-      if (materialized.kind === "malformed")
+      if (materialized.kind === "broken")
         return unreadable(
-          `${planned.ref} carries a malformed ${materialized.path}`,
-        );
-      if (materialized.kind === "invalid")
-        return unreadable(
-          `${planned.ref} carries an invalid ${materialized.path}`,
+          `${planned.ref} carries an unreadable ${materialized.path} (${materialized.fault})`,
         );
       return unreadable(
         `${planned.ref} carries ${materialized.id} at both ${materialized.previous} and ${materialized.path}`,
@@ -1350,12 +1346,12 @@ export class AcrossRefsViewService {
     const sort = filter?.sort;
     const ordered =
       sort === undefined
-        ? [...selected].sort((a, b) => compareTaskIds(a.id, b.id))
+        ? [...selected].sort((a, b) => orderIds(a.id, b.id))
         : [...selected].sort(
             (a, b) =>
               (sort.direction === "desc" ? -1 : 1) *
               (sort.field === "id"
-                ? compareTaskIds(a.id, b.id)
+                ? orderIds(a.id, b.id)
                 : a.title.localeCompare(b.title)),
           );
     const limited =
