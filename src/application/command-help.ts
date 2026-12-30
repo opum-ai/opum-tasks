@@ -162,8 +162,8 @@ export const commandHelp: Record<
     ],
   },
   "task list": {
-    summary: `List tasks, optionally filtered by status, label, readiness, assignee, milestone, parent, priority, type, unresolved-at-completion, or a search term. Completed tasks are included by default like any other status (QCLI-165); archived tasks need --include-archived. --unresolved-at-completion (QCLI-336) selects only tasks that completed with acceptance criteria or definition-of-done items still unchecked -- the persisted counterpart of the \`unresolvedAtCompletion\` field \`task complete\` adds to its own response (QCLI-252) -- so a sweep for 'what did we knowingly ship with open items' does not require reading every completed record by hand. SCOPE (QCLI-316): this reads the CHECKED-OUT ref's .opum/tasks/ and nothing else, so a result -- and an EMPTY result especially -- is a claim about that branch, not about the repository. A task filed on an unmerged branch is invisible here, which is exactly the task most likely to be forgotten. Every listing carries a \`scope\` field naming the branch it answered about; when the result is empty, scope also reports \`unseenTaskIds\`, the ids that exist on some other ref and not on this one (filenames only, one tree listing per ref, no record is read and no status is merged across refs). An empty list with an empty \`unseenTaskIds\` is load-bearing; an empty list naming ids is the check not having run on them. Before reporting that nothing is open, read \`scope\`, and cross-check an independent source such as \`gh pr list\`. \`${COMMAND_NAME} task list --across-refs\` (QCLI-417) is the complete form of that answer: one read-only view over origin/dev plus every open PR head into dev, with per-state provenance and a coverage report, so a nothing-open answer holds for the repository only when every planned ref was read. See \`${COMMAND_NAME} help 'task list --across-refs'\` -- that invocation, not this one, is where the flags it takes are documented. --fields <a,b,...> (QCLI-312 / DEC-161) narrows each record to EXACTLY the named fields: under --json every item carries exactly those keys (a named field absent from a record is null, never a dropped key), and the human form (both --plain and the default human mode) renders one TAB-separated line per task in the order named. The accepted names are exactly the fields \`${COMMAND_NAME} manifest --json\` advertises for this command -- QCLI-461 makes that the COMPLETE top-level key set a record can carry, not a curated subset, so every key a record emits is acceptable and a declared key appears only on a record that actually carries it; an unknown name is a usage error (exit 2) whose message lists the valid names. (QCLI-462 / DEC-161 (k)) The projection is the named keys PLUS, when a bound was supplied and its bounded field is among the named fields, that bound's omission marker beside them under its own key name; \`task list\` has no field-level bound (its --limit bounds the array of records, not a field), so its projection is never anything but the named keys. A projection itself reports no \`fieldsOmitted\` key.${INCOMPLETE}`,
-    usage: `${COMMAND_NAME} task list [--status "To Do"] [--exclude-status "Done"] [--label backend] [--ready] [--assignee person-1 | --unassigned] [--milestone M-1] [--parent T-1] [--priority high] [--type feature] [--unresolved-at-completion] [--search text] [--sort id[:asc|desc]] [--limit 20] [--include-archived] [--fields id,status,title]`,
+    summary: `List tasks, optionally filtered by status, label, readiness, assignee, milestone, parent, priority, type, unresolved-at-completion, or a search term. Completed tasks are included by default like any other status (QCLI-165); archived tasks need --include-archived. --unresolved-at-completion (QCLI-336) selects only tasks that completed with acceptance criteria or definition-of-done items still unchecked -- the persisted counterpart of the \`unresolvedAtCompletion\` field \`task complete\` adds to its own response (QCLI-252) -- so a sweep for 'what did we knowingly ship with open items' does not require reading every completed record by hand. --answered selects tasks In Progress whose question was answered after the task's last change: The question must be one that still blocks the task (\`task block --question\`). Any later edit of the task, a comment included, takes it off. Not accepted with --across-refs. SCOPE (QCLI-316): this reads the CHECKED-OUT ref's .opum/tasks/ and nothing else, so a result -- and an EMPTY result especially -- is a claim about that branch, not about the repository. A task filed on an unmerged branch is invisible here, which is exactly the task most likely to be forgotten. Every listing carries a \`scope\` field naming the branch it answered about; when the result is empty, scope also reports \`unseenTaskIds\`, the ids that exist on some other ref and not on this one (filenames only, one tree listing per ref, no record is read and no status is merged across refs). An empty list with an empty \`unseenTaskIds\` is load-bearing; an empty list naming ids is the check not having run on them. Before reporting that nothing is open, read \`scope\`, and cross-check an independent source such as \`gh pr list\`. \`${COMMAND_NAME} task list --across-refs\` (QCLI-417) is the complete form of that answer: one read-only view over origin/dev plus every open PR head into dev, with per-state provenance and a coverage report, so a nothing-open answer holds for the repository only when every planned ref was read. See \`${COMMAND_NAME} help 'task list --across-refs'\` -- that invocation, not this one, is where the flags it takes are documented. --fields <a,b,...> (QCLI-312 / DEC-161) narrows each record to EXACTLY the named fields: under --json every item carries exactly those keys (a named field absent from a record is null, never a dropped key), and the human form (both --plain and the default human mode) renders one TAB-separated line per task in the order named. The accepted names are exactly the fields \`${COMMAND_NAME} manifest --json\` advertises for this command -- QCLI-461 makes that the COMPLETE top-level key set a record can carry, not a curated subset, so every key a record emits is acceptable and a declared key appears only on a record that actually carries it; an unknown name is a usage error (exit 2) whose message lists the valid names. (QCLI-462 / DEC-161 (k)) The projection is the named keys PLUS, when a bound was supplied and its bounded field is among the named fields, that bound's omission marker beside them under its own key name; \`task list\` has no field-level bound (its --limit bounds the array of records, not a field), so its projection is never anything but the named keys. A projection itself reports no \`fieldsOmitted\` key.${INCOMPLETE}`,
+    usage: `${COMMAND_NAME} task list [--status "To Do"] [--exclude-status "Done"] [--label backend] [--ready] [--assignee person-1 | --unassigned] [--milestone M-1] [--parent T-1] [--priority high] [--type feature] [--unresolved-at-completion] [--answered] [--search text] [--sort id[:asc|desc]] [--limit 20] [--include-archived] [--fields id,status,title]`,
     flags: [
       "--status",
       "--exclude-status",
@@ -176,6 +176,7 @@ export const commandHelp: Record<
       "--priority",
       "--type",
       "--unresolved-at-completion",
+      "--answered",
       "--search",
       "--sort",
       "--limit",
@@ -361,7 +362,8 @@ export const commandHelp: Record<
       "removed -- not even the values in the same flag that did match. Every unmatched value in " +
       "one flag is reported together rather than one per round trip. This is deliberately not a " +
       "remove-if-present: a caller who wants that should read the record first and skip the " +
-      "edit, which is also the only way to be sure the value it read is the one it removed.",
+      "edit, which is also the only way to be sure the value it read is the one it removed. " +
+      "With --json, `warnings` tells an agent when the task the edit changed is assigned to someone else; an edit that moves the assignment says who held the task before.",
     usage: `${COMMAND_NAME} task edit <id> --status "In Progress" --actor <name> --actor-kind human`,
     flags: [
       "--status",
@@ -427,12 +429,13 @@ export const commandHelp: Record<
       '"ifRevision":"<revision>" (QCLI-277), the per-item counterpart of `task edit --if-revision`: ' +
       "a mismatch fails only that item (a per-item error, same as an unresolvable reference), " +
       "checked against THAT RECORD's own revision as the batch opened on it -- the same value " +
-      "`task view --json` emits, so a captured revision is usable here too (QCLI-310).",
+      "`task view --json` emits, so a captured revision is usable here too (QCLI-310). " +
+      "With --json, `warnings` tells an agent, once per task, when a task the batch changed is assigned to someone else; a move of the assignment says who held the task before.",
     usage: `${COMMAND_NAME} task edit-batch --file operations.jsonl --actor <name> --actor-kind human`,
     flags: ["--file", ...ACTOR_FLAGS],
   },
   "task complete": {
-    summary: `Move a task to its terminal complete status. Unchecked acceptance criteria and definition-of-done items do NOT block completion -- an honestly-unchecked item is advisory, not an error (QCLI-252) -- but completing with any left unchecked prints a stderr warning naming them and adds an \`unresolvedAtCompletion\` field to the JSON result, so the gap is reported rather than silent. That field is also PERSISTED on the record itself (QCLI-336), not just this one response -- \`${COMMAND_NAME} task view\`/\`task list --json\` surface it afterward, and \`task list --unresolved-at-completion\` finds every completed task still carrying one, so the gap survives past this command's own output. A COMPLETION REFRESHES that field (QCLI-479 / opum-doc DEC-172 (4ae)): a task demoted back to an active status, amended and completed again carries the unresolved set of THAT completion, and the field is CLEARED when nothing is unresolved then, so the earlier snapshot does not survive that re-completion. The field is written ONLY by this command, so an amendment with no demote and no re-completion -- editing a completed task's checklist, or \`task edit --status <terminal>\`, which reaches the terminal status without a completion -- leaves the snapshot as the completion before it wrote it. Nothing else on the record carries an earlier one; each completion replaces it. --final-summary is optional and applies a plain replacement to the record as part of the same write (QCLI-270), so a final summary can be recorded and the task completed in one command instead of \`task edit --final-summary\` followed by \`task complete\`; \`--clear-final-summary\`/\`--append-final-summary\` stay edit-only. A record ALREADY at the terminal status -- reached by \`task edit --status <terminal>\`, which per QCLI-221 deliberately does not relocate -- is RELOCATED to .opum/tasks/completed/ rather than refused with \`Illegal task transition\` (QCLI-338); the completion still runs, so \`--final-summary\` and \`unresolvedAtCompletion\` are computed on that path too (opum-doc DEC-172 (4ai)). A record ALREADY IN .opum/tasks/completed/ or .opum/tasks/archive/ is a different case and is NOT relocated: only tasks/ -> completed/ is the relocation this command finishes, so those shapes still refuse exactly as before.`,
+    summary: `Move a task to its terminal complete status. Unchecked acceptance criteria and definition-of-done items do NOT block completion -- an honestly-unchecked item is advisory, not an error (QCLI-252) -- but completing with any left unchecked prints a stderr warning naming them and adds an \`unresolvedAtCompletion\` field to the JSON result, so the gap is reported rather than silent. That field is also PERSISTED on the record itself (QCLI-336), not just this one response -- \`${COMMAND_NAME} task view\`/\`task list --json\` surface it afterward, and \`task list --unresolved-at-completion\` finds every completed task still carrying one, so the gap survives past this command's own output. A COMPLETION REFRESHES that field (QCLI-479 / opum-doc DEC-172 (4ae)): a task demoted back to an active status, amended and completed again carries the unresolved set of THAT completion, and the field is CLEARED when nothing is unresolved then, so the earlier snapshot does not survive that re-completion. The field is written ONLY by this command, so an amendment with no demote and no re-completion -- editing a completed task's checklist, or \`task edit --status <terminal>\`, which reaches the terminal status without a completion -- leaves the snapshot as the completion before it wrote it. Nothing else on the record carries an earlier one; each completion replaces it. --final-summary is optional and applies a plain replacement to the record as part of the same write (QCLI-270), so a final summary can be recorded and the task completed in one command instead of \`task edit --final-summary\` followed by \`task complete\`; \`--clear-final-summary\`/\`--append-final-summary\` stay edit-only. A record ALREADY at the terminal status -- reached by \`task edit --status <terminal>\`, which per QCLI-221 deliberately does not relocate -- is RELOCATED to .opum/tasks/completed/ rather than refused with \`Illegal task transition\` (QCLI-338); the completion still runs, so \`--final-summary\` and \`unresolvedAtCompletion\` are computed on that path too (opum-doc DEC-172 (4ai)). A record ALREADY IN .opum/tasks/completed/ or .opum/tasks/archive/ is a different case and is NOT relocated: only tasks/ -> completed/ is the relocation this command finishes, so those shapes still refuse exactly as before. With --json, \`warnings\` tells an agent when the task is assigned to someone else, and \`waiting\` lists the unfinished tasks that waited for this one.`,
     usage: `${COMMAND_NAME} task complete <id> [--final-summary "text"] --actor <name> --actor-kind human`,
     flags: ["--final-summary", ...ACTOR_FLAGS],
   },
@@ -449,7 +452,7 @@ export const commandHelp: Record<
     flags: [...ACTOR_FLAGS],
   },
   "task start": {
-    summary: `Move a task to In Progress from either To Do or the paused status. The only way out of the paused status -- including the retired pre-0.7.0 default "Blocked" on a record parked before the rename (the paused literal is BUILT IN and the workspace cannot configure it; QCLI-302, QCLI-325); nothing is migrated silently, and \`${COMMAND_NAME} doctor\` names such records.`,
+    summary: `Move a task to In Progress from either To Do or the paused status. The only way out of the paused status -- including the retired pre-0.7.0 default "Blocked" on a record parked before the rename (the paused literal is BUILT IN and the workspace cannot configure it; QCLI-302, QCLI-325); nothing is migrated silently, and \`${COMMAND_NAME} doctor\` names such records. With --json, \`warnings\` tells an agent when the task is assigned to someone else.`,
     usage: `${COMMAND_NAME} task start <id> --actor <name> --actor-kind human`,
     flags: [...ACTOR_FLAGS],
   },
@@ -461,7 +464,8 @@ export const commandHelp: Record<
   },
   "task close": {
     summary:
-      'Retire a task that was never worked, or whose outcome did not happen, at the closed status ("Closed" by default) with a REQUIRED --resolution: duplicate, superseded, or wont-do (QCLI-331). duplicate and superseded also require --survivor <id>, the task that carries the work forward; it must already exist in some location and must not be the task itself; wont-do takes no survivor. Legal straight from To Do, In Progress, or the paused status -- there is no In Progress step to fake -- and refused from Done or Closed. Use this instead of stepping a task through In Progress to Done: Done asserts the outcome happened, Closed says it was retired without it. The record moves to completed/ like `task complete`, blocking gates do not hold it (it claims no completion), and a dependency on a Closed task counts as satisfied. --final-summary is an optional plain replace, as on `task complete`. `task demote` reopens a Closed task and withdraws its resolution; `task edit --status Closed` is refused.',
+      'Retire a task that was never worked, or whose outcome did not happen, at the closed status ("Closed" by default) with a REQUIRED --resolution: duplicate, superseded, or wont-do (QCLI-331). duplicate and superseded also require --survivor <id>, the task that carries the work forward; it must already exist in some location and must not be the task itself; wont-do takes no survivor. Legal straight from To Do, In Progress, or the paused status -- there is no In Progress step to fake -- and refused from Done or Closed. Use this instead of stepping a task through In Progress to Done: Done asserts the outcome happened, Closed says it was retired without it. The record moves to completed/ like `task complete`, blocking gates do not hold it (it claims no completion), and a dependency on a Closed task counts as satisfied. --final-summary is an optional plain replace, as on `task complete`. `task demote` reopens a Closed task and withdraws its resolution; `task edit --status Closed` is refused. ' +
+      "With --json, `warnings` tells an agent when the task is assigned to someone else, and `waiting` lists the unfinished tasks that waited for this one.",
     usage: `${COMMAND_NAME} task close <id> --resolution <duplicate|superseded|wont-do> [--survivor <id>] [--final-summary "text"] --actor <name> --actor-kind human`,
     flags: ["--resolution", "--survivor", "--final-summary", ...ACTOR_FLAGS],
   },
@@ -487,9 +491,24 @@ export const commandHelp: Record<
     flags: ["--include-archived"],
   },
   "draft view": {
-    summary: "View one draft by id.",
+    summary:
+      "View one draft by id. The result carries a `revision` field: `draft edit` and `draft restore` take it as --if-revision.",
     usage: `${COMMAND_NAME} draft view <id>`,
     flags: [],
+  },
+  "draft edit": {
+    summary:
+      "Change an idea, archived or not. --add-label and --remove-label change the labels (removing one that isn't there exits 6); --doc, repeatable, replaces the whole list. Without one of these flags it exits 2. --if-revision <revision> from `draft view --json` refuses with exit 5 if the idea has changed since.",
+    usage: `${COMMAND_NAME} draft edit <id> --title "<title>" --actor <name> --actor-kind human`,
+    flags: [
+      "--title",
+      "--description",
+      "--add-label",
+      "--remove-label",
+      "--doc",
+      "--if-revision",
+      ...ACTOR_FLAGS,
+    ],
   },
   "draft promote": {
     summary: "Promote a draft into a task.",
@@ -500,6 +519,12 @@ export const commandHelp: Record<
     summary: "Archive a draft.",
     usage: `${COMMAND_NAME} draft archive <id> --actor <name> --actor-kind human`,
     flags: [...ACTOR_FLAGS],
+  },
+  "draft restore": {
+    summary:
+      "Bring an archived idea back. One that isn't archived exits 6. --if-revision <revision> from `draft view --json` refuses with exit 5 if the idea has changed since.",
+    usage: `${COMMAND_NAME} draft restore <id> --actor <name> --actor-kind human`,
+    flags: ["--if-revision", ...ACTOR_FLAGS],
   },
   "milestone list": {
     summary: `List milestones, excluding archived ones by default.${INCOMPLETE}`,
@@ -558,7 +583,7 @@ export const commandHelp: Record<
   },
   "decision create": {
     summary:
-      "Create a decision record. QCLI-447: --source names what produced the ruling (a question id, a request id, or `delegated`), --decided-by who made it (`operator` or `opum-doc`), --scope what it binds (`cross-repo` or `component:<repo>`), and --adr/--supersedes one id each, repeatable. Status may be proposed, accepted, rejected, withdrawn or superseded.",
+      "Create a decision record. QCLI-447: --source names what produced the ruling (a question id, a request id, or `delegated`), --decided-by who made it (`operator` or `opum-doc`), --scope what it binds (`cross-repo` or `component:<repo>`), and --adr/--supersedes one id each, repeatable. Status may be proposed, accepted, rejected, withdrawn or superseded. --decided-at is when it was decided (date, time and zone, not in the future); without it, a decision created as accepted is dated now. Everybody who writes to the project needs Opum Tasks 1.0.2 or newer: older versions delete these dates.",
     usage: `${COMMAND_NAME} decision create "<title>" --actor <name> --actor-kind human [--outcome "..."]`,
     flags: [
       "--id",
@@ -568,6 +593,7 @@ export const commandHelp: Record<
       "--outcome",
       "--source",
       "--decided-by",
+      "--decided-at",
       "--scope",
       "--adr",
       "--supersedes",
@@ -576,7 +602,7 @@ export const commandHelp: Record<
   },
   "decision edit": {
     summary:
-      "Edit a decision's fields, including the QCLI-447 set (source, decidedBy, scope, adrs, supersedes) and the rejected/withdrawn statuses. A supplied --adr or --supersedes replaces the stored list.",
+      "Edit a decision's fields, including the QCLI-447 set (source, decidedBy, scope, adrs, supersedes) and the rejected/withdrawn statuses. A supplied --adr or --supersedes replaces the stored list. Accepting a decision dates it now if it has no date; one that was superseded and never had a date stays without one, so give --decided-at. Everybody who writes to the project needs Opum Tasks 1.0.2 or newer: older versions delete these dates.",
     usage: `${COMMAND_NAME} decision edit <id> --outcome "..." --actor <name> --actor-kind human`,
     flags: [
       "--title",
@@ -585,6 +611,7 @@ export const commandHelp: Record<
       "--outcome",
       "--source",
       "--decided-by",
+      "--decided-at",
       "--scope",
       "--adr",
       "--supersedes",
@@ -598,28 +625,29 @@ export const commandHelp: Record<
   },
   "question ask": {
     summary:
-      "File an operator question (opum-doc seq 179(a), DEC-190): a record that blocks the tasks that need the answer without blocking the asking session, until the operator answers it in the Opum Tasks pane. --title is required. Supply 2 to 4 --option <key>=<label>:<description> values, and --recommend <key>, which is REQUIRED and must name one of them; a text-only answer through the pane's Other row stays allowed. The id allocates as Q-N unless --id is given. Status starts `open`.",
-    usage: `${COMMAND_NAME} question ask --title "<title>" --option A=<label>:<description> --option B=<label>:<description> [--option C=<label>:<description>] [--option D=<label>:<description>] --recommend A [--context "<context>"] --actor <name> --actor-kind human`,
+      "File an operator question (opum-doc seq 179(a), DEC-190): a record that blocks the tasks that need the answer without blocking the asking session, until the operator answers it in the Opum Tasks pane. --title is required. Supply 2 to 4 --option <key>=<label>:<description> values, and --recommend <key>, which is REQUIRED and must name one of them; a text-only answer through the pane's Other row stays allowed. The id allocates as Q-N unless --id is given. Status starts `open`. --blocks <task id>, repeatable, also blocks each named task on this question, as `task block` does: either the question exists and every task waits, or nothing is written. A finished task is exit 6. With --json, the reply names them in `blocks`.",
+    usage: `${COMMAND_NAME} question ask --title "<title>" --option A=<label>:<description> --option B=<label>:<description> [--option C=<label>:<description>] [--option D=<label>:<description>] --recommend A [--context "<context>"] [--blocks WF-9] --actor <name> --actor-kind human`,
     flags: [
       "--id",
       "--title",
       "--context",
       "--option",
       "--recommend",
+      "--blocks",
       ...ACTOR_FLAGS,
     ],
   },
   "question answer": {
     summary:
-      "Record the operator's answer to an open question: either --choice <option key> or --text \"<their own words, verbatim>\". The actor MUST be the operator -- --actor-kind human is required, and a delegated agent is refused (the CLI half of the design's forgery guard). --via names how the answer arrived; the Opum Tasks board pane passes quest-board-pane, and any other value is not an operator answer. Sets status `answered`.",
-    usage: `${COMMAND_NAME} question answer <id> --choice <key> | --text "<words>" [--via "<source>"] --actor <name> --actor-kind human`,
-    flags: ["--choice", "--text", "--via", ...ACTOR_FLAGS],
+      "Record the operator's answer to an open question: either --choice <option key> or --text \"<their own words, verbatim>\". The actor MUST be the operator -- --actor-kind human is required, and a delegated agent is refused (the CLI half of the design's forgery guard). --via names how the answer arrived; the Opum Tasks board pane passes quest-board-pane, and any other value is not an operator answer. Sets status `answered`. --if-revision <revision>, taken from `question view --json`, refuses with exit 5 if the question has changed since, and nothing is written.",
+    usage: `${COMMAND_NAME} question answer <id> --choice <key> | --text "<words>" [--via "<source>"] --actor <name> --actor-kind human [--if-revision <revision>]`,
+    flags: ["--choice", "--text", "--via", "--if-revision", ...ACTOR_FLAGS],
   },
   "question withdraw": {
     summary:
-      "Withdraw an open question that no longer needs asking, recording --reason. Sets status `withdrawn`. Only an `open` question can be answered or withdrawn.",
-    usage: `${COMMAND_NAME} question withdraw <id> --reason "<text>" --actor <name> --actor-kind human`,
-    flags: ["--reason", ...ACTOR_FLAGS],
+      "Withdraw an open question that no longer needs asking, recording --reason. Sets status `withdrawn`. Only an `open` question can be answered or withdrawn. --if-revision <revision>, taken from `question view --json`, refuses with exit 5 if the question has changed since.",
+    usage: `${COMMAND_NAME} question withdraw <id> --reason "<text>" --actor <name> --actor-kind human [--if-revision <revision>]`,
+    flags: ["--reason", "--if-revision", ...ACTOR_FLAGS],
   },
   "question list": {
     summary: `List question records, optionally filtered by --status.${INCOMPLETE}`,
@@ -627,9 +655,16 @@ export const commandHelp: Record<
     flags: ["--status"],
   },
   "question view": {
-    summary: "View one question record by id.",
+    summary:
+      "View one question record by id. The result carries `revision`, which `question answer` and `question withdraw` take back as --if-revision.",
     usage: `${COMMAND_NAME} question view <id>`,
     flags: [],
+  },
+  "overview --worktrees": {
+    summary:
+      "Tasks, questions and ideas of every worktree of this repository, uncommitted ones included, each with the worktree, branch and commit it was read from. A copy whose content the main branch had before is left out as older; copies that still differ are all shown, with differs: true, which is also said when a copy can't be read. A record deleted in one worktree is still shown from the others. The main branch is --base, else origin/HEAD. Writes nothing and needs no network; data.coverage says what couldn't be read. If no worktree has the main branch checked out, its records are read from Git and shown with worktree: null.",
+    usage: `${COMMAND_NAME} overview --worktrees [--base <ref>]`,
+    flags: ["--worktrees", "--base"],
   },
   overview: {
     summary: `Print a project-wide task overview. Task counts span every retention location -- .opum/tasks/tasks/, completed/ and archive/tasks/ -- so completing a task moves a count rather than removing the record from it; byLocation names how the total divides. Milestone counts report archived alongside open and closed: a retired milestone is neither open nor closed work, and is counted separately rather than silently dropped.${INCOMPLETE}`,

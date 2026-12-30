@@ -119,7 +119,9 @@ test("DEC-240 (2): every actions/checkout step sets persist-credentials: false",
   // 23 since OTSK-665: release.yml's credential-free stage-candidate job checks
   // out the dispatched commit with full history for the ancestry checks.
   // 24 since OTSK-746: program-lookup-windows.yml's one job.
-  expect(checkouts).toBe(24);
+  // 27 since OTSK-764: work-model-platform.yml's three jobs (windows, git-2-39,
+  // older-versions) each check out; each sets persist-credentials: false.
+  expect(checkouts).toBe(27);
 });
 
 test("DEC-240 (4): no step output is interpolated inside a run: body", async () => {

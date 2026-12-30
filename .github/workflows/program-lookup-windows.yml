@@ -26,3 +26,7 @@ jobs:
           bun-version: 1.4.2
       - run: bun install --frozen-lockfile --linker=isolated
       - run: bun test test/program-lookup.test.ts test/start-program.test.ts test/launcher-crash-reports.test.ts
+      # Starting a program takes longer on this runner; the test is about order.
+      - run: bun test --timeout 60000 test/odoc764-id-order.test.ts
+      # What migrate may change in a record and in a page, with Windows paths.
+      - run: bun test --timeout 60000 test/otsk763-migrate-content.test.ts

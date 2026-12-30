@@ -2,6 +2,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { join, posix, relative, resolve } from "node:path";
 
 import { COMMAND_NAME } from "../../domain/command-name.ts";
+import { orderIds } from "../../domain/id-order.ts";
 import {
   LEGACY_DATA_DIRECTORY,
   NEW_DATA_DIRECTORY,
@@ -307,6 +308,8 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
     ]);
     gone = gone.filter(([id]) => !(late.has(id) ? removed : earlier).has(id));
   }
+  // The issues and their hints name the records in the one order of ids.
+  gone.sort(([left], [right]) => orderIds(left, right));
 
   /** Git's spelling before the move, where the record still is in that folder. */
   const wanted = (was: TaskRecord, is: TaskRecord): string =>
@@ -325,6 +328,7 @@ async function compare(root: string, cwd: string): Promise<RecordsResult> {
       ? [{ record: was, path, want: wanted(was, is) }]
       : [];
   });
+  misspelled.sort((left, right) => orderIds(left.record.id, right.record.id));
 
   const issues: RecordIssue[] = [];
   const missing = gone

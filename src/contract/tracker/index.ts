@@ -605,6 +605,7 @@ export class QuestTrackerClient {
         kind: "task.list",
         mutates: false,
         filters: [
+          "answered",
           "assignee",
           "exclude-status",
           "fields",

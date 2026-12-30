@@ -1,4 +1,5 @@
 import { aliasKey } from "../../domain/records.ts";
+import { orderIds } from "../../domain/id-order.ts";
 import {
   type TaskLocation,
   type TaskState,
@@ -152,7 +153,8 @@ export class ContinuityCheckService {
 
     const missing = [...references]
       .filter(([key]) => !present.has(key))
-      .map(([, spelling]) => spelling);
+      .map(([, spelling]) => spelling)
+      .sort(orderIds);
 
     return {
       ok: true,
@@ -221,8 +223,8 @@ export class ContinuityCheckService {
    *
    * Reads are sequential: `git cat-file` is one process per record, and this
    * repository's ~400 records take about two seconds that way; a concurrent
-   * version would spawn that many Git processes at once. Deterministic ordering
-   * also keeps `missing` in base order rather than scheduler order.
+   * version would spawn that many Git processes at once. `missing` is ordered
+   * by the id rule afterwards, so the order of the reads never shows.
    */
   private async declaredReferences(
     base: string,

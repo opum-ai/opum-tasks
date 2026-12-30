@@ -52,6 +52,8 @@ export interface Decision {
   readonly source?: string;
   readonly decidedBy?: DecisionDecidedBy;
   readonly scope?: DecisionScope;
+  /** OTSK-762: a time in UTC. Absent means not known, never "not decided". */
+  readonly decidedAt?: string;
   /** ADR ids in the owning repository's Lore docs, linked both ways. */
   readonly adrs?: readonly string[];
   /** Decision ids this ruling supersedes. */
@@ -85,6 +87,7 @@ export const decisionSchema = z.looseObject({
   source: z.string().min(1).optional(),
   decidedBy: z.enum(["operator", "opum-doc"]).optional(),
   scope: decisionScopeSchema.optional(),
+  decidedAt: z.string().optional(),
   adrs: z.array(z.string().min(1)).optional(),
   supersedes: z.array(z.string().min(1)).optional(),
 });

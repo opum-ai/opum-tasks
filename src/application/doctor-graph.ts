@@ -1,7 +1,13 @@
 import { COMMAND_NAME } from "../domain/command-name.ts";
 import { orderIds } from "../domain/id-order.ts";
+import { isQuestionId } from "../domain/questions/questions.ts";
 import { graphProblems } from "../domain/tasks/graph-problems.ts";
-import type { TaskState } from "../domain/tasks/tasks.ts";
+import {
+  activeBlockers,
+  allTerminalStatuses,
+  defaultLifecyclePolicy,
+  type TaskState,
+} from "../domain/tasks/tasks.ts";
 import { isValidTaskIdPrefix, shownSetting } from "./workspaces/workspaces.ts";
 
 /** OTSK-745: `doctor`'s issues for what `task list --ready` refuses, and for
@@ -50,6 +56,39 @@ export function graphDoctorIssues(
       ? "Repair this in the task's file."
       : "`task list --ready` is refused until this is repaired in the task's file.",
   }));
+}
+
+/** OTSK-764: a task that waits for a question nobody can answer, as none
+ * exists. It stays off the ready list, and older versions say nothing. */
+export function questionMissingDoctorIssues(
+  tasks: readonly TaskState[],
+  questionIds: ReadonlySet<string>,
+  fileOf: (id: string) => string,
+) {
+  const finished = allTerminalStatuses(defaultLifecyclePolicy);
+  return tasks.flatMap((task) => {
+    if (finished.includes(task.status)) return [];
+    let open: ReturnType<typeof activeBlockers>;
+    try {
+      open = activeBlockers(task.blockers);
+    } catch {
+      // A broken history is its own issue.
+      return [];
+    }
+    return open
+      .filter(
+        (event) =>
+          isQuestionId(event.blockId) && !questionIds.has(event.blockId),
+      )
+      .map((event) => ({
+        code: "question_missing",
+        file: fileOf(task.id),
+        id: task.id,
+        question: event.blockId,
+        problem: `waits for ${event.blockId}, which doesn't exist`,
+        hint: `Run \`${COMMAND_NAME} task unblock ${task.id} --question ${event.blockId} --reason <text>\`, then ask again.`,
+      }));
+  });
 }
 
 /** Two files that hold one id: every read but this one refuses them. */
