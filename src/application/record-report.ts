@@ -16,6 +16,7 @@ export {
   type RecordProblem,
   type RecordSink,
   RecordUnreadableError,
+  shownRecordPath,
 } from "../domain/records.ts";
 
 /**

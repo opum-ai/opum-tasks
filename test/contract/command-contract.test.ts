@@ -260,6 +260,7 @@ test("the live manifest is non-empty and matches its result golden", () => {
       kind: "task.list",
       mutates: false,
       filters: [
+        "answered",
         "assignee",
         "exclude-status",
         "fields",
@@ -641,6 +642,13 @@ test("the live manifest is non-empty and matches its result golden", () => {
       fields: ["description", "documentation", "labels", "title"],
     },
     {
+      name: "draft edit",
+      schemaVersion: 1,
+      kind: "draft.updated",
+      mutates: true,
+      fields: ["description", "documentation", "labels", "title"],
+    },
+    {
       name: "draft promote",
       schemaVersion: 1,
       kind: "draft.promoted",
@@ -650,6 +658,12 @@ test("the live manifest is non-empty and matches its result golden", () => {
       name: "draft archive",
       schemaVersion: 1,
       kind: "draft.archived",
+      mutates: true,
+    },
+    {
+      name: "draft restore",
+      schemaVersion: 1,
+      kind: "draft.restored",
       mutates: true,
     },
     {
@@ -702,6 +716,7 @@ test("the live manifest is non-empty and matches its result golden", () => {
       fields: [
         "adrs",
         "context",
+        "decidedAt",
         "decidedBy",
         "outcome",
         "scope",
@@ -719,6 +734,7 @@ test("the live manifest is non-empty and matches its result golden", () => {
       fields: [
         "adrs",
         "context",
+        "decidedAt",
         "decidedBy",
         "outcome",
         "scope",
@@ -736,6 +752,7 @@ test("the live manifest is non-empty and matches its result golden", () => {
       fields: [
         "adrs",
         "context",
+        "decidedAt",
         "decidedBy",
         "outcome",
         "scope",
@@ -753,6 +770,7 @@ test("the live manifest is non-empty and matches its result golden", () => {
       fields: [
         "adrs",
         "context",
+        "decidedAt",
         "decidedBy",
         "outcome",
         "scope",
@@ -773,7 +791,7 @@ test("the live manifest is non-empty and matches its result golden", () => {
       schemaVersion: 1,
       kind: "question.asked",
       mutates: true,
-      fields: ["context", "options", "recommended", "title"],
+      fields: ["blocks", "context", "options", "recommended", "title"],
     },
     {
       name: "question answer",
@@ -820,11 +838,19 @@ test("the live manifest is non-empty and matches its result golden", () => {
         "id",
         "options",
         "recommended",
+        "revision",
         "status",
         "title",
         "updatedAt",
         "withdrawal",
       ],
+    },
+    {
+      name: "overview --worktrees",
+      schemaVersion: 1,
+      kind: "project.overview-worktrees",
+      mutates: false,
+      fields: ["coverage", "drafts", "questions", "tasks", "worktrees"],
     },
     {
       name: "overview",

@@ -98,8 +98,16 @@ export const SIZE_SLACK = 4;
 /** The size the surface measured, as `ui.render` reports it under `e.viewport`. */
 export type Viewport = { columns: number; rows: number };
 
-/** Where the surface seated a pane: beside the transcript, or above the prompt. */
-export type Placement = "dock" | "inline";
+/**
+ * Where the surface seated a pane, as `ui.render`'s `Pane` props report it:
+ * `dock` beside the transcript, `inline` above the prompt, `full` the whole
+ * window (a pane opened `placement: "full"`), and `widget` the desktop's
+ * small form of a minimized pane. The union is the engine's own (Claude Code
+ * 2.1.353 widened it by `full` and `widget`), so a seat this module does not
+ * know about is still typed rather than refused; the drawing reads `dock`,
+ * `full` and `widget` across (columns) and `inline` down (rows).
+ */
+export type Placement = "dock" | "inline" | "widget" | "full";
 
 /**
  * The size a full pane asks for: the largest the surface allows, less what the

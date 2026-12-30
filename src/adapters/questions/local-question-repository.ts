@@ -7,6 +7,7 @@ import {
   questionRecordSchema,
 } from "../../domain/questions/questions.ts";
 import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
+import { orderIds } from "../../domain/id-order.ts";
 import {
   readStoredRecord,
   type StoredRecordKind,
@@ -34,10 +35,6 @@ const QUESTION_RECORD: StoredRecordKind<Question> = {
   schema: questionRecordSchema,
   check: questionRecord,
 };
-
-function sequence(id: string): number {
-  return Number(id.slice("Q-".length));
-}
 
 /**
  * One JSON file per question under `<root>/.quest/questions/`, matching the
@@ -137,9 +134,7 @@ export class LocalQuestionRepository implements QuestionRepository {
       records.push(record);
     }
     reportBroken(broken, sink);
-    return records.sort(
-      (left, right) => sequence(left.id) - sequence(right.id),
-    );
+    return records.sort((left, right) => orderIds(left.id, right.id));
   }
 
   async assertWritable(id: string): Promise<void> {
@@ -179,14 +174,21 @@ export class LocalQuestionRepository implements QuestionRepository {
     }
   }
 
-  private async persist(record: Question): Promise<void> {
+  plannedWrite(record: Question) {
     const validated = questionRecord(record);
-    const target = join(this.directory(), `${validated.id}.json`);
+    return {
+      path: `questions/${validated.id}.json`,
+      content: new TextDecoder().decode(
+        encodeAuthoredRecord(validated, questionRecordSchema),
+      ),
+    };
+  }
+
+  private async persist(record: Question): Promise<void> {
+    const { content } = this.plannedWrite(record);
+    const target = join(this.directory(), `${record.id}.json`);
     const temporary = `${target}.${crypto.randomUUID()}.tmp`;
-    await writeFile(
-      temporary,
-      encodeAuthoredRecord(validated, questionRecordSchema),
-    );
+    await writeFile(temporary, content);
     await rename(temporary, target);
   }
 }

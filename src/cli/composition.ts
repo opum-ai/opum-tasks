@@ -21,6 +21,10 @@ import {
 } from "../application/migration/backlog-public.ts";
 import { PlanningService } from "../application/planning/planning.ts";
 import { QuestionService } from "../application/questions/questions.ts";
+import {
+  type AskAndBlockRequest,
+  askAndBlock,
+} from "../application/work/ask-and-block.ts";
 import { LocalTaskRepository } from "../application/tasks/local-task-repository.ts";
 import {
   defaultTaskLifecyclePolicy,
@@ -95,6 +99,19 @@ export async function createQuestionService(
   );
 }
 
+/** OTSK-764: `question ask --blocks`, over the task and question stores. */
+export async function createAskAndBlock(
+  root: string,
+): Promise<(request: AskAndBlockRequest) => ReturnType<typeof askAndBlock>> {
+  const directory = await resolveActiveDataDirectory(root);
+  const stores = {
+    directory: join(root, directory),
+    tasks: new LocalTaskRepository(join(root, directory, "tasks")),
+    questions: new LocalQuestionRepository(root, directory),
+  };
+  return (request) => askAndBlock(stores, request);
+}
+
 export function createWorkspacePort() {
   return new LocalWorkspacePort();
 }
@@ -147,6 +164,7 @@ import {
   type AcrossRefsView,
 } from "../application/refs/across-refs-locked.ts";
 import type { AcrossRefsResultsPort } from "../application/refs/across-refs-results.ts";
+import { DraftService } from "../application/tasks/drafts.ts";
 
 /** Inferred rather than annotated with the `ports/git.ts` interface type:
  * `cli` may depend on `application`, never on `ports` directly (see
@@ -234,6 +252,18 @@ export async function createTaskService(
     new LocalQuestionRepository(root, directory, partial),
     // OTSK-601: the record paths this service declares follow the same
     // directory the repositories above write to.
+    directory,
+  );
+}
+
+/** OTSK-760: `draft edit` and `draft restore`. */
+export async function createDraftService(root: string): Promise<DraftService> {
+  const directory = await resolveActiveDataDirectory(root);
+  return new DraftService(
+    new LocalTaskRepository(
+      join(root, directory, "tasks"),
+      new LocalPlanningRepository(root, directory),
+    ),
     directory,
   );
 }

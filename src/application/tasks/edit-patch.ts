@@ -327,7 +327,7 @@ function assertEveryRemovalMatched(
  * operation outright because an index addresses positions the caller never
  * saw the replacement assign.
  */
-function mergeList(
+export function mergeList(
   current: readonly string[],
   added: readonly string[] | undefined,
   removed: readonly string[] | undefined,

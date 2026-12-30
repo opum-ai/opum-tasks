@@ -96,10 +96,20 @@ import type {
   PlanningService,
 } from "../application/planning/planning.ts";
 import {
+  type Decision,
+  readDecidedAt,
+  withDecidedAt,
+} from "../application/planning/decided-at.ts";
+import {
   FOLDER_GONE,
   startFolderGone,
 } from "../application/process/start-program.ts";
-import type { QuestionService } from "../application/questions/questions.ts";
+import {
+  QuestionRevisionError,
+  type QuestionService,
+  questionRevision,
+} from "../application/questions/questions.ts";
+import { answeredSinceLastChange } from "../application/tasks/answered.ts";
 import type {
   AcrossRefsCoverage,
   AcrossRefsFilter,
@@ -122,6 +132,7 @@ import {
 } from "../application/tasks/local-task-repository.ts";
 import { RemovalValueNotFoundError } from "../application/tasks/edit-patch.ts";
 import { dataDirectoryAtRevision } from "../application/tasks/data-directory-at-ref.ts";
+import { draftRevision } from "../application/tasks/record-revision.ts";
 import {
   assignedToOthers,
   changesAssignees,
@@ -151,6 +162,7 @@ import {
   type TaskService,
   type TaskVocabularyContext,
   defaultTaskLifecyclePolicy,
+  orderIds,
   TASK_LOCATIONS,
   taskResolutionKinds,
   VocabularyValueError,
@@ -168,6 +180,10 @@ import {
   WorkspaceError,
 } from "../application/workspaces/workspaces.ts";
 import {
+  BaseNotFoundError,
+  overviewWorktrees,
+} from "../application/overview/worktrees.ts";
+import {
   newerDoctorIssues,
   newerRecordHint,
   newerRecordMessage,
@@ -183,6 +199,7 @@ import {
   type RecordScope,
   type RecordSink,
   RecordUnreadableError,
+  shownRecordPath,
   TASK_FOLDERS,
   unreadableDoctorIssues,
   unreadableRefusal,
@@ -192,8 +209,15 @@ import {
   COMPARE_DUPLICATES,
   duplicateDoctorIssues,
   KEEP_DIFFERENT_RECORDS,
+  questionMissingDoctorIssues,
   settingDoctorIssues,
 } from "../application/doctor-graph.ts";
+import {
+  settleWorkJournal,
+  takeWorkNotices,
+  unfinishedQuestion,
+  WORK_JOURNAL,
+} from "../application/work/write-set.ts";
 import { cleanRecordForDisplay } from "../application/clean-record.ts";
 import {
   dispatchTrackerTaskCommand,
@@ -205,6 +229,7 @@ import {
 } from "./commands/task/index.ts";
 import {
   createAcrossRefsService,
+  createAskAndBlock,
   createAgentInstructionPort,
   createAgentPluginPort,
   createBacklogImportService,
@@ -213,6 +238,7 @@ import {
   createPlanningService,
   createQuestionService,
   createTaskBindingModel,
+  createDraftService,
   createTaskService,
   createWorkspacePort,
   hasDataDirectory,
@@ -269,6 +295,32 @@ function failure(
   };
 }
 
+/** OTSK-762: `--decided-at`, read before anything is written. */
+function decidedAtInput(
+  value: string | undefined,
+  now: Date,
+): { readonly at?: string } | { readonly refusal: InvocationResult } {
+  if (value === undefined) return {};
+  const read = readDecidedAt(value, now);
+  if ("at" in read) return read;
+  return {
+    refusal: failure(
+      "usage",
+      read.problem === "future"
+        ? "--decided-at can't be in the future. Nothing was written."
+        : "--decided-at needs a date, a time and a zone, such as 2026-12-29T15:00:00Z or 2026-12-29T17:00:00+02:00. Nothing was written.",
+      { input: { decidedAt: value } },
+    ),
+  };
+}
+
+function decidedAtStatusRefusal(): InvocationResult {
+  return failure(
+    "validation",
+    "--decided-at is only for a decision that is accepted or superseded. Nothing was written.",
+  );
+}
+
 const REF_IS_AN_ADDRESS = "--ref takes the name of a ref, not an address.";
 
 /** `scheme://`, or an `@` with `:` before it or `host:` after it: no ref name can
@@ -320,6 +372,8 @@ interface EnvelopeExtras {
   /** OTSK-766: what a task write tells the caller besides its result. */
   readonly warnings?: TaskNotices["extras"]["warnings"];
   readonly waiting?: TaskNotices["extras"]["waiting"];
+  /** OTSK-764: the tasks `question ask --blocks` blocked. */
+  readonly blocks?: readonly string[];
 }
 
 /**
@@ -429,6 +483,7 @@ function output(
     ...(extras.ref === undefined ? {} : { ref: extras.ref }),
     ...(extras.warnings === undefined ? {} : { warnings: extras.warnings }),
     ...(extras.waiting === undefined ? {} : { waiting: extras.waiting }),
+    ...(extras.blocks === undefined ? {} : { blocks: extras.blocks }),
     principal: null,
   };
   return {
@@ -818,7 +873,7 @@ async function taskRecordIdsOnOtherRefs(
     for (const ref of refs) {
       for (const id of await idsOn(ref)) if (!here.has(id)) unseen.add(id);
     }
-    return [...unseen].sort();
+    return [...unseen].sort(orderIds);
   } catch {
     // Same degradation as the allocator: a `.quest` directory with no Git
     // behind it keeps today's local-only behaviour exactly, and a listing is
@@ -1903,6 +1958,15 @@ function flattenLocatedDraft(
   return { ...located.draft, location: located.location };
 }
 
+/** OTSK-738: `location` is computed for draft list and view, so a field of that
+ * name from the file is not shown in the reply to a write either. */
+function shownDraft(record: LocatedDraft["draft"]) {
+  const { location: _location, ...shown } = record as typeof record & {
+    readonly location?: unknown;
+  };
+  return cleanRecordForDisplay(shown, "draft");
+}
+
 /**
  * QCLI-290: drafts carry the identical collision shape {@link nextTaskId}
  * was fixed for in QCLI-279, and are storage-identical to tasks -- one
@@ -1940,6 +2004,16 @@ async function nextDraftId(
  * storage-identical to a draft, so id allocation reuses the same refs-aware
  * filename scan against this family's own directory. */
 const QUESTION_RECORD_SUBDIRECTORIES = ["questions"];
+
+/** `question view`'s record, with the revision `--if-revision` takes. */
+function questionViewData(
+  record: Awaited<ReturnType<QuestionService["view"]>>,
+) {
+  return {
+    ...cleanRecordForDisplay(record, "question"),
+    revision: questionRevision(record),
+  };
+}
 
 async function nextQuestionId(
   questions: QuestionService,
@@ -2506,6 +2580,10 @@ export async function runQuest(
     options,
     state,
   );
+  // OTSK-764: before the rest of stderr, so an error envelope stays last.
+  const dropped = takeWorkNotices();
+  if (dropped.length > 0)
+    result = { ...result, stderr: `${dropped.join("\n")}\n${result.stderr}` };
   // OTSK-742: beside an incomplete list, the error is all of stderr.
   if (state.records) {
     // The settings start `git`, so only a problem loads them.
@@ -2651,9 +2729,18 @@ async function runQuestInvocation(
           state.bothFolders = key;
         }
       })());
+    // OTSK-764: a write first finishes what a dead command left, so that it
+    // reads settled records and picks no id the journal holds.
+    let settled: Promise<void> | undefined;
     const resolvedRoot = async () => {
       const resolved = await unguardedRoot();
       await checkGuard();
+      if (isWriteCommand(arguments_)) {
+        settled ??= resolveActiveDataDirectory(resolved).then((directory) =>
+          settleWorkJournal(join(resolved, directory)),
+        );
+        await settled;
+      }
       return resolved;
     };
     // QCLI-495: read once per invocation, like the root above -- a create
@@ -3618,6 +3705,50 @@ async function runQuestInvocation(
         modeFor(parsed),
       );
     }
+    // OTSK-765: its own read; plain `overview` stays as it is.
+    if (arguments_[0] === "overview" && arguments_.includes("--worktrees")) {
+      const parsed = flags(arguments_.slice(1));
+      const allowed = ["--worktrees", "--base"];
+      if (!parsed || !only(parsed, allowed))
+        return usageFailure(
+          parsed,
+          allowed,
+          "overview --worktrees takes --base <ref> (plus --json and --plain).",
+        );
+      const base = one(parsed, "--base");
+      try {
+        const data = await overviewWorktrees({
+          git: createGitPort(),
+          root: await resolvedRoot(),
+          ...(base === undefined ? {} : { base }),
+        });
+        const result = output(
+          { schemaVersion: 1, kind: "project.overview-worktrees", data },
+          modeFor(parsed),
+        );
+        const notes = data.coverage.unread.map((item) =>
+          cleanAddresses(
+            `not read: ${item.worktree ?? base ?? "main"}${item.file ? `/${item.file}` : ""}: ${item.reason}\n`,
+          ),
+        );
+        if (
+          data.coverage.history === "no-main" &&
+          [...data.tasks, ...data.questions, ...data.drafts].some(
+            (item) => item.differs,
+          )
+        )
+          notes.unshift(
+            "no main branch was found, so no copy counts as older; use --base <ref> to name one\n",
+          );
+        return { ...result, stderr: `${result.stderr}${notes.join("")}` };
+      } catch (error) {
+        if (error instanceof BaseNotFoundError)
+          return failure("not_found", error.message, {
+            input: { base: error.base },
+          });
+        throw error;
+      }
+    }
     if (["overview", "board", "doctor"].includes(arguments_[0] ?? "")) {
       const parsed = flags(arguments_.slice(1));
       if (!parsed || !only(parsed, []))
@@ -3665,8 +3796,49 @@ async function runQuestInvocation(
         const minimum = minimumVersionDoctorIssues(
           await minimumVersionProblem(workspacePort, await resolvedRoot()),
         );
+        const workDirectory = join(
+          await resolvedRoot(),
+          await resolveActiveDataDirectory(await resolvedRoot()),
+        );
+        // OTSK-764: the tasks are read first and the questions last, so an
+        // ask that runs wholly in between cannot read as a question missing.
+        const tasks = (await (await taskReader(met)).readAll()).tasks;
+        const unfinished = await unfinishedQuestion(workDirectory);
+        const storedQuestions = await (await questionService(met)).list();
         const issues = [
           ...report.issues,
+          ...(unfinished === null
+            ? []
+            : [
+                {
+                  code: "work_unfinished",
+                  file: shownRecordPath(join(workDirectory, WORK_JOURNAL)),
+                  ...(unfinished ? { question: unfinished } : {}),
+                  problem: unfinished
+                    ? `the command that asked ${unfinished} was cut off, or still runs`
+                    : "isn't a journal this version can finish, so every write is refused",
+                  hint: unfinished
+                    ? "The next command that writes finishes it. Don't ask it again."
+                    : "Update Opum Tasks if a newer version wrote it; otherwise move the file away.",
+                },
+              ]),
+          ...(met
+            .broken()
+            .some(
+              (problem) =>
+                problem.id === null && /questions$/u.test(problem.file),
+            )
+            ? []
+            : questionMissingDoctorIssues(
+                tasks,
+                // A broken question file is its own issue, not a missing one.
+                new Set([
+                  ...storedQuestions.map((question) => question.id as string),
+                  ...(unfinished ? [unfinished] : []),
+                  ...met.broken().flatMap((problem) => problem.id ?? []),
+                ]),
+                (id) => met.files.get(id) ?? `${id}.json`,
+              )),
           ...records.issues,
           ...duplicateDoctorIssues(met.duplicates),
           ...(taskStoreOverride() === undefined
@@ -3987,7 +4159,14 @@ async function runQuestInvocation(
           // unrecognized flag rather than a silently discarded one.
           ...(isMilestone
             ? []
-            : ["--source", "--decided-by", "--scope", "--adr", "--supersedes"]),
+            : [
+                "--source",
+                "--decided-by",
+                "--decided-at",
+                "--scope",
+                "--adr",
+                "--supersedes",
+              ]),
           "--actor",
           "--actor-kind",
           "--accountable-human",
@@ -4000,6 +4179,26 @@ async function runQuestInvocation(
             "denied",
             `${group} writes require an explicit actor declaration.`,
           );
+        // OTSK-762: refused before an id is reserved.
+        const now = new Date();
+        const decided = decidedAtInput(one(parsed, "--decided-at"), now);
+        if ("refusal" in decided) return decided.refusal;
+        const createStatus = one(parsed, "--status");
+        // The date rules read the status only; the id comes later.
+        const dated = isMilestone
+          ? undefined
+          : withDecidedAt(
+              undefined,
+              {
+                id: "DEC-0" as `DEC-${number}`,
+                title: rest[0],
+                outcome: "Undecided",
+                status: (createStatus ?? "proposed") as DecisionStatus,
+              },
+              decided.at,
+              now,
+            );
+        if (!isMilestone && !dated) return decidedAtStatusRefusal();
         // OTSK-740: before an id is reserved.
         await (await planning()).assertFileNotNewer();
         const allocation = await idForCreate(one(parsed, "--id"), async () =>
@@ -4029,9 +4228,7 @@ async function runQuestInvocation(
                 id: id as `M-${number}`,
                 title: rest[0],
                 description: one(parsed, "--description"),
-                status: (one(parsed, "--status") ?? "open") as
-                  | "open"
-                  | "closed",
+                status: (createStatus ?? "open") as "open" | "closed",
                 taskIds: parsed.values.get("--task") ?? [],
               },
               crypto.randomUUID(),
@@ -4042,8 +4239,10 @@ async function runQuestInvocation(
                 title: rest[0],
                 context: one(parsed, "--context"),
                 outcome: one(parsed, "--outcome") ?? "Undecided",
-                status: (one(parsed, "--status") ??
-                  "proposed") as DecisionStatus,
+                status: (createStatus ?? "proposed") as DecisionStatus,
+                ...(dated?.decidedAt === undefined
+                  ? {}
+                  : { decidedAt: dated.decidedAt }),
                 ...(source === undefined ? {} : { source }),
                 ...(decidedBy === undefined ? {} : { decidedBy }),
                 ...(scope === undefined ? {} : { scope }),
@@ -4109,7 +4308,14 @@ async function runQuestInvocation(
           "--outcome",
           ...(isMilestone
             ? ["--add-task", "--remove-task", "--replace-task"]
-            : ["--source", "--decided-by", "--scope", "--adr", "--supersedes"]),
+            : [
+                "--source",
+                "--decided-by",
+                "--decided-at",
+                "--scope",
+                "--adr",
+                "--supersedes",
+              ]),
           "--actor",
           "--actor-kind",
           "--accountable-human",
@@ -4138,6 +4344,33 @@ async function runQuestInvocation(
         const scope = one(parsed, "--scope") as DecisionScope | undefined;
         const adrs = parsed.values.get("--adr");
         const supersedes = parsed.values.get("--supersedes");
+        const now = new Date();
+        const decided = decidedAtInput(one(parsed, "--decided-at"), now);
+        if ("refusal" in decided) return decided.refusal;
+        const existingDecision = isMilestone
+          ? undefined
+          : await (await planning()).viewDecision(rest[0]);
+        const editedDecision =
+          existingDecision &&
+          withDecidedAt(
+            existingDecision,
+            {
+              ...existingDecision,
+              ...(title ? { title } : {}),
+              ...(context !== undefined ? { context } : {}),
+              ...(outcome ? { outcome } : {}),
+              ...(status ? { status: status as DecisionStatus } : {}),
+              ...(source === undefined ? {} : { source }),
+              ...(decidedBy === undefined ? {} : { decidedBy }),
+              ...(scope === undefined ? {} : { scope }),
+              ...(adrs === undefined ? {} : { adrs }),
+              ...(supersedes === undefined ? {} : { supersedes }),
+            },
+            decided.at,
+            now,
+          );
+        if (existingDecision && !editedDecision)
+          return decidedAtStatusRefusal();
         const existingMilestone = isMilestone
           ? await (await planning()).viewMilestone(rest[0])
           : undefined;
@@ -4161,18 +4394,7 @@ async function runQuestInvocation(
               crypto.randomUUID(),
             )
           : await (await planning()).updateDecision(
-              {
-                ...(await (await planning()).viewDecision(rest[0])),
-                ...(title ? { title } : {}),
-                ...(context !== undefined ? { context } : {}),
-                ...(outcome ? { outcome } : {}),
-                ...(status ? { status: status as DecisionStatus } : {}),
-                ...(source === undefined ? {} : { source }),
-                ...(decidedBy === undefined ? {} : { decidedBy }),
-                ...(scope === undefined ? {} : { scope }),
-                ...(adrs === undefined ? {} : { adrs }),
-                ...(supersedes === undefined ? {} : { supersedes }),
-              },
+              editedDecision as Decision,
               crypto.randomUUID(),
             );
         return output(
@@ -4265,7 +4487,15 @@ async function runQuestInvocation(
     if (arguments_[0] === "draft") {
       const action = arguments_[1];
       const rest = arguments_.slice(2);
-      if (["create", "view", "promote", "archive"].includes(action ?? "")) {
+      const draftActions = [
+        "create",
+        "view",
+        "edit",
+        "promote",
+        "archive",
+        "restore",
+      ];
+      if (draftActions.includes(action ?? "")) {
         const refused = flagShapedPositional(
           `draft ${action}`,
           rest[0],
@@ -4274,15 +4504,12 @@ async function runQuestInvocation(
         if (refused) return refused;
       }
       const parsed = flags(
-        rest.slice(
-          action === "create" ||
-            action === "view" ||
-            action === "promote" ||
-            action === "archive"
-            ? 1
-            : 0,
-        ),
-        action === "create" ? ["--label", "--doc"] : [],
+        rest.slice(draftActions.includes(action ?? "") ? 1 : 0),
+        action === "create"
+          ? ["--label", "--doc"]
+          : action === "edit"
+            ? ["--add-label", "--remove-label", "--doc"]
+            : [],
       );
       if (!action || !parsed)
         return failure("usage", "draft requires a valid action.");
@@ -4324,14 +4551,15 @@ async function runQuestInvocation(
             wanted: rest[0],
           }),
         );
+        const viewed = await stored.viewDraft(rest[0]);
         return output(
           {
             schemaVersion: 1,
             kind: "draft.view",
-            data: cleanRecordForDisplay(
-              flattenLocatedDraft(await stored.viewDraft(rest[0])),
-              "draft",
-            ),
+            data: {
+              ...cleanRecordForDisplay(flattenLocatedDraft(viewed), "draft"),
+              revision: draftRevision(viewed),
+            },
           },
           modeFor(parsed),
         );
@@ -4386,6 +4614,67 @@ async function runQuestInvocation(
             modeFor(parsed),
           ),
           allocation,
+        );
+      }
+      if ((action === "edit" || action === "restore") && rest[0]) {
+        const editFlags =
+          action === "edit"
+            ? [
+                "--title",
+                "--description",
+                "--add-label",
+                "--remove-label",
+                "--doc",
+              ]
+            : [];
+        const draftWriteFlags = [
+          ...editFlags,
+          "--if-revision",
+          "--actor",
+          "--actor-kind",
+          "--accountable-human",
+        ];
+        if (!only(parsed, draftWriteFlags))
+          return usageFailure(parsed, draftWriteFlags, draftFallback);
+        if (
+          action === "edit" &&
+          !editFlags.some((flag) => parsed.values.has(flag))
+        )
+          return failure(
+            "usage",
+            `Nothing to change: give at least one of ${editFlags.join(", ")}.`,
+          );
+        if (!actor(parsed))
+          return failure(
+            "denied",
+            "Draft writes require an explicit actor declaration.",
+          );
+        const drafts = await createDraftService(await resolvedRoot());
+        const ifRevision = one(parsed, "--if-revision");
+        const data = recordFromMutation(
+          action === "edit"
+            ? await drafts.edit(
+                rest[0],
+                {
+                  title: one(parsed, "--title"),
+                  description: one(parsed, "--description"),
+                  addLabels: parsed.values.get("--add-label"),
+                  removeLabels: parsed.values.get("--remove-label"),
+                  documentation: parsed.values.get("--doc"),
+                },
+                crypto.randomUUID(),
+                ifRevision,
+              )
+            : await drafts.restore(rest[0], crypto.randomUUID(), ifRevision),
+          "draft",
+        );
+        return output(
+          {
+            schemaVersion: 1,
+            kind: action === "edit" ? "draft.updated" : "draft.restored",
+            data: shownDraft(data),
+          },
+          modeFor(parsed),
         );
       }
       if (action === "promote" && rest[0]) {
@@ -4445,20 +4734,15 @@ async function runQuestInvocation(
             "denied",
             "Draft writes require an explicit actor declaration.",
           );
-        // OTSK-738: `location` is computed for draft list and view, so a
-        // field of that name from the file is not shown here either.
         const data = recordFromMutation(
           await (await tasks()).archiveDraft(rest[0], crypto.randomUUID()),
           "draft",
         );
-        const { location: _location, ...shown } = data as typeof data & {
-          readonly location?: unknown;
-        };
         return output(
           {
             schemaVersion: 1,
             kind: "draft.archived",
-            data: cleanRecordForDisplay(shown, "draft"),
+            data: shownDraft(data),
           },
           modeFor(parsed),
         );
@@ -4479,7 +4763,7 @@ async function runQuestInvocation(
       const positional = ["answer", "withdraw", "view"].includes(action ?? "");
       const parsed = flags(
         positional ? rest.slice(1) : rest,
-        action === "ask" ? ["--option"] : [],
+        action === "ask" ? ["--option", "--blocks"] : [],
       );
       if (!action || !parsed)
         return failure("usage", "question requires a valid action.");
@@ -4518,7 +4802,7 @@ async function runQuestInvocation(
           {
             schemaVersion: 1,
             kind: "question.view",
-            data: cleanRecordForDisplay(await stored.view(rest[0]), "question"),
+            data: questionViewData(await stored.view(rest[0])),
           },
           modeFor(parsed),
         );
@@ -4530,6 +4814,7 @@ async function runQuestInvocation(
           "--context",
           "--option",
           "--recommend",
+          "--blocks",
           "--actor",
           "--actor-kind",
           "--accountable-human",
@@ -4553,27 +4838,42 @@ async function runQuestInvocation(
             await resolvedCommonDirectory(),
           ),
         );
-        const data = await (await questions()).ask(
-          allocation.id,
-          {
-            title,
-            context: one(parsed, "--context"),
-            options: (parsed.values.get("--option") ?? []).map(
-              parseQuestionOption,
-            ),
-            recommended: one(parsed, "--recommend"),
-            createdAt: new Date().toISOString(),
-          },
-          explicitId !== undefined,
-        );
+        const blocks = parsed.values.get("--blocks");
+        const askInput = {
+          title,
+          context: one(parsed, "--context"),
+          options: (parsed.values.get("--option") ?? []).map(
+            parseQuestionOption,
+          ),
+          recommended: one(parsed, "--recommend"),
+          createdAt: new Date().toISOString(),
+        };
+        const asked = blocks
+          ? await (await createAskAndBlock(await resolvedRoot()))({
+              id: allocation.id,
+              explicit: explicitId !== undefined,
+              input: askInput,
+              blocks,
+              actorId: writeActor.id,
+            })
+          : {
+              question: await (await questions()).ask(
+                allocation.id,
+                askInput,
+                explicitId !== undefined,
+              ),
+              blocks: undefined,
+            };
         return withAllocationNotice(
           output(
             {
               schemaVersion: 1,
               kind: "question.asked",
-              data: cleanRecordForDisplay(data, "question"),
+              data: cleanRecordForDisplay(asked.question, "question"),
             },
             modeFor(parsed),
+            [],
+            { blocks: asked.blocks },
           ),
           allocation,
         );
@@ -4583,6 +4883,7 @@ async function runQuestInvocation(
           "--choice",
           "--text",
           "--via",
+          "--if-revision",
           "--actor",
           "--actor-kind",
           "--accountable-human",
@@ -4602,13 +4903,17 @@ async function runQuestInvocation(
         if (choice === undefined && text === undefined)
           return failure("usage", questionFallback);
         const via = one(parsed, "--via");
-        const data = await (await questions()).answer(rest[0], {
-          ...(choice !== undefined ? { choice } : {}),
-          ...(text !== undefined ? { text } : {}),
-          actor: writeActor.id,
-          ...(via !== undefined ? { via } : {}),
-          answeredAt: new Date().toISOString(),
-        });
+        const data = await (await questions()).answer(
+          rest[0],
+          {
+            ...(choice !== undefined ? { choice } : {}),
+            ...(text !== undefined ? { text } : {}),
+            actor: writeActor.id,
+            ...(via !== undefined ? { via } : {}),
+            answeredAt: new Date().toISOString(),
+          },
+          one(parsed, "--if-revision"),
+        );
         return output(
           {
             schemaVersion: 1,
@@ -4621,6 +4926,7 @@ async function runQuestInvocation(
       if (action === "withdraw" && rest[0]) {
         const withdrawFlags = [
           "--reason",
+          "--if-revision",
           "--actor",
           "--actor-kind",
           "--accountable-human",
@@ -4635,11 +4941,15 @@ async function runQuestInvocation(
           );
         const reason = one(parsed, "--reason");
         if (!reason) return failure("usage", questionFallback);
-        const data = await (await questions()).withdraw(rest[0], {
-          reason,
-          actor: writeActor.id,
-          withdrawnAt: new Date().toISOString(),
-        });
+        const data = await (await questions()).withdraw(
+          rest[0],
+          {
+            reason,
+            actor: writeActor.id,
+            withdrawnAt: new Date().toISOString(),
+          },
+          one(parsed, "--if-revision"),
+        );
         return output(
           {
             schemaVersion: 1,
@@ -5035,6 +5345,7 @@ async function runQuestInvocation(
         "--sort",
         "--include-archived",
         "--unresolved-at-completion",
+        "--answered",
         // QCLI-312 / DEC-161: the one projection mechanism.
         "--fields",
       ];
@@ -5061,15 +5372,22 @@ async function runQuestInvocation(
       // OTSK-742: a plain list counts only the folders it lists; `--ready`
       // reads every task folder and the questions.
       const ready = parsed.values.has("--ready");
+      const answered = parsed.values.has("--answered");
       const partly = await reading({
         kind: "list",
-        reads: inFolders(...TASK_FOLDERS, ...(ready ? ["questions"] : [])),
+        reads: inFolders(
+          ...TASK_FOLDERS,
+          ...(ready || answered ? ["questions"] : []),
+        ),
         lists:
           ready || parsed.values.has("--include-archived")
             ? () => true
-            : inFolders("tasks", "completed"),
+            : answered
+              ? inFolders("tasks", "completed", "questions")
+              : inFolders("tasks", "completed"),
       });
-      const listing = await dispatchTrackerTaskCommand(
+      const limit = limitValue(one(parsed, "--limit"));
+      let listing = await dispatchTrackerTaskCommand(
         await taskService(partly),
         {
           command,
@@ -5084,13 +5402,24 @@ async function runQuestInvocation(
           priority: one(parsed, "--priority"),
           types: csvValues(parsed, "--type"),
           search: one(parsed, "--search"),
-          limit: limitValue(one(parsed, "--limit")),
+          // `--answered` filters here, so its limit is applied after it.
+          limit: answered ? undefined : limit,
           sort: sortValue(one(parsed, "--sort")),
           includeArchived: parsed.values.has("--include-archived") || undefined,
           unresolvedAtCompletion:
             parsed.values.has("--unresolved-at-completion") || undefined,
         },
       );
+      if (answered && listing.kind === "task.list") {
+        const questions = await (await questionService(partly)).list();
+        listing = {
+          ...listing,
+          data: answeredSinceLastChange(listing.data, questions).slice(
+            0,
+            limit,
+          ),
+        };
+      }
       // QCLI-316 / DEC-6. The cross-ref difference is read ONLY when this
       // listing came back empty, and that is a deliberate line rather than a
       // cost dodge. A non-empty list already tells the reader that records
@@ -6401,13 +6730,27 @@ async function runQuestInvocation(
       return failure("drift", error.message, {
         hint: "Nothing was written. Run `git worktree list` in this repository: if it answers, retry; if it fails, fix that first.",
       });
-    if (error instanceof TrackerWriteConflictError)
+    if (error instanceof QuestionRevisionError)
+      return failure(
+        "conflict",
+        "The revision sent as --if-revision does not match the question's current revision; the operation was not applied. Nothing was written.",
+        {
+          hint: `Re-read the question with \`${COMMAND_NAME} question view <id> --json\` and retry with its current revision; the value sent is echoed as input.sentRevision beside input.actualRevision.`,
+          input: {
+            sentRevision: error.sentRevision,
+            actualRevision: error.actualRevision,
+          },
+        },
+      );
+    if (error instanceof TrackerWriteConflictError) {
+      const typed = resolveOutputModes(consumeLegacyMarker(input).argv);
+      const reread = typed.arguments[0] === "draft" ? "draft" : "task";
       return error.sentRevision !== undefined
         ? failure(
             "conflict",
             "The revision sent as --if-revision does not match the record's current revision; the operation was not applied. Nothing was written.",
             {
-              hint: `Re-read the record with \`${COMMAND_NAME} task view <id> --json\` and retry with its current revision; the value sent is echoed as input.sentRevision beside input.actualRevision.`,
+              hint: `Re-read the record with \`${COMMAND_NAME} ${reread} view <id> --json\` and retry with its current revision; the value sent is echoed as input.sentRevision beside input.actualRevision.`,
               input: {
                 sentRevision: error.sentRevision,
                 ...(error.actualRevision !== undefined
@@ -6426,6 +6769,7 @@ async function runQuestInvocation(
                 : {}),
             },
           );
+    }
     // OTSK-691: a dependency cycle is validation (exit 6), and the domain
     // attaches the cycle's exact task ids and the deterministic edge removal
     // that breaks it.

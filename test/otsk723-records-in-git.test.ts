@@ -882,8 +882,8 @@ test("records gone from this disk too: it can't tell where they are", async () =
   const report = await doctor(repo);
   expect(report.healthy).toBe(false);
   expect(report.issues.map((i) => [i.code, i.taskId])).toEqual([
-    ["task_record_lost_in_migration", "T-2"],
     ["task_record_lost_in_migration", "T-1"],
+    ["task_record_lost_in_migration", "T-2"],
   ]);
   expect(report.issues[0]?.hint).toContain("can't tell where they are");
   expect((await cli(repo, ["migrate"])).exitCode).toBe(6);

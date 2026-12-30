@@ -12,9 +12,12 @@
 // least minor, including the side that "did not change functionally". So
 // `--pair` also reads the peer's CHANGELOG (opum-ai/opum-context) by ref
 // through the GitHub API and applies the same rule to its notes for the same
-// version (QCLI-403). It fails closed: a peer CHANGELOG that cannot be read,
-// or offers neither a section for the version nor a NON-EMPTY Unreleased
-// section, refuses rather than passing on nothing (OTSK-660).
+// version (QCLI-403). It fails closed: a CHANGELOG that cannot be read,
+// offers neither a section for the version nor a NON-EMPTY Unreleased
+// section, or carries an empty version section refuses rather than passing on
+// nothing (OTSK-660, OTSK-686 N2). Notes-free template text -- HTML comments,
+// the `_Nothing yet._` placeholder, bare list markers or headings alone -- is
+// not notes either (OTSK-686 N3).
 // (History: the peer was opum-ai/lore-cli before the 2026-12 rebrand, and that
 // frozen repository ran the mirror of this against quest-cli.)
 //
@@ -67,6 +70,17 @@ export const LORE = Object.freeze({
 export const LORE_SHA_ENV = "OPUM_CONTEXT_SHA";
 
 /**
+ * How a peer location is named: `repository@ref (sha)`, or `repository@sha`
+ * when the ref IS the sha, so a once-resolved commit is never printed twice
+ * (OTSK-686 N5).
+ */
+export function formatPeerLocation(repository, ref, sha) {
+  if (!sha) return `${repository}@${ref}`;
+  if (ref === sha) return `${repository}@${sha}`;
+  return `${repository}@${ref} (${sha})`;
+}
+
+/**
  * The 40-hex commit the workflow resolved once and passed in LORE_SHA_ENV
  * (OTSK-660 N2), or null when it is unset. A set value that is not a 40-hex
  * commit SHA throws: a malformed pin is never silently ignored.
@@ -114,9 +128,13 @@ export function bumpLevel(previous, next) {
   return "patch";
 }
 
-/** Every `## ` section, in file order, with its heading and body. */
+/**
+ * Every `## ` section, in file order, with its heading and body. Line endings
+ * are normalised to LF first, so a CRLF CHANGELOG is read like an LF one --
+ * without it a dated heading line ends in `\r` and matches no version.
+ */
 function sections(changelog) {
-  const lines = changelog.split("\n");
+  const lines = changelog.replace(/\r\n/g, "\n").split("\n");
   const out = [];
   for (const [index, line] of lines.entries()) {
     if (!line.startsWith("## ")) continue;
@@ -130,11 +148,20 @@ function sections(changelog) {
   }));
 }
 
-/** True when a section body carries a line that is neither blank nor a heading. */
-function hasNotes(body) {
-  return body.split("\n").some((line) => {
+/**
+ * True when a section body carries a line that is not blank, a heading, an
+ * HTML comment (single-line or a multi-line block), a bare list marker, or
+ * the `_Nothing yet._` placeholder (OTSK-686 N3). Hidden comments and empty
+ * template scaffolding are not notes.
+ */
+export function hasNotes(body) {
+  const withoutComments = body.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+  return withoutComments.split("\n").some((line) => {
     const text = line.trim();
-    return text !== "" && !/^#{2,6}\s/.test(text);
+    if (text === "" || /^#{2,6}\s/.test(text)) return false;
+    if (/^[-*+]$/.test(text)) return false;
+    if (text === "_Nothing yet._") return false;
+    return true;
   });
 }
 
@@ -158,6 +185,12 @@ export function breakingBumpProblems(
     notes = versioned[own];
     previous = versioned[own + 1]?.version ?? null;
     source = notes.heading;
+    // OTSK-686 N2: a version heading with no notes is the same vacuous read
+    // as an empty Unreleased section, on either side's CHANGELOG.
+    if (!hasNotes(notes.body))
+      problems.push(
+        `${name} has an empty "${source}" section, so nothing was read for ${version}`,
+      );
   } else {
     notes = all.find((section) => UNRELEASED_HEADING.test(section.heading));
     previous = versioned[0]?.version ?? null;
@@ -263,7 +296,7 @@ export async function checkPairBreakingBump({
 } = {}) {
   const quest = await checkBreakingBump({ directory, next });
   const loreRead = await read({ ref: loreRef });
-  const where = `${LORE.repository}@${loreRead.ref}${loreRead.sha ? ` (${loreRead.sha})` : ""}`;
+  const where = formatPeerLocation(LORE.repository, loreRead.ref, loreRead.sha);
   const problems = quest.problems.map((problem) => `quest: ${problem}`);
   if (quest.sectionsRead === 0)
     problems.push(
@@ -346,7 +379,7 @@ if (
     }
     console.log(describe(result.quest, "quest "));
     console.log(
-      `${describe(result.lore, "lore ")} Read at ${LORE.repository}@${result.loreRef} (${result.loreSha}).`,
+      `${describe(result.lore, "lore ")} Read at ${formatPeerLocation(LORE.repository, result.loreRef, result.loreSha)}.`,
     );
     process.exit(0);
   }
