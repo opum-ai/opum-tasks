@@ -603,7 +603,14 @@ async function previewWithPreservedIds(
     }
     return [...perTask.values()];
   });
-  const collisions = collectAliasCollisions(candidates, occupied);
+  // Only the refusal's lists follow the id rule; `mappings` and `excluded`
+  // keep the order they were made in, which the digest is computed over.
+  const collisions = [...collectAliasCollisions(candidates, occupied)].sort(
+    (left, right) => orderIds(left.candidate, right.candidate),
+  );
+  unpreservable.sort((left, right) =>
+    orderIds(left.sourceIdentifier, right.sourceIdentifier),
+  );
 
   if (unpreservable.length > 0 || collisions.length > 0) {
     const parts: string[] = [];
@@ -909,7 +916,10 @@ async function previewInternal(
       }));
     });
   const candidates = candidateSources.map((entry) => entry.display);
-  const collisions = collectAliasCollisions(candidates, occupied);
+  // The refusal names them by the id rule; each keeps its own source index.
+  const collisions = [...collectAliasCollisions(candidates, occupied)].sort(
+    (left, right) => orderIds(left.candidate, right.candidate),
+  );
   if (collisions.length > 0)
     throw await defaultModeAliasCollision(
       collisions,
