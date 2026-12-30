@@ -92,6 +92,7 @@ export const BOOLEAN_FLAGS = [
   "--dry-run",
   "--include-archived",
   "--all",
+  "--worktrees",
   "--clear-parent",
   "--clear-milestone",
   "--clear-ac",
@@ -221,6 +222,7 @@ const REPEATABLE_BY_COMMAND: Readonly<Record<string, readonly string[]>> = {
   // handed this same list), so the manifest must report it repeatable rather
   // than as a single scalar.
   "question ask": ["--option", "--blocks"],
+  "draft edit": ["--add-label", "--remove-label", "--doc"],
   // QCLI-447: both decision write commands take one id per `--adr` and one
   // per `--supersedes`, and the parser is handed this same list.
   "decision create": REPEATABLE_DECISION_FLAGS,

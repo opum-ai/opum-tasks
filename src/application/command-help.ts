@@ -488,9 +488,24 @@ export const commandHelp: Record<
     flags: ["--include-archived"],
   },
   "draft view": {
-    summary: "View one draft by id.",
+    summary:
+      "View one draft by id. The result carries a `revision` field: `draft edit` and `draft restore` take it as --if-revision.",
     usage: `${COMMAND_NAME} draft view <id>`,
     flags: [],
+  },
+  "draft edit": {
+    summary:
+      "Change an idea, archived or not. --add-label and --remove-label change the labels (removing one that isn't there exits 6); --doc, repeatable, replaces the whole list. Without one of these flags it exits 2. --if-revision <revision> from `draft view --json` refuses with exit 5 if the idea has changed since.",
+    usage: `${COMMAND_NAME} draft edit <id> --title "<title>" --actor <name> --actor-kind human`,
+    flags: [
+      "--title",
+      "--description",
+      "--add-label",
+      "--remove-label",
+      "--doc",
+      "--if-revision",
+      ...ACTOR_FLAGS,
+    ],
   },
   "draft promote": {
     summary: "Promote a draft into a task.",
@@ -501,6 +516,12 @@ export const commandHelp: Record<
     summary: "Archive a draft.",
     usage: `${COMMAND_NAME} draft archive <id> --actor <name> --actor-kind human`,
     flags: [...ACTOR_FLAGS],
+  },
+  "draft restore": {
+    summary:
+      "Bring an archived idea back. One that isn't archived exits 6. --if-revision <revision> from `draft view --json` refuses with exit 5 if the idea has changed since.",
+    usage: `${COMMAND_NAME} draft restore <id> --actor <name> --actor-kind human`,
+    flags: ["--if-revision", ...ACTOR_FLAGS],
   },
   "milestone list": {
     summary: `List milestones, excluding archived ones by default.${INCOMPLETE}`,
@@ -559,7 +580,7 @@ export const commandHelp: Record<
   },
   "decision create": {
     summary:
-      "Create a decision record. QCLI-447: --source names what produced the ruling (a question id, a request id, or `delegated`), --decided-by who made it (`operator` or `opum-doc`), --scope what it binds (`cross-repo` or `component:<repo>`), and --adr/--supersedes one id each, repeatable. Status may be proposed, accepted, rejected, withdrawn or superseded.",
+      "Create a decision record. QCLI-447: --source names what produced the ruling (a question id, a request id, or `delegated`), --decided-by who made it (`operator` or `opum-doc`), --scope what it binds (`cross-repo` or `component:<repo>`), and --adr/--supersedes one id each, repeatable. Status may be proposed, accepted, rejected, withdrawn or superseded. --decided-at is when it was decided (date, time and zone, not in the future); without it, a decision created as accepted is dated now. Everybody who writes to the project needs Opum Tasks 1.0.2 or newer: older versions delete these dates.",
     usage: `${COMMAND_NAME} decision create "<title>" --actor <name> --actor-kind human [--outcome "..."]`,
     flags: [
       "--id",
@@ -569,6 +590,7 @@ export const commandHelp: Record<
       "--outcome",
       "--source",
       "--decided-by",
+      "--decided-at",
       "--scope",
       "--adr",
       "--supersedes",
@@ -577,7 +599,7 @@ export const commandHelp: Record<
   },
   "decision edit": {
     summary:
-      "Edit a decision's fields, including the QCLI-447 set (source, decidedBy, scope, adrs, supersedes) and the rejected/withdrawn statuses. A supplied --adr or --supersedes replaces the stored list.",
+      "Edit a decision's fields, including the QCLI-447 set (source, decidedBy, scope, adrs, supersedes) and the rejected/withdrawn statuses. A supplied --adr or --supersedes replaces the stored list. Accepting a decision dates it now if it has no date; one that was superseded and never had a date stays without one, so give --decided-at. Everybody who writes to the project needs Opum Tasks 1.0.2 or newer: older versions delete these dates.",
     usage: `${COMMAND_NAME} decision edit <id> --outcome "..." --actor <name> --actor-kind human`,
     flags: [
       "--title",
@@ -586,6 +608,7 @@ export const commandHelp: Record<
       "--outcome",
       "--source",
       "--decided-by",
+      "--decided-at",
       "--scope",
       "--adr",
       "--supersedes",
@@ -633,6 +656,12 @@ export const commandHelp: Record<
       "View one question record by id. The result carries `revision`, which `question answer` and `question withdraw` take back as --if-revision.",
     usage: `${COMMAND_NAME} question view <id>`,
     flags: [],
+  },
+  "overview --worktrees": {
+    summary:
+      "Tasks, questions and ideas of every worktree of this repository, uncommitted ones included, each with the worktree, branch and commit it was read from. A copy whose content the main branch had before is left out as older; copies that still differ are all shown, with differs: true, which is also said when a copy can't be read. A record deleted in one worktree is still shown from the others. The main branch is --base, else origin/HEAD. Writes nothing and needs no network; data.coverage says what couldn't be read. If no worktree has the main branch checked out, its records are read from Git and shown with worktree: null.",
+    usage: `${COMMAND_NAME} overview --worktrees [--base <ref>]`,
+    flags: ["--worktrees", "--base"],
   },
   overview: {
     summary: `Print a project-wide task overview. Task counts span every retention location -- .opum/tasks/tasks/, completed/ and archive/tasks/ -- so completing a task moves a count rather than removing the record from it; byLocation names how the total divides. Milestone counts report archived alongside open and closed: a retired milestone is neither open nor closed work, and is counted separately rather than silently dropped.${INCOMPLETE}`,

@@ -62,12 +62,13 @@ write is checked against the declared actor at the moment of writing.
 - \`task block\` / \`task unblock\`  Block a task on an open question id (\`Q-N\`); the block clears itself when the question is answered or withdrawn, so \`unblock\` is only for clearing it early (QCLI-448)
 - \`task status-flow\`            Print the configured task status set and terminal statuses
 - \`task binding\`                Bind an agent to a task under the Opum workflow contract
-- \`draft create/list/view/promote/archive\`   Draft lifecycle (an idea not yet promoted to a task)
+- \`draft create/list/view/edit/promote/archive/restore\`   Draft lifecycle (an idea not yet promoted to a task)
 - \`milestone list/view/create/edit/archive/delete\`   Milestone lifecycle
-- \`decision list/view/create/edit/delete\`    Decision-record lifecycle
+- \`decision list/view/create/edit/delete\`    Decision-record lifecycle; an accepted decision is dated (\`decidedAt\`), which needs 1.0.2 or newer from everybody who writes
 - \`question ask/answer/withdraw/list/view\`   Operator-question lifecycle; asked by a session and answered by the operator in the Opum Tasks pane (opum-doc seq 179(a), DEC-190); \`answer\` and \`withdraw\` take \`--if-revision\` from \`question view --json\`; \`ask --blocks <task>\` asks and blocks in one step
 - \`search [--all]\`              Search tasks, or tasks + milestones + decisions together
 - \`overview\` / \`board\` / \`doctor\`   Project overview, kanban-style board, or consistency check
+- \`overview --worktrees\`      Tasks, questions and ideas of every worktree, uncommitted ones included; reads only
 - \`check\`                      Run a named check; \`--continuity --base <ref>\` fails when a task record id or alias present at the merge base resolves nowhere now
 - \`cleanup\`                     Remove closed, unreferenced milestones and superseded decisions
 - \`migration backlog preview/apply/status/rollback\`   Backlog.md-to-Quest migration lifecycle

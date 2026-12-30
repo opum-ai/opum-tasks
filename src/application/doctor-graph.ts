@@ -1,4 +1,5 @@
 import { COMMAND_NAME } from "../domain/command-name.ts";
+import { orderIds } from "../domain/id-order.ts";
 import { isQuestionId } from "../domain/questions/questions.ts";
 import { graphProblems } from "../domain/tasks/graph-problems.ts";
 import {
@@ -98,7 +99,8 @@ export function duplicateDoctorIssues(
     readonly files: readonly string[];
   }[],
 ) {
-  return found.map(({ code, id, files }) => ({
+  const ordered = [...found].sort((a, b) => orderIds(a.id, b.id));
+  return ordered.map(({ code, id, files }) => ({
     code,
     file: files[0] as string,
     id,

@@ -432,6 +432,15 @@ function pairReceipt(
       quest: { source: "candidate" },
     },
     verdict: "QUALIFIED",
+    counts: { pass: 463, fail: 0, blocked: 1 },
+    harness: {
+      commit: "c".repeat(40),
+      commitMeaning:
+        "the opum-e2e commit that landed the diff baseline, not the commit that executed the run",
+      baseline: "baselines/v0.14.1-pair",
+      task: "TASK-188",
+    },
+    qualifiedAt: "2026-12-20T00:00:00.000Z",
     ...top,
   };
 }
