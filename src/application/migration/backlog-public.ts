@@ -916,7 +916,10 @@ async function previewInternal(
       }));
     });
   const candidates = candidateSources.map((entry) => entry.display);
-  const collisions = collectAliasCollisions(candidates, occupied);
+  // The refusal names them by the id rule; each keeps its own source index.
+  const collisions = [...collectAliasCollisions(candidates, occupied)].sort(
+    (left, right) => orderIds(left.candidate, right.candidate),
+  );
   if (collisions.length > 0)
     throw await defaultModeAliasCollision(
       collisions,

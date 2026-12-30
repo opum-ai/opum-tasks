@@ -374,6 +374,54 @@ test("migration backlog preview keeps its ids: the refusal names the collisions 
   ]);
 });
 
+test("migration backlog preview with new ids: the refusal names the collisions by the rule", async () => {
+  const store = temporary();
+  const source = backlogSource(["BACK-1", "BACK-10", "BACK-2"]);
+  // The names are taken as other names of existing tasks, in an order that is
+  // neither the rule's nor the text's.
+  for (const [id, name] of [
+    ["T-1", "BACK-10"],
+    ["T-2", "BACK-1"],
+    ["T-3", "BACK-2"],
+  ] as const) {
+    const created = quest(store, [
+      "task",
+      "create",
+      `Seeded ${id}`,
+      "--id",
+      id,
+      "--alias",
+      name,
+      ...ACTOR,
+      "--json",
+    ]);
+    expect(created.exitCode, created.stderr).toBe(0);
+  }
+  const preview = quest(store, [
+    "migration",
+    "backlog",
+    "preview",
+    "--source",
+    source,
+    "--json",
+  ]);
+  expect(preview.exitCode).toBe(5);
+  const { input } = JSON.parse(preview.stderr) as {
+    input: { collisions: Record<string, unknown>[] };
+  };
+  expect(input.collisions.map((entry) => entry.candidate)).toEqual([
+    "BACK-1",
+    "BACK-2",
+    "BACK-10",
+  ]);
+  // Each entry still names the task that holds the name.
+  expect(
+    input.collisions.map(
+      (entry) => JSON.stringify(entry).match(/"T-\d+"/)?.[0],
+    ),
+  ).toEqual(['"T-2"', '"T-3"', '"T-1"']);
+});
+
 test("migration backlog preview keeps its ids: the refusal names the unpreservable records by the rule", async () => {
   // Records no command accepts as ids, so they are unpreservable as they
   // stand; the snapshot hands them over in an order the rule disagrees with.
