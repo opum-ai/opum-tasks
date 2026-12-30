@@ -656,6 +656,12 @@ export const commandHelp: Record<
     usage: `${COMMAND_NAME} question view <id>`,
     flags: [],
   },
+  "overview --worktrees": {
+    summary:
+      "Tasks, questions and ideas of every worktree of this repository, uncommitted ones included, each with the worktree, branch and commit it was read from. A copy whose content the main branch had before is left out as older; copies that still differ are all shown, with differs: true, which is also said when a copy can't be read. A record deleted in one worktree is still shown from the others. The main branch is --base, else origin/HEAD. Writes nothing and needs no network; data.coverage says what couldn't be read. If no worktree has the main branch checked out, its records are read from Git and shown with worktree: null.",
+    usage: `${COMMAND_NAME} overview --worktrees [--base <ref>]`,
+    flags: ["--worktrees", "--base"],
+  },
   overview: {
     summary: `Print a project-wide task overview. Task counts span every retention location -- .opum/tasks/tasks/, completed/ and archive/tasks/ -- so completing a task moves a count rather than removing the record from it; byLocation names how the total divides. Milestone counts report archived alongside open and closed: a retired milestone is neither open nor closed work, and is counted separately rather than silently dropped.${INCOMPLETE}`,
     usage: `${COMMAND_NAME} overview`,

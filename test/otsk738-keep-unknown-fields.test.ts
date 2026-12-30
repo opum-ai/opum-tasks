@@ -1511,6 +1511,10 @@ test("test 2: every command that shows a record cleans unknown fields", async ()
       ["question", "view", "Q-3", "--json"],
     ],
     overview: [["overview"], ["overview", "--json"]],
+    "overview --worktrees": [
+      ["overview", "--worktrees"],
+      ["overview", "--worktrees", "--json"],
+    ],
     board: [["board"], ["board", "--json"]],
     "board export": [["board", "export", "board.md", "--force"]],
     doctor: [["doctor"], ["doctor", "--json"]],

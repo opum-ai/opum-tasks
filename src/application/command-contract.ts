@@ -118,6 +118,7 @@ export interface CommandManifestEntry {
     | "question list"
     | "question view"
     | "overview"
+    | "overview --worktrees"
     | "board"
     | "board export"
     | "doctor"
@@ -922,6 +923,13 @@ export const commandManifest = {
         "updatedAt",
         "withdrawal",
       ],
+    },
+    {
+      name: "overview --worktrees",
+      schemaVersion: 1,
+      kind: "project.overview-worktrees",
+      mutates: false,
+      fields: ["coverage", "drafts", "questions", "tasks", "worktrees"],
     },
     {
       name: "overview",

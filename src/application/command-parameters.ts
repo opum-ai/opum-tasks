@@ -92,6 +92,7 @@ export const BOOLEAN_FLAGS = [
   "--dry-run",
   "--include-archived",
   "--all",
+  "--worktrees",
   "--clear-parent",
   "--clear-milestone",
   "--clear-ac",

@@ -840,6 +840,7 @@ const SWEEP_GROUPS: readonly SweepGroup[] = [
     matches: (name) =>
       [
         "overview",
+        "overview --worktrees",
         "board",
         "board export",
         "doctor",
@@ -1382,6 +1383,7 @@ async function buildSweepHarness(
       "question list": ["question", "list", "--plain"],
       "question view": ["question", "view", questionToAnswer, "--plain"],
       overview: ["overview", "--plain"],
+      "overview --worktrees": ["overview", "--worktrees", "--plain"],
       board: ["board", "--plain"],
       "board export": [
         "board",
@@ -2642,6 +2644,7 @@ test("every key a task read emits is manifest-declared, and every declared field
       "decision list",
       "decision view",
       "board export",
+      "overview --worktrees",
     ]);
     const checkedNames = new Set(payloads.map(([name]) => name));
     const unclassified = manifest

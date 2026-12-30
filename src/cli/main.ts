@@ -172,6 +172,10 @@ import {
   WorkspaceError,
 } from "../application/workspaces/workspaces.ts";
 import {
+  BaseNotFoundError,
+  overviewWorktrees,
+} from "../application/overview/worktrees.ts";
+import {
   newerDoctorIssues,
   newerRecordHint,
   newerRecordMessage,
@@ -3603,6 +3607,50 @@ async function runQuestInvocation(
         },
         modeFor(parsed),
       );
+    }
+    // OTSK-765: its own read; plain `overview` stays as it is.
+    if (arguments_[0] === "overview" && arguments_.includes("--worktrees")) {
+      const parsed = flags(arguments_.slice(1));
+      const allowed = ["--worktrees", "--base"];
+      if (!parsed || !only(parsed, allowed))
+        return usageFailure(
+          parsed,
+          allowed,
+          "overview --worktrees takes --base <ref> (plus --json and --plain).",
+        );
+      const base = one(parsed, "--base");
+      try {
+        const data = await overviewWorktrees({
+          git: createGitPort(),
+          root: await resolvedRoot(),
+          ...(base === undefined ? {} : { base }),
+        });
+        const result = output(
+          { schemaVersion: 1, kind: "project.overview-worktrees", data },
+          modeFor(parsed),
+        );
+        const notes = data.coverage.unread.map((item) =>
+          cleanAddresses(
+            `not read: ${item.worktree ?? base ?? "main"}${item.file ? `/${item.file}` : ""}: ${item.reason}\n`,
+          ),
+        );
+        if (
+          data.coverage.history === "no-main" &&
+          [...data.tasks, ...data.questions, ...data.drafts].some(
+            (item) => item.differs,
+          )
+        )
+          notes.unshift(
+            "no main branch was found, so no copy counts as older; use --base <ref> to name one\n",
+          );
+        return { ...result, stderr: `${result.stderr}${notes.join("")}` };
+      } catch (error) {
+        if (error instanceof BaseNotFoundError)
+          return failure("not_found", error.message, {
+            input: { base: error.base },
+          });
+        throw error;
+      }
     }
     if (["overview", "board", "doctor"].includes(arguments_[0] ?? "")) {
       const parsed = flags(arguments_.slice(1));
