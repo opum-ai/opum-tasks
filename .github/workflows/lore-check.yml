@@ -68,7 +68,7 @@ name: lore check
 # did not yet carry it, build lore from a pinned Context git commit -- the
 # mirror of Context's own setup-quest action. HISTORY, superseded: with 0.13.0
 # published the npm pin WAS the only path once more (QCLI-433 step 5). For each
-# pair release since, and for 1.0.2, the source fallback is the LIVE path until
+# pair release since, and for 1.0.3, the source fallback is the LIVE path until
 # npm has the version (see LORE_SOURCE_REF below); after that it is only the
 # fallback for when npm does not answer. The
 # DEC-169 precedent is on QCLI-433 and is the shape to reach for whenever a
@@ -134,10 +134,10 @@ jobs:
     name: lore check
     runs-on: ubuntu-24.04
     env:
-      # LORE_SOURCE_REF pins the 1.0.2 version commit of opum-ai/opum-context on
-      # hold/1.0.2-pair-source, whose package.json reads 1.0.2; the branch stays
-      # until 1.0.2 is on npm, so the source fallback is the LIVE path.
-      LORE_SOURCE_REF: 48776cc8f0f6f338c48ed6bc70662066b8eb90fd
+      # LORE_SOURCE_REF pins the 1.0.3 version commit of opum-ai/opum-context on
+      # hold/1.0.3-pair-source, whose package.json reads 1.0.3; the branch stays
+      # until 1.0.3 is on npm, so the source fallback is the LIVE path.
+      LORE_SOURCE_REF: c00b4cd2b6fb576bd32c9ca61b014f59bdca080f
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
