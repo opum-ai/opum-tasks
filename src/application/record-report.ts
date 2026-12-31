@@ -218,7 +218,19 @@ export class RecordReport implements RecordSink {
     if (scope.kind !== "doctor") return;
     this.doctor = {
       located: (id, file) => this.files.set(id, file),
-      duplicate: (code, id, files) => this.duplicates.push({ code, id, files }),
+      duplicate: (code, id, files) => {
+        if (
+          this.duplicates.some(
+            (entry) =>
+              entry.code === code &&
+              entry.id === id &&
+              entry.files.length === files.length &&
+              entry.files.every((file, at) => file === files[at]),
+          )
+        )
+          return;
+        this.duplicates.push({ code, id, files });
+      },
       unlisted: (folder) => this.unlisted.push(folder),
     };
   }

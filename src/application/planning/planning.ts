@@ -203,11 +203,6 @@ function byIdentifier<T extends { readonly id: string }>(
   return orderIds(left.id, right.id);
 }
 
-/** ODOC-764: a milestone as it is written, its task ids in the order of ids. */
-function withOrderedTasks(record: Milestone): Milestone {
-  return { ...record, taskIds: [...record.taskIds].sort(orderIds) };
-}
-
 function sortedCounts(
   values: Readonly<Record<string, number>>,
 ): Record<string, number> {
@@ -342,7 +337,7 @@ export class PlanningService {
   }
   async createMilestone(value: Milestone, operationId: string) {
     const snapshot = await this.repository.read();
-    const record = withOrderedTasks(milestone(value));
+    const record = milestone(value);
     if (snapshot.milestones.some((item) => item.id === record.id))
       throw new RecordValidationError("milestone_already_exists");
     return persistedPlanningRecord(
@@ -370,11 +365,19 @@ export class PlanningService {
       }),
     );
   }
-  async updateMilestone(value: Milestone, operationId: string) {
+  async updateMilestone(
+    value: Milestone,
+    operationId: string,
+    expected: Milestone,
+  ) {
     const snapshot = await this.repository.read();
-    const record = withOrderedTasks(milestone(value));
-    if (!snapshot.milestones.some((item) => item.id === record.id))
-      throw new RecordValidationError("milestone_not_found");
+    const record = milestone(value);
+    const stored = snapshot.milestones.find((item) => item.id === record.id);
+    if (!stored) throw new RecordValidationError("milestone_not_found");
+    if (!Bun.deepEquals(stored, expected))
+      throw new RecordConflictError(
+        `planning_snapshot_conflict: milestone ${record.id} in planning.json changed since it was read; nothing was written. Run the command again.`,
+      );
     return persistedPlanningRecord(
       record,
       this.repository.write({
@@ -387,11 +390,19 @@ export class PlanningService {
       }),
     );
   }
-  async updateDecision(value: Decision, operationId: string) {
+  async updateDecision(
+    value: Decision,
+    operationId: string,
+    expected: Decision,
+  ) {
     const snapshot = await this.repository.read();
     const record = decision(value);
-    if (!snapshot.decisions.some((item) => item.id === record.id))
-      throw new RecordValidationError("decision_not_found");
+    const stored = snapshot.decisions.find((item) => item.id === record.id);
+    if (!stored) throw new RecordValidationError("decision_not_found");
+    if (!Bun.deepEquals(stored, expected))
+      throw new RecordConflictError(
+        `planning_snapshot_conflict: decision ${record.id} in planning.json changed since it was read; nothing was written. Run the command again.`,
+      );
     return persistedPlanningRecord(
       record,
       this.repository.write({
@@ -417,7 +428,7 @@ export class PlanningService {
       throw new RecordValidationError(
         "milestone_lifecycle_already_at_destination",
       );
-    const record = withOrderedTasks(milestone({ ...existing, archived: true }));
+    const record = milestone({ ...existing, archived: true });
     return persistedPlanningRecord(
       record,
       this.repository.write({
@@ -577,7 +588,7 @@ export class PlanningService {
         id: item.id,
         title: item.title,
         status: item.status,
-        taskIds: [...item.taskIds].sort(orderIds),
+        taskIds: [...item.taskIds],
       })),
     };
   }

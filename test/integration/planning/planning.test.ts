@@ -174,9 +174,11 @@ test("planning CRUD, board, doctor, and cleanup preserve explicit safety boundar
     "M-2",
     "M-10",
   ]);
+  const beforeM2 = await service.viewMilestone("M-2");
   await service.updateMilestone(
     { id: "M-2", title: "Current release", status: "open", taskIds: ["T-9"] },
     "update-m2",
+    beforeM2,
   );
   expect((await service.viewMilestone("M-2")).title).toBe("Current release");
   await expect(service.deleteMilestone("M-2", "delete-m2")).rejects.toThrow(
@@ -344,6 +346,7 @@ test("archiving preserves a milestone against every other writer (QCLI-140)", as
   ]);
 
   // Editing an archived milestone must not quietly un-archive it.
+  const beforeM1 = await service.viewMilestone("M-1");
   await service.updateMilestone(
     {
       id: "M-1",
@@ -353,6 +356,7 @@ test("archiving preserves a milestone against every other writer (QCLI-140)", as
       archived: true,
     },
     "update-m1",
+    beforeM1,
   );
   expect(await service.viewMilestone("M-1")).toMatchObject({
     title: "Retired, renamed",

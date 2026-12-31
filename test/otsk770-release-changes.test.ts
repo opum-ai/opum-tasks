@@ -1588,6 +1588,50 @@ test("O6: two commits entries for one commit refuse, the second is not silently 
   if (!verdict.ok) expect(verdict.problem).toContain("repeats commit");
 });
 
+test("O6: two commits entries whose values are prefixes of each other refuse, naming both", () => {
+  for (const commits of [
+    [
+      { commit: "abcdef1234", task: "OTSK-760" },
+      { commit: "abcdef1", notForUsers: "prefix" },
+    ],
+    [
+      { commit: "abcdef1", task: "OTSK-760" },
+      { commit: "abcdef1234", notForUsers: "prefix" },
+    ],
+  ]) {
+    const verdict = checkReleaseChanges(
+      facts({
+        changesRead: fileOf({
+          version: VERSION,
+          changes: [{ task: "OTSK-760", line: "The thing is fixed" }],
+          commits,
+        }),
+      }),
+    );
+    expect(verdict.ok).toBe(false);
+    if (!verdict.ok) {
+      expect(verdict.problem).toContain('"abcdef1234"');
+      expect(verdict.problem).toContain('"abcdef1"');
+    }
+  }
+});
+
+test("O6: two commits entries with different beginnings both pass", () => {
+  const verdict = checkReleaseChanges(
+    facts({
+      changesRead: fileOf({
+        version: VERSION,
+        changes: [{ task: "OTSK-760", line: "The thing is fixed" }],
+        commits: [
+          { commit: "abcdef1234", task: "OTSK-760" },
+          { commit: "abcdef2234", notForUsers: "no user change" },
+        ],
+      }),
+    }),
+  );
+  expect(verdict.ok).toBe(true);
+});
+
 // --- OTSK-770 review, second round ---
 
 test("point 1: a list committed after the refused tag no longer blocks every later release", async () => {

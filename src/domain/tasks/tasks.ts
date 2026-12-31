@@ -1625,8 +1625,6 @@ export function closeMilestoneReference(
     const nextTaskIds = linked
       ? [...milestone.taskIds]
       : [...milestone.taskIds, task.id];
-    // Deterministic ordering: canonical id order, duplicates fail closed.
-    nextTaskIds.sort(orderIds);
     if (new Set(nextTaskIds).size !== nextTaskIds.length)
       throw new RecordValidationError("milestone_task_duplicate");
     return {
@@ -1640,7 +1638,7 @@ export function closeMilestoneReference(
     task: taskState({ ...task, milestoneId: undefined }),
     milestone: {
       ...milestone,
-      taskIds: milestone.taskIds.filter((id) => id !== task.id).sort(orderIds),
+      taskIds: milestone.taskIds.filter((id) => id !== task.id),
     },
   };
 }

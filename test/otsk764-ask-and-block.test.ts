@@ -20,6 +20,7 @@ import { LocalTaskRepository } from "../src/application/tasks/local-task-reposit
 import { askAndBlock } from "../src/application/work/ask-and-block.ts";
 import {
   contentHash,
+  settleWorkJournal,
   takeWorkNotices,
   WORK_JOURNAL,
   writeWhole,
@@ -344,25 +345,52 @@ async function olderEdit(root: string, id: string): Promise<void> {
   );
 }
 
-test("stopped, then a record it still has to write changed: dropped, with a message", async () => {
+test("stopped, then a record it still has to write changed: dropped, blocks removed, and the notice says to ask again", async () => {
   await workspace(async (root, [one, two]) => {
     await stopped(root, [one, two], 2);
     await olderEdit(root, two);
     const next = run(root, ["task", "create", "third", ...HUMAN]);
     expect(next.stderr).toContain("Q-1 was dropped");
+    expect(next.stderr).toContain("was not asked");
+    expect(next.stderr).toContain("no task waits");
+    expect(next.stderr).toContain(
+      "if you haven't asked it again already, ask it again",
+    );
+    expect(next.stderr).not.toContain(`${COMMAND_NAME} task unblock`);
     expect(journalLeft(root)).toBe(false);
     expect(existsSync(questionFile(root))).toBe(false);
+    // The block the first task already had is taken out again, and the
+    // older edit of the second is kept.
+    expect(await blocksOf(root, one)).toEqual([]);
     expect(await blocksOf(root, two)).toEqual([]);
-    // The first task had its block already, and doctor names it.
-    const issues = ok(root, ["doctor"]).data.issues;
-    expect(issues).toMatchObject([
-      { code: "question_missing", id: one, question: "Q-1" },
-    ]);
+    expect(await readFile(taskFile(root, two), "utf8")).toContain(
+      "edited by 1.0.x",
+    );
+    expect(ok(root, ["doctor"]).data.issues).toEqual([]);
     // The same id can be asked again for both.
     expect(ask(root, one, two).exitCode).toBe(0);
     expect(await blocksOf(root, one)).toEqual(["Q-1"]);
     expect(await blocksOf(root, two)).toEqual(["Q-1"]);
     expect(ok(root, ["doctor"]).data.issues).toEqual([]);
+  });
+}, 60_000);
+
+test("a repeated ask that settles a dropped unfinished write does not say to ask again unconditionally", async () => {
+  await workspace(async (root, [one, two]) => {
+    await stopped(root, [one, two], 2);
+    await olderEdit(root, two);
+    const next = ask(root, one, two);
+    expect(next.exitCode).toBe(0);
+    expect(next.stderr).toContain("was not asked");
+    expect(next.stderr).toContain("no task waits");
+    expect(next.stderr).toContain(
+      "if you haven't asked it again already, ask it again",
+    );
+    expect(next.stderr).not.toContain("; ask again.");
+    expect(JSON.parse(next.stdout).data.id).toBe("Q-1");
+    expect(await blocksOf(root, one)).toEqual(["Q-1"]);
+    expect(await blocksOf(root, two)).toEqual(["Q-1"]);
+    expect(journalLeft(root)).toBe(false);
   });
 }, 60_000);
 
@@ -999,7 +1027,7 @@ test.skipIf(process.platform === "win32" || (process.getuid?.() ?? 0) === 0)(
   60_000,
 );
 
-test("a question file that changed is dropped, and the warning names each task that waits", async () => {
+test("a question file that changed is dropped, the blocks are removed, and the notice says to ask again", async () => {
   await workspace(async (root, [one, two]) => {
     await stopped(root, [one, two], 3);
     const at = "2026-12-29T00:00:00.000Z";
@@ -1021,24 +1049,18 @@ test("a question file that changed is dropped, and the warning names each task t
     const next = run(root, ["task", "create", "third", ...HUMAN]);
     expect(next.exitCode).toBe(0);
     expect(next.stderr).toContain("Q-1 was dropped");
+    expect(next.stderr).toContain("was not asked");
+    expect(next.stderr).toContain("no task waits");
     expect(next.stderr).toContain(
-      `${COMMAND_NAME} task unblock ${one} --question Q-1 --reason <text>`,
+      "if you haven't asked it again already, ask it again",
     );
-    expect(next.stderr).toContain(
-      `${COMMAND_NAME} task unblock ${two} --question Q-1 --reason <text>`,
-    );
-    // The printed commands carry the actor the write requires, like the
-    // other hints of this program.
-    expect(next.stderr).toContain(
-      `${COMMAND_NAME} task unblock ${one} --question Q-1 --reason <text> --actor <name> --actor-kind human`,
-    );
-    // The other text stays, and the dropped question write leaves the blocks
-    // both tasks already had.
+    expect(next.stderr).not.toContain(`${COMMAND_NAME} task unblock`);
+    // The other text stays, and the blocks the operation set are taken out.
     expect(await readFile(questionFile(root), "utf8")).toContain(
       "another text",
     );
-    expect(await blocksOf(root, two)).toEqual(["Q-1"]);
-    expect(await blocksOf(root, one)).toEqual(["Q-1"]);
+    expect(await blocksOf(root, two)).toEqual([]);
+    expect(await blocksOf(root, one)).toEqual([]);
     expect(journalLeft(root)).toBe(false);
   });
 }, 60_000);
@@ -1147,6 +1169,121 @@ test("two asks at once leave one consistent result", async () => {
     expect(asked.length).toBe(exits.filter((exit) => exit === 0).length);
     for (const id of [one, two])
       expect((await blocksOf(root, id)).sort()).toEqual(asked);
+  });
+}, 60_000);
+
+test("a question written before the cut-off, a task changed without its block: the block stays and the warning names the task to block", async () => {
+  await workspace(async (root, [one, two]) => {
+    await stopped(root, [one, two], 2);
+    const journal = JSON.parse(
+      await readFile(join(data(root), WORK_JOURNAL), "utf8"),
+    ) as { writes: { content: string }[] };
+    const questionWrite = journal.writes.at(-1) as { content: string };
+    await mkdir(join(data(root), "questions"), { recursive: true });
+    await writeFile(questionFile(root), questionWrite.content);
+    await olderEdit(root, two);
+    const next = run(root, ["task", "create", "third", ...HUMAN]);
+    expect(next.exitCode).toBe(0);
+    expect(next.stderr).toContain("Q-1 was dropped");
+    expect(next.stderr).toContain("was asked");
+    expect(next.stderr).toContain(
+      `${COMMAND_NAME} task block ${two} --question Q-1 --reason <text> --actor <name> --actor-kind human`,
+    );
+    expect(next.stderr).not.toContain(
+      `${COMMAND_NAME} task block ${one} --question Q-1`,
+    );
+    expect(next.stderr).not.toContain(`${COMMAND_NAME} task unblock`);
+    expect(await blocksOf(root, one)).toEqual(["Q-1"]);
+    expect(await blocksOf(root, two)).toEqual([]);
+    expect(await readFile(taskFile(root, two), "utf8")).toContain(
+      "edited by 1.0.x",
+    );
+    expect(existsSync(questionFile(root))).toBe(true);
+    expect(journalLeft(root)).toBe(false);
+  });
+}, 60_000);
+
+test("a question written then answered before the journal settled is finished, not dropped", async () => {
+  await workspace(async (root, [one, two]) => {
+    await stopped(root, [one, two], 3);
+    const journal = JSON.parse(
+      await readFile(join(data(root), WORK_JOURNAL), "utf8"),
+    ) as { writes: { content: string }[] };
+    const questionWrite = journal.writes.at(-1) as { content: string };
+    const record = JSON.parse(questionWrite.content);
+    await mkdir(join(data(root), "questions"), { recursive: true });
+    await writeFile(
+      questionFile(root),
+      `${JSON.stringify({
+        ...record,
+        status: "answered",
+        answer: {
+          choice: "a",
+          answeredAt: "2026-12-29T01:00:00.000Z",
+          actor: "human-1",
+        },
+      })}\n`,
+    );
+    const next = run(root, ["task", "create", "third", ...HUMAN]);
+    expect(next.exitCode).toBe(0);
+    expect(next.stderr).toContain("Notice: question Q-1 was finished now");
+    expect(next.stderr).not.toContain("Q-1 was dropped");
+    expect(next.stderr).not.toContain(`${COMMAND_NAME} task unblock`);
+    expect(await blocksOf(root, one)).toEqual(["Q-1"]);
+    expect(await blocksOf(root, two)).toEqual(["Q-1"]);
+    expect(existsSync(questionFile(root))).toBe(true);
+    expect(journalLeft(root)).toBe(false);
+  });
+}, 60_000);
+
+test("question not written: removing the blocks keeps other changes in the tasks", async () => {
+  await workspace(async (root, [one, two]) => {
+    await stopped(root, [one, two], 2);
+    const edited = JSON.parse(await readFile(taskFile(root, one), "utf8"));
+    await writeFile(
+      taskFile(root, one),
+      `${JSON.stringify({
+        ...edited,
+        title: "keeping this",
+        labels: ["kept"],
+      })}\n`,
+    );
+    await olderEdit(root, two);
+    const next = run(root, ["task", "create", "third", ...HUMAN]);
+    expect(next.exitCode).toBe(0);
+    expect(next.stderr).toContain("Q-1 was dropped");
+    expect(await blocksOf(root, one)).toEqual([]);
+    const kept = JSON.parse(await readFile(taskFile(root, one), "utf8"));
+    expect(kept.title).toBe("keeping this");
+    expect(kept.labels).toEqual(["kept"]);
+    expect(kept.blockers).toEqual([]);
+    expect(await readFile(taskFile(root, two), "utf8")).toContain(
+      "edited by 1.0.x",
+    );
+    expect(existsSync(questionFile(root))).toBe(false);
+    expect(journalLeft(root)).toBe(false);
+  });
+}, 60_000);
+
+test("question not written: a task that can't be changed keeps its unblock warning", async () => {
+  await workspace(async (root, [one, two]) => {
+    await stopped(root, [one, two], 2);
+    await olderEdit(root, two);
+    await settleWorkJournal(data(root), {
+      step: async (path, content) => {
+        if (path.endsWith(`${one}.json`)) throw new Error("cannot write");
+        await writeWhole(path, content);
+      },
+    });
+    const notice = takeWorkNotices().join("");
+    expect(notice).toContain("Q-1 was dropped");
+    expect(notice).toContain(
+      `${COMMAND_NAME} task unblock ${one} --question Q-1 --reason <text> --actor <name> --actor-kind human`,
+    );
+    expect(await blocksOf(root, one)).toEqual(["Q-1"]);
+    expect(await blocksOf(root, two)).toEqual([]);
+    expect(existsSync(questionFile(root))).toBe(false);
+    expect(journalLeft(root)).toBe(false);
   });
 }, 60_000);
 

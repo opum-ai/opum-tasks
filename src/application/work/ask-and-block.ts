@@ -56,6 +56,7 @@ export async function askAndBlock(
         throw request.explicit
           ? new RecordValidationError("question_already_exists")
           : new RecordConflictError("question_id_taken");
+      await stores.questions.assertWritable?.(question.id);
       const snapshot = await stores.tasks.readAll();
       const finished = allTerminalStatuses(defaultLifecyclePolicy);
       const targets = new Map<string, TaskState>();

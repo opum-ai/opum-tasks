@@ -81,6 +81,17 @@ const HOOK_COMMANDS = new Set(
     " ",
   ),
 );
+/** OTSK-769: settings for every Git start, whatever the repository's are: no file-system monitor (empty
+ * reads as "off" in every Git version), no signature program in `log`, and no bare repository that is
+ * found inside a project (Git 2.38 and later; older ones ignore the key). */
+export const GIT_FIXED: readonly string[] = [
+  "-c",
+  "core.fsmonitor=",
+  "-c",
+  "log.showSignature=false",
+  "-c",
+  "safe.bareRepository=explicit",
+];
 /** Links on one way, and files behind one command file, are followed this far. */
 const MOST_STEPS = 40;
 

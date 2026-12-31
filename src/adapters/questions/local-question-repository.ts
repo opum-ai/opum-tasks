@@ -1,5 +1,12 @@
-import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import {
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 
 import {
   type Question,
@@ -7,6 +14,7 @@ import {
   questionRecordSchema,
 } from "../../domain/questions/questions.ts";
 import { LEGACY_DATA_DIRECTORY } from "../../domain/data-directory.ts";
+import { moveInstruction } from "../../domain/shell-quote.ts";
 import { orderIds } from "../../domain/id-order.ts";
 import {
   readStoredRecord,
@@ -86,6 +94,7 @@ export class LocalQuestionRepository implements QuestionRepository {
     }
     const records: Question[] = [];
     const broken: RecordProblem[] = [];
+    const filesById = new Map<string, string[]>();
     this.newerById.clear();
     for (const name of [...names].sort()) {
       if (!QUESTION_FILE.test(name)) continue;
@@ -131,9 +140,15 @@ export class LocalQuestionRepository implements QuestionRepository {
       if (!record) continue;
       const marks = newerMarksInText(text, file, record.id);
       if (marks.length > 0) this.newerById.set(record.id, marks);
+      if (sink?.doctor)
+        filesById.set(record.id, [...(filesById.get(record.id) ?? []), file]);
       records.push(record);
     }
     reportBroken(broken, sink);
+    if (sink?.doctor)
+      for (const [id, files] of filesById)
+        if (files.length > 1)
+          sink.doctor.duplicate("question_duplicate_identity", id, files);
     return records.sort((left, right) => orderIds(left.id, right.id));
   }
 
@@ -149,7 +164,62 @@ export class LocalQuestionRepository implements QuestionRepository {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       throw new RecordValidationError("Invalid question storage.");
     }
+    await this.assertTextHoldsId(text, target, id);
     assertNoneNewer(newerMarksInText(text, shownRecordPath(target), id));
+  }
+
+  private async assertTargetHoldsId(target: string, id: string): Promise<void> {
+    let text: string;
+    try {
+      text = await readFile(target, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw new RecordValidationError("Invalid question storage.");
+    }
+    await this.assertTextHoldsId(text, target, id);
+  }
+
+  private async assertTextHoldsId(
+    text: string,
+    target: string,
+    id: string,
+  ): Promise<void> {
+    let stored: unknown;
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      stored =
+        parsed !== null && typeof parsed === "object"
+          ? (parsed as { readonly id?: unknown }).id
+          : undefined;
+    } catch {
+      return;
+    }
+    if (typeof stored !== "string" || stored === id) return;
+    const file = shownRecordPath(target);
+    const safe =
+      stored.length > 0 &&
+      stored !== "." &&
+      stored !== ".." &&
+      basename(stored) === stored;
+    if (!safe) {
+      throw new RecordValidationError(
+        `record_file_name_mismatch: ${file} holds ${stored}, not ${id}; nothing was written.\nFix the id in ${file} or rename the file to match the id it holds, then run the command again.`,
+      );
+    }
+    const destination = join(dirname(target), `${stored}.json`);
+    const destShown = shownRecordPath(destination);
+    let free = false;
+    try {
+      await stat(destination);
+    } catch (error) {
+      free = (error as NodeJS.ErrnoException).code === "ENOENT";
+    }
+    const next = free
+      ? `Rename the file to ${stored}.json first, ${moveInstruction(resolve(target), resolve(destination))}`
+      : `Compare both files first (${file} and ${destShown}); rename ${file} to ${stored}.json only if ${stored} is the record it should hold, then run the command again.`;
+    throw new RecordValidationError(
+      `record_file_name_mismatch: ${file} holds ${stored}, not ${id}; nothing was written.\n${next}`,
+    );
   }
 
   async transact<T>(
@@ -187,6 +257,7 @@ export class LocalQuestionRepository implements QuestionRepository {
   private async persist(record: Question): Promise<void> {
     const { content } = this.plannedWrite(record);
     const target = join(this.directory(), `${record.id}.json`);
+    await this.assertTargetHoldsId(target, record.id);
     const temporary = `${target}.${crypto.randomUUID()}.tmp`;
     await writeFile(temporary, content);
     await rename(temporary, target);

@@ -4,14 +4,28 @@ import { existsSync, realpathSync } from "node:fs";
 import {
   lstat,
   mkdir,
+  mkdtemp,
   readdir,
   readFile,
+  readlink,
+  realpath,
   rename,
   rm,
   stat,
   writeFile,
 } from "node:fs/promises";
-import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import {
+  dirname,
+  isAbsolute,
+  join,
+  posix,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
+
+import * as yaml from "js-yaml";
 
 import {
   LEGACY_DATA_DIRECTORY,
@@ -19,6 +33,7 @@ import {
   ONE_FOLDER_SENTENCE,
 } from "../../domain/data-directory.ts";
 import { COMMAND_NAME } from "../../domain/command-name.ts";
+import { shellQuote, unlinkInstruction } from "../../domain/shell-quote.ts";
 import { bothFoldersRefusal, sameFolder } from "../both-folders.ts";
 import {
   MinimumVersionError,
@@ -37,7 +52,8 @@ import {
   newerRecordMessage,
   newerRecordsIn,
 } from "../record-newer.ts";
-import { planStart } from "../../ports/process/start-program.ts";
+import { replaceFile } from "../../ports/files.ts";
+import { GIT_FIXED, planStart } from "../../ports/process/start-program.ts";
 
 /**
  * OTSK-602 / DEC-317 Q3 and ADR section 11: `opum tasks migrate` moves the
@@ -133,6 +149,18 @@ export class MigrationConflict extends Error {
  * old folder, so the remedy is the one the message names. */
 export class MigrationStagingFailure extends Error {}
 
+/** A hook name that neither the `-c` argument form nor a GIT_CONFIG_KEY entry
+ * can carry to the command. Maps to exit 5 like any {@link MigrationConflict};
+ * the reading after the move catches it and puts the name into its own
+ * message, because by then the move was written. OTSK-769. */
+export class HookNameRefusal extends MigrationConflict {
+  constructor(readonly hookName: string) {
+    super(
+      `The name of a Git hook setting has a character that can't be passed on: ${JSON.stringify(hookName)}. Nothing was written. Rename or remove it in the Git settings, then run migrate again.`,
+    );
+  }
+}
+
 /** `.quest` -> `.opum/tasks` in a path value: `scheme://` and a bare fragment
  * are not paths, so they are returned untouched even when they mention the
  * legacy directory. */
@@ -220,6 +248,21 @@ export function rewriteSchemaPaths(
   );
 }
 
+/** The same, for a .toml, .yaml or .yml file: the `$schema=` rule runs only on
+ * a comment line (the line's first non-blank character is `#`). A VALUE that
+ * quotes such a line -- a project name in workspace.toml -- is the file's own
+ * text, not a schema comment to rewrite. The `"$schema"` key rule is unchanged. */
+export function rewriteSchemaCommentLines(
+  text: string,
+  location: SchemaRewriteLocation,
+): string {
+  return rewriteSchemaKeys(text, location).replace(
+    /^([ \t]*#[^\r\n]*?)(\$schema=)(\S*)/gmu,
+    (_all, before: string, key: string, value: string) =>
+      `${before}${key}${rewriteSchemaPathValue(value, location)}`,
+  );
+}
+
 /** What is wrong with the rewrite of one JSON file, or null. The expected
  * content comes from the parsed file, not from the rules above, so a fault in
  * them is found: only the values of `$schema` keys may differ. */
@@ -247,6 +290,71 @@ export function rewriteProblem(
   } catch {
     return "changed";
   }
+}
+
+/** The parsed content the rewrite may leave: as before, except that the value of
+ * a `$schema` key may be the rewritten path. The text rule only knows the
+ * double-quoted form, so in every other form the old value stays and is right. */
+function expectedParsedSchema(
+  value: unknown,
+  actual: unknown,
+  location: SchemaRewriteLocation,
+): unknown {
+  const inside = (key: string | number): unknown =>
+    actual !== null && typeof actual === "object"
+      ? (actual as Record<string | number, unknown>)[key]
+      : undefined;
+  if (Array.isArray(value))
+    return value.map((item, index) =>
+      expectedParsedSchema(item, inside(index), location),
+    );
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    (Object.getPrototypeOf(value) === Object.prototype ||
+      Object.getPrototypeOf(value) === null)
+  ) {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value))
+      out[key] =
+        key === "$schema" && typeof item === "string" && inside(key) !== item
+          ? rewriteSchemaPathValue(item, location)
+          : expectedParsedSchema(item, inside(key), location);
+    return out;
+  }
+  return value;
+}
+
+/** Whether a TOML or YAML rewrite changes the parsed content; null when a
+ * text cannot be parsed, which is handled as before this check. */
+function parsedRewriteChanged(
+  path: string,
+  before: string,
+  after: string,
+  location: SchemaRewriteLocation,
+): boolean | null {
+  const parse = path.endsWith(".toml")
+    ? (text: string) => [Bun.TOML.parse(withoutByteOrderMark(text))]
+    : (text: string) => Array.from(yaml.loadAll(withoutByteOrderMark(text)));
+  let expected: unknown;
+  let actual: unknown;
+  try {
+    actual = parse(after);
+    expected = expectedParsedSchema(parse(before), actual, location);
+  } catch {
+    return null;
+  }
+  return !Bun.deepEquals(expected, actual, true);
+}
+
+/** 1-based line numbers where two texts differ. */
+function changedLines(before: string, after: string): number[] {
+  const left = before.split(/\r?\n/u);
+  const right = after.split(/\r?\n/u);
+  const lines: number[] = [];
+  for (let index = 0; index < Math.max(left.length, right.length); index += 1)
+    if (left[index] !== right[index]) lines.push(index + 1);
+  return lines;
 }
 
 function unescapeJson(raw: string): string | null {
@@ -303,11 +411,14 @@ function migratedText(root: string, path: string, text: string): string | null {
   else if (
     path.startsWith(`${LEGACY_DATA_DIRECTORY}/`) &&
     REWRITABLE.test(path)
-  )
-    after = (path.endsWith(".json") ? rewriteSchemaKeys : rewriteSchemaPaths)(
-      text,
-      schemaLocation(root, path),
-    );
+  ) {
+    const rewrite: typeof rewriteSchemaKeys = path.endsWith(".json")
+      ? rewriteSchemaKeys
+      : /\.(?:toml|ya?ml)$/u.test(path)
+        ? rewriteSchemaCommentLines
+        : rewriteSchemaPaths;
+    after = rewrite(text, schemaLocation(root, path));
+  }
   return after === text ? null : after;
 }
 
@@ -331,10 +442,27 @@ export function git(
   args: readonly string[],
   input?: string,
   maxBuffer = GIT_MAX_BUFFER,
+  /** `key`/`value` pairs added as GIT_CONFIG_COUNT/KEY/VALUE entries, after
+   * the entries the environment already holds, never in place of them. */
+  configEnv: ReadonlyArray<readonly [string, string]> = [],
 ): GitResult {
   let planned: ReturnType<typeof planStart>;
   try {
-    planned = planStart("git", ["-C", root, ...args]);
+    planned = planStart("git", [
+      "-C",
+      root,
+      ...GIT_FIXED,
+      "-c",
+      "core.hooksPath=/dev/null",
+      // Reads that refresh the index then skip writing it, so no
+      // post-index-change hook runs; `diff` does not heed this option and can
+      // still write the index, so that read gets the switched-off hooks too,
+      // like the one `git add` below. The repository's content filters stay
+      // on: the person starts migrate, and without them files in Git LFS
+      // would be staged wrongly or show as changed.
+      "--no-optional-locks",
+      ...args,
+    ]);
   } catch (error) {
     return {
       code: -1,
@@ -344,10 +472,27 @@ export function git(
     };
   }
   // GIT_*_PATHSPECS change what a path argument matches, and some commands
-  // then fail or answer with nothing.
+  // then fail or answer with nothing. GIT_CONFIG changes which file
+  // `git config` reads, so the hook names would come from another file.
   for (const key of Object.keys(planned.env))
-    if (/^GIT_(GLOB|NOGLOB|ICASE|LITERAL)_PATHSPECS$/iu.test(key))
+    if (
+      /^GIT_(GLOB|NOGLOB|ICASE|LITERAL)_PATHSPECS$/iu.test(key) ||
+      key.toLowerCase() === "git_config"
+    )
       delete planned.env[key];
+  if (configEnv.length > 0) {
+    const countKey =
+      Object.keys(planned.env).find(
+        (key) => key.toLowerCase() === "git_config_count",
+      ) ?? "GIT_CONFIG_COUNT";
+    const existing = Number.parseInt(planned.env[countKey] ?? "0", 10);
+    const at = Number.isInteger(existing) && existing >= 0 ? existing : 0;
+    for (const [index, [key, value]] of configEnv.entries()) {
+      planned.env[`GIT_CONFIG_KEY_${at + index}`] = key;
+      planned.env[`GIT_CONFIG_VALUE_${at + index}`] = value;
+    }
+    planned.env[countKey] = String(at + configEnv.length);
+  }
   const result = spawnSync(planned.argv[0] ?? "git", planned.argv.slice(1), {
     encoding: "utf8",
     maxBuffer,
@@ -951,6 +1096,145 @@ function assertNewNotIgnored(root: string): void {
   );
 }
 
+/** A .gitattributes pattern that names one path: quoted where Git's parser
+ * needs it. */
+function gitattributesPattern(path: string): string {
+  return /[\s"\\]/u.test(path) || /^[#!]/u.test(path)
+    ? JSON.stringify(path)
+    : path;
+}
+
+/** Refuses before anything is written when moving the folder would lose a
+ * content filter: a tracked file has a filter now and its new path would not.
+ * Git is asked once, in a temporary worktree holding the attributes files at
+ * both the old and moved locations, so a `.gitattributes` inside the moved
+ * folder counts for the new paths too. */
+async function assertContentFilters(
+  root: string,
+  old: readonly IndexEntry[],
+  afterMove: boolean,
+): Promise<void> {
+  if (old.length === 0) return;
+  const line = (flag: string) =>
+    ask(root, ["rev-parse", flag]).replace(/\r?\n$/u, "");
+  const top = line("--show-toplevel");
+  const prefix = line("--show-prefix");
+  const gitDir = line("--absolute-git-dir");
+  const oldFolder = `${prefix}${LEGACY_DATA_DIRECTORY}`;
+  const newFolder = `${prefix}${NEW_DATA_DIRECTORY}`;
+  const paths = old.flatMap((entry) => [
+    `${prefix}${entry.path}`,
+    `${prefix}${twin(entry.path)}`,
+  ]);
+  const attrs = new Set<string>();
+  for (const path of paths) {
+    let at = posix.dirname(path);
+    for (;;) {
+      attrs.add(at === "." ? ".gitattributes" : `${at}/.gitattributes`);
+      if (at === "." || at === "") break;
+      at = posix.dirname(at);
+    }
+  }
+  const pair = (dir: string): string | null => {
+    if (dir === oldFolder || dir.startsWith(`${oldFolder}/`))
+      return `${newFolder}${dir.slice(oldFolder.length)}`;
+    if (dir === newFolder || dir.startsWith(`${newFolder}/`))
+      return `${oldFolder}${dir.slice(newFolder.length)}`;
+    return null;
+  };
+  const values = await (async (): Promise<Map<string, string>> => {
+    const mirror = await mkdtemp(join(tmpdir(), "opum-tasks-attrs-"));
+    try {
+      for (const relativeAttr of attrs) {
+        const dir = posix.dirname(relativeAttr);
+        const key = dir === "." ? "" : dir;
+        const candidates = [join(top, relativeAttr)];
+        const other = pair(key);
+        if (other !== null)
+          candidates.push(
+            join(top, `${other === "" ? "" : `${other}/`}.gitattributes`),
+          );
+        let bytes: Buffer | null = null;
+        for (const candidate of candidates) {
+          bytes = await readFile(candidate).catch(() => null);
+          if (bytes !== null) break;
+        }
+        if (bytes === null) continue;
+        const target = join(mirror, relativeAttr);
+        await mkdir(dirname(target), { recursive: true });
+        await writeFile(target, bytes);
+      }
+      const result = git(
+        mirror,
+        [
+          "--git-dir",
+          gitDir,
+          "--work-tree",
+          mirror,
+          "check-attr",
+          "-z",
+          "--stdin",
+          "filter",
+        ],
+        `${paths.join("\0")}\0`,
+      );
+      if (result.code !== 0) throw cannotAsk(root, "check-attr", result);
+      const records = result.stdout.split("\0");
+      const found = new Map<string, string>();
+      for (let index = 0; index + 2 < records.length; index += 3)
+        found.set(records[index] as string, records[index + 2] as string);
+      return found;
+    } finally {
+      await rm(mirror, { recursive: true, force: true }).catch(() => undefined);
+    }
+  })();
+  const filterAt = (path: string): string | null => {
+    const value = values.get(path);
+    return value === undefined || value === "unset" || value === "unspecified"
+      ? null
+      : value;
+  };
+  const affected = old.flatMap((entry) => {
+    const filter = filterAt(`${prefix}${entry.path}`);
+    return filter !== null &&
+      filterAt(`${prefix}${twin(entry.path)}`) !== filter
+      ? [{ path: entry.path, filter }]
+      : [];
+  });
+  if (affected.length === 0) return;
+  const attributesFile = `${prefix}.gitattributes`;
+  const written = afterMove ? "" : " Nothing was written.";
+  const count = affected.length;
+  const files = `${count} tracked ${count === 1 ? "file" : "files"}`;
+  const first = old[0] as IndexEntry;
+  const uniformFilter = filterAt(`${prefix}${first.path}`);
+  const uniform =
+    uniformFilter !== null &&
+    old.every((entry) => filterAt(`${prefix}${entry.path}`) === uniformFilter);
+  if (uniform) {
+    const lineText = `.opum/tasks/** filter=${uniformFilter} diff=${uniformFilter}`;
+    throw new MigrationConflict(
+      `Git would lose the content filter ${JSON.stringify(uniformFilter)} for ${files} under ${LEGACY_DATA_DIRECTORY}/ when migrate moves the folder: ${nameList(affected.map((entry) => entry.path))} would be staged without it.${written} Add this line to ${attributesFile} and commit it, then run migrate again: ${lineText}`,
+    );
+  }
+  const filters = [...new Set(affected.map((entry) => entry.filter))];
+  const named =
+    filters.length === 1
+      ? `the content filter ${JSON.stringify(filters[0])}`
+      : `the content filters ${filters.map((filter) => JSON.stringify(filter)).join(", ")}`;
+  const lines = affected.map(
+    ({ path, filter }) =>
+      `${gitattributesPattern(twin(path))} filter=${filter} diff=${filter}`,
+  );
+  throw new MigrationConflict(
+    `Git would lose ${named} for ${files} under ${LEGACY_DATA_DIRECTORY}/ when migrate moves the folder: ${nameList(affected.map((entry) => entry.path))} would be staged without it.${written} Add the exact line for each affected file, listed under "input.lines" in this error, to ${attributesFile} and commit it, then run migrate again.`,
+    {
+      hint: `Add the lines from "input.lines" to ${attributesFile} and commit it, then run migrate again.`,
+      input: { lines },
+    },
+  );
+}
+
 /** One file's indexed text, whatever its size: a limit here would make migrate
  * call its own rewrite of a large file the user's change. */
 function blobText(root: string, object: string): GitResult {
@@ -970,14 +1254,28 @@ async function rewriteState(
   root: string,
   paths: readonly string[],
 ): Promise<{ certain: string[]; uncertain: string[] }> {
-  const changed = askList(root, [
-    "diff",
-    "--name-only",
-    "-z",
-    "--relative",
-    "--",
-    ...paths,
-  ]);
+  // `diff` can still write the index when it refreshes it, so it gets the
+  // repository's post-index-change hooks switched off like the `add`. Read
+  // directly before it; a name that cannot be named refuses here, before the
+  // first write. OTSK-769.
+  const hookOff = disabledHookSettings(root);
+  const diff = git(
+    root,
+    [
+      ...hookOff.args,
+      "diff",
+      "--name-only",
+      "-z",
+      "--relative",
+      "--",
+      ...paths,
+    ],
+    undefined,
+    GIT_MAX_BUFFER,
+    hookOff.configEnv,
+  );
+  if (diff.code !== 0) throw cannotAsk(root, "diff", diff);
+  const changed = diff.stdout.split("\0").filter((entry) => entry.length > 0);
   const certain: string[] = [];
   const uncertain: string[] = [];
   for (const path of new Set(changed)) {
@@ -1069,18 +1367,6 @@ function lockNotice(root: string): string {
   return `A git index lock is present at ${lock}: remove it only when no git process is running, then run the command named below.`;
 }
 
-/** Double quotes, which sh, cmd.exe and PowerShell all read. PowerShell also
- * reads a bare `,` or a leading `@` as its own syntax. */
-export function shellQuote(value: string): string {
-  if (/^(?!@)[A-Za-z0-9_./:@%+-]+$/u.test(value)) return value;
-  const escaped = value
-    .replaceAll("\\", "\\\\")
-    .replaceAll('"', '\\"')
-    .replaceAll("$", "\\$")
-    .replaceAll("`", "\\`");
-  return `"${escaped}"`;
-}
-
 /** One argument of the printed command: git reads `*`, `?`, `[` and a leading
  * `:` as patterns unless told the path is literal. */
 function pathspec(path: string, ...magic: string[]): string {
@@ -1168,7 +1454,7 @@ async function remedy(
       : `Left out of the command, because git had no old path for them: ${nameList(excluded)}. Look at them before you commit; a task record must be in Git.`,
     edited.length === 0
       ? ""
-      : `These moved files were edited since, and the command adds them as they are now: ${nameList(edited)}.`,
+      : `These moved files were edited since, and the command adds them as they are now: ${nameList(edited)}. Compare them with \`git show :./<old path>\` first.`,
     outside.uncertain.length === 0
       ? ""
       : `These files hold other changes too, or are unmerged, so migrate cannot tell which part is its own: look at \`git status\` and add them yourself: ${nameList(outside.uncertain)}.`,
@@ -1292,6 +1578,118 @@ async function walk(directory: string): Promise<string[]> {
   return out;
 }
 
+/** The symbolic links below `.quest/` that the move would leave pointing into
+ * nothing: a relative link whose target lies outside the data directory, or an
+ * absolute link whose target lies inside it, or a link whose spelled target
+ * resolves elsewhere than the link itself (a folder link changes what `..`
+ * names). Moving the folder one level deeper changes what such a link names;
+ * the target stays where it was, or is moved with the folder, while the
+ * link's own path does not follow it. A relative link to a target inside the
+ * folder and an absolute link to a target outside it keep working, and a link
+ * that points to nothing today loses nothing, so none of those is listed.
+ * OTSK-769. */
+async function linksThatLeave(root: string): Promise<string[]> {
+  const out: string[] = [];
+  const from = resolve(root, LEGACY_DATA_DIRECTORY);
+  const to = resolve(root, NEW_DATA_DIRECTORY);
+  const realFrom = await realpath(from);
+  const below = (folder: string, path: string): string | null => {
+    const rest = relative(folder, path);
+    return rest === ".." || rest.startsWith(`..${sep}`) || isAbsolute(rest)
+      ? null
+      : rest;
+  };
+  const visit = async (directory: string): Promise<void> => {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        await visit(path);
+        continue;
+      }
+      if (!entry.isSymbolicLink()) continue;
+      // A link that points to nothing today loses nothing.
+      const end = await realpath(path).catch(() => null);
+      if (end === null) continue;
+      const target = await readlink(path);
+      const now = resolve(directory, target);
+      const rest = below(from, now);
+      const breaks =
+        (await realpath(now).catch(() => null)) !== end ||
+        (isAbsolute(target)
+          ? rest !== null || below(realFrom, end) !== null
+          : resolve(to, relative(from, directory), target) !==
+            (rest === null ? now : resolve(to, rest)));
+      if (breaks) out.push(slashed(relative(root, path)));
+    }
+  };
+  await visit(from);
+  return out;
+}
+
+/** How one git command of a run turns off the repository's hooks that Git
+ * would run because the index changes: each hook named in the settings gets
+ * `hook.<name>.enabled=false`, as a `-c` argument, or -- when the name holds
+ * `=` and cannot be passed that way -- as GIT_CONFIG_KEY/VALUE entries. A
+ * name is picked from `hook.<name>.command` and from `hook.<name>.event`
+ * alike, because an event without a command makes Git refuse `add` all the
+ * same. A name with a line break or bytes that are not text is refused here,
+ * before anything is written, because neither form can carry it. The names
+ * are read from a full `git config --list`, which starts nothing and lists a
+ * name whose bytes a pattern would not match. OTSK-769. */
+function disabledHookSettings(root: string): {
+  readonly args: string[];
+  readonly configEnv: [string, string][];
+} {
+  const listed = git(root, ["config", "-z", "--name-only", "--list"]);
+  // Any failure cannot be trusted to be complete, so it is refused before
+  // anything is written.
+  if (listed.code !== 0) throw cannotAsk(root, "config", listed);
+  const args: string[] = [];
+  const configEnv: [string, string][] = [];
+  const seen = new Set<string>();
+  for (const key of listed.stdout.split("\0")) {
+    // The read returns whole keys; the switch that turns a hook off is
+    // `hook.<name>.enabled`, with the same name. `[\s\S]` and not `.`,
+    // because a name can hold a line break, which is exactly what the
+    // refusal below is for.
+    const friendly = /^hook\.([\s\S]*)\.(?:command|event)$/u.exec(key)?.[1];
+    if (friendly === undefined || seen.has(friendly)) continue;
+    seen.add(friendly);
+    const setting = `hook.${friendly}.enabled`;
+    if (/[\n\r\uFFFD]/u.test(friendly)) throw new HookNameRefusal(friendly);
+    if (friendly.includes("=")) configEnv.push([setting, "false"]);
+    else args.push("-c", `${setting}=false`);
+  }
+  return { args, configEnv };
+}
+
+/** The truthful part of a refused second reading, for the message after the
+ * move: by then the move was written, so a clause that says nothing was
+ * written would not be true. */
+function hookRefusalAfterMove(error: unknown): string {
+  if (error instanceof HookNameRefusal)
+    return error.message.replace(" Nothing was written.", "");
+  return error instanceof Error
+    ? error.message.replace(/ Nothing was written\.$/u, "")
+    : String(error);
+}
+
+/** The remedy lines of a message after the move, or none when the reads the
+ * remedy needs refuse: the refused hook name the message already names makes
+ * its `diff` refuse all the same, and by then the move was written, so a
+ * refusal that says nothing was written would not be true. OTSK-769. */
+async function remedyAfterMove(
+  root: string,
+  cwd: string,
+  old: readonly IndexEntry[],
+): Promise<string[]> {
+  try {
+    return await remedy(root, cwd, old);
+  } catch {
+    return [];
+  }
+}
+
 export async function migrateDataDirectory(
   root: string,
   options: {
@@ -1370,6 +1768,7 @@ export async function migrateDataDirectory(
         old,
         unrewritten.map((entry) => entry.path),
       );
+      await assertContentFilters(root, old, true);
       const count = new Set(old.map((entry) => entry.path)).size;
       throw new MigrationStagingFailure(
         sentences([
@@ -1439,22 +1838,59 @@ export async function migrateDataDirectory(
     readonly before: string;
     readonly content: string;
   }[] = [];
-  /** The JSON files whose rewrite is refused below. */
-  const refused = { unreadable: [] as string[], changed: [] as string[] };
-  /** The text of each rewritten instruction file, as it is on disk. */
+  /** The JSON files whose rewrite is refused below, and the TOML or YAML
+   * files whose parsed content a rewrite would change. */
+  const refused = {
+    unreadable: [] as string[],
+    changed: [] as string[],
+    parsed: [] as { readonly path: string; readonly lines: number[] }[],
+  };
+  /** The text of each rewritten instruction file, keyed by the file written:
+   * the link's real target when it is a link, and its own path otherwise. */
   const wrote = new Map<string, string>();
+  const realRoot = await realpath(root);
+  const movedFolder = await realpath(join(root, LEGACY_DATA_DIRECTORY)).catch(
+    () => null,
+  );
+  const edited = new Set<string>();
   const files = (await walk(legacyPath)).map((file) =>
     slashed(relative(root, file)),
   );
+  const instructionLinks: string[] = [];
   for (const path of [...files, ...INSTRUCTION_FILES]) {
     const instruction = !path.startsWith(`${LEGACY_DATA_DIRECTORY}/`);
     const file = join(root, path);
     if (instruction ? !existsSync(file) : !REWRITABLE.test(path)) continue;
+    const write = await realpath(file);
+    const inside = relative(realRoot, write);
+    if (
+      inside === ".." ||
+      inside.startsWith(`..${sep}`) ||
+      isAbsolute(inside)
+    ) {
+      const link = join(root, path);
+      throw new MigrationConflict(
+        `${path} is a symbolic link to a file outside this project. Nothing was written. Replace the link with a real file, commit the change, ${unlinkInstruction(write, link)}`,
+      );
+    }
+    if (
+      instruction &&
+      movedFolder !== null &&
+      (write === movedFolder || write.startsWith(`${movedFolder}${sep}`))
+    ) {
+      const link = join(root, path);
+      throw new MigrationConflict(
+        `${path} is a symbolic link to a file inside ${LEGACY_DATA_DIRECTORY}/, the folder migrate moves. Nothing was written. Replace the link with a real file, commit the change, ${unlinkInstruction(write, link)}`,
+      );
+    }
+    const isLink = instruction && (await lstat(file)).isSymbolicLink();
+    const realPath = isLink ? slashed(inside) : path;
     if (!done.has(path)) {
       const before = await readUtf8(file);
       if (before === null) continue;
       const content = (options.rewrite ?? migratedText)(root, path, before);
       if (content === null) continue;
+      if (isLink) instructionLinks.push(path);
       if (path.endsWith(".json")) {
         const problem = rewriteProblem(
           before,
@@ -1462,15 +1898,39 @@ export async function migrateDataDirectory(
           schemaLocation(root, path),
         );
         if (problem !== null) refused[problem].push(path);
+      } else if (
+        /\.(?:toml|ya?ml)$/u.test(path) &&
+        parsedRewriteChanged(
+          path,
+          before,
+          content,
+          schemaLocation(root, path),
+        ) === true
+      )
+        refused.parsed.push({ path, lines: changedLines(before, content) });
+      if (!edited.has(write)) {
+        edited.add(write);
+        edits.push({ write, before, content });
+        rewrites.push(
+          instruction
+            ? { path: realPath, kind: "instruction-block" }
+            : { path: twin(path), kind: "schema-path" },
+        );
+        if (instruction) wrote.set(realPath, content);
       }
-      edits.push({ write: file, before, content });
-      if (instruction) wrote.set(path, content);
-    } else if (instruction) wrote.set(path, (await readUtf8(file)) ?? "");
-    rewrites.push(
-      instruction
-        ? { path, kind: "instruction-block" }
-        : { path: twin(path), kind: "schema-path" },
-    );
+    } else if (instruction) {
+      if (isLink) instructionLinks.push(path);
+      wrote.set(realPath, (await readUtf8(file)) ?? "");
+      if (
+        !rewrites.some(
+          (rewrite) =>
+            rewrite.kind === "instruction-block" && rewrite.path === realPath,
+        )
+      )
+        rewrites.push({ path: realPath, kind: "instruction-block" });
+    } else {
+      rewrites.push({ path: twin(path), kind: "schema-path" });
+    }
   }
 
   const touched = [
@@ -1478,6 +1938,7 @@ export async function migrateDataDirectory(
     ...rewrites
       .filter((r) => r.kind === "instruction-block")
       .map((r) => r.path),
+    ...instructionLinks,
   ];
   let dirty: string[] = [];
   if (inWorktree) {
@@ -1504,7 +1965,7 @@ export async function migrateDataDirectory(
     // refuses here, before anything is written.
     if (dirty.length > 0 && !options.dryRun)
       throw new MigrationConflict(
-        `The tree has uncommitted changes under the paths migrate would touch (${touched.join(", ")}): ${dirty.join(", ")}. Commit or stash them first (a file that an interrupted run cut off is restored with \`git restore\` instead); nothing was written.`,
+        `The tree has uncommitted changes under the paths migrate would touch (${touched.join(", ")}): ${dirty.join(", ")}. Commit or stash them first (a file that an interrupted run cut off or changed is restored with \`git restore\` instead); nothing was written.`,
       );
   }
   // Before the first write, in a dry run too. An uncommitted change comes first:
@@ -1516,7 +1977,25 @@ export async function migrateDataDirectory(
     );
   if (dirty.length === 0 && refused.unreadable.length > 0)
     throw new MigrationConflict(
-      `migrate would change the $schema path in ${nameList(refused.unreadable)}, but the file is not valid JSON, so the result cannot be checked. Nothing was written. Repair the file, commit it, then run migrate again.`,
+      `migrate would change the $schema path in ${nameList(refused.unreadable)}, but the file is not valid JSON (comments and trailing commas are not allowed), so the result cannot be checked. Nothing was written. Repair the file, commit it, then run migrate again.`,
+    );
+  if (dirty.length === 0 && refused.parsed.length > 0) {
+    const named = refused.parsed.map(
+      ({ path, lines }) =>
+        `${path} at ${lines.length === 1 ? "line" : "lines"} ${lines.join(", ")}`,
+    );
+    throw new MigrationConflict(
+      `migrate would change the parsed content of ${named.join(", ")}: a $schema= line inside a text value would be rewritten as a comment. Nothing was written. Change the path in that comment by hand, or move the text off that line, then run migrate again.`,
+    );
+  }
+  // OTSK-769: before the first write, in a dry run too. A link that would
+  // point into nothing after the move is named and nothing is written.
+  const leaving = await linksThatLeave(root);
+  if (leaving.length > 0)
+    throw new MigrationConflict(
+      leaving.length === 1
+        ? `A symbolic link inside .quest/ would point to nothing after the move: ${leaving[0]}. Nothing was written. Replace the link with a copy of what it points to, commit, then run migrate again.`
+        : `${leaving.length} symbolic links inside .quest/ would point to nothing after the move: ${nameList(leaving)}. Nothing was written. Replace each link with a copy of what it points to, commit, then run migrate again.`,
     );
   // What the one index step will name, read BEFORE anything is written.
   const old = listed.filter(({ path }) => inDataFolder(path));
@@ -1527,13 +2006,14 @@ export async function migrateDataDirectory(
   const entries = listed.filter(({ path }) =>
     (INSTRUCTION_FILES as readonly string[]).includes(path),
   );
-  const tracked = new Set(entries.map((entry) => entry.path));
+  const tracked = new Set(listed.map((entry) => entry.path));
   assertNothingHidden(
     root,
     cwd,
     old,
     [...wrote.keys()].filter((path) => tracked.has(path)),
   );
+  if (old.length > 0) await assertContentFilters(root, old, false);
   // A link's own entry does not change; its target is in this list by name.
   const links = new Set(
     entries.filter((e) => e.mode === SYMLINK).map((e) => e.path),
@@ -1556,8 +2036,15 @@ export async function migrateDataDirectory(
     ...(old.length > 0
       ? [LEGACY_DATA_DIRECTORY, ...old.map((entry) => twin(entry.path))]
       : []),
-    ...rewrites.map((r) => r.path).filter((path) => tracked.has(path)),
+    ...[...wrote.keys()].filter((path) => tracked.has(path)),
   ];
+  // OTSK-769: the one `git add` below writes the index, and Git then runs the
+  // repository's post-index-change hooks. The hooks named in the settings are
+  // read now -- before the first write, in a dry run too -- so a setting that
+  // cannot be named refuses here rather than after the move. The `add` reads
+  // them once more, directly before it, because the move itself can bring a
+  // setting in.
+  if (toIndex.length > 0) disabledHookSettings(root);
 
   const moves = [
     { from: `${LEGACY_DATA_DIRECTORY}/`, to: `${NEW_DATA_DIRECTORY}/` },
@@ -1587,11 +2074,34 @@ export async function migrateDataDirectory(
   // a legacy tree migrate itself made dirty, which the next run would refuse.
   const newParent = dirname(newPath);
   const parentExisted = await pathExists(newParent);
-  const written: { readonly path: string; readonly before: string }[] = [];
+  const written: {
+    readonly path: string;
+    readonly before: string;
+    readonly content: string;
+    readonly mode: number;
+  }[] = [];
   try {
     for (const edit of edits) {
-      await writeFile(edit.write, edit.content, "utf8");
-      written.push({ path: edit.write, before: edit.before });
+      const shown = relative(root, edit.write).replaceAll("\\", "/");
+      let mode = 0;
+      let current: string | null = null;
+      try {
+        mode = (await stat(edit.write)).mode & 0o7777;
+        current = await readUtf8(edit.write);
+      } catch {
+        // A file that vanished or cannot be read is not the planned text.
+      }
+      if (current !== edit.before)
+        throw new MigrationConflict(
+          `${shown} changed while migrate was running, so migrate stopped. The files it had already rewritten are put back and the change in ${shown} is left as it is. Nothing was moved. Run migrate again: ${COMMAND_NAME} migrate`,
+        );
+      await replaceFile(edit.write, edit.content, mode);
+      written.push({
+        path: edit.write,
+        before: edit.before,
+        content: edit.content,
+        mode,
+      });
       options.onStep?.("rewrite");
     }
     options.onStep?.("rewritten");
@@ -1599,11 +2109,23 @@ export async function migrateDataDirectory(
     await rename(legacyPath, newPath);
   } catch (error) {
     const unrestored: string[] = [];
+    const changedElsewhere: string[] = [];
     for (const undo of written.reverse()) {
+      const shown = relative(root, undo.path).replaceAll("\\", "/");
+      let current: string | null = null;
       try {
-        await writeFile(undo.path, undo.before, "utf8");
+        current = await readUtf8(undo.path);
       } catch {
-        unrestored.push(relative(root, undo.path).replaceAll("\\", "/"));
+        // An unreadable file cannot be put back safely.
+      }
+      if (current !== undo.content) {
+        changedElsewhere.push(shown);
+        continue;
+      }
+      try {
+        await replaceFile(undo.path, undo.before, undo.mode);
+      } catch {
+        unrestored.push(shown);
       }
     }
     // The parent directory is migrate's own (`<root>/.opum`), so when this run
@@ -1614,14 +2136,64 @@ export async function migrateDataDirectory(
       } catch {
         // Not empty, or not ours to remove: leaving it changes nothing.
       }
-    if (unrestored.length > 0)
-      throw new MigrationConflict(
-        `A rewrite failed (${error instanceof Error ? error.message : String(error)}) and ${unrestored.join(", ")} could not be put back, so the workspace is partly rewritten. Nothing was moved. Restore those files from git, then re-run.`,
-      );
+    if (unrestored.length > 0 || changedElsewhere.length > 0) {
+      const committed = new Set(listed.map((entry) => entry.path));
+      const inGit = unrestored.filter((path) => committed.has(path));
+      const onlyDisk = unrestored.filter((path) => !committed.has(path));
+      const named = (paths: readonly string[]) =>
+        paths.map(shellQuote).join(", ");
+      const oldText =
+        inGit.length > 0 ? ` The old text of ${named(inGit)} is in Git.` : "";
+      // The message is printed as JSON, which escapes double quotes in the
+      // command, so print the command only when it needs no quoting at all.
+      const restoreCommand =
+        inGit.length > 0
+          ? gitCommand(cwd, root, [
+              "restore",
+              "--",
+              ...inGit.map((path) => pathspec(path)),
+            ])
+          : "";
+      const next =
+        inGit.length > 0
+          ? ` Restore ${named(inGit)} from Git${onlyDisk.length > 0 ? ` and ${named(onlyDisk)} from your copy` : ""}, then run migrate again.${restoreCommand.includes('"') ? "" : ` Run: ${restoreCommand}`}`
+          : ` Restore ${named(onlyDisk)} from your copy, then run migrate again.`;
+      const cause = error instanceof Error ? error.message : String(error);
+      const parts: string[] = [];
+      if (changedElsewhere.length > 0) {
+        const foreign = named(changedElsewhere);
+        parts.push(
+          `${foreign} ${changedElsewhere.length === 1 ? "was" : "were"} changed by somebody else and ${changedElsewhere.length === 1 ? "was" : "were"} left as ${changedElsewhere.length === 1 ? "it is" : "they are"}.`,
+        );
+        if (unrestored.length === 0)
+          parts.push(
+            `A rewrite failed (${cause}). Nothing was moved. Run migrate again: ${COMMAND_NAME} migrate`,
+          );
+      }
+      if (unrestored.length > 0)
+        parts.push(
+          `A rewrite failed (${cause}) and ${named(unrestored)} could not be put back, so the workspace is partly rewritten. Nothing was moved.${oldText}${next}`,
+        );
+      throw new MigrationConflict(parts.join(" "));
+    }
     throw error;
   }
   options.onStep?.("renamed");
   if (toIndex.length > 0) {
+    // The move can bring a hook setting in (a committed config include that
+    // only now exists), so the names are read once more directly before the
+    // `add`, and this answer is the one used. OTSK-769.
+    let hookOff: { args: string[]; configEnv: [string, string][] };
+    try {
+      hookOff = disabledHookSettings(root);
+    } catch (error) {
+      throw new MigrationStagingFailure(
+        sentences([
+          `Moved ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrote ${rewrites.length} file(s), but staging them failed: ${hookRefusalAfterMove(error)}.`,
+          ...(await remedyAfterMove(root, cwd, old)),
+        ]),
+      );
+    }
     // One command, so git replaces its index in one step. The paths go on
     // stdin and literally, so neither their number nor `[id].md` matters; -f,
     // because a tracked file stays tracked whatever the rules now say.
@@ -1629,6 +2201,7 @@ export async function migrateDataDirectory(
       root,
       [
         "--literal-pathspecs",
+        ...hookOff.args,
         "add",
         "-A",
         "-f",
@@ -1636,6 +2209,8 @@ export async function migrateDataDirectory(
         "--pathspec-file-nul",
       ],
       toIndex.join("\0"),
+      GIT_MAX_BUFFER,
+      hookOff.configEnv,
     );
     // Deliberately NOT rolled back: the workspace is migrated and correct on
     // disk, and undoing it to leave only the index consistent would be the
@@ -1649,7 +2224,7 @@ export async function migrateDataDirectory(
       throw new MigrationStagingFailure(
         sentences([
           `Moved ${LEGACY_DATA_DIRECTORY}/ to ${NEW_DATA_DIRECTORY}/ and rewrote ${rewrites.length} file(s), but staging them failed: ${failure}.`,
-          ...(await remedy(root, cwd, old)),
+          ...(await remedyAfterMove(root, cwd, old)),
         ]),
       );
     options.onStep?.("indexed");

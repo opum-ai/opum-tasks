@@ -14,7 +14,7 @@ import type {
 } from "../../ports/git.ts";
 import { cleanAddresses } from "../../domain/clean-addresses.ts";
 import { remoteFailure } from "../../domain/remote-failure.ts";
-import { planStart } from "../../ports/process/start-program.ts";
+import { GIT_FIXED, planStart } from "../../ports/process/start-program.ts";
 import type { OriginRemote } from "../../ports/ref-discovery.ts";
 
 const preparationQueues = new Map<string, Promise<void>>();
@@ -80,10 +80,14 @@ async function git(
     readonly exact?: boolean;
   } = {},
 ): Promise<CommandResult> {
-  const planned = planStart("git", ["-C", repositoryPath, ...args], {
-    ...Bun.env,
-    ...options.env,
-  });
+  const planned = planStart(
+    "git",
+    ["-C", repositoryPath, ...GIT_FIXED, ...args],
+    {
+      ...Bun.env,
+      ...options.env,
+    },
+  );
   const child = Bun.spawn(planned.argv, {
     stdin:
       options.stdin === undefined
@@ -281,6 +285,7 @@ async function worktreeRead(
         GIT_DIR: undefined,
         GIT_WORK_TREE: undefined,
         GIT_INDEX_FILE: undefined,
+        GIT_CONFIG: undefined,
         // A partial clone would fetch what it lacks. Git before 2.45 doesn't
         // know the first; the second then leaves no way to a remote.
         GIT_NO_LAZY_FETCH: "1",
@@ -1198,8 +1203,10 @@ export class LocalGitPort implements GitPort, WorktreeReadPort {
     ref: string,
     operationId: string,
   ) {
+    // OTSK-769: fixed settings for this read, whatever the repository's are.
     const journal = await git(repositoryPath, [
       "log",
+      "--no-show-signature",
       "--format=%H%x00%B%x1e",
       this.journalRef(operationId),
     ]);
@@ -1209,6 +1216,7 @@ export class LocalGitPort implements GitPort, WorktreeReadPort {
     }
     const result = await git(repositoryPath, [
       "log",
+      "--no-show-signature",
       "--format=%H%x00%B%x1e",
       ref,
     ]);

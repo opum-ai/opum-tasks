@@ -21,8 +21,8 @@ for an authoritative cutover.
 
 ## Prerequisites
 
-- Identify the source mode: Backlog issue-only, Backlog plus Lore knowledge,
-  or Jira Cloud through the qualified `jira-cli` boundary.
+- Identify the source mode: Backlog issue-only or Backlog plus Lore
+  knowledge.
 - Capture the source revision/fingerprint, target Git head, migration-plan
   digest, operator identity, and a workspace with unrelated dirty files left
   untouched.
@@ -46,9 +46,8 @@ for an authoritative cutover.
 
 4. Refresh from the source until the recorded deadline, compare counts,
    identities, mutable fields, links, and migrated Lore knowledge receipts,
-   then record the verification result. Jira access denial, a missing required
-   field, or an unqualified fidelity mapping is a blocking result, not an
-   empty import.
+   then record the verification result. A missing required field, or an
+   unqualified fidelity mapping, is a blocking result, not an empty import.
 
 5. Cut over only after the required shadow evidence is complete. Report source
    status, target status, receipt digest, and exceptions together so operators

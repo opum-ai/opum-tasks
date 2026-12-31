@@ -537,6 +537,69 @@ test("a project's clean filter is never run by the view", () =>
     });
   }));
 
+test("a project's clean filter is never run when GIT_CONFIG names another file", () =>
+  inRepository(async (root, linked) => {
+    const marker = join(root, "..", "filter-ran-git-config");
+    const script = join(root, "..", "clean-git-config.sh");
+    await writeFile(script, `#!/bin/sh\necho ran >> "${marker}"\ncat\n`);
+    await chmod(script, 0o755);
+    git(root, "config", "filter.t.clean", `sh ${script}`);
+    git(root, "config", "filter.t.required", "true");
+    const tree = linked("feature");
+    for (const folder of [root, tree])
+      await writeFile(
+        join(folder, ".gitattributes"),
+        ".opum/tasks/tasks/*.json filter=t\n",
+      );
+    await retitle(tree, "branch");
+    const other = join(root, "..", "other.gitconfig");
+    await writeFile(other, "");
+    // The control: Git runs the filter when it is not told otherwise.
+    const control = runCommand(["git", "-C", tree, "status", "--porcelain"], {
+      cwd: root,
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: process.env.HOME ?? "",
+        GIT_CONFIG: other,
+      },
+    });
+    expect(control.exitCode, control.stderr).toBe(0);
+    expect(await readFile(marker, "utf8")).toContain("ran");
+    await rm(marker);
+    const result = runCommand(
+      [
+        process.execPath,
+        MAIN,
+        "overview",
+        "--worktrees",
+        "--json",
+        "--base",
+        "main",
+      ],
+      {
+        cwd: root,
+        env: {
+          PATH: process.env.PATH ?? "",
+          HOME: process.env.HOME ?? "",
+          GIT_CONFIG: other,
+        },
+      },
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(task(JSON.parse(result.stdout).data)).toMatchObject({
+      differs: false,
+      record: { title: "branch" },
+    });
+    let missing = true;
+    try {
+      await access(marker);
+      missing = false;
+    } catch {
+      // Absent, as it must be.
+    }
+    expect(missing).toBe(true);
+  }));
+
 test("a .quest folder beside .opum/tasks is named, not read", () =>
   inRepository(async (root, linked) => {
     const tree = linked("feature");

@@ -44,7 +44,7 @@ import {
   type WorkspacePort,
   type WorkspaceSettings,
 } from "../../ports/workspaces.ts";
-import { planStart } from "../../ports/process/start-program.ts";
+import { GIT_FIXED, planStart } from "../../ports/process/start-program.ts";
 
 /** Reads one `key = "value"` line from the small, self-authored TOML subset
  * Quest writes; undefined when the key is absent, quoteless, or malformed. */
@@ -172,8 +172,15 @@ function tomlTaskVocabulary(
   return vocabulary;
 }
 
+function bareRepository(): WorkspaceError {
+  return new WorkspaceError(
+    "bare_repository",
+    "Quest requires a non-bare Git worktree.",
+  );
+}
+
 async function git(path: string, args: readonly string[]): Promise<string> {
-  const planned = planStart("git", ["-C", path, ...args]);
+  const planned = planStart("git", ["-C", path, ...GIT_FIXED, ...args]);
   const process = Bun.spawn(planned.argv, {
     stdout: "pipe",
     stderr: "pipe",
@@ -183,8 +190,12 @@ async function git(path: string, args: readonly string[]): Promise<string> {
       : {}),
   });
   const exitCode = await process.exited;
-  if (exitCode !== 0)
+  if (exitCode !== 0) {
+    // With the fixed settings Git refuses a bare repository itself, and names the setting.
+    const refusal = await new Response(process.stderr).text();
+    if (refusal.includes("safe.bareRepository")) throw bareRepository();
     throw new WorkspaceError("not_git_worktree", "Path is not a Git worktree.");
+  }
   return (await new Response(process.stdout).text()).trim();
 }
 
@@ -315,10 +326,8 @@ export class LocalWorkspacePort implements WorkspacePort {
       (await git(suppliedPath, ["rev-parse", "--is-bare-repository"])) ===
       "true"
     ) {
-      throw new WorkspaceError(
-        "bare_repository",
-        "Quest requires a non-bare Git worktree.",
-      );
+      // Git before 2.38 doesn't know the setting.
+      throw bareRepository();
     }
     const worktreePath = await nativeRealpath(
       resolve(

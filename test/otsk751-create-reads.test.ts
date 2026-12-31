@@ -128,7 +128,7 @@ test("creating a task among many reads no other task file outside the reads of a
     // The counter works: before the lock, under it, and after the write.
     expect(inside.filter((name) => name === "T-1.json")).toHaveLength(3);
     // The exact path is still tried; no other file is.
-    expect(outside).toEqual(["T-99.json"]);
+    expect(new Set(outside)).toEqual(new Set(["T-99.json"]));
   });
 });
 

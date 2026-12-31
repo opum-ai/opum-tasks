@@ -332,6 +332,38 @@ function holdsBlock(text: string, work: WorkWrite): boolean {
   }
 }
 
+/** True when the question file is the one this operation wrote, even if its
+ * status changed since. */
+function questionWasWritten(text: string | null, work: WorkWrite): boolean {
+  if (text === null) return false;
+  try {
+    const record = questionRecord(JSON.parse(text) as Question);
+    return record.id === work.question && record.createdAt === work.at;
+  } catch {
+    return false;
+  }
+}
+
+/** The stored task text without the one block this operation opened, keeping
+ * every other field and every other change in the task. */
+function withoutThisBlock(text: string, work: WorkWrite): string | null {
+  const raw = JSON.parse(text) as unknown;
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw))
+    return null;
+  const record = raw as Record<string, unknown>;
+  if (!Array.isArray(record.blockers)) return null;
+  const blockers = record.blockers.filter((event) => {
+    if (event === null || typeof event !== "object") return true;
+    const found = event as Record<string, unknown>;
+    return !(
+      found.kind === "opened" &&
+      found.blockId === work.question &&
+      found.at === work.at
+    );
+  });
+  return `${JSON.stringify({ ...record, blockers })}\n`;
+}
+
 async function finish(directory: string, step: WriteFileStep): Promise<void> {
   const journal = join(directory, WORK_JOURNAL);
   const text = await journalText(journal);
@@ -341,16 +373,28 @@ async function finish(directory: string, step: WriteFileStep): Promise<void> {
   assertNoneNewer(newer);
   const pending: PlannedWrite[] = [];
   const changed: string[] = [];
-  const waiting: string[] = [];
-  for (const [index, write] of work.writes.entries()) {
-    const stored = current[index];
-    if (stored !== null && holdsBlock(stored, work))
-      waiting.push(write.path.slice("tasks/".length, -".json".length));
+  const last = work.writes.length - 1;
+  const taskWrites = work.writes.slice(0, last);
+  const questionWrite = work.writes[last] as PlannedWrite;
+  const storedQuestion = current[last] ?? null;
+  const questionWritten = questionWasWritten(storedQuestion, work);
+  for (const [index, write] of taskWrites.entries()) {
+    const stored = current[index] ?? null;
+    const holds = stored !== null && holdsBlock(stored, work);
     if (stored === write.content) continue;
     if ((stored === null ? null : contentHash(stored)) === write.before)
       pending.push(write);
-    else if (stored === null || !holdsBlock(stored, work))
-      changed.push(write.path);
+    else if (!holds) changed.push(write.path);
+  }
+  if (!questionWritten) {
+    if (storedQuestion === questionWrite.content) {
+      // The content itself names this question and its time.
+    } else if (
+      (storedQuestion === null ? null : contentHash(storedQuestion)) ===
+      questionWrite.before
+    )
+      pending.push(questionWrite);
+    else changed.push(questionWrite.path);
   }
   if (changed.length === 0) {
     for (const write of pending)
@@ -358,10 +402,34 @@ async function finish(directory: string, step: WriteFileStep): Promise<void> {
     notices.push(
       `Notice: question ${work.question} was finished now; the command that asked it had been cut off. Don't ask it again.`,
     );
-  } else
+  } else if (questionWritten) {
+    const notWaiting = taskWrites.flatMap((write, index) => {
+      const stored = current[index] ?? null;
+      return stored !== null && holdsBlock(stored, work)
+        ? []
+        : [write.path.slice("tasks/".length, -".json".length)];
+    });
     notices.push(
-      `Warning: an unfinished write for question ${work.question} was dropped, because ${changed.join(", ")} changed since.${waiting.map((id) => ` ${id} waits for ${work.question} already: run \`${COMMAND_NAME} task unblock ${id} --question ${work.question} --reason <text> --actor <name> --actor-kind human\`.`).join("")}`,
+      `Warning: an unfinished write for question ${work.question} was dropped, because ${changed.join(", ")} changed since. The question ${work.question} was asked.${notWaiting.map((id) => ` ${id} doesn't wait for it yet: run \`${COMMAND_NAME} task block ${id} --question ${work.question} --reason <text> --actor <name> --actor-kind human\`.`).join("")}`,
     );
+  } else {
+    const failed: string[] = [];
+    for (const [index, write] of taskWrites.entries()) {
+      const stored = current[index] ?? null;
+      if (stored === null || !holdsBlock(stored, work)) continue;
+      const id = write.path.slice("tasks/".length, -".json".length);
+      try {
+        const next = withoutThisBlock(stored, work);
+        if (next === null) throw new Error("not a task record");
+        await step(join(directory, write.path), next);
+      } catch {
+        failed.push(id);
+      }
+    }
+    notices.push(
+      `Warning: an unfinished write for question ${work.question} was dropped, because ${changed.join(", ")} changed since. Question ${work.question} was not asked;${failed.length === 0 ? " no task waits for it;" : ""} if you haven't asked it again already, ask it again.${failed.map((id) => ` ${id} waits for ${work.question} already: run \`${COMMAND_NAME} task unblock ${id} --question ${work.question} --reason <text> --actor <name> --actor-kind human\`.`).join("")}`,
+    );
+  }
   await rm(journal, { force: true });
 }
 

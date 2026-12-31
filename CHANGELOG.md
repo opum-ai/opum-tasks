@@ -21,26 +21,59 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
   refused with exit 5 and nothing is written.
 - `task list --answered` shows tasks In Progress whose question was answered
   after the task's last change. Any later edit of the task takes it off.
-- A decision now has the time it was made, `decidedAt`, in UTC. It is set when a decision is accepted, also when `decision create` makes it accepted at once, and `decision view` and `decision list` show it. `--decided-at <time>` on `decision create` and `decision edit` enters an earlier one. Older decisions stay without it. **Everybody who writes to the project needs 1.0.2 or newer:** Quest 0.15.1 and Opum Tasks 1.0.0 and 1.0.1 delete every date in the project when they change a decision or a milestone, without a message.
+- A decision now has the time it was made, `decidedAt`, in UTC. It is set when a decision is accepted, also when `decision create` makes it accepted at once, and `decision view` and `decision list` show it. `--decided-at <time>` on `decision create` and `decision edit` enters an earlier one. Older decisions stay without it. A decision accepted with 1.0.2 gets no date; add it with `--decided-at`. A field of your own called `decidedAt` that isn't text makes the decision unreadable (exit 6). **Only 1.0.3 and newer set a date; 1.0.2 keeps the dates that are there.** Everybody who writes to the project needs 1.0.2 or newer: Quest 0.15.1 and Opum Tasks 1.0.0 and 1.0.1 delete every date in the project when they change a decision or a milestone, without a message.
 - `overview --worktrees` shows the tasks, questions and ideas of every worktree of the repository, uncommitted ones included, each with the worktree, branch and commit it came from. A copy that the main branch already had is left out; copies that still differ are all shown. A record deleted in one worktree is still shown from the others. It writes nothing.
 - `question ask --blocks <task>` (repeatable) asks and blocks the named tasks in
-  one step: all of it is written, or nothing. `doctor` names a task that waits
-  for a question that doesn't exist (`question_missing`).
+  one step. If the command is cut off, the next write finishes it. When it was
+  killed hard, that write first stops with exit code 5 and names a lock folder:
+  remove the folder if no other command is writing, and run the write again. If
+  something it touches has changed since, the next write takes the blocks back when the
+  question was not written, or keeps them when it was, and names every task
+  that still has to be looked at, with the command for it. `doctor` names a task
+  that waits for a question that doesn't exist (`question_missing`). A project
+  with such a task was `healthy: true` before and is `healthy: false` now, with
+  the same data; the `task unblock` command that `doctor` names settles it.
 
 ### Changed
 
-- Since 1.1.0, ids are ordered by one rule wherever they are listed or stored.
-- `task start`, `task edit`, `task edit-batch`, `task complete` and `task close` now tell a delegated agent when the task is assigned to someone else (`warnings` in the JSON reply), and `task complete` and `task close` also name the unfinished tasks that wait for the finished one (`waiting`). A person never gets the warning about the assignment; everyone gets `waiting`. The actor's id is compared with the assignees ignoring letter case and spaces, and a note on stderr carries the waiting list and any read that failed after the write.
+- Since 1.0.3, ids are ordered by one rule wherever they are listed or stored; only the tasks of a milestone keep the order in which they were entered.
+  Prefixes are compared as text without regard to capital and small letters,
+  then the number counts as a number: `ab-5`, `ABC-1`, `ABC-12`, `abc-13`. A
+  project with one prefix sees no difference in its lists. With several
+  prefixes, a list can have another order than before if a prefix ends in digits
+  (`A10-3` now comes before `A2-3`), or with `task list --sort id` if prefixes
+  differ in capital and small letters. A script that needs a certain order
+  should sort for itself. When several tasks wait for each other in a circle,
+  the refusal can name them starting from another task.
+- A milestone keeps its tasks in the order in which they were entered; new tasks go to the end.
+- `task start`, `task edit`, `task edit-batch`, `task complete` and `task close` now tell a delegated agent when the task is assigned to someone else (`warnings` in the JSON reply), and `task complete` and `task close` also name the unfinished tasks that wait for the finished one (`waiting`). A person never gets the warning about the assignment; everyone gets `waiting`. The actor's id is compared with the assignees with letter case and leading and trailing spaces ignored, and a note on stderr carries the warning, the waiting list and any read that failed after the write. These commands still succeed with exit 0, so a script should go by the exit code, not by whether stderr is empty.
 
 ### Fixed
 
+- `decision edit` and `milestone edit` now refuse with exit code 5 and write
+  nothing when the record changed in the file since it was read; the message
+  names the record and says to run the command again. A change to another
+  decision or milestone in the same `planning.json` is kept; in a short moment
+  the edit can still end with exit code 5, and running it again helps.
+- A write that would replace or remove a file whose stored id differs from the
+  record being written is refused with exit code 6 before anything is written,
+  for tasks, drafts and questions. This covers moves too, such as `task
+  archive`, `task close`, `task complete`, `draft promote` and `draft archive`.
+  Reading is unchanged. The message names the file and the id in it, and gives
+  the way out: rename the file to `<id>.json` when that name is free, or compare
+  both files first when it is taken. A command to copy comes with the
+  rename, unless the path holds a character, such as a quotation mark, that a
+  copied command can't carry safely.
+  `doctor` now also names two question files that hold the same id.
 - `opum-tasks migrate` keeps the text of every record. In 1.0.0, 1.0.1 and 1.0.2
   it changed the path in a record's text that quotes a `$schema=` comment line.
   If a quotation mark or a line break followed the path directly, the record was
   no longer valid JSON: `opum-tasks task list` then ends with exit code 6, and
   `opum-tasks doctor` names the file. Before it writes anything, `migrate` now
   also compares every JSON file it would change, and stops with exit code 5 if
-  more than a `$schema` path would differ.
+  more than a `$schema` path would differ. It also stops at a file with comments
+  that isn't valid JSON and holds a `$schema` path to change; earlier versions
+  moved such a project.
 
   If you moved a project with 1.0.0, 1.0.1 or 1.0.2, look for records whose text
   held such a line before the move. `git log --oneline -- .quest` shows the
@@ -48,6 +81,43 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
   `git grep -l -F '$schema=' '<commit>^' -- '.quest/*.json'` names them, and
   `git show '<commit>^:.quest/tasks/<file>'` prints the old text. No output from
   `git grep` means nothing was changed.
+- `opum-tasks migrate` refuses when a symbolic link inside `.quest/` would
+  point to nothing after the move, for example a relative link that leads out
+  of the folder. It stops with exit code 5 before it writes anything, in a dry
+  run too, and names the links. Replace each link with a copy of what it points
+  to, commit, then run `migrate` again.
+- `opum-tasks migrate` refuses with exit code 5 before writing or moving
+  anything when a Git content filter in `.gitattributes` would no longer cover
+  a file under `.opum/tasks/` after the move. The message names the file and the
+  filter and gives the line to add to `.gitattributes`; when the files need
+  different lines, the exact line for each file is under `input.lines` in the
+  error. A dry run refuses the same way, and a run cut off after the
+  move refuses before printing the `git add` command.
+- `opum-tasks migrate` refuses an instruction file (`AGENTS.md`, `CLAUDE.md` or
+  `GEMINI.md`) that is a symbolic link to a file outside the project or to a
+  file in `.quest/`, the folder it moves, before writing anything. The message
+  names the link and says to replace it with a real file, commit the change and
+  run `migrate` again. The same kind of command to copy comes with it. A link inside the
+  project, such as `CLAUDE.md` to `AGENTS.md`, keeps working: the real file is
+  rewritten once, and that file is what is staged and checked.
+- `opum-tasks migrate` compares the parsed contents of `.toml`, `.yaml` and
+  `.yml` files before and after its `$schema=` rewrite; files with several
+  documents are compared as well. If a value would
+  change, such as a `$schema=` line inside a multi-line text, it stops with
+  exit code 5 before writing anything, names the file and the line, and says
+  to change the path in the comment by hand or move the text, then run
+  `migrate` again. A file that cannot be parsed is moved as before.
+- `opum-tasks migrate` rewrites each file through a temporary file and a
+  rename, with the file's permissions, and puts it back the same way when a
+  later step fails, so a failed write leaves the old text whole. On macOS and
+  Linux a read-only file is rewritten too. When putting a file back fails, the
+  message names every such file, says when a file's old text is in Git, and
+  gives the `git restore` command for it when that command needs no quoting.
+- `opum-tasks migrate` stops with exit code 5 when a file it would change was
+  saved after migrate had read it and before migrate rewrites it, puts back
+  what it had already written, and leaves the new change as it is.
+- `overview --worktrees` and `migrate` read the repository's own Git settings
+  for filters and hooks, whatever a `GIT_CONFIG` environment variable names.
 
 ## 1.0.2
 

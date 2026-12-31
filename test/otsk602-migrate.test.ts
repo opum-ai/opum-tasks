@@ -1,5 +1,6 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { chmodSync, writeFileSync } from "node:fs";
 import {
   chmod,
   mkdir,
@@ -117,6 +118,8 @@ async function legacyRepo(
     workspace?: string;
     /** Put the workspace directory itself under a name with a space. */
     spaceInRoot?: boolean;
+    /** Name the workspace directory itself. */
+    rootName?: string;
   } = {},
 ) {
   const base = await realpath(await mkdtemp(join(tmpdir(), "otsk602-")));
@@ -125,8 +128,8 @@ async function legacyRepo(
   let root = base;
   if (options.workspace !== undefined) {
     root = join(base, options.workspace);
-  } else if (options.spaceInRoot) {
-    root = join(base, "work space");
+  } else if (options.rootName !== undefined || options.spaceInRoot) {
+    root = join(base, options.rootName ?? "work space");
     repoRoot = root;
   }
   if (root !== base) await mkdir(root, { recursive: true });
@@ -690,19 +693,181 @@ test("a file that is not UTF-8 is moved unchanged instead of being decoded and r
 test("a write that fails midway is rolled back, so a re-run after the fix completes and never reports a half-migrated workspace", async () => {
   const root = await legacyRepo();
   const before = await snapshot(root);
-  await chmod(join(root, "CLAUDE.md"), 0o444);
+  const task = join(root, ".quest/tasks/T-1.json");
+  const taskBefore = await readFile(task);
+  // A read-only workspace root lets the rewrite inside .quest/tasks/ land and
+  // makes the second rewrite, CLAUDE.md in the root, fail when its temporary
+  // file is created.
+  await chmod(root, 0o555);
   const failed = await migrate(root);
   expect(failed.exitCode).not.toBe(0);
+  await chmod(root, 0o755);
   // Nothing moved, the schema rewrite that had already landed was put back, and
   // the tree is not left dirty by migrate's own partial work.
   expect(await snapshot(root)).toBe(before);
+  expect((await readFile(task)).equals(taskBefore)).toBe(true);
   expect(git(root, ["status", "--porcelain"])).toBe("");
-  await chmod(join(root, "CLAUDE.md"), 0o644);
   expect((await migrate(root)).exitCode).toBe(0);
   expect(await exists(join(root, ".quest"))).toBe(false);
   expect(await readFile(join(root, "CLAUDE.md"), "utf8")).toContain(
     "never by editing `.opum/tasks/` by hand.",
   );
+});
+
+test("a read-only file is rewritten through a rename and keeps its permissions", async () => {
+  const root = await legacyRepo();
+  const claude = join(root, "CLAUDE.md");
+  const task = join(root, ".quest/tasks/T-1.json");
+  await chmod(claude, 0o444);
+  await chmod(task, 0o600);
+  const result = await migrate(root);
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect((await stat(claude)).mode & 0o777).toBe(0o444);
+  expect(await readFile(claude, "utf8")).toContain(
+    "never by editing `.opum/tasks/` by hand.",
+  );
+  const moved = join(root, ".opum/tasks/tasks/T-1.json");
+  expect((await stat(moved)).mode & 0o777).toBe(0o600);
+  expect(await readFile(moved, "utf8")).toContain(TASK_SCHEMA_AFTER);
+});
+
+test("when a step back fails, the message names the file and says its old text is in Git", async () => {
+  const root = await legacyRepo();
+  await mkdir(join(root, ".opum"));
+  await chmod(join(root, ".opum"), 0o555);
+  let failure: unknown;
+  try {
+    await migrateDataDirectory(root, {
+      dryRun: false,
+      onStep: (step) => {
+        if (step === "rewritten") chmodSync(root, 0o555);
+      },
+    });
+  } catch (error) {
+    failure = error;
+  }
+  await chmod(root, 0o755);
+  await chmod(join(root, ".opum"), 0o755);
+  expect(failure).toBeInstanceOf(Error);
+  const message = failure instanceof Error ? failure.message : "";
+  expect(message).toContain("CLAUDE.md");
+  expect(message).not.toContain("T-1.json");
+  expect(message).toContain("The old text of CLAUDE.md is in Git.");
+  expect(message).toContain("run migrate again");
+  expect(message).toContain("restore");
+});
+
+test("a put-back failure from below the project folder ends with the restore command and its -C", async () => {
+  const root = await legacyRepo();
+  const below = join(root, "nested");
+  await mkdir(below);
+  await mkdir(join(root, ".opum"));
+  await chmod(join(root, ".opum"), 0o555);
+  let failure: unknown;
+  try {
+    await migrateDataDirectory(root, {
+      dryRun: false,
+      cwd: below,
+      onStep: (step) => {
+        if (step === "rewritten") chmodSync(root, 0o555);
+      },
+    });
+  } catch (error) {
+    failure = error;
+  }
+  await chmod(root, 0o755);
+  await chmod(join(root, ".opum"), 0o755);
+  expect(failure).toBeInstanceOf(Error);
+  const message = failure instanceof Error ? failure.message : "";
+  const command = printedCommand(message);
+  expect(message.endsWith(command)).toBe(true);
+  expect(command.startsWith("git -C ")).toBe(true);
+});
+
+test("a put-back failure beside a file changed meanwhile names both and ends with the restore command", async () => {
+  const root = await legacyRepo();
+  await mkdir(join(root, ".opum"));
+  await chmod(join(root, ".opum"), 0o555);
+  let failure: unknown;
+  try {
+    await migrateDataDirectory(root, {
+      dryRun: false,
+      onStep: (step) => {
+        if (step === "rewritten") {
+          chmodSync(root, 0o555);
+          writeFileSync(join(root, ".quest/tasks/T-1.json"), "foreign edit\n");
+        }
+      },
+    });
+  } catch (error) {
+    failure = error;
+  }
+  await chmod(root, 0o755);
+  await chmod(join(root, ".opum"), 0o755);
+  expect(failure).toBeInstanceOf(Error);
+  const message = failure instanceof Error ? failure.message : "";
+  expect(message).toContain("CLAUDE.md");
+  expect(message).toContain("T-1.json");
+  expect(message).toContain("changed by somebody else");
+  const command = printedCommand(message);
+  expect(command).toMatch(/(?:^| )restore -- /);
+  expect(command).toContain("CLAUDE.md");
+  expect(command).not.toContain("changed by somebody else");
+  expect(message.endsWith(`Run: ${command}`)).toBe(true);
+  const runAt = message.indexOf("Run: ");
+  expect(message.indexOf("changed by somebody else")).toBeLessThan(runAt);
+});
+
+test("a put-back failure in a project folder named a b leaves out the restore command", async () => {
+  const root = await legacyRepo({ rootName: "a b" });
+  const below = join(root, "nested");
+  await mkdir(below);
+  await mkdir(join(root, ".opum"));
+  await chmod(join(root, ".opum"), 0o555);
+  let failure: unknown;
+  try {
+    await migrateDataDirectory(root, {
+      dryRun: false,
+      cwd: below,
+      onStep: (step) => {
+        if (step === "rewritten") chmodSync(root, 0o555);
+      },
+    });
+  } catch (error) {
+    failure = error;
+  }
+  await chmod(root, 0o755);
+  await chmod(join(root, ".opum"), 0o755);
+  expect(failure).toBeInstanceOf(Error);
+  const message = failure instanceof Error ? failure.message : "";
+  expect(message).toContain("CLAUDE.md");
+  expect(message).not.toContain("Run: ");
+  expect(message).toContain("then run migrate again.");
+});
+
+test("a failed move steps back a file that became read-only and keeps its original permissions", async () => {
+  const root = await legacyRepo();
+  const claude = join(root, "CLAUDE.md");
+  const modeBefore = (await stat(claude)).mode & 0o777;
+  await mkdir(join(root, ".opum"));
+  await chmod(join(root, ".opum"), 0o555);
+  const before = await snapshot(root);
+  let failure: unknown;
+  try {
+    await migrateDataDirectory(root, {
+      dryRun: false,
+      onStep: (step) => {
+        if (step === "rewritten") chmodSync(claude, 0o444);
+      },
+    });
+  } catch (error) {
+    failure = error;
+  }
+  await chmod(join(root, ".opum"), 0o755);
+  expect(failure).toBeInstanceOf(Error);
+  expect((failure as Error).message).not.toContain("could not be put back");
+  expect(await snapshot(root)).toBe(before);
+  expect((await stat(claude)).mode & 0o777).toBe(modeBefore);
 });
 
 test("a gitignored .quest still moves: what was never in the index is not added to it", async () => {

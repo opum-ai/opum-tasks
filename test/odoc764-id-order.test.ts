@@ -464,7 +464,7 @@ test("the planning board follows the rule (ODOC-764)", async () => {
   const board = await service.board(reader(MIXED.map((id) => task(id))));
   expect(board.columns).toEqual([{ status: "To Do", taskIds: MIXED_ORDERED }]);
   expect(idsOf(board.milestones)).toEqual(["M-2", "M-10"]);
-  expect(board.milestones[0]?.taskIds).toEqual(["T-2", "T-10"]);
+  expect(board.milestones[0]?.taskIds).toEqual(["T-10", "T-2"]);
 });
 
 test("cleanup names ids by the rule and removes those it named (ODOC-764)", async () => {
@@ -483,43 +483,43 @@ test("cleanup names ids by the rule and removes those it named (ODOC-764)", asyn
   expect(stored().decisions).toEqual([]);
 });
 
-test("a milestone stores its tasks by the rule each time it is written (ODOC-764)", async () => {
+test("a milestone keeps its entered task order each time it is written (ODOC-764)", async () => {
   const mixed = ["T-10", "T-2", "ab-3", "AB-1"];
-  const expected = ["AB-1", "ab-3", "T-2", "T-10"];
   const { service, taskIds } = planningStore([
     milestoneOf(2, mixed),
     milestoneOf(3, mixed),
     milestoneOf(4, mixed),
   ]);
-  // 1.0.2 kept the given order on create: an intended difference.
   const created = await service.createMilestone(milestoneOf(1, mixed), "one");
-  expect(created.record.taskIds).toEqual(expected);
-  expect(taskIds("M-1")).toEqual(expected);
+  expect(created.record.taskIds).toEqual(mixed);
+  expect(taskIds("M-1")).toEqual(mixed);
+  const beforeM2 = await service.viewMilestone("M-2");
   await service.updateMilestone(
     milestoneOf(2, mixed, { title: "Renamed" }),
     "two",
+    beforeM2,
   );
-  expect(taskIds("M-2")).toEqual(expected);
+  expect(taskIds("M-2")).toEqual(mixed);
   await service.archiveMilestone("M-3", "three");
-  expect(taskIds("M-3")).toEqual(expected);
+  expect(taskIds("M-3")).toEqual(mixed);
   // Never written here, so it stays as it was stored.
   expect(taskIds("M-4")).toEqual(mixed);
 });
 
-test("linking and unlinking a task store the rule's order (ODOC-764)", () => {
+test("linking and unlinking a task keep the entered order (ODOC-764)", () => {
   const taskIds = ["T-10", "T-2"];
   const linked = closeMilestoneReference(
     task("T-3"),
     { id: "M-1", taskIds },
     true,
   );
-  expect(linked.milestone.taskIds).toEqual(["T-2", "T-3", "T-10"]);
+  expect(linked.milestone.taskIds).toEqual(["T-10", "T-2", "T-3"]);
   const unlinked = closeMilestoneReference(
     linked.task,
     { id: "M-1", taskIds: ["T-10", "T-3", "T-2"] },
     false,
   );
-  expect(unlinked.milestone.taskIds).toEqual(["T-2", "T-10"]);
+  expect(unlinked.milestone.taskIds).toEqual(["T-10", "T-2"]);
 });
 
 test("problems of the task graph name ids by the rule (ODOC-764)", () => {
@@ -702,7 +702,7 @@ function backlogImport(root: string, sourceIds: readonly string[]) {
   return { planning, service, rename };
 }
 
-test("the import from Backlog.md writes milestone lists by the rule and numbers as before (ODOC-764)", async () => {
+test("the import from Backlog.md keeps a milestone's entered order and numbers as before (ODOC-764)", async () => {
   await inTemporaryFolder(async (root) => {
     // Out of order in the source, so the new numbers show whose turn it was.
     const sourceIds = [12, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(
@@ -720,11 +720,11 @@ test("the import from Backlog.md writes milestone lists by the rule and numbers 
     const receipt = await service.apply(preview.digest);
     expect(receipt.state).toBe("applied");
     expect(receipt.survivors).toEqual(newIds);
-    expect(planning.taskIds("M-1")).toEqual([...newIds, "X-4", "X-30"]);
+    expect(planning.taskIds("M-1")).toEqual(["X-30", "X-4", ...newIds]);
   });
 });
 
-test("an import that keeps its ids, and its rollback, follow the rule (ODOC-764)", async () => {
+test("an import that keeps its ids, and its rollback, keep the entered order (ODOC-764)", async () => {
   await inTemporaryFolder(async (root) => {
     const { planning, service, rename } = backlogImport(root, [
       "BACK-10",
@@ -735,7 +735,7 @@ test("an import that keeps its ids, and its rollback, follow the rule (ODOC-764)
     const { digest } = await service.preview(family);
     const applied = await service.apply(digest, family);
     expect(applied.survivors).toEqual(["BACK-1", "BACK-2", "BACK-10"]);
-    const imported = ["BACK-1", "BACK-2", "BACK-10", "X-4", "X-30"];
+    const imported = ["X-30", "X-4", "BACK-1", "BACK-2", "BACK-10"];
     expect(planning.taskIds("M-1")).toEqual(imported);
 
     // As an earlier version could have left it.
@@ -753,8 +753,8 @@ test("an import that keeps its ids, and its rollback, follow the rule (ODOC-764)
     const rolled = await service.rollback(digest);
     expect(rolled.survivors).toEqual(["BACK-2", "BACK-10"]);
     expect(planning.taskIds("M-1")).toEqual([
-      "BACK-2",
       "BACK-10",
+      "BACK-2",
       "X-4",
       "X-30",
     ]);
@@ -794,7 +794,7 @@ test("the command lists tasks by the rule, across families that differ in case (
   });
 }, 60_000);
 
-test("the command stores and names milestones by the rule (ODOC-764)", async () => {
+test("the command keeps a milestone's entered order and names milestones by the rule (ODOC-764)", async () => {
   await inTemporaryFolder(async (root) => {
     await project(root);
     const create = (id: string, ...args: string[]) =>
@@ -810,16 +810,15 @@ test("the command stores and names milestones by the rule (ODOC-764)", async () 
     const stored = () =>
       opumTasks(root, ["milestone", "view", "M-10"]).taskIds as string[];
     create("M-10", "--task", "T-10", "--task", "T-2", "--task", "T-1");
-    expect(stored()).toEqual(["T-1", "T-2", "T-10"]);
-    // 1.0.2 kept the given order on each of these edits: an intended difference.
+    expect(stored()).toEqual(["T-10", "T-2", "T-1"]);
     const edit = (...args: string[]) =>
       opumTasks(root, ["milestone", "edit", "M-10", ...args, ...HUMAN]);
     edit("--add-task", "T-3");
-    expect(stored()).toEqual(["T-1", "T-2", "T-3", "T-10"]);
+    expect(stored()).toEqual(["T-10", "T-2", "T-1", "T-3"]);
     edit("--remove-task", "T-2", "--add-task", "T-4");
-    expect(stored()).toEqual(["T-1", "T-3", "T-4", "T-10"]);
+    expect(stored()).toEqual(["T-10", "T-1", "T-3", "T-4"]);
     edit("--replace-task", "T-20", "--replace-task", "T-5");
-    expect(stored()).toEqual(["T-5", "T-20"]);
+    expect(stored()).toEqual(["T-20", "T-5"]);
 
     create("M-11", "--status", "closed");
     create("M-9", "--status", "closed");

@@ -4393,10 +4393,12 @@ async function runQuestInvocation(
                 ),
               },
               crypto.randomUUID(),
+              existingMilestone,
             )
           : await (await planning()).updateDecision(
               editedDecision as Decision,
               crypto.randomUUID(),
+              existingDecision as Decision,
             );
         return output(
           {
