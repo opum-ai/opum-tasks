@@ -1,0 +1,65 @@
+{
+  "version": "1.0.3",
+  "changes": [
+    {
+      "task": "OTSK-323",
+      "line": "`task edit --add-ac <text>` and `--add-dod <text>` add one item to the end of"
+    },
+    {
+      "task": "OTSK-760",
+      "line": "`draft edit` changes an idea's title, description, labels and linked documents"
+    },
+    {
+      "task": "OTSK-761",
+      "line": "`question answer` and `question withdraw` take `--if-revision`"
+    },
+    {
+      "task": "OTSK-762",
+      "line": "A decision now has the time it was made, `decidedAt`, in UTC."
+    },
+    {
+      "task": "OTSK-763",
+      "line": "`opum-tasks migrate` keeps the text of every record."
+    },
+    {
+      "task": "OTSK-764",
+      "line": "`question ask --blocks <task>` (repeatable) asks and blocks the named tasks in"
+    },
+    {
+      "task": "OTSK-765",
+      "line": "`overview --worktrees` shows the tasks, questions and ideas of every worktree"
+    },
+    {
+      "task": "OTSK-766",
+      "line": "now tell a delegated agent when the task is assigned to someone else"
+    },
+    {
+      "task": "OTSK-769",
+      "line": "`opum-tasks migrate` refuses when a symbolic link inside `.quest/` would"
+    },
+    {
+      "task": "OTSK-772",
+      "line": "Since 1.0.3, ids are ordered by one rule wherever they are listed or stored; only the tasks of a milestone keep the order in which they were entered."
+    },
+    {
+      "task": "OTSK-773",
+      "line": "Since 1.0.3, ids are ordered by one rule wherever they are listed or stored; only the tasks of a milestone keep the order in which they were entered."
+    },
+    {
+      "task": "OTSK-777",
+      "line": "Since 1.0.3, ids are ordered by one rule wherever they are listed or stored; only the tasks of a milestone keep the order in which they were entered."
+    },
+    {
+      "task": "OTSK-779",
+      "notForUsers": "Removes an importer that no command of a released version reached."
+    },
+    {
+      "task": "OTSK-781",
+      "line": "`decision edit` and `milestone edit` now refuse with exit code 5 and write"
+    },
+    {
+      "task": "OTSK-778",
+      "notForUsers": "Only sets the version number."
+    }
+  ]
+}

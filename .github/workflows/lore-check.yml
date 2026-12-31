@@ -189,12 +189,12 @@ jobs:
         id: lore
         run: |
           set -euo pipefail
-          if npm install -g --ignore-scripts @opum-ai/lore@1.0.2; then
+          if npm install -g --ignore-scripts @opum-ai/lore@1.0.3; then
             echo "method=npm" >> "$GITHUB_OUTPUT"
-            echo "::notice::lore 1.0.2 installed from npm, exactly as before DEC-169"
+            echo "::notice::lore 1.0.3 installed from npm, exactly as before DEC-169"
           else
             echo "method=source" >> "$GITHUB_OUTPUT"
-            echo "::notice::lore 1.0.2 is not on npm; building opum-ai/opum-context at $LORE_SOURCE_REF"
+            echo "::notice::lore 1.0.3 is not on npm; building opum-ai/opum-context at $LORE_SOURCE_REF"
           fi
 
       - if: steps.lore.outputs.method == 'source'

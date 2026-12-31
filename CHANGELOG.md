@@ -10,6 +10,10 @@ npm, so each is dated by its own tag. No date here is inferred (QCLI-398).
 
 ## Unreleased
 
+_Nothing yet._
+
+## 1.0.3
+
 ### Added
 
 - `task edit --add-ac <text>` and `--add-dod <text>` add one item to the end of
