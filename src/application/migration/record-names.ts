@@ -2,7 +2,8 @@ import { posix } from "node:path";
 
 import { COMMAND_NAME } from "../../domain/command-name.ts";
 import { NEW_DATA_DIRECTORY } from "../../domain/data-directory.ts";
-import { fold, gitCommand, shellQuote } from "./data-directory-migrate.ts";
+import { shellQuote } from "../../domain/shell-quote.ts";
+import { fold, gitCommand } from "./data-directory-migrate.ts";
 
 /** OTSK-723: which paths are task records, by their names alone. */
 

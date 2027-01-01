@@ -683,7 +683,7 @@ test("milestone forward and back references close atomically", () => {
     { id: "M-5", taskIds: ["T-9", "T-2"] as readonly string[] },
     true,
   );
-  expect(reordered.milestone.taskIds).toEqual(["T-2", "T-5", "T-9"]);
+  expect(reordered.milestone.taskIds).toEqual(["T-9", "T-2", "T-5"]);
 });
 
 test("workspace milestone closure fails loud on dangling forward or back references", () => {

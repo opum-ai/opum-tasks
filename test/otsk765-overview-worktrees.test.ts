@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   access,
   chmod,
@@ -13,14 +13,23 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { runCommand } from "./helpers/spawn.ts";
 
 /** OTSK-765: `overview --worktrees`. */
 
-const MAIN = new URL("../src/cli/main.ts", import.meta.url).pathname;
+const MAIN = fileURLToPath(new URL("../src/cli/main.ts", import.meta.url));
 const HUMAN = ["--actor", "person-1", "--actor-kind", "human"] as const;
 const WF1 = ".opum/tasks/tasks/WF-1.json";
 const WF2 = ".opum/tasks/tasks/WF-2.json";
+
+// Starting a program takes much longer on Windows than the default 5 s allow.
+if (process.platform === "win32") setDefaultTimeout(60_000);
+
+/** Git prints worktree paths with forward slashes on Windows; the expected
+ * paths here come from `join`, which uses the platform's separator. */
+const gitPath = (path: string) =>
+  process.platform === "win32" ? path.replaceAll("\\", "/") : path;
 
 function git(cwd: string, ...args: string[]) {
   const result = runCommand(
@@ -117,12 +126,12 @@ test("AC1: tasks, questions and ideas of every worktree, uncommitted ones includ
     const data = overview(root);
     expect([await readFile(index), porcelain()]).toEqual(before);
     expect(task(data, "WF-2").from).toMatchObject({
-      worktree: tree,
+      worktree: gitPath(tree),
       branch: "feature",
       uncommitted: true,
     });
     expect(task(data).from).toMatchObject({
-      worktree: root,
+      worktree: gitPath(root),
       branch: "main",
       uncommitted: false,
     });
@@ -213,8 +222,8 @@ test("AC5: what can't be read is named, and the rest is shown", () =>
         item.file,
       ]),
     ).toEqual([
-      [gone, undefined],
-      [broken, WF1],
+      [gitPath(gone), undefined],
+      [gitPath(broken), WF1],
     ]);
     expect(data.stderr).toContain("not read:");
     // The healthy copy is shown, but not as the same everywhere.
@@ -257,7 +266,7 @@ test("AC5: a broken task, idea or question in one worktree is named and never co
           item.reason.length > 0,
         ])
         .sort(),
-    ).toEqual(broken.map((file) => [tree, file, true]).sort());
+    ).toEqual(broken.map((file) => [gitPath(tree), file, true]).sort());
     for (const list of [data.tasks, data.questions, data.drafts]) {
       expect(list.map((item: Viewed) => item.differs)).toEqual([true]);
       expect(list[0].copies).toHaveLength(1);
@@ -269,7 +278,7 @@ test("AC6: line endings Git converts don't make copies differ; .quest worktrees 
     const tree = linked("feature");
     git(root, "config", "core.autocrlf", "true");
     const text = await readFile(join(tree, WF1), "utf8");
-    await writeFile(join(tree, WF1), text.replaceAll("\n", "\r\n"));
+    await writeFile(join(tree, WF1), text.replaceAll(/\r?\n/g, "\r\n"));
     expect(task(overview(root)).differs).toBe(false);
     // Main moves on: the converted copy is still the old content, so it drops out.
     await retitle(root, "moved on");
@@ -283,7 +292,7 @@ test("AC6: line endings Git converts don't make copies differ; .quest worktrees 
     expect(task(data).differs).toBe(false);
     expect(data.coverage.records).toBe(2);
     const shallow = `${root}-shallow`;
-    git(root, "clone", "-q", "--depth", "1", `file://${root}`, shallow);
+    git(root, "clone", "-q", "--depth", "1", pathToFileURL(root).href, shallow);
     expect(overview(shallow).coverage.history).toBe("shallow");
   }));
 
@@ -294,7 +303,7 @@ test("an archived task is read from archive/tasks, with its path", () =>
     const data = overview(root);
     expect(task(data)).toMatchObject({
       differs: false,
-      from: { worktree: tree, uncommitted: true },
+      from: { worktree: gitPath(tree), uncommitted: true },
     });
     expect(task(data).record?.path).toBe(".opum/tasks/archive/tasks/WF-1.json");
   }));
@@ -310,7 +319,7 @@ test("a draft archived in one worktree wins there; archived on main the old copy
     const shown = archived.drafts[0] as Viewed;
     expect(shown).toMatchObject({
       differs: false,
-      from: { worktree: tree, uncommitted: true },
+      from: { worktree: gitPath(tree), uncommitted: true },
     });
     expect(shown.record?.path).toBe(".opum/tasks/archive/drafts/D-1.json");
     // Main archives the same draft afterwards: what x still holds is older.
@@ -321,7 +330,7 @@ test("a draft archived in one worktree wins there; archived on main the old copy
     const after = overview(root);
     expect(after.drafts[0] as Viewed).toMatchObject({
       differs: false,
-      from: { worktree: root, uncommitted: false },
+      from: { worktree: gitPath(root), uncommitted: false },
     });
     expect((after.drafts[0] as Viewed).record?.path).toBe(
       ".opum/tasks/archive/drafts/D-1.json",
@@ -341,7 +350,9 @@ test("a record main has removed drops out of every older worktree", () =>
     git(root, "commit", "-qm", "promoted");
     const data = overview(root);
     expect(data.drafts.map((item: Viewed) => item.id)).toEqual([]);
-    expect(task(data, "WF-2").from).toMatchObject({ worktree: root });
+    expect(task(data, "WF-2").from).toMatchObject({
+      worktree: gitPath(root),
+    });
     // The same for a task main removed with `git rm`.
     git(root, "rm", "-q", WF1);
     git(root, "commit", "-qm", "removed");
@@ -359,7 +370,7 @@ test("records Git ignores are still seen as uncommitted", () =>
     const data = overview(root);
     expect(task(data, "WF-2")).toMatchObject({
       differs: false,
-      from: { worktree: tree, uncommitted: true },
+      from: { worktree: gitPath(tree), uncommitted: true },
     });
   }));
 
@@ -376,7 +387,7 @@ test.skipIf(process.platform === "win32" || (process.getuid?.() ?? -1) === 0)(
       try {
         const data = overview(root);
         expect(data.coverage.unread).toContainEqual({
-          worktree: tree,
+          worktree: gitPath(tree),
           file: ".opum/tasks/tasks",
           reason: "can't be opened",
         });
@@ -409,7 +420,7 @@ test.skipIf(process.platform === "win32" || (process.getuid?.() ?? -1) === 0)(
         expect(task(data, "WF-2")).toMatchObject({
           differs: false,
           record: { title: "branch" },
-          from: { worktree: tree },
+          from: { worktree: gitPath(tree) },
         });
         expect(task(data, "WF-1")).toMatchObject({ differs: true });
         expect(
@@ -419,7 +430,7 @@ test.skipIf(process.platform === "win32" || (process.getuid?.() ?? -1) === 0)(
               item.file,
             ],
           ),
-        ).toEqual([[tree, WF1]]);
+        ).toEqual([[gitPath(tree), WF1]]);
       } finally {
         await chmod(join(tree, WF1), 0o644);
       }
@@ -435,7 +446,7 @@ test("a worktree whose .git file is gone counts as unread", () =>
     const data = overview(root);
     expect(data.coverage.worktrees).toEqual({ found: 2, read: 1 });
     expect(data.coverage.unread).toEqual([
-      { worktree: nested, reason: "the folder can't be opened" },
+      { worktree: gitPath(nested), reason: "the folder can't be opened" },
     ]);
   }));
 
@@ -491,9 +502,13 @@ test("core.fsmonitor's hook is never run by the view", () =>
   inRepository(async (root) => {
     const marker = join(root, "..", "fsmonitor-ran");
     const script = join(root, "..", "fsmon.sh");
-    await writeFile(script, `#!/bin/sh\necho ran >> "${marker}"\n`);
+    await writeFile(script, `#!/bin/sh\necho ran >> "${gitPath(marker)}"\n`);
     await chmod(script, 0o755);
-    git(root, "config", "core.fsmonitor", script);
+    git(root, "config", "core.fsmonitor", gitPath(script));
+    // The control: a plain `git status` runs the script and leaves the marker.
+    runCommand(["git", "status", "--porcelain"], { cwd: root });
+    await access(marker);
+    await rm(marker);
     const data = overview(root);
     let missing = true;
     try {
@@ -503,17 +518,41 @@ test("core.fsmonitor's hook is never run by the view", () =>
       // Absent, as it must be.
     }
     expect(missing).toBe(true);
-    expect(task(data).from).toMatchObject({ worktree: root });
+    expect(task(data).from).toMatchObject({ worktree: gitPath(root) });
   }));
+
+/**
+ * The control: Git itself runs the filter here. It only does so when it has to
+ * read a file's content, so the unchanged record gets a new time before Git
+ * and again before the program: both start from the same state.
+ */
+async function gitRunsTheFilter(
+  root: string,
+  marker: string,
+  env: Record<string, string> = {},
+) {
+  const time = (seconds: number) => utimes(join(root, WF1), seconds, seconds);
+  await time(1_700_000_000);
+  runCommand(["git", "--no-optional-locks", "status", "--porcelain"], {
+    cwd: root,
+    env: { ...process.env, ...env } as Record<string, string>,
+  });
+  expect(await readFile(marker, "utf8")).toContain("ran");
+  await rm(marker);
+  await time(1_700_000_100);
+}
 
 test("a project's clean filter is never run by the view", () =>
   inRepository(async (root, linked) => {
     const marker = join(root, "..", "filter-ran");
     const script = join(root, "..", "clean.sh");
-    await writeFile(script, `#!/bin/sh\necho ran >> "${marker}"\ncat\n`);
+    await writeFile(
+      script,
+      `#!/bin/sh\necho ran >> "${gitPath(marker)}"\ncat\n`,
+    );
     await chmod(script, 0o755);
-    git(root, "config", "filter.t.clean", `sh ${script}`);
-    git(root, "config", "filter.t.process", `sh ${script}`);
+    git(root, "config", "filter.t.clean", `sh ${gitPath(script)}`);
+    git(root, "config", "filter.t.process", `sh ${gitPath(script)}`);
     git(root, "config", "filter.t.required", "true");
     const tree = linked("feature");
     for (const folder of [root, tree])
@@ -522,6 +561,7 @@ test("a project's clean filter is never run by the view", () =>
         ".opum/tasks/tasks/*.json filter=t\n",
       );
     await retitle(tree, "branch");
+    await gitRunsTheFilter(root, marker);
     const data = overview(root);
     let missing = true;
     try {
@@ -535,6 +575,61 @@ test("a project's clean filter is never run by the view", () =>
       differs: false,
       record: { title: "branch" },
     });
+  }));
+
+test("a project's clean filter is never run when GIT_CONFIG names another file", () =>
+  inRepository(async (root, linked) => {
+    const marker = join(root, "..", "filter-ran-git-config");
+    const script = join(root, "..", "clean-git-config.sh");
+    await writeFile(
+      script,
+      `#!/bin/sh\necho ran >> "${gitPath(marker)}"\ncat\n`,
+    );
+    await chmod(script, 0o755);
+    git(root, "config", "filter.t.clean", `sh ${gitPath(script)}`);
+    git(root, "config", "filter.t.required", "true");
+    const tree = linked("feature");
+    for (const folder of [root, tree])
+      await writeFile(
+        join(folder, ".gitattributes"),
+        ".opum/tasks/tasks/*.json filter=t\n",
+      );
+    await retitle(tree, "branch");
+    const other = join(root, "..", "other.gitconfig");
+    await writeFile(other, "");
+    await gitRunsTheFilter(root, marker, { GIT_CONFIG: other });
+    const result = runCommand(
+      [
+        process.execPath,
+        MAIN,
+        "overview",
+        "--worktrees",
+        "--json",
+        "--base",
+        "main",
+      ],
+      {
+        cwd: root,
+        env: {
+          PATH: process.env.PATH ?? "",
+          HOME: process.env.HOME ?? "",
+          GIT_CONFIG: other,
+        },
+      },
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(task(JSON.parse(result.stdout).data)).toMatchObject({
+      differs: false,
+      record: { title: "branch" },
+    });
+    let missing = true;
+    try {
+      await access(marker);
+      missing = false;
+    } catch {
+      // Absent, as it must be.
+    }
+    expect(missing).toBe(true);
   }));
 
 test("a .quest folder beside .opum/tasks is named, not read", () =>
@@ -551,7 +646,7 @@ test("a .quest folder beside .opum/tasks is named, not read", () =>
     });
     expect(data.coverage.unread).toEqual([
       {
-        worktree: tree,
+        worktree: gitPath(tree),
         file: ".quest",
         reason: ".opum/tasks exists beside it and is read instead",
       },
@@ -590,7 +685,7 @@ test("a record caught in a merge conflict is named and never the whole answer", 
         item.worktree,
         item.file,
       ]),
-    ).toContainEqual([tree, WF1]);
+    ).toContainEqual([gitPath(tree), WF1]);
   }));
 
 test("a login in a field no record has is in no output", () =>
@@ -692,7 +787,7 @@ test("a version only a merge commit on main carried counts as older", () =>
     expect(task(data)).toMatchObject({
       differs: false,
       record: { title: "resolved two" },
-      from: { worktree: root },
+      from: { worktree: gitPath(root) },
     });
   }));
 

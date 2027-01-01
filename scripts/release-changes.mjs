@@ -351,6 +351,19 @@ export function checkReleaseChanges({
         index,
         `repeats commit ${JSON.stringify(entry.commit)}; one entry per commit, or the second is silently dropped`,
       );
+    const lowerCommit = entry.commit.toLowerCase();
+    for (const previous of commitEntries.slice(0, index)) {
+      const previousCommit = previous.commit.toLowerCase();
+      if (
+        previousCommit !== lowerCommit &&
+        (previousCommit.startsWith(lowerCommit) ||
+          lowerCommit.startsWith(previousCommit))
+      )
+        return rejectCommit(
+          index,
+          `has commit ${JSON.stringify(entry.commit)}, which names the same commit as ${JSON.stringify(previous.commit)}; one entry per commit, or the second is silently dropped`,
+        );
+    }
     seenCommitValues.add(entry.commit.toLowerCase());
     const hasTask = entry.task !== undefined;
     const hasReason = entry.notForUsers !== undefined;

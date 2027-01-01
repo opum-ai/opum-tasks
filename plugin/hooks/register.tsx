@@ -600,7 +600,26 @@ async function countUncommitted($: EngineInterface): Promise<void> {
   let uncommitted = 0;
   try {
     const ran = await $.process.run(
-      ["git", "status", "--porcelain", "--", ".quest", ".opum/tasks"],
+      [
+        "git",
+        "-c",
+        "core.fsmonitor=",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "safe.bareRepository=explicit",
+        // The read-only status refreshes without writing the index, so no
+        // post-index-change hook runs, and the pane takes no index lock.
+        // The repository's content filters stay on, as in the person's own
+        // `git status`: without them a file in Git LFS shows as changed. The
+        // pane runs in a folder that Claude Code already trusts.
+        "--no-optional-locks",
+        "status",
+        "--porcelain",
+        "--",
+        ".quest",
+        ".opum/tasks",
+      ],
       {
         cwd: dirFor(localRepo),
         timeoutMs: 10_000,

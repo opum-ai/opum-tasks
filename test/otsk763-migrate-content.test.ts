@@ -152,6 +152,61 @@ test("O: an ordinary migration is byte for byte as before", async () => {
   }
 });
 
+test("P1: a $schema= line inside a TOML text value is refused before any write, naming file and line", async () => {
+  const root = await repo({
+    ".quest/notes/embedded.toml":
+      'note = """\n# $schema=../../.quest/schemas/x.json\n"""\n',
+    ".quest/tasks/T-1.json":
+      '{"$schema":"../../.quest/schemas/task.json","id":"T-1","title":"ordinary"}\n',
+  });
+  const before = await treeBytes(root);
+  for (const extra of [[], ["--dry-run"]]) {
+    const result = await migrate(root, ...extra);
+    expect(result.exitCode, result.stderr).toBe(5);
+    const { message } = JSON.parse(result.stderr);
+    expect(message).toContain(".quest/notes/embedded.toml");
+    expect(message).toContain("line 2");
+    expect(message).toContain("Nothing was written");
+    expect(message).toContain("by hand");
+    expect(message).toContain("move the text");
+    expect(message).toContain("run migrate again");
+    expect(await treeBytes(root)).toBe(before);
+  }
+});
+
+test("P2: a $schema= line inside a YAML block scalar is refused before any write, naming file and line", async () => {
+  for (const extension of ["yaml", "yml"]) {
+    const root = await repo({
+      [`.quest/notes/embedded.${extension}`]:
+        "note: |\n  # $schema=../../.quest/schemas/x.json\n",
+      ".quest/tasks/T-1.json":
+        '{"$schema":"../../.quest/schemas/task.json","id":"T-1","title":"ordinary"}\n',
+    });
+    const before = await treeBytes(root);
+    const result = await migrate(root);
+    expect(result.exitCode, result.stderr).toBe(5);
+    const { message } = JSON.parse(result.stderr);
+    expect(message).toContain(`.quest/notes/embedded.${extension}`);
+    expect(message).toContain("line 2");
+    expect(message).toContain("Nothing was written");
+    expect(message).toContain("by hand");
+    expect(message).toContain("run migrate again");
+    expect(await treeBytes(root)).toBe(before);
+  }
+});
+
+test("P3: an unparseable TOML file is rewritten as before, not refused", async () => {
+  const root = await repo({
+    ".quest/notes/bad.toml":
+      'note = """\n# $schema=../../.quest/schemas/x.json\n',
+  });
+  const result = await migrate(root);
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(await readFile(join(root, ".opum/tasks/notes/bad.toml"), "utf8")).toBe(
+    'note = """\n# $schema=../schemas/x.json\n',
+  );
+});
+
 /* Texts that must come through unchanged. `P` names the comment line a person
  * quoted: `$schema=../../.lore/schemas/x.schema.json`. Every record is the
  * complete record below, written with JSON.stringify and a line break. */

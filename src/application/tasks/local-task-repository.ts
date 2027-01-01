@@ -8,8 +8,9 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { decision, milestone } from "../../domain/planning/planning.ts";
+import { moveInstruction } from "../../domain/shell-quote.ts";
 import {
   readStoredRecord,
   type StoredRecordKind,
@@ -198,6 +199,52 @@ export class LocalTaskRepository
     return found;
   }
 
+  private async assertTargetHoldsId(path: string, id: string): Promise<void> {
+    let text: string;
+    try {
+      text = await readFile(path, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+    let stored: unknown;
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      stored =
+        parsed !== null && typeof parsed === "object"
+          ? (parsed as { readonly id?: unknown }).id
+          : undefined;
+    } catch {
+      return;
+    }
+    if (typeof stored !== "string" || stored === id) return;
+    const file = shownRecordPath(path);
+    const safe =
+      stored.length > 0 &&
+      stored !== "." &&
+      stored !== ".." &&
+      basename(stored) === stored;
+    if (!safe) {
+      throw new RecordValidationError(
+        `record_file_name_mismatch: ${file} holds ${stored}, not ${id}; nothing was written.\nFix the id in ${file} or rename the file to match the id it holds, then run the command again.`,
+      );
+    }
+    const destination = join(dirname(path), `${stored}.json`);
+    const destShown = shownRecordPath(destination);
+    let free = false;
+    try {
+      await stat(destination);
+    } catch (error) {
+      free = (error as NodeJS.ErrnoException).code === "ENOENT";
+    }
+    const next = free
+      ? `Rename the file to ${stored}.json first, ${moveInstruction(resolve(path), resolve(destination))}`
+      : `Compare both files first (${file} and ${destShown}); rename ${file} to ${stored}.json only if ${stored} is the record it should hold, then run the command again.`;
+    throw new RecordValidationError(
+      `record_file_name_mismatch: ${file} holds ${stored}, not ${id}; nothing was written.\n${next}`,
+    );
+  }
+
   /**
    * OTSK-751: the ids each folder held at a complete, strict `readAll`. A
    * partial or broken read gives nothing. Good only until the first write, and
@@ -292,6 +339,7 @@ export class LocalTaskRepository
   async writeActiveRecord(task: TaskState): Promise<void> {
     const destination = this.pathFor(task.id);
     assertNoneNewer(await this.newerAt([{ path: destination, id: task.id }]));
+    await this.assertTargetHoldsId(destination, task.id);
     const temporary = `${destination}.${crypto.randomUUID()}.tmp`;
     await writeFile(temporary, `${JSON.stringify(task)}\n`, "utf8");
     await rename(temporary, destination);
@@ -488,6 +536,11 @@ export class LocalTaskRepository
     path: string,
     value: unknown,
   ): Promise<void> {
+    const id =
+      value !== null && typeof value === "object"
+        ? (value as { readonly id?: unknown }).id
+        : undefined;
+    if (typeof id === "string") await this.assertTargetHoldsId(path, id);
     await mkdir(dirname(path), { recursive: true });
     const temporary = `${path}.${crypto.randomUUID()}.tmp`;
     await writeFile(temporary, `${JSON.stringify(value)}\n`, "utf8");
@@ -656,8 +709,12 @@ export class LocalTaskRepository
         request,
         journal.base as Parameters<LocalTaskRepository["journalIsStale"]>[1],
       ))
-    )
+    ) {
+      const { writes, removals } = this.journalTargets(request);
+      for (const { key, id } of [...writes, ...removals])
+        await this.assertTargetHoldsId(join(this.root(), key), id);
       await this.applyLifecycle(request);
+    }
     await rm(this.lifecycleJournalPath(), { force: true });
     this.settled = true;
   }
@@ -1178,6 +1235,7 @@ export class LocalTaskRepository
           this.knownIds(current),
         ),
       );
+      await this.assertTargetHoldsId(destination, request.task.id);
       const payload = `${JSON.stringify(request.task)}\n`;
       const temporary = `${destination}.${crypto.randomUUID()}.tmp`;
       await writeFile(temporary, payload, "utf8");
@@ -1228,7 +1286,8 @@ export class LocalTaskRepository
   }
 
   /** OTSK-764: an active task's file as it is stored. */
-  storedText(id: string): Promise<string> {
+  async storedText(id: string): Promise<string> {
+    await this.assertTargetHoldsId(this.pathFor(id), id);
     return readFile(this.pathFor(id), "utf8");
   }
 
@@ -1259,6 +1318,8 @@ export class LocalTaskRepository
           this.knownIds(current),
         ),
       );
+      for (const { key, id } of [...writes, ...removals])
+        await this.assertTargetHoldsId(join(this.root(), key), id);
       await this.writeLifecycleRecord(this.lifecycleJournalPath(), {
         ...request,
         base: await this.journalBase(request),
@@ -1392,7 +1453,7 @@ export class LocalTaskRepository
         ),
       );
       const writes: { readonly path: string; readonly task: TaskState }[] = [];
-      const removals: string[] = [];
+      const removals: { readonly path: string; readonly id: string }[] = [];
       for (const id of changedIds) {
         const next = nextRecords.get(id);
         const previous = byId.get(id);
@@ -1401,7 +1462,8 @@ export class LocalTaskRepository
             path: this.taskPath(id, next.location),
             task: next.task,
           });
-        else if (previous) removals.push(this.taskPath(id, previous.location));
+        else if (previous)
+          removals.push({ path: this.taskPath(id, previous.location), id });
       }
       // OTSK-740: every task and planning entry this would write, on what is
       // stored, before the first byte. planning.write checks again.
@@ -1418,8 +1480,15 @@ export class LocalTaskRepository
           decisions: nextDecisions,
         })) ?? []),
       ]);
+      for (const { path, task } of writes)
+        await this.assertTargetHoldsId(path, task.id);
+      for (const { path, id } of removals)
+        await this.assertTargetHoldsId(path, id);
       const backups = new Map<string, FileBackup>();
-      for (const path of [...writes.map((write) => write.path), ...removals])
+      for (const path of [
+        ...writes.map((write) => write.path),
+        ...removals.map((removal) => removal.path),
+      ])
         backups.set(path, await backUpFile(path));
 
       const restoreTasks = async (cause: unknown): Promise<void> => {
@@ -1450,7 +1519,7 @@ export class LocalTaskRepository
             backup?.mode,
           );
         }
-        for (const path of removals) await rm(path, { force: true });
+        for (const { path } of removals) await rm(path, { force: true });
         planningResult = await planning.write({
           expectedRevision: request.expectedPlanningRevision,
           milestones: nextMilestones,

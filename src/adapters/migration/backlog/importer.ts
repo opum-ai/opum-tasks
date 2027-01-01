@@ -9,7 +9,7 @@ import {
   RecordConflictError,
   RecordValidationError,
 } from "../../../domain/records.ts";
-import { planStart } from "../../../ports/process/start-program.ts";
+import { GIT_FIXED, planStart } from "../../../ports/process/start-program.ts";
 
 export type BacklogLifecycleFolder =
   | "active"
@@ -199,7 +199,7 @@ async function git(
   sourcePath: string,
 ): Promise<BacklogGitProvenance> {
   const run = (directory: string, args: readonly string[]) => {
-    const planned = planStart("git", ["-C", directory, ...args]);
+    const planned = planStart("git", ["-C", directory, ...GIT_FIXED, ...args]);
     return Bun.spawn(planned.argv, {
       stdout: "pipe",
       stderr: "pipe",

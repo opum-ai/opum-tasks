@@ -469,7 +469,6 @@ const QUOTES_NOTHING: Readonly<Record<string, string>> = {
   "adapters/refs/gh-ref-discovery.ts": "its errors are fixed texts",
   "adapters/workspaces/local-workspaces.ts": "its errors are fixed texts",
   "adapters/migration/backlog/importer.ts": "its errors are fixed texts",
-  "adapters/migration/jira/importer.ts": "reads the output, quotes none of it",
   "ports/process/start-program.ts": "starts nothing itself",
 };
 

@@ -2,6 +2,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { join, posix, relative, resolve } from "node:path";
 
 import { COMMAND_NAME } from "../../domain/command-name.ts";
+import { shellQuote } from "../../domain/shell-quote.ts";
 import { orderIds } from "../../domain/id-order.ts";
 import {
   LEGACY_DATA_DIRECTORY,
@@ -17,7 +18,6 @@ import {
   listNames,
   nameList,
   renameCommands,
-  shellQuote,
 } from "./data-directory-migrate.ts";
 import {
   noCommand,

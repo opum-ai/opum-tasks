@@ -1367,9 +1367,14 @@ export class BacklogImportService {
         const existing = byTitle.get(name);
         const id = milestoneIdForName.get(name);
         if (!id) continue;
-        const members = new Set(existing?.taskIds ?? []);
+        const existingIds = existing?.taskIds ?? [];
+        const members = new Set(existingIds);
+        const added: string[] = [];
         for (const entry of imported)
-          if (entry.milestoneId === id) members.add(entry.id);
+          if (entry.milestoneId === id && !members.has(entry.id)) {
+            members.add(entry.id);
+            added.push(entry.id);
+          }
         milestones.set(id, {
           // Spread first so a reused milestone keeps every field this import
           // does not own -- `archived` above all, which a field-by-field
@@ -1379,7 +1384,7 @@ export class BacklogImportService {
           title: name,
           description: existing?.description,
           status: existing?.status ?? "open",
-          taskIds: Array.from(members).sort(orderIds),
+          taskIds: [...existingIds, ...added.sort(orderIds)],
         });
       }
       await save(path, {
@@ -1508,7 +1513,7 @@ export class BacklogImportService {
         ...milestone,
         taskIds: Array.from(
           new Set([...milestone.taskIds, ...added.map((e) => e.id)]),
-        ).sort(orderIds),
+        ),
       };
     });
     assertNoneNewer([
@@ -1663,15 +1668,12 @@ export class BacklogImportService {
           expectedRevision: planningSnapshot.revision,
           operationId: `backlog-rollback-${digest}`,
           decisions: planningSnapshot.decisions,
-          // Only a milestone that loses a task is written, so only its list is
-          // put in order.
+          // Only a milestone that loses a task is written.
           milestones: planningSnapshot.milestones.map((m) =>
             m.taskIds.some((id) => goneIds.has(id))
               ? {
                   ...m,
-                  taskIds: m.taskIds
-                    .filter((id) => !goneIds.has(id))
-                    .sort(orderIds),
+                  taskIds: m.taskIds.filter((id) => !goneIds.has(id)),
                 }
               : m,
           ),

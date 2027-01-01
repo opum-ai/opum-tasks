@@ -6,7 +6,7 @@ Please report security vulnerabilities privately — do **not** open a public is
 
 - Preferred: GitHub's [private vulnerability reporting](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability)
   ("Report a vulnerability" under the repository's **Security** tab).
-- Or email **jeremy.newhouse@salientdata.ai**.
+- Or email **security@opum.ai**.
 
 We will acknowledge your report and work with you on a fix and coordinated disclosure.
 

@@ -66,12 +66,18 @@ The clocks are **once per process** and cancelled at `session.end`:
   dropped**: one more read runs after the current one, with the view as it
   stands then. Dropping it left the board drawing the view the person had
   already replaced.
-- **No tick spawns more than three subprocesses**, and every subprocess carries
-  a timeout. The refresh tick runs two — one `task list` and one `git status`.
-  The alerts tick runs its two reads plus, still inside the same budget, the one
-  `task view` it uses to tell a Done task from a Closed one; a tick with more
-  departed tasks than the budget allows classifies what it can and carries the
-  rest into the next tick rather than dropping them.
+- **No clock tick spends more than three subprocesses on its own work**, and
+  every subprocess carries a timeout. The refresh tick runs two — one
+  `task list` and one `git status`. The alerts tick runs its two reads plus,
+  still inside the same budget, the one `task view` it uses to tell a Done
+  task from a Closed one; a tick with more departed tasks than the budget
+  allows classifies what it can and carries the rest into the next tick
+  rather than dropping them. The first alerts check of a session also
+  searches for the tracker command, adding up to two `--version` probes
+  (`opum-tasks`, then `quest` if the first is missing), so that check can
+  start up to five subprocesses; later checks reuse the command found and use
+  two for the two reads, with the `task view` still inside the tick's budget
+  of three.
 
 The counts this rests on — real processes spawned and watched, both ways, with
 the gate removed as a control and an eight-process soak — are in

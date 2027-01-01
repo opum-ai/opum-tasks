@@ -86,7 +86,7 @@ export function questionMissingDoctorIssues(
         id: task.id,
         question: event.blockId,
         problem: `waits for ${event.blockId}, which doesn't exist`,
-        hint: `Run \`${COMMAND_NAME} task unblock ${task.id} --question ${event.blockId} --reason <text>\`, then ask again.`,
+        hint: `Run \`${COMMAND_NAME} task unblock ${task.id} --question ${event.blockId} --reason <text> --actor <name> --actor-kind human\`, then ask again.`,
       }));
   });
 }

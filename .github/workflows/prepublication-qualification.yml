@@ -107,7 +107,6 @@ jobs:
         with:
           bun-version: 1.4.2
       - run: bun install --frozen-lockfile --linker=isolated
-      - run: npm install --global @salient-ai/jira-cli@1.0.2
       # QCLI-431: the quest-board hooks module runs only under Claude Code's own
       # engine, so the `mod` gate below needs the CLI. OTSK-451 (opum-doc
       # ruling 2026-12-20 Q1 A, recorded in DEC-343): `claude plugin validate

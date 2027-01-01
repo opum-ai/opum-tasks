@@ -3265,8 +3265,13 @@ test(
       1,
     );
     expect(argv.filter((one) => one.includes("task list"))).toHaveLength(1);
+    // OTSK-769: the uncommitted count asks Git with fixed settings.
     expect(
-      argv.filter((one) => one.includes("status --porcelain")),
+      argv.filter((one) =>
+        one.includes(
+          "-c core.fsmonitor= -c core.hooksPath=/dev/null -c safe.bareRepository=explicit --no-optional-locks status --porcelain -- .quest .opum/tasks",
+        ),
+      ),
     ).toHaveLength(1);
     // The tick keeps the last actor choice rather than spending a child on git
     // config, and the repository naming is charged to the same budget.

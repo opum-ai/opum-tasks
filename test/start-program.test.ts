@@ -645,6 +645,6 @@ describe("start-program source scan", () => {
       other.push(...result.other.map((call) => `${file}: ${call}`));
     }
     expect(other).toEqual([]);
-    expect(planned).toBe(10);
+    expect(planned).toBe(9);
   });
 });
