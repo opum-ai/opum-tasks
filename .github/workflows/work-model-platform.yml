@@ -40,6 +40,12 @@ jobs:
         run: bun test test/otsk765-overview-worktrees.test.ts
         env:
           OPUM_TASKS_AGENT_PLUGINS: "off"
+      # Only on the branch test/release-1.0.3-checks, never merged.
+      - name: The new test files of 1.0.3
+        if: ${{ !cancelled() }}
+        run: bun test --timeout 60000 test/milestone-order.test.ts test/otsk769-git-fixed-settings.test.ts test/otsk769-migrate-links.test.ts test/otsk781-doctor-duplicates.test.ts test/otsk781-doctor-question-missing.test.ts test/otsk781-migrate-filters.test.ts test/otsk781-migrate-rewrites.test.ts test/otsk781-misnamed-file-write.test.ts test/otsk781-planning-edit-conflict.test.ts
+        env:
+          OPUM_TASKS_AGENT_PLUGINS: "off"
 
   git-2-39:
     name: Git 2.39.0
