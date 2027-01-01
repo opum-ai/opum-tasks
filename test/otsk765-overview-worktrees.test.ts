@@ -13,11 +13,12 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { runCommand } from "./helpers/spawn.ts";
 
 /** OTSK-765: `overview --worktrees`. */
 
-const MAIN = new URL("../src/cli/main.ts", import.meta.url).pathname;
+const MAIN = fileURLToPath(new URL("../src/cli/main.ts", import.meta.url));
 const HUMAN = ["--actor", "person-1", "--actor-kind", "human"] as const;
 const WF1 = ".opum/tasks/tasks/WF-1.json";
 const WF2 = ".opum/tasks/tasks/WF-2.json";
@@ -506,6 +507,27 @@ test("core.fsmonitor's hook is never run by the view", () =>
     expect(task(data).from).toMatchObject({ worktree: root });
   }));
 
+/**
+ * The control: Git itself runs the filter here. It only does so when it has to
+ * read a file's content, so the unchanged record gets a new time before Git
+ * and again before the program: both start from the same state.
+ */
+async function gitRunsTheFilter(
+  root: string,
+  marker: string,
+  env: Record<string, string> = {},
+) {
+  const time = (seconds: number) => utimes(join(root, WF1), seconds, seconds);
+  await time(1_700_000_000);
+  runCommand(["git", "--no-optional-locks", "status", "--porcelain"], {
+    cwd: root,
+    env: { ...process.env, ...env } as Record<string, string>,
+  });
+  expect(await readFile(marker, "utf8")).toContain("ran");
+  await rm(marker);
+  await time(1_700_000_100);
+}
+
 test("a project's clean filter is never run by the view", () =>
   inRepository(async (root, linked) => {
     const marker = join(root, "..", "filter-ran");
@@ -522,6 +544,7 @@ test("a project's clean filter is never run by the view", () =>
         ".opum/tasks/tasks/*.json filter=t\n",
       );
     await retitle(tree, "branch");
+    await gitRunsTheFilter(root, marker);
     const data = overview(root);
     let missing = true;
     try {
@@ -554,18 +577,7 @@ test("a project's clean filter is never run when GIT_CONFIG names another file",
     await retitle(tree, "branch");
     const other = join(root, "..", "other.gitconfig");
     await writeFile(other, "");
-    // The control: Git runs the filter when it is not told otherwise.
-    const control = runCommand(["git", "-C", tree, "status", "--porcelain"], {
-      cwd: root,
-      env: {
-        PATH: process.env.PATH ?? "",
-        HOME: process.env.HOME ?? "",
-        GIT_CONFIG: other,
-      },
-    });
-    expect(control.exitCode, control.stderr).toBe(0);
-    expect(await readFile(marker, "utf8")).toContain("ran");
-    await rm(marker);
+    await gitRunsTheFilter(root, marker, { GIT_CONFIG: other });
     const result = runCommand(
       [
         process.execPath,
