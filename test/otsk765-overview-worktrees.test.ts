@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   access,
   chmod,
@@ -22,6 +22,9 @@ const MAIN = fileURLToPath(new URL("../src/cli/main.ts", import.meta.url));
 const HUMAN = ["--actor", "person-1", "--actor-kind", "human"] as const;
 const WF1 = ".opum/tasks/tasks/WF-1.json";
 const WF2 = ".opum/tasks/tasks/WF-2.json";
+
+// Starting a program takes much longer on Windows than the default 5 s allow.
+if (process.platform === "win32") setDefaultTimeout(60_000);
 
 /** Git prints worktree paths with forward slashes on Windows; the expected
  * paths here come from `join`, which uses the platform's separator. */
