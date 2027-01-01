@@ -71,12 +71,12 @@
     "@opum-ai/tasks-win32-x64": "1.0.3"
   },
   "taskPlatformPackages": {
-    "@opum-ai/tasks-darwin-arm64": "e69acd403eebb120423a22ffd7f37d62348bacc21aa17a8e0ca61f66d9cdb4a9",
-    "@opum-ai/tasks-darwin-x64": "cad584badc4a248c3f2c96f755ad91434610ac9780d569ffd07252f9cf64412c",
-    "@opum-ai/tasks-linux-arm64": "537318b1422e2cdeb125234bb5ffbde56f08c5203a1e033381407542a0364513",
-    "@opum-ai/tasks-linux-x64": "4632c2113f1cb9d6f39ead43146247f4b604dcdc2208ca72c7e23715a47a5f62",
-    "@opum-ai/tasks-win32-arm64": "6c50aa75debd23197dfa948a9facc067d0095b3cc8900669753676581dbc5004",
-    "@opum-ai/tasks-win32-x64": "250872086433c3164b5cf5ee3d04611335fd0c6dc9893fcec8126aac32c7a1e3"
+    "@opum-ai/tasks-darwin-arm64": "f369ebaf50010307e1845765f1e67ec3ff1a11d0869fc5a4814fef046827614c",
+    "@opum-ai/tasks-darwin-x64": "7bd0539dce930cb36a386025878e2b99bf675e414aea15099320a7239c6858d9",
+    "@opum-ai/tasks-linux-arm64": "b4f769103be7a21c109ca49acc19d10480907ea2a722e4d265bf17406e21ec2c",
+    "@opum-ai/tasks-linux-x64": "7a72127693b3ac6fff6140ff193bdd01a913e5a764afa1c75ecd359cf9527cfe",
+    "@opum-ai/tasks-win32-arm64": "f902e6491712db6f23a328ea9a9a5df1ecd1b51743ff9e79e836ee98ffd88f04",
+    "@opum-ai/tasks-win32-x64": "de915afac8c2fdcb8dd293f35d9ef53f039155c66fb67c54135b031dabb189eb"
   },
   "dependencies": {
     "@clack/prompts": "^1.8.0",
