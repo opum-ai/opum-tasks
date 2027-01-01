@@ -841,11 +841,17 @@ test("the printed mv command works from a subfolder for an untracked file in a p
 test("a path that no quoting carries through JSON and the shell gives no command", async () => {
   await withQuotedStore(
     { "tasks/A-1.json": task("A-2") },
-    async (_store, run) => {
+    async (store, run) => {
       const args = ["task", "create", "New", "--id", "A-1", ...OPERATOR];
       const { message } = JSON.parse((await run(...args)).stderr);
+      const from = resolve(join(store, ".opum/tasks/tasks/A-1.json"));
+      const to = resolve(join(store, ".opum/tasks/tasks/A-2.json"));
+      const quoted = (path: string) =>
+        `'${path.replaceAll("\\", "/").replaceAll("'", "''")}'`;
       expect(message).toEndWith(
-        "\nRename the file to A-2.json first, then run the command again.",
+        process.platform === "win32"
+          ? `\nRename the file to A-2.json first, then run the command again. In PowerShell: Move-Item -LiteralPath ${quoted(from)} -Destination ${quoted(to)}`
+          : "\nRename the file to A-2.json first, then run the command again.",
       );
     },
     "pro ject's",
