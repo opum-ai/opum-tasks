@@ -319,37 +319,41 @@ test("P4: a file changed while migrate runs stops it and the foreign edit stays"
   expect(await exists(join(root, ".opum"))).toBe(false);
 });
 
-test("P4: during the step back a file changed by somebody else is left alone and named", async () => {
-  const root = await repo({
-    ".quest/tasks/T-1.json": TASK_JSON,
-    "CLAUDE.md": MANAGED,
-  });
-  await mkdir(join(root, ".opum"));
-  await chmod(join(root, ".opum"), 0o555);
-  let failure: unknown;
-  try {
-    await migrateDataDirectory(root, {
-      dryRun: false,
-      onStep: (step) => {
-        if (step === "rewritten") {
-          writeFileSync(join(root, "CLAUDE.md"), "foreign edit\n");
-        }
-      },
+// chmod does not take write permission away on Windows, so this step back can't be forced there.
+test.skipIf(process.platform === "win32")(
+  "P4: during the step back a file changed by somebody else is left alone and named",
+  async () => {
+    const root = await repo({
+      ".quest/tasks/T-1.json": TASK_JSON,
+      "CLAUDE.md": MANAGED,
     });
-  } catch (error) {
-    failure = error;
-  }
-  await chmod(join(root, ".opum"), 0o755);
-  expect(failure).toBeInstanceOf(MigrationConflict);
-  const message = failure instanceof Error ? failure.message : "";
-  expect(message).toContain("CLAUDE.md");
-  expect(message).toContain("changed by somebody else");
-  expect(message).toContain("migrate again");
-  expect(await readFile(join(root, "CLAUDE.md"), "utf8")).toBe(
-    "foreign edit\n",
-  );
-  expect(await readFile(join(root, ".quest/tasks/T-1.json"), "utf8")).toBe(
-    TASK_JSON,
-  );
-  expect(await exists(join(root, ".opum/tasks"))).toBe(false);
-});
+    await mkdir(join(root, ".opum"));
+    await chmod(join(root, ".opum"), 0o555);
+    let failure: unknown;
+    try {
+      await migrateDataDirectory(root, {
+        dryRun: false,
+        onStep: (step) => {
+          if (step === "rewritten") {
+            writeFileSync(join(root, "CLAUDE.md"), "foreign edit\n");
+          }
+        },
+      });
+    } catch (error) {
+      failure = error;
+    }
+    await chmod(join(root, ".opum"), 0o755);
+    expect(failure).toBeInstanceOf(MigrationConflict);
+    const message = failure instanceof Error ? failure.message : "";
+    expect(message).toContain("CLAUDE.md");
+    expect(message).toContain("changed by somebody else");
+    expect(message).toContain("migrate again");
+    expect(await readFile(join(root, "CLAUDE.md"), "utf8")).toBe(
+      "foreign edit\n",
+    );
+    expect(await readFile(join(root, ".quest/tasks/T-1.json"), "utf8")).toBe(
+      TASK_JSON,
+    );
+    expect(await exists(join(root, ".opum/tasks"))).toBe(false);
+  },
+);

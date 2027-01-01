@@ -18,7 +18,7 @@ or verify docs in an Opum Context-managed bundle or an explicitly selected works
 coupling, managed blocks, provenance, and cross-links stay coherent.
 
 `opum-context link`, `opum-context unlink`, `opum-context rename`, and `opum-context sync` commit tracker files only when the
-configured tracker is Backlog; Quest and Jira keep their own storage. Check the repository's own
+configured tracker is Backlog; Quest and Jira keep their own storage. Jira support ends with Opum Context 1.1.0. Opum Tasks is the tracker from then on. Check the repository's own
 instructions (its CLAUDE.md or AGENTS.md) for any commit-authority rule before running them.
 
 ## Find and read docs: query, then read

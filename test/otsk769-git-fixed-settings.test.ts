@@ -39,6 +39,11 @@ import { commitOwnedOperation } from "../src/application/mutations/mutations.ts"
 // run them, so they are skipped there.
 const onWindows = process.platform === "win32";
 
+/** Git for Windows hands a configured program to sh, which eats backslashes;
+ * give Git and the script's marker path forward slashes on Windows. */
+const gitPath = (path: string) =>
+  onWindows ? path.replaceAll("\\", "/") : path;
+
 const roots: string[] = [];
 const previousStore = process.env.OPUM_TASKS_TASK_STORE;
 const previousConfigCount = process.env.GIT_CONFIG_COUNT;
@@ -188,9 +193,9 @@ test("the records check asks Git with fixed settings", async () => {
   // monitor; Git starts it when it consults the monitor.
   const marker = join(root, "marker");
   const monitor = join(root, "monitor.sh");
-  await writeFile(monitor, `#!/bin/sh\n: > "${marker}"\n`);
+  await writeFile(monitor, `#!/bin/sh\n: > "${gitPath(marker)}"\n`);
   await chmod(monitor, 0o755);
-  git(root, ["config", "core.fsmonitor", monitor]);
+  git(root, ["config", "core.fsmonitor", gitPath(monitor)]);
   expect(await exists(marker)).toBe(false);
   const report = await recordsInGit(root, root);
   expect(report.check, JSON.stringify(report)).toEqual({ checked: true });
@@ -281,18 +286,18 @@ test("migrate and its dry run never start the repository's monitor or its hooks"
   // monitor, and a marker hook through its hooks path.
   const fsMarker = join(root, "fs-marker");
   const monitor = join(root, "monitor.sh");
-  await writeFile(monitor, `#!/bin/sh\n: > "${fsMarker}"\n`);
+  await writeFile(monitor, `#!/bin/sh\n: > "${gitPath(fsMarker)}"\n`);
   await chmod(monitor, 0o755);
-  git(root, ["config", "core.fsmonitor", monitor]);
+  git(root, ["config", "core.fsmonitor", gitPath(monitor)]);
   const hookMarker = join(root, "hook-marker");
   const hooks = join(root, "hooks");
   await mkdir(hooks, { recursive: true });
   await writeFile(
     join(hooks, "post-index-change"),
-    `#!/bin/sh\n: > "${hookMarker}"\n`,
+    `#!/bin/sh\n: > "${gitPath(hookMarker)}"\n`,
   );
   await chmod(join(hooks, "post-index-change"), 0o755);
-  git(root, ["config", "core.hooksPath", hooks]);
+  git(root, ["config", "core.hooksPath", gitPath(hooks)]);
   // The controls: a plain listing starts the monitor, and a plain add that
   // changes the index starts the hook.
   git(root, ["ls-files", "-z"]);

@@ -417,23 +417,27 @@ test("L11: an absolute link to an outside link that leads back into .quest is re
   await expectRefusal(root, result, ".quest/tasks/T-9.json");
 });
 
-test("L12: a link whose spelled path stays inside but resolves elsewhere through a folder link is refused", async () => {
-  const { root, ids } = await recordRepo(3);
-  const id = ids[2];
-  if (id === undefined) throw new Error("no record to relink");
-  // `.quest/d -> .`: `..` after the folder link leads elsewhere than the
-  // spelled path says, so the same target resolves differently after the
-  // move and the record would be missing from task list.
-  await symlink(".", join(root, ".quest/d"));
-  await relink(root, ids, 2, `../n/${id}.json`, `../d/../n/${id}.json`);
-  const before = await taskIds(root);
-  expect(before).toEqual([...ids].sort());
-  const dry = await migrate(root, "--dry-run");
-  await expectRefusal(root, dry, `.quest/tasks/${id}.json`);
-  const real = await migrate(root);
-  await expectRefusal(root, real, `.quest/tasks/${id}.json`);
-  expect(await taskIds(root)).toEqual(before);
-});
+// On Windows, ".." is taken out of a path before a folder link is followed, so this situation can't exist there.
+test.skipIf(process.platform === "win32")(
+  "L12: a link whose spelled path stays inside but resolves elsewhere through a folder link is refused",
+  async () => {
+    const { root, ids } = await recordRepo(3);
+    const id = ids[2];
+    if (id === undefined) throw new Error("no record to relink");
+    // `.quest/d -> .`: `..` after the folder link leads elsewhere than the
+    // spelled path says, so the same target resolves differently after the
+    // move and the record would be missing from task list.
+    await symlink(".", join(root, ".quest/d"));
+    await relink(root, ids, 2, `../n/${id}.json`, `../d/../n/${id}.json`);
+    const before = await taskIds(root);
+    expect(before).toEqual([...ids].sort());
+    const dry = await migrate(root, "--dry-run");
+    await expectRefusal(root, dry, `.quest/tasks/${id}.json`);
+    const real = await migrate(root);
+    await expectRefusal(root, real, `.quest/tasks/${id}.json`);
+    expect(await taskIds(root)).toEqual(before);
+  },
+);
 
 /* The `$schema=` rule on comment lines only, in .toml, .yaml and .yml. */
 
@@ -621,7 +625,12 @@ test("I1: an instruction file linked outside the project is refused with a cp re
   expect(message).toContain("symbolic link");
   expect(message).toContain("Replace the link with a real file");
   expect(message).toContain("commit the change");
-  expect(message).toContain("cp ");
+  expect(message).toContain(
+    process.platform === "win32" ? "Remove-Item " : "rm ",
+  );
+  expect(message).toContain(
+    process.platform === "win32" ? "Copy-Item " : "cp ",
+  );
   expect(message).toContain("run migrate again");
   const real = await migrate(root);
   await expectRefusal(root, real, "CLAUDE.md");
@@ -710,11 +719,20 @@ test("I4: an instruction file linked into the data folder that moves is refused 
   const real = await migrate(root);
   await expectRefusal(root, real, "AGENTS.md");
   expect((await lstat(join(root, "AGENTS.md"))).isSymbolicLink()).toBe(true);
-  const command = message.slice(message.indexOf(": rm ") + 2);
-  const copied = spawnSync("sh", ["-c", command], {
-    cwd: root,
-    encoding: "utf8",
-  });
+  const command =
+    process.platform === "win32"
+      ? message.slice(
+          message.indexOf("In PowerShell: ") + "In PowerShell: ".length,
+        )
+      : message.slice(message.indexOf(": rm ") + 2);
+  const copied =
+    process.platform === "win32"
+      ? spawnSync(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-Command", command],
+          { cwd: root, encoding: "utf8" },
+        )
+      : spawnSync("sh", ["-c", command], { cwd: root, encoding: "utf8" });
   expect(copied.status, copied.stderr).toBe(0);
   expect((await lstat(join(root, "AGENTS.md"))).isSymbolicLink()).toBe(false);
   expect(await readFile(join(root, "AGENTS.md"), "utf8")).toBe(MANAGED);
